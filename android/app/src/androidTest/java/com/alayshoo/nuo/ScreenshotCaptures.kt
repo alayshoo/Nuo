@@ -44,8 +44,8 @@ import org.junit.runner.RunWith
 
 /**
  * Captures images for design review; not assertions.
- * Saved to /sdcard/Android/data/com.alayshoo.nuo/files/captures/ on the device.
- * Pull with: adb pull /sdcard/Android/data/com.alayshoo.nuo/files/captures
+ * Saved in the app's private files (debug builds only), under captures/.
+ * Pull with: adb exec-out run-as nuo.alayshoo.com tar c files/captures | tar x
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenshotCaptures {
@@ -55,7 +55,7 @@ class ScreenshotCaptures {
 
     private val outDir: File by lazy {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        File(ctx.getExternalFilesDir(null), "captures").apply { mkdirs() }
+        File(ctx.filesDir, "captures").apply { mkdirs() }
     }
 
     private fun save(name: String) {

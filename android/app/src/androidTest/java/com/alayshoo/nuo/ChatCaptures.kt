@@ -1,0 +1,105 @@
+package com.alayshoo.nuo
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.alayshoo.nuo.ui.chat.ChatScreen
+import com.alayshoo.nuo.ui.theme.NuoTheme
+import java.io.File
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Chat mock-up captures for design review. See ScreenshotCaptures for how to pull them. */
+@RunWith(AndroidJUnit4::class)
+class ChatCaptures {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val outDir: File by lazy {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        File(ctx.filesDir, "captures").apply { mkdirs() }
+    }
+
+    private fun SemanticsNodeInteraction.save(name: String) {
+        val bitmap = captureToImage().asAndroidBitmap()
+        File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** The ball plus the air above it, cropped from the whole screen (hops leave its bounds). */
+    private fun saveBall(name: String) {
+        val b = compose.onNodeWithContentDescription("Nuo").fetchSemanticsNode().boundsInRoot
+        val screen = compose.onRoot().captureToImage().asAndroidBitmap()
+        val pad = b.width * 0.3f
+        val left = (b.left - pad).toInt().coerceAtLeast(0)
+        val top = (b.bottom - b.width * 2.2f).toInt().coerceAtLeast(0)
+        val right = (b.right + pad).toInt().coerceAtMost(screen.width)
+        val bottom = (b.bottom + pad * 0.5f).toInt().coerceAtMost(screen.height)
+        val crop = Bitmap.createBitmap(screen, left, top, right - left, bottom - top)
+        File(outDir, "$name.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun start() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                    ChatScreen(ballSeed = 7L)
+                }
+            }
+        }
+    }
+
+    private fun advance(ms: Long) = compose.mainClock.advanceTimeBy(ms)
+
+    /** Whole screen at key moments of the live exchange, plus the steps opened. */
+    @Test
+    fun conversation() {
+        start()
+        advance(1_000)
+        compose.onRoot().save("chat_reasoning")
+        advance(2_000)
+        compose.onRoot().save("chat_using_tool")
+        advance(5_000)
+        compose.onRoot().save("chat_answered")
+        compose.onAllNodesWithText("Reasoned, used 2 tools")[0].performClick()
+        advance(1_000)
+        compose.onRoot().save("chat_steps_open")
+    }
+
+    /** The ball while working: frames every 40 ms through a couple of hops. */
+    @Test
+    fun hopping() {
+        start()
+        advance(1_200)
+        repeat(36) { i ->
+            saveBall("hop_%02d".format(i))
+            advance(40)
+        }
+    }
+
+    /** The ball idling: one frame every 700 ms for 20 seconds. */
+    @Test
+    fun idling() {
+        start()
+        advance(8_000)
+        repeat(30) { i ->
+            saveBall("idle_%02d".format(i))
+            advance(700)
+        }
+    }
+}

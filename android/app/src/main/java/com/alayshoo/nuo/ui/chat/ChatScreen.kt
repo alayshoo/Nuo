@@ -1,0 +1,287 @@
+package com.alayshoo.nuo.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.nuo.NuoBall
+import com.alayshoo.nuo.ui.nuo.NuoMood
+import com.alayshoo.nuo.ui.theme.NuoVoice
+import kotlin.random.Random
+
+/**
+ * The conversation with Nuo (mock-up: a scripted conversation, no input yet).
+ *
+ * Voices: the person writes in Figtree inside a soft box; Nuo answers in
+ * Crimson Pro with no box. Everything Nuo did to get there is folded into a
+ * single expandable row above its answer.
+ */
+@Composable
+fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
+    val chat = remember { DemoChat() }
+    var replays by remember { mutableIntStateOf(0) }
+    LaunchedEffect(replays) {
+        chat.resetLive()
+        chat.playLive()
+    }
+
+    val list = rememberLazyListState()
+    val lastTurn = chat.turns.lastOrNull()
+    // Keep the newest content in view as the conversation grows.
+    LaunchedEffect(chat.turns.size, (lastTurn as? Turn.Nuo)?.answer, (lastTurn as? Turn.Nuo)?.steps?.size) {
+        list.animateScrollToItem(chat.turns.lastIndex)
+    }
+
+    Column(modifier.fillMaxSize()) {
+        TopBar()
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            items(chat.turns, key = { it.id }) { turn ->
+                when (turn) {
+                    is Turn.User -> UserMessage(turn.text)
+                    is Turn.Nuo -> NuoMessage(
+                        turn = turn,
+                        isLatest = turn === lastTurn,
+                        ballSeed = ballSeed,
+                        onBallClick = { replays++ },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBar() {
+    Row(
+        Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SquircleButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = {})
+    }
+}
+
+/** A 48 dp squircle that gives slightly under the finger. */
+@Composable
+private fun SquircleButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.9f else 1f,
+        MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "press",
+    )
+    Box(
+        Modifier
+            .size(48.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .toggleable(
+                value = false,
+                onValueChange = { onClick() },
+                role = Role.Button,
+                interactionSource = interaction,
+                indication = null,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+@Composable
+private fun UserMessage(text: String) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, onBallClick: () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    Column(Modifier.fillMaxWidth().animateContentSize(motion.defaultSpatialSpec())) {
+        if (turn.steps.isNotEmpty()) {
+            Steps(turn)
+            Spacer(Modifier.height(8.dp))
+        }
+        AnimatedVisibility(
+            visible = turn.answer != null,
+            enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+        ) {
+            Text(turn.answer.orEmpty(), style = NuoVoice, color = MaterialTheme.colorScheme.onSurface)
+        }
+        // Nuo lives under the latest answer: hopping while it works, idling after.
+        if (isLatest) {
+            val mood = if (turn.working) NuoMood.Working else NuoMood.Idle
+            Spacer(Modifier.height(4.dp))
+            val seed = ballSeed ?: remember { Random.nextLong() }
+            NuoBall(mood, size = 36.dp, seed = seed, onClick = onBallClick)
+        }
+    }
+}
+
+/**
+ * Every step of one answer gathered into a single quiet row:
+ * "Reasoning" / "Using health.sleep" while working, then
+ * "Reasoned, used 2 tools" with a chevron to open the details.
+ */
+@Composable
+private fun Steps(turn: Turn.Nuo) {
+    var open by rememberSaveable(turn.id) { mutableStateOf(false) }
+    val motion = MaterialTheme.motionScheme
+    val colors = MaterialTheme.colorScheme
+    val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
+
+    // While working, the label breathes so it reads as "in progress".
+    val pulse = if (turn.working) {
+        val t = rememberInfiniteTransition(label = "pulse")
+        t.animateFloat(1f, 0.45f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "alpha").value
+    } else {
+        1f
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .toggleable(value = open, onValueChange = { open = it }, role = Role.Button)
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = summary(turn),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.graphicsLayer { alpha = pulse },
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                painterResource(R.drawable.ic_chevron), contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.graphicsLayer { rotationZ = chevron },
+            )
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+        ) {
+            Column(
+                Modifier
+                    .padding(top = 6.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surfaceContainer)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                turn.steps.forEach { StepRow(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepRow(step: Step) {
+    Column {
+        Text(
+            text = when (step.kind) {
+                Step.Kind.Reasoning -> step.label
+                Step.Kind.Tool -> "Used ${step.label}"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Text(
+            text = step.detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun summary(turn: Turn.Nuo): String {
+    if (turn.working) {
+        val current = turn.steps.last()
+        return when (current.kind) {
+            Step.Kind.Reasoning -> "Reasoning"
+            Step.Kind.Tool -> "Using ${current.label}"
+        }
+    }
+    val reasoned = turn.steps.any { it.kind == Step.Kind.Reasoning }
+    val tools = turn.steps.count { it.kind == Step.Kind.Tool }
+    val toolText = when (tools) {
+        0 -> null
+        1 -> "used 1 tool"
+        else -> "used $tools tools"
+    }
+    return listOfNotNull(if (reasoned) "Reasoned" else null, toolText)
+        .joinToString(", ")
+        .replaceFirstChar { it.uppercase() }
+}

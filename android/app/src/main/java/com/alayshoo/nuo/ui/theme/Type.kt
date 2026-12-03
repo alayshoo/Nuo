@@ -23,8 +23,8 @@ val Figtree = FontFamily(
     },
 )
 
-/** Crimson Pro (variable): a serif, reserved for moments that need a softer voice. */
-val CrimsonPro = FontFamily(
+/** Crimson Pro (variable): reserved for Nuo's answers, see [NuoVoice]. */
+private val CrimsonPro = FontFamily(
     listOf(FontWeight.Normal, FontWeight.Medium).map {
         Font(
             R.font.crimson_pro,
@@ -58,5 +58,8 @@ internal val NuoTypography = Typography(
     labelSmall = Default.labelSmall.copy(fontFamily = Figtree, fontWeight = FontWeight.Medium),
 )
 
-/** The serif voice, outside the M3 roles. */
-val SerifBody = TextStyle(fontFamily = CrimsonPro, fontSize = 20.sp, lineHeight = 28.sp)
+/**
+ * Nuo's voice. Crimson Pro is used for Nuo's answers and nothing else, so
+ * the serif always means "Nuo is speaking".
+ */
+val NuoVoice = TextStyle(fontFamily = CrimsonPro, fontSize = 20.sp, lineHeight = 28.sp)

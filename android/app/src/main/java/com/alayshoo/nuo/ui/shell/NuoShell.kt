@@ -2,6 +2,8 @@ package com.alayshoo.nuo.ui.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -24,15 +26,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.ui.chat.ChatScreen
 
 /** The brainstorm's sheet has 28 dp bottom corners: M3's extra-large shape. */
 private val SheetShape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
 
+// Material motion tokens for fade-through.
+private const val FadeOutMs = 90
+private const val FadeInMs = 210
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+
 /**
  * The app frame: a light content sheet with rounded bottom corners, resting on
- * the darker dock surface. Destinations are placeholders for now.
+ * the darker dock surface. Nuo opens the chat mock-up; the rest are placeholders.
  */
 @Composable
 fun NuoShell(
@@ -68,23 +78,31 @@ fun NuoShell(
 }
 
 /**
- * Switching tabs uses Material's fade-through pattern for peer destinations:
- * the old page fades out quickly, the new one fades in while settling from
- * 92% scale. Springs come from the expressive motion scheme.
+ * Switching tabs uses Material's fade-through pattern for peer destinations,
+ * with its published timings: the old page fades out over 90 ms, then the new
+ * one fades in over 210 ms while settling from 92% scale. The two never
+ * overlap, so there is no double image. One deviation: the scale is anchored
+ * top-start rather than centre, so the page title does not drift.
  */
 @Composable
 private fun DestinationContent(current: Destination) {
-    val motion = MaterialTheme.motionScheme
     AnimatedContent(
         targetState = current,
         transitionSpec = {
-            (fadeIn(motion.defaultEffectsSpec()) +
-                scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f))
-                .togetherWith(fadeOut(motion.fastEffectsSpec()))
+            (fadeIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate)) +
+                scaleIn(
+                    tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate),
+                    initialScale = 0.92f,
+                    transformOrigin = TransformOrigin(0f, 0f),
+                ))
+                .togetherWith(fadeOut(tween(FadeOutMs, easing = EmphasizedAccelerate)))
         },
         label = "destination",
     ) { destination ->
-        Placeholder(destination)
+        when (destination) {
+            Destination.Nuo -> ChatScreen()
+            else -> Placeholder(destination)
+        }
     }
 }
 
