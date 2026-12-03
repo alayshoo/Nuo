@@ -47,7 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -80,13 +82,13 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
         list.animateScrollToItem(chat.turns.lastIndex)
     }
 
-    Column(modifier.fillMaxSize()) {
-        TopBar()
+    // The conversation scrolls underneath the top bar, which fades it out.
+    Box(modifier.fillMaxSize()) {
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp,
+                start = 20.dp, end = 20.dp, top = TopBarHeight + 8.dp, bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -102,22 +104,54 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
                 }
             }
         }
+        TopBar(title = chat.title)
     }
 }
 
+private val TopBarHeight = 64.dp
+
+/** Extra fade below the bar, where messages dissolve as they scroll up. */
+private val TopFade = 28.dp
+
+/**
+ * Burger and the conversation's generated title, over a gradient from the
+ * background colour to transparent, so messages fade out as they scroll under.
+ */
 @Composable
-private fun TopBar() {
-    Row(
-        Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun TopBar(title: String) {
+    val surface = MaterialTheme.colorScheme.surface
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(TopBarHeight + TopFade)
+            .background(
+                Brush.verticalGradient(
+                    0f to surface,
+                    TopBarHeight / (TopBarHeight + TopFade) * 0.75f to surface,
+                    1f to surface.copy(alpha = 0f),
+                ),
+            ),
     ) {
-        SquircleButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = {})
+        Row(
+            Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = {})
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
-/** A 48 dp squircle that gives slightly under the finger. */
+/** A bare icon with a 48 dp touch target that gives slightly under the finger. */
 @Composable
-private fun SquircleButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
+private fun IconButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -129,8 +163,6 @@ private fun SquircleButton(icon: Int, contentDescription: String, onClick: () ->
         Modifier
             .size(48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
             .toggleable(
                 value = false,
                 onValueChange = { onClick() },

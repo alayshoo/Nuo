@@ -32,6 +32,9 @@ sealed interface Turn {
 @Stable
 class DemoChat {
     val turns = mutableStateListOf<Turn>()
+
+    /** In the real app Nuo generates this from the conversation. */
+    val title = "Spending and sleep"
     private var nextId = 0
 
     init {

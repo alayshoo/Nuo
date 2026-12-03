@@ -18,6 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -44,11 +47,10 @@ enum class NuoMood {
 /**
  * Nuo, alive.
  *
- * Nuo is drawn as a sphere, not a flat disc. The eyes are capsules painted on
- * the sphere's surface and projected onto the screen, so when Nuo turns they
- * travel around the surface, curve and foreshorten towards the edge, and
- * slip behind the rim, like the brainstorm drawing, where the eyes bend
- * with the ball.
+ * Nuo is drawn as a sphere, not a flat disc. Each eye is a pen stroke of
+ * constant width with round caps, as in the brainstorm; its path lies on the
+ * sphere's surface and is projected, so when Nuo turns the eyes travel
+ * around the ball, bend with it and slip behind the rim.
  *
  * The body is soft: landing presses it into the floor, which flattens a
  * contact patch and bulges the sides (volume is roughly conserved), and the
@@ -121,7 +123,9 @@ fun NuoBall(
             roll = pose.roll.value.rad,
         )
         for (eye in Eyes) {
-            body.eyePath(eye, head, pose.blink.value)?.let { drawPath(it, NuoPalette.Teal) }
+            body.eyePath(eye, head, pose.blink.value)?.let {
+                drawPath(it, NuoPalette.Teal, style = Stroke(body.eyeStroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
         }
     }
 }
@@ -131,24 +135,27 @@ fun NuoBall(
 // --------------------------------------------------------------------------
 
 /**
- * One eye: a capsule on the sphere, placed by longitude (yaw) and latitude
- * (pitch, up positive) on Nuo's face, in degrees.
+ * One eye: a stroke on the sphere, placed by longitude (yaw) and latitude
+ * (pitch, up positive) of its centre on Nuo's face, in degrees.
  *
  * Calibrated from design/brainstorm-01.pdf: eyes about 28 degrees apart,
- * centred 14 degrees above the equator, each about 14 degrees wide and 34
- * tall. The resting pose that turns them is in [Rest].
+ * centred 14 degrees above the equator, each line spanning 20 degrees,
+ * drawn with a pen a quarter of the radius wide. The resting pose that turns
+ * them is in [Rest].
  */
 private data class Eye(val yaw: Float, val pitch: Float = 14f)
 
 private val Eyes = listOf(Eye(yaw = -13.8f), Eye(yaw = 13.8f))
-private const val EyeHalfWidth = 7.2f
-private const val EyeHalfStraight = 10f
+private const val EyeHalfLength = 10f
+
+/** Pen width, as a fraction of the radius (9.9 pt on a 39.2 pt radius). */
+private const val EyeStroke = 0.253f
 
 /**
  * The hand-drawn bend of the brainstorm's strokes: towards the top, each
  * eye hooks a little to the right. Degrees of offset at the very top.
  */
-private const val EyeBend = 3f
+private const val EyeBend = 2.5f
 
 private val Float.rad get() = this * PI.toFloat() / 180f
 
@@ -222,51 +229,37 @@ private class Body(
         close()
     }
 
-    /** The eye's outline on the sphere, projected; null if it is round the back. */
+    /** Eye strokes keep one width everywhere, like a pen line; they only scale with the body. */
+    val eyeStroke = r * EyeStroke * sqrt(sx * sy)
+
+    /**
+     * The eye's centreline: a bent line on the sphere, projected. Drawn as a
+     * round-capped stroke of constant width, so it reads as the brainstorm's
+     * pen stroke; only its path follows the sphere. Points round the back are
+     * dropped, so the eye slides off the rim. Null when nothing is visible.
+     */
     fun eyePath(eye: Eye, head: Head, blink: Float): Path? {
         val v = FloatArray(3)
         val path = Path()
-        var first = true
-        var anyVisible = false
-        val open = blink.coerceIn(0.06f, 1f)
-        capsuleOutline { u, w ->
-            // u across, w down the eye, in degrees on the face.
-            // How far up the eye this point is: 0 at the bottom, 1 at the top.
-            val up = ((EyeHalfStraight + EyeHalfWidth - w) / (2f * (EyeHalfStraight + EyeHalfWidth)))
-                .coerceIn(0f, 1f)
-            val bend = EyeBend * up * up * up
-            head.project((eye.yaw + u + bend).rad, (eye.pitch - w * open).rad, v)
-            var x = v[0]
-            var y = v[1]
-            if (v[2] < 0f) {
-                // Behind the sphere: pin to the rim, so the eye slides off the edge.
-                val len = sqrt(x * x + y * y).coerceAtLeast(1e-4f)
-                x /= len
-                y /= len
-            } else {
-                anyVisible = true
-            }
-            if (first) path.moveTo(mapX(x), mapY(y)) else path.lineTo(mapX(x), mapY(y))
-            first = false
+        var started = false
+        // A blink shortens the line towards its centre; shut, only the round cap remains: a dot.
+        val open = blink.coerceIn(0f, 1f)
+        val steps = 16
+        for (i in 0..steps) {
+            // t from the top (0) to the bottom (1) of the stroke.
+            val t = i / steps.toFloat()
+            val w = (-1f + 2f * t) * EyeHalfLength * open
+            // The hand-drawn hook: the top of the stroke bends to the right.
+            val up = 1f - t
+            val bend = EyeBend * up * up * open
+            head.project((eye.yaw + bend).rad, (eye.pitch - w).rad, v)
+            if (v[2] < 0.02f) continue
+            val x = mapX(v[0])
+            val y = mapY(v[1])
+            if (!started) path.moveTo(x, y) else path.lineTo(x, y)
+            started = true
         }
-        path.close()
-        return if (anyVisible) path else null
-    }
-
-    private inline fun capsuleOutline(point: (u: Float, w: Float) -> Unit) {
-        val steps = 14
-        val w = EyeHalfWidth
-        val l = EyeHalfStraight
-        for (i in 0..steps) point(w, -l + 2f * l * i / steps) // right side, downwards
-        for (i in 1 until steps) { // bottom cap
-            val t = PI.toFloat() * i / steps
-            point(w * cos(t), l + w * sin(t))
-        }
-        for (i in 0..steps) point(-w, l - 2f * l * i / steps) // left side, upwards
-        for (i in 1 until steps) { // top cap
-            val t = PI.toFloat() * i / steps
-            point(-w * cos(t), -l - w * sin(t))
-        }
+        return if (started) path else null
     }
 }
 
