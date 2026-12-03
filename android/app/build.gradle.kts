@@ -22,14 +22,16 @@ android {
 
     // Release builds are signed with your own key when these are set (see README), so every
     // update installs over the previous one. Without them the debug key is used.
-    val keystorePath = System.getenv("NUO_KEYSTORE")
+    // CI passes secrets that aren't set as empty strings, so blank counts as unset.
+    fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+    val keystorePath = env("NUO_KEYSTORE")
     signingConfigs {
         if (keystorePath != null) {
             create("nuo") {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("NUO_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("NUO_KEY_ALIAS") ?: "nuo"
-                keyPassword = System.getenv("NUO_KEY_PASSWORD") ?: System.getenv("NUO_KEYSTORE_PASSWORD")
+                storePassword = env("NUO_KEYSTORE_PASSWORD")
+                keyAlias = env("NUO_KEY_ALIAS") ?: "nuo"
+                keyPassword = env("NUO_KEY_PASSWORD") ?: env("NUO_KEYSTORE_PASSWORD")
             }
         }
     }
