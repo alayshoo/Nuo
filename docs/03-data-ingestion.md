@@ -2,7 +2,7 @@
 
 ## Source
 
-Android Health Connect is the single entry point (D5). Anything a wearable or app writes there is available to Nuo, so no per-vendor integrations are needed in v1.
+Android Health Connect is the single entry point (D5). Anything a wearable or app writes there is available to Nuo, so no per-vendor integrations are needed.
 
 ## Record types to request
 
@@ -14,8 +14,6 @@ Everything the permission model allows, grouped:
 - **Body:** weight, body fat, height
 - **Vitals:** SpO2, respiratory rate, body temperature, blood pressure, blood glucose (if present)
 - **Other:** nutrition, hydration, cycle data, etc. if present
-
-Open question: whether to ingest categories you never plan to use. Default for v1 is "everything", since the cost is small, but each extra category widens the privacy surface.
 
 ## Health Connect specifics to verify when building
 
@@ -44,7 +42,7 @@ alert           id, routine, metric, date, severity, detail, status
 note            id, text, created_at                                  -- user/agent notes (staged)
 ```
 
-## Derived daily metrics (v1)
+## Derived daily metrics
 
 - Sleep: total duration, time in bed, stage breakdown, bedtime, wake time, efficiency, night-to-night regularity
 - Heart: resting HR, HRV (nightly), overnight HR

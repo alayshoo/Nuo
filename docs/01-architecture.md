@@ -5,11 +5,11 @@
 ```
  Android phone (Nuo app)                         Hetzner server
  ┌──────────────────────────┐   encrypted    ┌─────────────────────────────┐
- │ Health Connect reader     │   tunnel/TLS   │ API (auth, sync, chat)       │
- │ Chat UI + traces          ├───────────────►│ Vault (encrypted SQLite)     │
- │ Encrypted local cache     │◄───────────────┤ Agent runtime + tools        │
- │ Key vault (biometric)     │                │ Scheduler (routines)         │
- │ Backup store              │                │ LLM gateway (ZDR only)       │──► OpenRouter
+ │ Health Connect reader    │   tunnel/TLS   │ API (auth, sync, chat)      │
+ │ Chat UI + traces         ├───────────────►│ Vault (encrypted SQLite)    │
+ │ Encrypted local cache    │◄───────────────┤ Agent runtime + tools       │
+ │ Key vault (biometric)    │                │ Scheduler (routines)        │
+ │ Backup store             │                │ LLM gateway (ZDR only)      │──► OpenRouter
  └──────────────────────────┘                └─────────────────────────────┘
         ▲                                              │
         └──── content-free push ping (FCM / ntfy) ◄────┘
@@ -17,7 +17,7 @@
 
 ## Phone responsibilities
 
-- Read Health Connect and upload deltas.
+- Read Health Connect and upload data.
 - Hold the user's master secret; unlock server vault on demand (biometric).
 - Chat interface; show tool-call traces (useful for debugging routines).
 - Keep an encrypted cache of daily stats and chat history for offline viewing.
@@ -57,4 +57,4 @@ One vault per domain (`health`, later `finance`), each its own encrypted databas
 | Server language | **Open**: Kotlin (max reuse of Strata agent code) vs TypeScript/Python (faster data-analysis iteration) |
 | Vault | SQLite + SQLCipher (or equivalent) |
 | Phone | Kotlin, Compose, Room + SQLCipher, same patterns as Strata |
-| Transport | **Open**: WireGuard/Tailscale vs public HTTPS with pinned key + mTLS |
+| Transport | WireGuard/Tailscale |

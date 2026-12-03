@@ -14,8 +14,8 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - `compare_to_baseline(metric, date)`
 - `get_trend(metric, window)`
 - `list_alerts(status)`
-- `calculate(expression)` (exact arithmetic, never mental math)
-- `sql_readonly(query)` (restricted, parameterized, row-limited; open question whether to allow at all)
+- `calculate(expression)` (exact arithmetic, never mental math, can run python scripts with a codified whitelist of libraries)
+- `sql_readonly(query)`
 
 **Stage (nothing applied until the user confirms)**
 - `stage_note(text)`
@@ -26,21 +26,14 @@ Tool results are aggregates and small row sets. The model never gets bulk raw ex
 
 ## System prompt principles
 
-- Nuo is a private assistant for one person, not a doctor.
-- Describe patterns and deviations; do not diagnose; suggest seeing a professional for persistent or severe findings.
+- Nuo is a private assistant for one person.
+- Describe patterns and deviations; suggest seeing a professional for persistent or severe findings.
 - State uncertainty and data gaps (missing nights, short wear time).
 - Always compute numbers with tools.
 
 ## Proactive routines
 
 A scheduler runs routines against the unlocked vault. Each routine produces zero or more **alert candidates**.
-
-### Routine 1: daily sleep check (v1)
-
-- Trigger: morning, after the night's data has synced (or at a fixed time with a "data may be incomplete" flag).
-- Inputs: last night vs personal baseline (for example rolling 14 to 30 nights), plus the last few nights' trend.
-- Signals: short duration, large bedtime shift, fragmented sleep, unusually low HRV or elevated resting HR the same night.
-- Output: nothing (most days), or an alert with severity and a short explanation.
 
 ### Alert pipeline
 
@@ -53,14 +46,9 @@ data → detector → alert candidate → (dedupe/cooldown) → explain → stor
 - **Content:** the push is content-free; the app shows the explanation.
 - **Feedback:** the user can mark an alert "useful / not useful / dismissed"; use this to tune thresholds.
 
-### The rules-versus-LLM question (open)
+### The rules-versus-LLM question
 
-Two shapes, undecided:
-
-- **A. Deterministic detector + LLM explainer:** thresholds and statistics decide *whether* to alert; the LLM only words it. Predictable, cheap, testable.
-- **B. LLM-judged:** the LLM reviews a compact summary and decides if anything is concerning. More flexible, but less predictable, harder to test, more tokens.
-
-Possible hybrid: deterministic screening for known patterns, with an occasional LLM review of the week's summary for things the rules miss. Decide once there is real data to evaluate against.
+- **LLM-judged:** the LLM reviews a compact summary and decides if anything is concerning. Plus has access to memories and can keep notes for to presist accross sessions.
 
 ## Cost and limits
 

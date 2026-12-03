@@ -1,8 +1,6 @@
 # Nuo
 
-A private personal AI agent for health/wellbeing and (later) finances. It runs on a small self-managed server, keeps all data encrypted at rest, talks to you through an Android app, and can proactively flag things (for example, a daily sleep check).
-
-Status: **design phase, no code yet.**
+A private personal AI agent for health and finances. It runs on a small self-managed server, keeps all data encrypted at rest, talks to you through an Android app, and can proactively flag things.
 
 ## Docs
 
@@ -17,4 +15,4 @@ Status: **design phase, no code yet.**
 
 ## Related
 
-- Strata-V2 (private finance ledger, on-device): source of reusable pieces (key vault, encrypted backup, chat UI, agent/tool pattern). Nuo is a new codebase; Strata keeps running as-is.
+- Strata-V2 (private finance ledger, on-device): source of reusable pieces (key vault, encrypted backup, chat UI, agent/tool pattern). Nuo is a new codebase; Strata is kept as-is.
