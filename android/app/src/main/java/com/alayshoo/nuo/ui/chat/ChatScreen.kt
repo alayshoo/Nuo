@@ -276,31 +276,63 @@ private fun Steps(turn: Turn.Nuo) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.surfaceContainer)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                turn.steps.forEach { StepRow(it) }
+                turn.steps.forEachIndexed { i, step -> StepRow(step, key = "${turn.id}-$i") }
             }
         }
     }
 }
 
+/**
+ * One step, itself folded: just "Reasoned" or "Used ledger.search" until
+ * opened, since a step's detail (reasoning, tool arguments and results)
+ * can run long.
+ */
 @Composable
-private fun StepRow(step: Step) {
-    Column {
-        Text(
-            text = when (step.kind) {
-                Step.Kind.Reasoning -> step.label
-                Step.Kind.Tool -> "Used ${step.label}"
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        Text(
-            text = step.detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun StepRow(step: Step, key: String) {
+    var open by rememberSaveable(key) { mutableStateOf(false) }
+    val motion = MaterialTheme.motionScheme
+    val colors = MaterialTheme.colorScheme
+    val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .toggleable(value = open, onValueChange = { open = it }, role = Role.Button)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when (step.kind) {
+                    Step.Kind.Reasoning -> step.label
+                    Step.Kind.Tool -> "Used ${step.label}"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSecondaryContainer,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                painterResource(R.drawable.ic_chevron), contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
+            )
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+        ) {
+            Text(
+                text = step.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+            )
+        }
     }
 }
 

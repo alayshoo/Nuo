@@ -89,6 +89,9 @@ class ChatCaptures {
         compose.onAllNodesWithText("Reasoned, used 2 tools")[0].performClick()
         advance(1_000)
         compose.onRoot().save("chat_steps_open")
+        compose.onAllNodesWithText("Used ledger.search")[0].performClick()
+        advance(1_000)
+        compose.onRoot().save("chat_step_open")
     }
 
     /** Nuo at rest, large, beside the brainstorm drawing, to check the pose and eye curvature. */
