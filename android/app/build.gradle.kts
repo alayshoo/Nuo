@@ -10,12 +10,28 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.alayshoo.nuo"
+        applicationId = "nuo.alayshoo.com"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes its run number so each build counts up; local builds stay at 1.
+        val buildNumber = System.getenv("NUO_BUILD_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = buildNumber
+        versionName = "0.1.$buildNumber"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release builds are signed with your own key when these are set (see README), so every
+    // update installs over the previous one. Without them the debug key is used.
+    val keystorePath = System.getenv("NUO_KEYSTORE")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("nuo") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("NUO_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NUO_KEY_ALIAS") ?: "nuo"
+                keyPassword = System.getenv("NUO_KEY_PASSWORD") ?: System.getenv("NUO_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -23,6 +39,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.findByName("nuo") ?: signingConfigs.getByName("debug")
         }
     }
 
