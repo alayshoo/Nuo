@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors ui/theme/Color.kt; needed here for the window and splash themes. -->
+    <color name="nuo_canvas">#F9F9F7</color>
+    <color name="nuo_dock">#EFEEEC</color>
+</resources>
