@@ -421,8 +421,8 @@ private class NuoPose {
 
         // Impact: pressed into the floor, flattened, eyes squeezed.
         launch { blink.animateTo(0.45f, tween(60)) }
-        launch { press.animateTo(0.24f, tween(70, easing = EaseOut)) }
-        squash.animateTo(0.6f, tween(70, easing = EaseOut))
+        launch { press.animateTo(0.14f, tween(70, easing = EaseOut)) }
+        squash.animateTo(0.72f, tween(70, easing = EaseOut))
         delay(40)
 
         // Get back up, with a jelly rebound that overshoots into a stretch.

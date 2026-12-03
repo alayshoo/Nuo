@@ -1,7 +1,6 @@
 package com.alayshoo.nuo.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -164,7 +163,8 @@ private fun UserMessage(text: String) {
 @Composable
 private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, onBallClick: () -> Unit) {
     val motion = MaterialTheme.motionScheme
-    Column(Modifier.fillMaxWidth().animateContentSize(motion.defaultSpatialSpec())) {
+    // No animateContentSize here: it clips, and Nuo's hops and squish draw outside its bounds.
+    Column(Modifier.fillMaxWidth()) {
         if (turn.steps.isNotEmpty()) {
             Steps(turn)
             Spacer(Modifier.height(8.dp))
