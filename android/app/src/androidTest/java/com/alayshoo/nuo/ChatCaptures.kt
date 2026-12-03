@@ -1,7 +1,17 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.ui.nuo.NuoBall
+import com.alayshoo.nuo.ui.nuo.NuoMood
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -79,6 +89,26 @@ class ChatCaptures {
         compose.onAllNodesWithText("Reasoned, used 2 tools")[0].performClick()
         advance(1_000)
         compose.onRoot().save("chat_steps_open")
+    }
+
+    /** Nuo at rest, large, beside the brainstorm drawing, to check the pose and eye curvature. */
+    @Test
+    fun restingPoseVsDesign() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme {
+                Row(
+                    Modifier.background(MaterialTheme.colorScheme.surface).padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    NuoBall(NuoMood.Idle, size = 160.dp, seed = 7L)
+                    Image(painterResource(R.drawable.nuo_mark), null, Modifier.size(160.dp))
+                }
+            }
+        }
+        advance(600)
+        compose.onRoot().save("rest_vs_design")
     }
 
     /** The ball while working: frames every 40 ms through a couple of hops. */
