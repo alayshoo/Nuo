@@ -10,7 +10,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "nuo.alayshoo.com"
+        applicationId = "com.alayshoo.nuo"
         minSdk = 26
         targetSdk = 36
         // CI passes its run number so each build counts up; local builds stay at 1.

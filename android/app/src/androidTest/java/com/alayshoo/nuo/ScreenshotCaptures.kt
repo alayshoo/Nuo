@@ -45,7 +45,7 @@ import org.junit.runner.RunWith
 /**
  * Captures images for design review; not assertions.
  * Saved in the app's private files (debug builds only), under captures/.
- * Pull with: adb exec-out run-as nuo.alayshoo.com tar c files/captures | tar x
+ * Pull with: adb exec-out run-as com.alayshoo.nuo tar c files/captures | tar x
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenshotCaptures {

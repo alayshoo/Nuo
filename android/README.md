@@ -17,7 +17,7 @@ Open this folder in Android Studio, or:
 ./gradlew installDebug
 ```
 
-The application ID is `nuo.alayshoo.com`.
+The application ID is `com.alayshoo.nuo`.
 
 ## Releases
 
@@ -75,5 +75,5 @@ With a device or emulator connected:
 ```
 
 ```bash
-adb exec-out run-as nuo.alayshoo.com tar c files/captures | tar x
+adb exec-out run-as com.alayshoo.nuo tar c files/captures | tar x
 ```
