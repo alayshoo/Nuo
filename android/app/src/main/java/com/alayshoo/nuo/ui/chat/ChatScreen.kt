@@ -88,7 +88,7 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
             state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = TopBarHeight + 8.dp, bottom = 24.dp,
+                start = 20.dp, end = 20.dp, top = TopBarBottom + 4.dp, bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -110,8 +110,14 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
 
 private val TopBarHeight = 64.dp
 
-/** Extra fade below the bar, where messages dissolve as they scroll up. */
-private val TopFade = 28.dp
+/** Solid background ends here, just under the title. */
+private val TopSolid = 52.dp
+
+/** Then fades out over this distance; messages only reach it once scrolled. */
+private val TopFade = 24.dp
+
+/** Where the bar's fade ends. The first message starts just below, so at rest nothing sits under it. */
+private val TopBarBottom = TopSolid + TopFade
 
 /**
  * Burger and the conversation's generated title, over a gradient from the
@@ -123,11 +129,11 @@ private fun TopBar(title: String) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(TopBarHeight + TopFade)
+            .height(TopBarBottom)
             .background(
                 Brush.verticalGradient(
                     0f to surface,
-                    TopBarHeight / (TopBarHeight + TopFade) * 0.75f to surface,
+                    TopSolid / TopBarBottom to surface,
                     1f to surface.copy(alpha = 0f),
                 ),
             ),
