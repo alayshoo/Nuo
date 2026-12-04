@@ -34,7 +34,12 @@ val TopBarBottom = TopSolid + TopFade
  * background colour to transparent, so messages fade out as they scroll under.
  */
 @Composable
-fun NuoTopBar(title: String, onOpenMenu: () -> Unit) {
+fun NuoTopBar(
+    title: String,
+    onOpenMenu: () -> Unit,
+    icon: Int = R.drawable.ic_menu,
+    iconDescription: String = "Menu",
+) {
     val surface = MaterialTheme.colorScheme.surface
     Box(
         Modifier
@@ -52,7 +57,7 @@ fun NuoTopBar(title: String, onOpenMenu: () -> Unit) {
             Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NuoIconButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = onOpenMenu)
+            NuoIconButton(icon = icon, contentDescription = iconDescription, onClick = onOpenMenu)
             Spacer(Modifier.width(4.dp))
             Text(
                 text = title,

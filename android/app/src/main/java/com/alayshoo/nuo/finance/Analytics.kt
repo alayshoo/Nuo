@@ -76,6 +76,11 @@ sealed interface Metric {
     data object Spending : Flow { override val key = "spending" }
     data object Saved : Flow { override val key = "saved" }
     data class CategorySpending(val id: Long) : Flow { override val key = "cat-$id" }
+
+    /** A share rather than an amount: never drawn on the same axis as money. */
+    sealed interface Ratio : Metric
+    /** Saved as a share of income, per period. */
+    data object SavingsRate : Ratio { override val key = "savings-rate" }
 }
 
 /** How a whole is split, for donuts and stacked bars. */
@@ -158,6 +163,28 @@ class Analytics(val ledger: Ledger, val period: Period) {
     }
 
     fun total(metric: Metric.Flow): Double = inRange.sumOf { it.counts(metric) }
+
+    /** Any metric over time: balances at each snapshot, flows and ratios per bucket. */
+    fun series(metric: Metric): List<Point> = when (metric) {
+        is Metric.Balance -> balance(metric)
+        is Metric.Flow -> flow(metric)
+        Metric.SavingsRate -> {
+            val income = flow(Metric.Income)
+            val saved = flow(Metric.Saved)
+            income.indices.map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
+        }
+    }
+
+    /** A metric as one figure: a balance now, a flow's total over the range, a ratio over the range. */
+    fun value(metric: Metric): Double = when (metric) {
+        is Metric.Balance -> balance(metric).lastOrNull()?.value ?: 0.0
+        is Metric.Flow -> total(metric)
+        Metric.SavingsRate -> savingsRate
+    }
+
+    /** The most recent expenses and income, newest first. */
+    fun latest(n: Int): List<Transaction> =
+        ledger.transactions.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sortedByDescending { it.date }.take(n)
 
     /** Share of income kept over the range. */
     val savingsRate: Double

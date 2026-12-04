@@ -19,6 +19,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -139,7 +140,7 @@ class Shots {
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             save("finance_${theme}_menu")
-            compose.onNodeWithText("Setup").performClick()
+            compose.onNodeWithText("Overview").performClick()
             advance(3_000)
         }
     }
@@ -173,8 +174,9 @@ class Shots {
         }
         advance(1_200)
         save("arrange_light_resized")
-        compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
-        compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        // Zoomed out, the margins scroll the page; a drag on a widget would move it.
+        compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(left + 12f, bottom * 0.9f), Offset(left + 12f, top + 80f), 400) }
+        compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(left + 12f, bottom * 0.9f), Offset(left + 12f, top + 80f), 400) }
         advance(3_000)
         save("arrange_light_end")
         compose.onNodeWithText("Add widget").performClick()
@@ -192,5 +194,38 @@ class Shots {
         compose.onNodeWithText("Done").performClick()
         advance(1_500)
         save("arrange_light_done")
+    }
+
+    /** The Finance menu and each page behind it, in both themes. */
+    @Test
+    fun pages() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(2_000)
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            save("pages_${theme}_menu")
+            for (page in listOf("Holdings", "Transactions", "Records", "Setup")) {
+                compose.onAllNodesWithText(page)[0].performClick()
+                advance(1_500)
+                if (page == "Records") {
+                    compose.onNodeWithText("Added 38 transactions from Millennium's November statement").performClick()
+                    advance(1_000)
+                }
+                save("pages_${theme}_${page.lowercase()}")
+                compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+                advance(2_500)
+                save("pages_${theme}_${page.lowercase()}_2")
+                compose.onNodeWithContentDescription("Back").performClick()
+                advance(1_000)
+                compose.onNodeWithContentDescription("Menu").performClick()
+                advance(1_500)
+            }
+            compose.onNodeWithText("Overview").performClick()
+            advance(1_500)
+        }
     }
 }

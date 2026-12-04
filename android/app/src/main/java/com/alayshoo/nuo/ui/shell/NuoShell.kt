@@ -61,6 +61,7 @@ import com.alayshoo.nuo.ui.chat.DemoHistory
 import com.alayshoo.nuo.finance.DemoLedger
 import com.alayshoo.nuo.ui.finance.FinanceScreen
 import com.alayshoo.nuo.ui.finance.WidgetStore
+import com.alayshoo.nuo.ui.finance.FinancePageScreen
 import androidx.compose.ui.platform.LocalContext
 import com.alayshoo.nuo.ui.theme.NuoPalette
 import kotlin.coroutines.cancellation.CancellationException
@@ -99,6 +100,7 @@ fun NuoShell(
     val widgetStore = remember { WidgetStore(context) }
     var widgets by remember { mutableStateOf(widgetStore.load()) }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
+    var financePage by rememberSaveable { mutableStateOf<FinancePage?>(null) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
@@ -187,13 +189,28 @@ fun NuoShell(
                     .statusBarsPadding(),
             ) {
                 DestinationContent(current, onOpenMenu = { setMenu(true) }) {
-                    FinanceScreen(
-                        onOpenMenu = { setMenu(true) },
-                        widgets = widgets,
-                        onWidgets = { widgets = it; widgetStore.save(it) },
-                        editing = editingWidgets,
-                        onEditing = { editingWidgets = it },
-                    )
+                    // The Finance pages replace its home in the sheet; back returns to it.
+                    AnimatedContent(
+                        targetState = financePage,
+                        transitionSpec = {
+                            (fadeIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate)) +
+                                scaleIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate), initialScale = 0.92f, transformOrigin = TransformOrigin(0f, 0f)))
+                                .togetherWith(fadeOut(tween(FadeOutMs, easing = EmphasizedAccelerate)))
+                        },
+                        label = "financePage",
+                    ) { page ->
+                        if (page == null) {
+                            FinanceScreen(
+                                onOpenMenu = { setMenu(true) },
+                                widgets = widgets,
+                                onWidgets = { widgets = it; widgetStore.save(it) },
+                                editing = editingWidgets,
+                                onEditing = { editingWidgets = it },
+                            )
+                        } else {
+                            FinancePageScreen(page, DemoLedger.ledger, onBack = { financePage = null })
+                        }
+                    }
                 }
                 if (menuOpen) {
                     // Tapping or dragging the sheet beside the menu closes it.
@@ -218,7 +235,9 @@ fun NuoShell(
                 if (current == Destination.Finance) {
                     FinanceDrawer(
                         records = DemoLedger.ledger.records,
-                        onPage = { setMenu(false) },
+                        current = financePage,
+                        onPage = { financePage = it; editingWidgets = false; setMenu(false) },
+                        onHome = { financePage = null; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else {
@@ -242,6 +261,7 @@ fun NuoShell(
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {
                         current = it
+                        financePage = null
                         if (menuOpen) setMenu(false)
                         editingWidgets = true
                     }

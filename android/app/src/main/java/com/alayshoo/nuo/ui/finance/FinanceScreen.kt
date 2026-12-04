@@ -47,6 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.TransformOrigin
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -108,24 +111,28 @@ fun FinanceScreen(
                 .verticalScroll(scroll)
                 .padding(start = PageInset, end = PageInset, top = TopBarBottom, bottom = PageInset + 8.dp),
         ) {
-            // While editing, the fixed parts step back so the widgets read as the thing being changed.
+            // While editing, the page zooms out, leaving margins to scroll by, and the fixed parts step back.
+            val zoom by animateFloatAsState(if (editing) EditZoom else 1f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "zoom")
             val rest by animateFloatAsState(if (editing) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "rest")
-            Column(Modifier.graphicsLayer { alpha = rest }) {
-                NetWorthCard(data)
+            Column(Modifier.zoomed { zoom }) {
+                Column(Modifier.graphicsLayer { alpha = rest }) {
+                    NetWorthCard(data)
+                    Spacer(Modifier.height(14.dp))
+                    PeriodToggle(period, { period = it })
+                }
                 Spacer(Modifier.height(14.dp))
-                PeriodToggle(period, { period = it })
+                WidgetGrid(
+                    widgets = widgets,
+                    editing = editing,
+                    onChange = onWidgets,
+                    onStartEditing = { onEditing(true) },
+                    onAdd = { adding = true },
+                    scrollBy = { scroll.scrollBy(it) },
+                    viewportTop = { rootTop },
+                    viewportHeight = viewport,
+                    scale = { zoom },
+                ) { WidgetBody(it, data) }
             }
-            Spacer(Modifier.height(14.dp))
-            WidgetGrid(
-                widgets = widgets,
-                editing = editing,
-                onChange = onWidgets,
-                onStartEditing = { onEditing(true) },
-                onAdd = { adding = true },
-                scrollBy = { scroll.scrollBy(it) },
-                viewportTop = { rootTop },
-                viewportHeight = viewport,
-            ) { WidgetBody(it, data) }
         }
         NuoTopBar(title = if (editing) "Arrange widgets" else "Finance", onOpenMenu = { onEditing(false); onOpenMenu() })
         AnimatedVisibility(
@@ -162,6 +169,26 @@ fun FinanceScreen(
         )
     }
 
+}
+
+/** How far the page zooms out while arranging widgets. */
+private const val EditZoom = 0.84f
+
+/**
+ * Draws the content scaled about its top centre, and takes up only the
+ * scaled height, so the page scrolls over what is actually drawn. Touches
+ * land where they look like they land.
+ */
+private fun Modifier.zoomed(scale: () -> Float) = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val s = scale()
+    layout(placeable.width, (placeable.height * s).roundToInt()) {
+        placeable.placeWithLayer(0, 0) {
+            scaleX = s
+            scaleY = s
+            transformOrigin = TransformOrigin(0.5f, 0f)
+        }
+    }
 }
 
 /** The total, how it moved over the range, and its line, on the app's ink. */

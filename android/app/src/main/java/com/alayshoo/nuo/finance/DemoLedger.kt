@@ -132,12 +132,36 @@ object DemoLedger {
         }
 
         val records = listOf(
-            Record(6, LocalDateTime.of(2026, 12, 3, 21, 14), "Added 38 transactions from Millennium's November statement", added = 38),
-            Record(5, LocalDateTime.of(2026, 12, 3, 21, 9), "Recorded Trading 212 balances on 30 November", added = 2),
-            Record(4, LocalDateTime.of(2026, 11, 22, 10, 2), "Recategorised 6 transactions from Eating out to Takeaway", edited = 6),
-            Record(3, LocalDateTime.of(2026, 11, 4, 19, 40), "Added 41 transactions from Millennium's October statement", added = 41),
-            Record(2, LocalDateTime.of(2026, 11, 4, 19, 33), "Corrected the Bitcoin balance on 31 October", edited = 1),
-            Record(1, LocalDateTime.of(2026, 10, 30, 8, 51), "Removed a duplicated rent payment", removed = 1, reverted = true),
+            Record(
+                6, LocalDateTime.of(2026, 12, 3, 21, 14), "Added 38 transactions from Millennium's November statement", added = 38,
+                source = "millennium-2026-11.pdf, in “November bank statement”",
+                details = listOf("+ 25 Nov · Salary · +€3,206.70", "+ 1 Nov · Rent · −€1,100.00", "+ 8 Nov · EDP electricity · −€94.00", "+ 12 Nov · MEO fibre · −€35.00", "and 34 more"),
+            ),
+            Record(
+                5, LocalDateTime.of(2026, 12, 3, 21, 9), "Recorded Trading 212 balances on 30 November", added = 2,
+                source = "Screenshot, in “November bank statement”",
+                details = listOf("+ Vanguard FTSE All-World · €36,734", "+ Stocks portfolio · €9,912"),
+            ),
+            Record(
+                4, LocalDateTime.of(2026, 11, 22, 10, 2), "Recategorised 6 transactions from Eating out to Takeaway", edited = 6,
+                source = "“Why is my food spending so high?”",
+                details = listOf("~ 3 Nov · Uber Eats · Eating out → Takeaway", "~ 9 Nov · Glovo · Eating out → Takeaway", "~ 14 Nov · Bolt Food · Eating out → Takeaway", "and 3 more"),
+            ),
+            Record(
+                3, LocalDateTime.of(2026, 11, 4, 19, 40), "Added 41 transactions from Millennium's October statement", added = 41,
+                source = "millennium-2026-10.pdf, in “October statement”",
+                details = listOf("+ 25 Oct · Salary · +€3,206.70", "+ 1 Oct · Rent · −€1,100.00", "and 39 more"),
+            ),
+            Record(
+                2, LocalDateTime.of(2026, 11, 4, 19, 33), "Corrected the Bitcoin balance on 31 October", edited = 1,
+                source = "“My Bitcoin looks off for October”",
+                details = listOf("~ Bitcoin · 31 Oct · €7,480 → €6,912"),
+            ),
+            Record(
+                1, LocalDateTime.of(2026, 10, 30, 8, 51), "Removed a duplicated rent payment", removed = 1, reverted = true,
+                source = "“Rent shows up twice in October”",
+                details = listOf("− 1 Oct · Rent · −€1,100.00"),
+            ),
         )
 
         return Ledger(institutions, assetClasses, categories, products, snapshots, txs, records, today)
