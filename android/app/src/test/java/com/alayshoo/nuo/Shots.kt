@@ -9,7 +9,12 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -67,6 +72,36 @@ class Shots {
             save("menu_${theme}_search")
             compose.onAllNodesWithText("Holiday savings plan")[0].performClick()
             advance(1_000)
+        }
+    }
+
+    /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */
+    @Test
+    fun chat() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Nuo) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(9_000)
+            save("chat_${theme}_table")
+            compose.onNodeWithTag("table").performTouchInput { swipeLeft(startX = right * 0.9f, endX = left, durationMillis = 400) }
+            advance(1_500)
+            save("chat_${theme}_table_panned")
+            compose.onNodeWithTag("composer").performTextInput("How did I sleep last night?")
+            advance(800)
+            save("chat_${theme}_typing")
+            compose.onNodeWithTag("composer").performTextReplacement(
+                "Can you compare my sleep this month with last month, and tell me whether the late nights " +
+                    "line up with the days I spent more on takeaways? I have a feeling they do, especially " +
+                    "on weekends, but I would like to see it in numbers. Also check whether my resting heart " +
+                    "rate goes up after those nights, and if it does, by how much on average. And then suggest " +
+                    "one small change I could try next week.",
+            )
+            advance(800)
+            save("chat_${theme}_typing_long")
+            compose.onNodeWithTag("composer").performTextReplacement("")
+            advance(800)
         }
     }
 }

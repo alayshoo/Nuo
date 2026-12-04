@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Voice input: a capsule microphone on a cradle. Tinted at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,3.5A3,3 0,0 1,15 6.5V11.5A3,3 0,0 1,9 11.5V6.5A3,3 0,0 1,12 3.5ZM5.75,11.25A6.25,6.25 0,0 0,18.25 11.25M12,17.5V20.5" />
+</vector>

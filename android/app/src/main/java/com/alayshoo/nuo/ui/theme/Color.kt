@@ -18,8 +18,11 @@ object NuoPalette {
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFFDFDDD8)
 
-    /** What the dock's surface dims to while the menu is open: warmer and darker. */
-    val DockDimmed = Color(0xFFDACBB7)
+    /** What the dock's surface dims to while the menu is open: a soft rose, darker than the dock. */
+    val DockDimmed = Color(0xFFF5D9D2)
+
+    /** The typing box: brighter than the sheet, lifted by a soft shadow. */
+    val Field = Color(0xFFFFFFFF)
 
     /** Dock icons at rest. */
     val IconRest = Color(0xFF8A8684)
@@ -54,6 +57,9 @@ object NuoNightPalette {
 
     /** Boxes on the sheet (messages, steps, search): a step lighter, as raised surfaces are in the dark. */
     val Box = Color(0xFF232220)
+
+    /** The typing box: lifted a little more than the other boxes. */
+    val Field = Color(0xFF2B2A28)
 
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFF34332F)
@@ -92,6 +98,7 @@ internal val NuoLightColors = lightColorScheme(
     onSurfaceVariant = NuoPalette.IconRest,
     surfaceContainer = NuoPalette.Dock,
     surfaceDim = NuoPalette.Dock,
+    surfaceContainerHigh = NuoPalette.Field,
     secondaryContainer = NuoPalette.Indicator,
     onSecondaryContainer = NuoPalette.IconActive,
 )
@@ -108,6 +115,7 @@ internal val NuoDarkColors = darkColorScheme(
     onSurfaceVariant = NuoNightPalette.IconRest,
     surfaceContainer = NuoNightPalette.Box,
     surfaceDim = NuoNightPalette.Dock,
+    surfaceContainerHigh = NuoNightPalette.Field,
     secondaryContainer = NuoNightPalette.Indicator,
     onSecondaryContainer = NuoNightPalette.IconActive,
 )

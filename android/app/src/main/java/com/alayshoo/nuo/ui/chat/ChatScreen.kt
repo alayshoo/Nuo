@@ -40,10 +40,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -55,8 +58,9 @@ import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
-import com.alayshoo.nuo.ui.theme.NuoVoice
 import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The conversation with Nuo (mock-up: a scripted conversation, no input yet).
@@ -78,11 +82,26 @@ fun ChatScreen(
         chat.playLive()
     }
 
+    var draft by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var composerHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+
     val list = rememberLazyListState()
     val lastTurn = chat.turns.lastOrNull()
+    // As the typing box grows or shrinks, keep the end of the conversation just above it.
+    LaunchedEffect(composerHeight) {
+        if (chat.turns.isNotEmpty()) list.scrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+    }
+
     // Keep the newest content in view as the conversation grows.
     LaunchedEffect(chat.turns.size, (lastTurn as? Turn.Nuo)?.answer, (lastTurn as? Turn.Nuo)?.steps?.size) {
-        list.animateScrollToItem(chat.turns.lastIndex)
+        // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
+        if (chat.turns.isEmpty()) return@LaunchedEffect
+        list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        // A new answer expands in over a few hundred ms; follow it once it has its full height.
+        delay(700)
+        list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
@@ -91,7 +110,8 @@ fun ChatScreen(
             state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = TopBarBottom + 4.dp, bottom = 24.dp,
+                start = 20.dp, end = 20.dp, top = TopBarBottom + 4.dp,
+                bottom = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -108,10 +128,36 @@ fun ChatScreen(
             }
         }
         TopBar(title = chat.title, onOpenMenu = onOpenMenu)
+
+        // The typing box floats at the bottom; messages fade out as they pass under it.
+        val surface = MaterialTheme.colorScheme.surface
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface))
+                .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin),
+        ) {
+            Composer(
+                text = draft,
+                onText = { draft = it },
+                onSend = {
+                    val text = draft
+                    if (text.isNotBlank()) {
+                        draft = ""
+                        scope.launch { chat.send(text) }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
+            )
+        }
     }
 }
 
 private val TopBarHeight = 64.dp
+
+/** Space around the typing box. */
+private val ComposerMargin = 12.dp
 
 /** Solid background ends here, just under the title. */
 private val TopSolid = 52.dp
@@ -188,7 +234,7 @@ private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, onBal
             enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
             exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
         ) {
-            Text(turn.answer.orEmpty(), style = NuoVoice, color = MaterialTheme.colorScheme.onSurface)
+            Markdown(turn.answer.orEmpty())
         }
         // Nuo lives under the latest answer: hopping while it works, idling after.
         if (isLatest) {

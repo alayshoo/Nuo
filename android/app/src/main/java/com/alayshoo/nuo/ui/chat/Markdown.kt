@@ -1,0 +1,335 @@
+package com.alayshoo.nuo.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import com.alayshoo.nuo.ui.theme.NuoVoice
+
+// ---------------------------------------------------------------------------
+// Parsing: a small Markdown subset, enough for Nuo's answers.
+// Blocks: paragraphs, # headings, - / 1. lists, > quotes, ``` code, --- rules,
+// and | pipe | tables |. Inline: **bold**, *italic*, `code`, [links](url).
+// ---------------------------------------------------------------------------
+
+sealed interface MdBlock {
+    data class Paragraph(val text: String) : MdBlock
+    data class Heading(val level: Int, val text: String) : MdBlock
+    data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock
+    data class Quote(val text: String) : MdBlock
+    data class Code(val text: String) : MdBlock
+    data object Rule : MdBlock
+    data class Table(val header: List<String>, val align: List<TextAlign>, val rows: List<List<String>>) : MdBlock
+}
+
+private val Bullet = Regex("^\\s*[-*+]\\s+(.*)")
+private val Numbered = Regex("^\\s*\\d+[.)]\\s+(.*)")
+private val HeadingLine = Regex("^(#{1,6})\\s+(.*)")
+private val TableDivider = Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
+
+private fun cells(line: String): List<String> =
+    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+
+fun parseMarkdown(source: String): List<MdBlock> {
+    val lines = source.lines()
+    val blocks = mutableListOf<MdBlock>()
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        when {
+            line.isBlank() -> i++
+            line.trimStart().startsWith("```") -> {
+                val code = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trimStart().startsWith("```")) code += lines[i++]
+                i++ // closing fence
+                blocks += MdBlock.Code(code.joinToString("\n"))
+            }
+            HeadingLine.matches(line) -> {
+                val m = HeadingLine.find(line)!!
+                blocks += MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim())
+                i++
+            }
+            line.trim().matches(Regex("^([-*_])\\s*(\\1\\s*){2,}$")) -> {
+                blocks += MdBlock.Rule
+                i++
+            }
+            line.contains('|') && i + 1 < lines.size && TableDivider.matches(lines[i + 1]) -> {
+                val header = cells(line)
+                val align = cells(lines[i + 1]).map {
+                    when {
+                        it.startsWith(":") && it.endsWith(":") -> TextAlign.Center
+                        it.endsWith(":") -> TextAlign.End
+                        else -> TextAlign.Start
+                    }
+                }
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) rows += cells(lines[i++])
+                blocks += MdBlock.Table(header, align, rows)
+            }
+            line.trimStart().startsWith(">") -> {
+                val quote = mutableListOf<String>()
+                while (i < lines.size && lines[i].trimStart().startsWith(">")) {
+                    quote += lines[i++].trimStart().removePrefix(">").trim()
+                }
+                blocks += MdBlock.Quote(quote.joinToString(" "))
+            }
+            Bullet.matches(line) || Numbered.matches(line) -> {
+                val ordered = Numbered.matches(line)
+                val pattern = if (ordered) Numbered else Bullet
+                val items = mutableListOf<String>()
+                while (i < lines.size && pattern.matches(lines[i])) {
+                    var item = pattern.find(lines[i++])!!.groupValues[1]
+                    // Indented continuation lines belong to the item.
+                    while (i < lines.size && lines[i].startsWith("  ") && !Bullet.matches(lines[i]) && !Numbered.matches(lines[i])) {
+                        item += " " + lines[i++].trim()
+                    }
+                    items += item
+                }
+                blocks += MdBlock.ListBlock(ordered, items)
+            }
+            else -> {
+                val para = mutableListOf<String>()
+                while (i < lines.size && lines[i].isNotBlank() && !startsBlock(lines, i)) para += lines[i++].trim()
+                blocks += MdBlock.Paragraph(para.joinToString(" "))
+            }
+        }
+    }
+    return blocks
+}
+
+private fun startsBlock(lines: List<String>, i: Int): Boolean {
+    val line = lines[i]
+    return line.trimStart().startsWith("```") || HeadingLine.matches(line) || line.trimStart().startsWith(">") ||
+        Bullet.matches(line) || Numbered.matches(line) ||
+        (line.contains('|') && i + 1 < lines.size && TableDivider.matches(lines[i + 1]))
+}
+
+private val Inline = Regex("""\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|_(.+?)_|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
+
+/** Inline Markdown to styled text. [code] styles `code` spans. */
+fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {
+    var last = 0
+    for (m in Inline.findAll(text)) {
+        append(text.substring(last, m.range.first))
+        val g = m.groupValues
+        when {
+            g[1].isNotEmpty() || g[2].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(inlineMarkdown(g[1].ifEmpty { g[2] }, code, link))
+            }
+            g[3].isNotEmpty() || g[4].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                append(inlineMarkdown(g[3].ifEmpty { g[4] }, code, link))
+            }
+            g[5].isNotEmpty() -> withStyle(code) { append(g[5]) }
+            g[6].isNotEmpty() -> withStyle(link) { append(g[6]) }
+        }
+        last = m.range.last + 1
+    }
+    append(text.substring(last))
+}
+
+// ---------------------------------------------------------------------------
+// Rendering. Prose stays in Nuo's serif voice; tables and code use sans and mono.
+// ---------------------------------------------------------------------------
+
+/**
+ * Renders Nuo's Markdown answer. [bleed] is the horizontal padding around the
+ * answer: tables too wide for the column grow into it, to the screen's edges,
+ * and pan sideways under the finger.
+ */
+@Composable
+fun Markdown(source: String, modifier: Modifier = Modifier, bleed: Dp = 20.dp) {
+    val blocks = remember(source) { parseMarkdown(source) }
+    val colors = MaterialTheme.colorScheme
+    val code = SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 0.82.em,
+        background = colors.surfaceContainer,
+    )
+    val link = SpanStyle(textDecoration = TextDecoration.Underline)
+    fun inline(text: String) = inlineMarkdown(text, code, link)
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        for (block in blocks) {
+            when (block) {
+                is MdBlock.Paragraph -> Text(inline(block.text), style = NuoVoice, color = colors.onSurface)
+                is MdBlock.Heading -> Text(
+                    inline(block.text),
+                    style = NuoVoice.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = when (block.level) { 1 -> 26.sp; 2 -> 23.sp; else -> 21.sp },
+                        lineHeight = when (block.level) { 1 -> 32.sp; 2 -> 30.sp; else -> 28.sp },
+                    ),
+                    color = colors.onSurface,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    block.items.forEachIndexed { n, item ->
+                        Row {
+                            Text(
+                                if (block.ordered) "${n + 1}." else "•",
+                                style = NuoVoice,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.width(24.dp),
+                            )
+                            Text(inline(item), style = NuoVoice, color = colors.onSurface)
+                        }
+                    }
+                }
+                is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(colors.secondaryContainer),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(inline(block.text), style = NuoVoice.copy(fontStyle = FontStyle.Italic), color = colors.onSurfaceVariant)
+                }
+                is MdBlock.Code -> Bleed(bleed) {
+                    Text(
+                        block.text,
+                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp),
+                        color = colors.onSurface,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceContainer)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                }
+                MdBlock.Rule -> Box(
+                    Modifier.fillMaxWidth().height(1.dp).background(colors.secondaryContainer),
+                )
+                is MdBlock.Table -> Bleed(bleed, Modifier.testTag("table")) { MdTable(block, ::inline) }
+            }
+        }
+    }
+}
+
+/**
+ * Lays [content] out wider than the column by [bleed] on each side, so a wide
+ * table runs to the screen's edges, and scrolls it sideways. At rest it lines
+ * up with the text around it.
+ */
+@Composable
+private fun Bleed(bleed: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier
+            .layout { measurable, constraints ->
+                val extra = (bleed * 2).roundToPx()
+                val wide = constraints.copy(
+                    minWidth = constraints.maxWidth + extra,
+                    maxWidth = constraints.maxWidth + extra,
+                )
+                val placeable = measurable.measure(wide)
+                layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+            }
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = bleed),
+    ) {
+        content()
+    }
+}
+
+/** Columns narrower than this never wrap; wider cells wrap at [MaxCell]. */
+private val MaxCell = 220.dp
+
+/**
+ * A table in Figtree: header on a tinted band, hairlines between rows, inside
+ * a rounded outline. Each column is as wide as its widest cell (wrapping past
+ * [MaxCell]); each row is as tall as its tallest cell.
+ */
+@Composable
+private fun MdTable(table: MdBlock.Table, inline: (String) -> AnnotatedString) {
+    val colors = MaterialTheme.colorScheme
+    val body = MaterialTheme.typography.bodyMedium
+    val head = MaterialTheme.typography.labelLarge
+    val columns = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    val rows = listOf(table.header) + table.rows
+    val line = colors.secondaryContainer
+    val shape = RoundedCornerShape(12.dp)
+
+    Layout(
+        modifier = Modifier.clip(shape).border(1.dp, line, shape),
+        content = {
+            rows.forEachIndexed { r, row ->
+                for (c in 0 until columns) {
+                    val align = table.align.getOrNull(c) ?: TextAlign.Start
+                    val cell = if (r == 0) {
+                        Modifier.background(colors.surfaceContainer)
+                    } else {
+                        Modifier.drawBehind { drawLine(line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+                    }
+                    Text(
+                        inline(row.getOrNull(c).orEmpty()),
+                        style = (if (r == 0) head else body).copy(textAlign = align),
+                        color = colors.onSurface,
+                        modifier = cell.padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        },
+    ) { measurables, _ ->
+        val maxCell = MaxCell.roundToPx()
+        val grid = measurables.chunked(columns)
+        val widths = IntArray(columns) { c ->
+            grid.maxOf { it[c].maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(maxCell)
+        }
+        val heights = grid.map { row -> row.mapIndexed { c, m -> m.minIntrinsicHeight(widths[c]) }.max() }
+        val placeables = grid.mapIndexed { r, row ->
+            row.mapIndexed { c, m -> m.measure(Constraints.fixed(widths[c], heights[r])) }
+        }
+        layout(widths.sum(), heights.sum()) {
+            var y = 0
+            placeables.forEachIndexed { r, row ->
+                var x = 0
+                row.forEachIndexed { c, p ->
+                    p.place(x, y)
+                    x += widths[c]
+                }
+                y += heights[r]
+            }
+        }
+    }
+}
