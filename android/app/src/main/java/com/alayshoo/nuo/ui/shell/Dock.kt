@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -31,6 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,8 @@ fun Dock(
     selected: Destination,
     onSelect: (Destination) -> Unit,
     modifier: Modifier = Modifier,
+    /** Holding an item; Finance uses it to start arranging its widgets. */
+    onLongPress: (Destination) -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     Box(
@@ -79,6 +82,10 @@ fun Dock(
                             onSelect(destination)
                         }
                     },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress(destination)
+                    },
                 )
             }
         }
@@ -90,6 +97,7 @@ private fun DockItem(
     destination: Destination,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -129,14 +137,17 @@ private fun DockItem(
         modifier = Modifier
             .width(slot)
             .fillMaxHeight()
-            .selectable(
-                selected = selected,
-                onClick = onClick,
-                role = Role.Tab,
+            .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+                onLongClick = onLongClick,
             )
-            .semantics { contentDescription = label },
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(

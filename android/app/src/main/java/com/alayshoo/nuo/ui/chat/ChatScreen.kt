@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
+import com.alayshoo.nuo.ui.components.NuoTopBar
+import com.alayshoo.nuo.ui.components.TopBarBottom
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import kotlin.random.Random
@@ -127,7 +129,7 @@ fun ChatScreen(
                 }
             }
         }
-        TopBar(title = chat.title, onOpenMenu = onOpenMenu)
+        NuoTopBar(title = chat.title, onOpenMenu = onOpenMenu)
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
         val surface = MaterialTheme.colorScheme.surface
@@ -154,55 +156,8 @@ fun ChatScreen(
     }
 }
 
-private val TopBarHeight = 64.dp
-
 /** Space around the typing box. */
 private val ComposerMargin = 12.dp
-
-/** Solid background ends here, just under the title. */
-private val TopSolid = 52.dp
-
-/** Then fades out over this distance; messages only reach it once scrolled. */
-private val TopFade = 24.dp
-
-/** Where the bar's fade ends. The first message starts just below, so at rest nothing sits under it. */
-private val TopBarBottom = TopSolid + TopFade
-
-/**
- * Burger and the conversation's generated title, over a gradient from the
- * background colour to transparent, so messages fade out as they scroll under.
- */
-@Composable
-private fun TopBar(title: String, onOpenMenu: () -> Unit) {
-    val surface = MaterialTheme.colorScheme.surface
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(TopBarBottom)
-            .background(
-                Brush.verticalGradient(
-                    0f to surface,
-                    TopSolid / TopBarBottom to surface,
-                    1f to surface.copy(alpha = 0f),
-                ),
-            ),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NuoIconButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = onOpenMenu)
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
 
 @Composable
 private fun UserMessage(text: String) {
