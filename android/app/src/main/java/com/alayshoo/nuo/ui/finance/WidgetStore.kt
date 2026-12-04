@@ -38,8 +38,10 @@ class WidgetStore(context: Context) {
 
     companion object {
         private const val KEY = "widgets.v1"
+        private const val MonthSuffix = "@month"
 
-        fun encode(w: Widget): String = "${w.id}|${w.w}|${w.h}|${encode(w.kind)}"
+        /** Last month rides on the kind as a suffix: `stat:income@month`. */
+        fun encode(w: Widget): String = "${w.id}|${w.w}|${w.h}|${encode(w.kind)}${if (w.kind.lastMonth) MonthSuffix else ""}"
 
         private fun encode(k: WidgetKind): String = when (k) {
             is WidgetKind.Stat -> "stat:${k.metric.key}"
@@ -51,7 +53,8 @@ class WidgetStore(context: Context) {
         }
 
         fun decode(line: String): Widget? = runCatching {
-            val (id, w, h, kind) = line.split("|", limit = 4)
+            val (id, w, h, full) = line.split("|", limit = 4)
+            val kind = full.removeSuffix(MonthSuffix)
             val type = kind.substringBefore(":")
             val arg = kind.substringAfter(":", "")
             val k = when (type) {
@@ -66,7 +69,7 @@ class WidgetStore(context: Context) {
                 "rate" -> WidgetKind.Stat(Metric.SavingsRate)
                 else -> return null
             }
-            Widget(id, k, w.toInt(), h.toInt())
+            Widget(id, k.withLastMonth(full.endsWith(MonthSuffix)), w.toInt(), h.toInt())
         }.getOrNull()
 
         fun metric(key: String): Metric? = when {

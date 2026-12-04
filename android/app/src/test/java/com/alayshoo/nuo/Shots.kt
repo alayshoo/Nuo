@@ -54,7 +54,15 @@ class Shots {
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun advance(ms: Long) = compose.mainClock.advanceTimeBy(ms)
+    /**
+     * Moves the test clock on, then runs what is waiting on the main looper:
+     * state written by a touch reaches composition through a looper post, which
+     * the clock alone does not run while nothing on screen is animating.
+     */
+    private fun advance(ms: Long) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(ms)
+    }
 
     /** The menu opening over the chat, fully open, and searching, in both themes. */
     @Test
@@ -308,5 +316,53 @@ class Shots {
             advance(at - t); t = at
             save("expand_back_%04d".format(at))
         }
+    }
+
+    /** Reading values off the charts, hiding a layer, and setting a figure to last month. */
+    @Test
+    fun detailTouch() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+
+        // Income and spending: a finger on a bar, then slid along.
+        compose.onNodeWithTag("widget-flows").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.62f, centerY)) }
+        advance(3_000)
+        save("touch_bars_hold")
+        compose.onNodeWithTag("chart").performTouchInput { moveTo(Offset(width * 0.2f, centerY)); up() }
+        advance(500)
+        save("touch_bars_slid")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // Spending by category: hide Home, which dwarfs the rest, then read a month.
+        compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(4f, centerY + 300f), Offset(4f, centerY - 300f), 600) }
+        advance(1_500)
+        compose.onNodeWithTag("widget-cats").performClick()
+        advance(1_500)
+        save("touch_stacked")
+        compose.onAllNodesWithText("Home")[0].performClick()
+        advance(800)
+        advance(3_000)
+        save("touch_stacked_hidden")
+        compose.onNodeWithTag("chart").performClick()
+        advance(3_000)
+        save("touch_stacked_picked")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // Spending: set to last month, then back on the dashboard.
+        compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(4f, top + 200f), Offset(4f, bottom - 50f), 600) }
+        advance(1_500)
+        compose.onNodeWithTag("widget-spent").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Last month").performClick()
+        advance(3_000)
+        save("touch_pin")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        save("touch_pin_home")
     }
 }
