@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
+import com.alayshoo.nuo.ui.theme.NuoPalette
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -115,15 +116,15 @@ fun NuoShell(
         }
     }
 
-    // The dock surface dims as the menu opens: all the way to black in dark mode, a step in light.
+    // The dock surface dims as the menu opens: to pure black in dark mode, to a warm sand in light.
     val base = MaterialTheme.colorScheme.surfaceDim
-    val dimTo = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) 1f else 0.12f
+    val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
     val progress = { menu.value.coerceIn(0f, 1f) }
 
     Column(
         modifier
             .fillMaxSize()
-            .drawBehind { drawRect(lerp(base, Color.Black, dimTo * progress())) },
+            .drawBehind { drawRect(lerp(base, dimmed, progress())) },
     ) {
         // The area above the dock: the sheet, and the menu beside it when open.
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

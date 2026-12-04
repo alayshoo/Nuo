@@ -18,6 +18,9 @@ object NuoPalette {
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFFDFDDD8)
 
+    /** What the dock's surface dims to while the menu is open: warmer and darker. */
+    val DockDimmed = Color(0xFFDACBB7)
+
     /** Dock icons at rest. */
     val IconRest = Color(0xFF8A8684)
 
