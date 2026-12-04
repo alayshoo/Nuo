@@ -302,7 +302,7 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
     var picked by remember(data) { mutableStateOf<Int?>(null) }
     val f = picked?.let { if (first.size > 1) it.toFloat() / (first.size - 1) else 0f }
     Tick(picked)
-    ChartCard {
+    ChartCard(onClear = { picked = null }) {
         // With nothing picked, the latest values; a pick reads its date instead.
         val at = f ?: 1f
         Readout(
@@ -341,7 +341,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
     val buckets = data.buckets
     val reach = with(LocalDensity.current) { Reach.toPx() }
     Tick(picked)
-    ChartCard {
+    ChartCard(onClear = { picked = null }) {
         // With nothing picked: stacked, the total of what is shown; grouped, each series' total over the range.
         val total = shown.sumOf { values[it].sum() }
         Readout(
@@ -500,11 +500,12 @@ private fun longDate(d: LocalDate) = LongDate.format(d)
 private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 4.dp, 4.dp - 18.dp)
 
 @Composable
-private fun ChartCard(content: @Composable () -> Unit) {
+private fun ChartCard(onClear: (() -> Unit)? = null, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+            .then(if (onClear != null) Modifier.tapToClear(onClear) else Modifier)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 14.dp),
     ) { content() }

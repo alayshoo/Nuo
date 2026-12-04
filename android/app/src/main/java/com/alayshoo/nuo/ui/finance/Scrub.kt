@@ -67,6 +67,8 @@ fun Modifier.scrub(
         while (true) {
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
             if (!change.pressed) {
+                // Spoken for, so the card around the chart doesn't take the tap as one on empty space.
+                change.consume()
                 if (again && !sideways) onPick(null)
                 return@awaitEachGesture
             }
@@ -79,6 +81,26 @@ fun Modifier.scrub(
                 change.consume()
                 onPick(slide(change.position, box))
             }
+        }
+    }
+}
+
+/**
+ * Clears a chart's pick on a tap anywhere in its card that nothing else
+ * takes: the readout's free space, the margins, the axis labels. Taps the
+ * chart, a legend pill or a button take come to it already consumed, and a
+ * finger that moves is scrolling, so neither clears.
+ */
+fun Modifier.tapToClear(onClear: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (!change.pressed) {
+                if (!change.isConsumed) onClear()
+                return@awaitEachGesture
+            }
+            if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
         }
     }
 }
