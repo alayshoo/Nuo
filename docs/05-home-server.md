@@ -143,6 +143,16 @@ curl http://nuo-home:8740/healthz
 curl -H "Authorization: Bearer <token>" http://nuo-home:8740/v1/status
 ```
 
+### 8. Import from Strata
+
+Export an encrypted backup from Strata's Setup screen and copy it to the laptop. Once the finance vault is unlocked:
+
+```sh
+NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin
+```
+
+It asks for the backup passphrase; the running server does the decryption and import. Details in `server/README.md`.
+
 ## Operational notes
 
 - **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until the phone unlocks again. Set Windows Update active hours so restarts happen at a predictable time.

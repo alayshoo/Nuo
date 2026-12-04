@@ -210,3 +210,75 @@ async fn bad_input_is_rejected() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn imports_a_strata_backup() {
+    let h = harness();
+    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
+    let body = || json!({"backup": backup, "passphrase": "correct horse ünïcode"});
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+
+    h.authed(
+        "POST",
+        "/v1/vaults/finance/unlock",
+        Some(json!({"key": key(1), "create": true})),
+    )
+    .await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": backup, "passphrase": "nope"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["transactions"], 5);
+    assert_eq!(
+        b["recolored"][0],
+        json!({"table": "asset_classes", "name": "Cash", "from": "sky", "to": "teal"})
+    );
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("finance_not_empty"))
+    );
+    let mut again = body();
+    again["replace"] = true.into();
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(again))
+        .await;
+    assert_eq!(
+        (status, b["replaced"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": STANDARD.encode(b"hello"), "passphrase": "x"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_a_strata_backup"))
+    );
+}

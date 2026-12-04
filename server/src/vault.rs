@@ -36,7 +36,7 @@ impl Domain {
 
     fn migrations(self) -> &'static [&'static str] {
         match self {
-            Domain::Finance => FINANCE_MIGRATIONS,
+            Domain::Finance => crate::finance::schema::MIGRATIONS,
             Domain::Health => HEALTH_MIGRATIONS,
         }
     }
@@ -161,6 +161,17 @@ impl Vaults {
         let conn = open.get(&domain).ok_or(VaultError::Locked)?;
         Ok(f(conn)?)
     }
+
+    /// Like [`Vaults::with_conn`] for work with its own error type.
+    pub fn with_conn_try<R, E: From<VaultError>>(
+        &self,
+        domain: Domain,
+        f: impl FnOnce(&Connection) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let open = self.open.lock().unwrap();
+        let conn = open.get(&domain).ok_or(VaultError::Locked)?;
+        f(conn)
+    }
 }
 
 /// `PRAGMA key = "x'<hex>'";` built in a buffer that is wiped on drop. A raw
@@ -215,9 +226,6 @@ fn restrict_file(path: &Path) -> std::io::Result<()> {
 }
 
 const META: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
-
-// Phase 1 brings the finance model over from Strata-V2.
-const FINANCE_MIGRATIONS: &[&str] = &[META];
 
 // Storage model sketched in doc 03.
 const HEALTH_MIGRATIONS: &[&str] = &[

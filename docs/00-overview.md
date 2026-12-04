@@ -31,6 +31,7 @@ Nuo is a trusted personal agent that organizes, analyzes and answers questions a
 | D8 | Reuse selected code from Strata-V2 | Keep Strata running for now |
 | D9 | Server written in **Rust** (axum, tokio, rusqlite + SQLCipher) | Chosen for control over key material in RAM (wipe on lock, no GC copies), a small hardened single binary, and compile-time checks on tool arguments. Cost: Strata's Kotlin agent code is ported, not reused |
 | D10 | Interim host: Windows laptop at home, server in WSL2 (systemd), reached only over Tailscale | No Docker for now; moves to Hetzner (D2) unchanged. Setup in doc 05 |
+| D11 | Strata data comes into Nuo through Strata's encrypted backup file, imported by the server | Finance model follows the Nuo app's (`Ledger.kt`): Strata's plus sub-categories and renames |
 
 ## Principles
 
