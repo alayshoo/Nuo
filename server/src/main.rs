@@ -4,12 +4,14 @@ use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand};
 use nuo_server::{
+    agent::{Agent, python_tool::RunPython, tools::Registry},
     api::{self, AppState},
     auth::DeviceAuth,
     config::Config,
     gateway::Gateway,
     hardening,
     keys::KdfParams,
+    python::Sandbox,
     vault::Vaults,
 };
 use tracing_subscriber::EnvFilter;
@@ -217,11 +219,13 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
             None
         }
     };
+    let agent = build_agent(&config, gateway.clone()).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
     let app = api::router(AppState {
         vaults: vaults.clone(),
         auth,
         gateway,
+        agent,
     });
 
     let listener = tokio::net::TcpListener::bind(config.bind)
@@ -235,6 +239,31 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     vaults.lock_all();
     tracing::info!("stopped; all vaults locked");
     Ok(())
+}
+
+/// The agent, with every tool that can run here. Missing pieces turn
+/// features off with a warning rather than stopping the server.
+async fn build_agent(config: &Config, gateway: Option<Arc<Gateway>>) -> Option<Arc<Agent>> {
+    let Some(model) = config.agent.model.clone() else {
+        tracing::warn!("chat disabled: no [agent] model in the config");
+        return None;
+    };
+    let gateway = gateway?;
+    let mut tools = Registry::new();
+    match Sandbox::new(config.python.clone()) {
+        Err(e) => tracing::warn!("run_python disabled: {e}"),
+        Ok(sandbox) => match sandbox.probe().await {
+            Ok(()) => tools.register(Arc::new(RunPython::new(Arc::new(sandbox)))),
+            Err(e) => tracing::warn!("run_python disabled: {e}"),
+        },
+    }
+    tracing::info!(model = %model, tools = ?tools.names(), "agent ready");
+    Some(Arc::new(Agent::new(
+        gateway,
+        model,
+        tools,
+        config.agent.clone(),
+    )))
 }
 
 async fn shutdown_signal() {

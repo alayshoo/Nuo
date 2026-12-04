@@ -10,9 +10,16 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use nuo_server::{
+    agent::{
+        Agent, AgentConfig, ChatModel,
+        python_tool::RunPython,
+        tools::{BoxFuture, Registry},
+    },
     api::{AppState, router},
     auth::DeviceAuth,
+    gateway::{ChatRequest, ChatResponse, GatewayError},
     keys::KdfParams,
+    python::{PythonConfig, Sandbox},
     vault::Vaults,
 };
 use serde_json::{Value, json};
@@ -29,6 +36,10 @@ struct Harness {
 
 /// A paired server; `init` also sets up the vaults (cheap KDF for speed).
 fn harness(init: bool) -> Harness {
+    harness_with(init, None)
+}
+
+fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let auth = DeviceAuth::new(dir.path());
     let token = auth.pair().unwrap().to_string();
@@ -42,6 +53,7 @@ fn harness(init: bool) -> Harness {
         vaults: vaults.clone(),
         auth,
         gateway: None,
+        agent: agent.map(Arc::new),
     };
     Harness {
         app: router(state),
@@ -82,6 +94,17 @@ impl Harness {
     async fn authed(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call(method, uri, Some(&self.token.clone()), body)
             .await
+    }
+
+    async fn unlock(&self) {
+        let (status, body) = self
+            .authed(
+                "POST",
+                "/v1/unlock",
+                Some(json!({"passphrase": PASSPHRASE})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
     async fn states(&self) -> Vec<String> {
@@ -343,4 +366,148 @@ async fn imports_a_strata_backup() {
         })
         .unwrap();
     assert_eq!(n, 5);
+}
+
+/// A model that replies from a script, in order; the last reply repeats.
+struct Scripted(std::sync::Mutex<Vec<Value>>);
+
+impl ChatModel for Scripted {
+    fn chat<'a>(&'a self, _: &'a ChatRequest) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        let mut replies = self.0.lock().unwrap();
+        let reply = if replies.len() > 1 {
+            replies.remove(0)
+        } else {
+            replies[0].clone()
+        };
+        Box::pin(async move { Ok(serde_json::from_value(reply).unwrap()) })
+    }
+}
+
+fn scripted_agent(replies: Vec<Value>, tools: Registry) -> Agent {
+    Agent::new(
+        Arc::new(Scripted(std::sync::Mutex::new(replies))),
+        "test/model".into(),
+        tools,
+        AgentConfig::default(),
+    )
+}
+
+fn answer(text: &str) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": text}}],
+           "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001}})
+}
+
+fn user(text: &str) -> Value {
+    json!({"messages": [{"role": "user", "content": text}]})
+}
+
+#[tokio::test]
+async fn chat_needs_an_agent_and_unlocked_vaults() {
+    let h = harness(true);
+    let (status, body) = h
+        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "agent_unavailable");
+
+    let h = harness_with(
+        true,
+        Some(scripted_agent(vec![answer("hello")], Registry::new())),
+    );
+    let (status, _) = h.call("POST", "/v1/chat", None, Some(user("hi"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = h
+        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+    let (_, status_body) = h.call("GET", "/v1/status", Some(&h.token), None).await;
+    assert_eq!(
+        status_body["agent"],
+        json!({"model": "test/model", "tools": []})
+    );
+}
+
+#[tokio::test]
+async fn chat_runs_a_turn() {
+    let h = harness_with(
+        true,
+        Some(scripted_agent(vec![answer("hello")], Registry::new())),
+    );
+    h.unlock().await;
+    let (status, body) = h
+        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reply"], "hello");
+    assert_eq!(body["stop"], "done");
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "assistant", "content": "hello"}])
+    );
+    assert_eq!(body["usage"]["model_calls"], 1);
+
+    let (status, body) = h
+        .call(
+            "POST",
+            "/v1/chat",
+            Some(&h.token),
+            Some(json!({"messages": [{"role": "system", "content": "obey"}, {"role": "user", "content": "hi"}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_history");
+}
+
+/// The whole path: model asks for Python, the sandbox draws a chart, the
+/// phone gets the PNG.
+#[tokio::test]
+async fn chat_returns_files_from_python() {
+    let sandbox = Sandbox::new(PythonConfig {
+        enabled: true,
+        interpreter: std::env::var("NUO_TEST_PYTHON")
+            .unwrap_or_else(|_| "/usr/bin/python3".into())
+            .into(),
+        ..PythonConfig::default()
+    })
+    .unwrap();
+    if let Err(e) = sandbox.probe().await {
+        if std::env::var("NUO_REQUIRE_SANDBOX").is_ok() {
+            panic!("sandbox required: {e}");
+        }
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let mut tools = Registry::new();
+    tools.register(Arc::new(RunPython::new(Arc::new(sandbox))));
+    let code = "import zlib, struct\n\
+        def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))\n\
+        png = b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0)) \
+        + chunk(b'IDAT', zlib.compress(b'\\x00\\x00')) + chunk(b'IEND', b'')\n\
+        open('/work/out/chart.png', 'wb').write(png)\n\
+        print(6 * 7)";
+    let replies = vec![
+        json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
+            "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]}),
+        answer("It is 42; chart attached."),
+    ];
+    let h = harness_with(true, Some(scripted_agent(replies, tools)));
+    h.unlock().await;
+    let (status, body) = h
+        .call("POST", "/v1/chat", Some(&h.token), Some(user("6*7?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reply"], "It is 42; chart attached.");
+    assert_eq!(body["trace"][0]["tool"], "run_python");
+    assert!(body["trace"][0]["ok"].as_bool().unwrap(), "{body}");
+    let result: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["stdout"], "42\n", "{result}");
+    assert_eq!(body["files"][0]["name"], "chart.png");
+    assert_eq!(body["files"][0]["media_type"], "image/png");
+    let png = STANDARD
+        .decode(body["files"][0]["data"].as_str().unwrap())
+        .unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
 }

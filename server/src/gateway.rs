@@ -105,6 +105,13 @@ struct WireRequest<'a> {
     #[serde(flatten)]
     request: &'a ChatRequest,
     provider: ProviderPolicy,
+    usage: UsageRequest,
+}
+
+/// Ask OpenRouter to report cost, for the agent's per-turn budget.
+#[derive(Serialize)]
+struct UsageRequest {
+    include: bool,
 }
 
 /// The routing policy sent with every request. Not configurable on purpose.
@@ -282,6 +289,7 @@ impl Gateway {
             .json(&WireRequest {
                 request,
                 provider: POLICY,
+                usage: UsageRequest { include: true },
             })
             .send()
             .await?;
@@ -416,6 +424,7 @@ mod tests {
             body["provider"],
             json!({"zdr": true, "data_collection": "deny"})
         );
+        assert_eq!(body["usage"], json!({"include": true}));
         assert_eq!(body["model"], "some/model");
         assert_eq!(
             body["messages"][1],

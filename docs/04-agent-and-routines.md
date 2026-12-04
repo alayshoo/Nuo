@@ -6,6 +6,24 @@ Same shape as Strata's agent: the LLM can only act through typed tools; the serv
 
 Per chat turn: build context (system prompt, short domain brief, recent conversation) then loop: model response, tool calls, results, until a final answer. Cap rounds, tokens and cost per turn; stream traces to the app.
 
+**Implemented** (`server/src/agent`, `POST /v1/chat`):
+
+- The loop, with per-turn limits on rounds (10), time (300 s) and cost ($0.50), all set in `[agent]`. A turn stopped by a limit still leaves a valid history: every tool call gets a result.
+- Tools are typed (`Tool` trait, JSON schema, arguments parsed with `deny_unknown_fields`). Unknown tools, bad JSON and bad arguments go back to the model as errors it can fix.
+- The system prompt is the server's; clients can't send `system` messages.
+- The response carries the trace (every tool call with its arguments, outcome and duration), token and cost usage, and any files produced.
+- `run_python` (below). No data tools yet: the finance and health tools are still to be designed, not ported from Strata.
+- Not yet: streaming, server-side conversation storage (the phone sends the history each turn), and files that outlive a turn.
+
+## Python sandbox (`run_python`)
+
+The model writes a script; the server runs it in a fresh bubblewrap sandbox and returns stdout, stderr and any files written to `/work/out` (charts as PNG, CSVs).
+
+- **Libraries:** the standard library plus exactly what `server/python/requirements.txt` installs into the venv (now numpy, pandas, scipy, matplotlib). That file is the whitelist; the tool description given to the model is built from it.
+- **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included); read-only `/usr`. New user, PID and network namespaces, all capabilities dropped.
+- **Limits:** 30 s wall clock (kills the whole sandbox), 2 GiB of memory, 16 MiB per file, 20 files per run; output cut at 64 KiB.
+- **Data flow:** files from earlier steps of the turn appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Scratch files live in `/dev/shm` (RAM) and are deleted after each run.
+
 ## Tools (health, v1 sketch)
 
 **Read**
@@ -14,7 +32,7 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - `compare_to_baseline(metric, date)`
 - `get_trend(metric, window)`
 - `list_alerts(status)`
-- `calculate(expression)` (exact arithmetic, never mental math, can run python scripts with a codified whitelist of libraries)
+- `run_python(code)` (implemented; replaces `calculate`: every number is computed, never mental math; whitelisted libraries, see below)
 - `sql_readonly(query)`
 
 **Stage (nothing applied until the user confirms)**

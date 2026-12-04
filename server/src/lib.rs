@@ -1,5 +1,6 @@
-//! Nuo server: HTTP API, encrypted vaults and the LLM gateway, in one process.
+//! Nuo server: HTTP API, encrypted vaults, the agent and the LLM gateway, in one process.
 
+pub mod agent;
 pub mod api;
 pub mod auth;
 pub mod config;
@@ -7,4 +8,5 @@ pub mod finance;
 pub mod gateway;
 pub mod hardening;
 pub mod keys;
+pub mod python;
 pub mod vault;

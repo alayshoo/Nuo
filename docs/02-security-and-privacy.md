@@ -50,6 +50,10 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 - Prompts are built from query results and aggregates, not raw record dumps.
 - Log request metadata (model, tokens, cost, latency) but never prompt or response bodies on the server.
 
+## Agent code execution
+
+The agent's `run_python` tool runs model-written code, so it is treated as untrusted. Each run is a fresh bubblewrap sandbox with no network, none of the server's files (data directory, vault files, device token), none of its environment (the OpenRouter key), a read-only `/usr`, and limits on time, memory and file size. It sees only the files the turn gave it, in a RAM-backed scratch directory deleted after the run. Only the libraries in `server/python/requirements.txt` can be imported. Details in doc 04.
+
 ## In-flight encryption
 
 - **Private tunnel** (WireGuard or Tailscale): server has no public API port; phone must be on the tunnel.

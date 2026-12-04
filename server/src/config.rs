@@ -6,6 +6,8 @@ use std::{net::SocketAddr, path::Path, path::PathBuf};
 use anyhow::Context;
 use serde::Deserialize;
 
+use crate::{agent::AgentConfig, python::PythonConfig};
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -17,6 +19,10 @@ pub struct Config {
     pub data_dir: PathBuf,
     #[serde(default)]
     pub openrouter: OpenRouterConfig,
+    #[serde(default)]
+    pub agent: AgentConfig,
+    #[serde(default)]
+    pub python: PythonConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -87,6 +87,23 @@ sudo install -m 0600 /dev/null /etc/nuo/env
 echo 'OPENROUTER_API_KEY=sk-or-...' | sudo tee /etc/nuo/env >/dev/null
 ```
 
+In `/etc/nuo/nuo.toml`, set `[agent] model` to turn chat on.
+
+For the agent's Python tool, install bubblewrap and the venv with the approved libraries (`server/python/requirements.txt`):
+
+```sh
+sudo apt install -y bubblewrap python3-venv
+sudo python3 -m venv /opt/nuo/python
+sudo /opt/nuo/python/bin/pip install -r python/requirements.txt
+```
+
+At startup the server runs a test script in the sandbox and logs `agent ready ... tools=["run_python"]`, or `run_python disabled: <reason>` if it can't. If the reason mentions permissions or the uid map, Ubuntu's AppArmor is blocking unprivileged user namespaces (WSL2 usually doesn't enforce it). Allow them with:
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-nuo-userns.conf
+sudo sysctl --system
+```
+
 ### 6. Choose the passphrase
 
 ```sh
@@ -127,6 +144,8 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 UMask=0077
+# Don't add RestrictNamespaces= or PrivateUsers=: the Python sandbox
+# (bubblewrap) needs to create user namespaces.
 
 [Install]
 WantedBy=multi-user.target

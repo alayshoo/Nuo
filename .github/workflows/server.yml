@@ -36,9 +36,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: server
+      # The Python sandbox tests need bubblewrap, and Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it uses unless told otherwise.
+      - name: Install the sandbox
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 /usr/bin/true
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+        env:
+          NUO_REQUIRE_SANDBOX: "1"
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:

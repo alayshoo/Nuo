@@ -17,9 +17,10 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
+    agent::{Agent, AgentError, StopReason, TraceStep, Turn, TurnUsage},
     auth::DeviceAuth,
     finance::strata::{self, ImportError, ImportSummary},
-    gateway::Gateway,
+    gateway::{Gateway, GatewayError, Message},
     keys::KdfParams,
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
@@ -29,10 +30,14 @@ pub struct AppState {
     pub vaults: Arc<Vaults>,
     pub auth: DeviceAuth,
     pub gateway: Option<Arc<Gateway>>,
+    /// None when no model is configured or there is no gateway.
+    pub agent: Option<Arc<Agent>>,
 }
 
 /// Backups are JSON; even years of transactions stay far below this.
 const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
+/// Chat carries the conversation so far; long ones with tool results add up.
+const CHAT_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
@@ -43,6 +48,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/finance/import/strata",
             post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/chat",
+            post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -73,6 +82,14 @@ struct Status {
     initialized: bool,
     vaults: Vec<VaultStatus>,
     gateway_configured: bool,
+    /// Null when chat is off (no model configured or no gateway).
+    agent: Option<AgentStatus>,
+}
+
+#[derive(Serialize)]
+struct AgentStatus {
+    model: String,
+    tools: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +109,10 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
             })
             .collect(),
         gateway_configured: state.gateway.is_some(),
+        agent: state.agent.as_ref().map(|a| AgentStatus {
+            model: a.model_id().into(),
+            tools: a.tool_names(),
+        }),
     })
 }
 
@@ -189,13 +210,103 @@ async fn import_strata(
     Ok(Json(summary))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatBody {
+    /// The conversation so far, ending with the user's new message. To
+    /// continue, append the previous response's `messages`.
+    messages: Vec<Message>,
+}
+
+#[derive(Serialize)]
+struct ChatResponse {
+    reply: Option<String>,
+    stop: StopReason,
+    messages: Vec<Message>,
+    trace: Vec<TraceStep>,
+    usage: TurnUsage,
+    /// Files the turn produced (charts, CSVs), base64.
+    files: Vec<ChatFile>,
+}
+
+#[derive(Serialize)]
+struct ChatFile {
+    name: String,
+    media_type: &'static str,
+    data: String,
+}
+
+fn media_type(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("txt" | "md") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// One agent turn. Needs every vault unlocked: the agent's tools read them.
+async fn chat(
+    State(state): State<AppState>,
+    Json(body): Json<ChatBody>,
+) -> Result<Json<ChatResponse>, ApiError> {
+    let agent = state.agent.clone().ok_or(ApiError::AgentUnavailable)?;
+    if !state.vaults.is_initialized() {
+        return Err(ApiError::Vault(VaultError::NotInitialized));
+    }
+    if Domain::ALL
+        .into_iter()
+        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+    {
+        return Err(ApiError::Vault(VaultError::Locked));
+    }
+    let Turn {
+        messages,
+        reply,
+        stop,
+        trace,
+        usage,
+        files,
+    } = agent.run_turn(body.messages).await?;
+    Ok(Json(ChatResponse {
+        reply,
+        stop,
+        messages,
+        trace,
+        usage,
+        files: files
+            .into_iter()
+            .map(|f| ChatFile {
+                media_type: media_type(&f.name),
+                data: STANDARD.encode(&f.bytes),
+                name: f.name,
+            })
+            .collect(),
+    }))
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
     BadRequest,
     Vault(VaultError),
     Import(ImportError),
+    AgentUnavailable,
+    Agent(AgentError),
     Internal,
+}
+
+impl From<AgentError> for ApiError {
+    fn from(e: AgentError) -> Self {
+        ApiError::Agent(e)
+    }
 }
 
 impl From<VaultError> for ApiError {
@@ -245,6 +356,19 @@ impl IntoResponse for ApiError {
                 ImportError::NotEmpty => (StatusCode::CONFLICT, "finance_not_empty"),
                 ImportError::Vault(v) => vault_error(v),
             },
+            ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
+            ApiError::Agent(AgentError::BadHistory(what)) => {
+                detail = Some((*what).to_string());
+                (StatusCode::BAD_REQUEST, "bad_history")
+            }
+            ApiError::Agent(AgentError::Model(e)) => {
+                tracing::warn!(error = %e, "agent turn failed");
+                detail = Some(match e {
+                    GatewayError::Upstream { status, message } => format!("{status}: {message}"),
+                    other => other.to_string(),
+                });
+                (StatusCode::BAD_GATEWAY, "llm_error")
+            }
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
         let body = match detail {

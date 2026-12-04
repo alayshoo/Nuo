@@ -14,3 +14,22 @@ api_key_env = "OPENROUTER_API_KEY"
 # timeout_secs = 120
 # Retries for temporary failures (network, 429, 5xx, no ZDR endpoint), with backoff.
 # max_retries = 5
+
+[agent]
+# OpenRouter model id for chat. Chat is off until this is set. Pick one with
+# zero-data-retention endpoints, or every call fails (by design).
+# model = "provider/model-name"
+# Limits per chat turn: model calls, wall-clock seconds, cost in USD.
+# max_rounds = 10
+# max_turn_secs = 300
+# max_cost_usd = 0.50
+# max_tokens = 4096
+
+[python]
+# The agent's run_python tool. Needs bubblewrap and the venv from
+# python/requirements.txt (see server/README.md). Off by default.
+enabled = true
+interpreter = "/opt/nuo/python/bin/python"
+# timeout_secs = 30
+# memory_mib = 2048
+# max_file_mib = 16

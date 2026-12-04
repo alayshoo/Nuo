@@ -1,6 +1,6 @@
 # nuo-server
 
-The Nuo backend: HTTP API, encrypted vaults and the LLM gateway in one Rust process. Design in [`../docs`](../docs); running it on the home laptop in [`../docs/05-home-server.md`](../docs/05-home-server.md).
+The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in one Rust process. Design in [`../docs`](../docs); running it on the home laptop in [`../docs/05-home-server.md`](../docs/05-home-server.md).
 
 ## Layout
 
@@ -11,6 +11,8 @@ The Nuo backend: HTTP API, encrypted vaults and the LLM gateway in one Rust proc
 | `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
 | `vault` | One SQLCipher database per domain (`finance`, `health`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
 | `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |
+| `agent` | The agent loop (model, tool calls, results, until an answer or a limit), the tool trait and registry (`tools.rs`), the system prompt and `run_python` |
+| `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
 | `finance` | Finance vault schema (`schema.rs`), its value types, and the Strata-V2 backup import (`strata.rs`) |
@@ -19,6 +21,7 @@ The Nuo backend: HTTP API, encrypted vaults and the LLM gateway in one Rust proc
 
 ```sh
 cargo test                 # unit + API tests, no network needed
+                           # (sandbox tests skip without bubblewrap: apt install bubblewrap)
 cargo clippy --all-targets -- -D warnings
 cp nuo.example.toml nuo.toml   # set bind = "127.0.0.1:8740", data_dir = "./data"
 cargo run -- init          # choose the passphrase; creates the vaults
@@ -36,10 +39,11 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | Method | Path | Body | Result |
 |---|---|---|---|
 | GET | `/healthz` | | `ok` |
-| GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`), whether the LLM gateway has a key |
+| GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`), whether the LLM gateway has a key, and the agent's model and tools (null when chat is off) |
 | GET | `/v1/kdf` | | the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 |
 | POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
 | POST | `/v1/lock` | | 204, every vault locked |
+| POST | `/v1/chat` | `{"messages": [...]}`: the conversation so far, ending with a user message | one agent turn: `reply`, `stop` (`done`, `max_rounds`, `budget`, `timeout`), `messages` (append them to continue), `trace` (each tool call), `usage` (calls, tokens, cost), `files` (name, media type, base64); `agent_unavailable` 503, `locked` 423, `bad_history` 400, `llm_error` 502 |
 | POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
 
 The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
@@ -59,3 +63,16 @@ NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin    # asks fo
 ```
 
 The server decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
+
+## Agent and Python
+
+`POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds and USD. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). The server keeps no conversation yet: the phone sends the history each time. Files a turn produces live only for that turn and come back in the response.
+
+Tools implement `agent::tools::Tool`: a name, a description, a JSON schema, and an async `call` that parses its arguments with `parse_args` into a struct with `deny_unknown_fields`. Errors go back to the model as `{"error": ...}` so it can correct itself. Register a tool in `build_agent` (`main.rs`). For now the only tool is `run_python`.
+
+`run_python` runs each script in a fresh bubblewrap sandbox: no network; an empty filesystem except `/usr`, the venv and `/work`; no environment variables from the server; 30 s, 2 GiB, 16 MiB per file by default (`[python]`). Files from earlier in the turn are read-only at `/work/data`; what the script writes to `/work/out` is kept. The scratch directory lives in `/dev/shm`, so data never reaches the disk, and is deleted after each run. The libraries are exactly what `python/requirements.txt` installs into the venv; the tool description given to the model lists them. To add one, add it there and reinstall the venv.
+
+```sh
+sudo apt install -y bubblewrap python3-venv
+python3 -m venv /opt/nuo/python && /opt/nuo/python/bin/pip install -r python/requirements.txt
+```
