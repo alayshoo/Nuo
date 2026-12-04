@@ -101,12 +101,15 @@ private const val PageFadeOutMs = 120
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-/** What the Finance tab shows: its home, a page from the menu, or one widget opened up. */
+/**
+ * What the Finance tab shows: its home, a page from the menu, or one widget opened up.
+ * Each opening is numbered, so a page or widget starts fresh while the home keeps its place.
+ */
 private sealed interface FinanceView {
     val key: String
     data object Home : FinanceView { override val key = "home" }
-    data class Page(val page: FinancePage) : FinanceView { override val key = "page-${page.name}" }
-    data class Detail(val id: String) : FinanceView { override val key = "widget-$id" }
+    data class Page(val page: FinancePage, val n: Int) : FinanceView { override val key = "page-${page.name}-$n" }
+    data class Detail(val id: String, val n: Int) : FinanceView { override val key = "widget-$id-$n" }
 }
 
 /** Space between the menu and the app beside it. */
@@ -136,6 +139,8 @@ fun NuoShell(
     var openWidget by rememberSaveable { mutableStateOf<String?>(null) }
     var financePeriod by rememberSaveable { mutableStateOf(Period.Year) }
     val saved = rememberSaveableStateHolder()
+    // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
+    var openCount by rememberSaveable { mutableIntStateOf(0) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
@@ -235,8 +240,8 @@ fun NuoShell(
                 DestinationContent(current, onOpenMenu = { setMenu(true) }) {
                     // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
                     val view: FinanceView = when {
-                        financePage != null -> FinanceView.Page(financePage!!)
-                        openWidget != null && widgets.any { it.id == openWidget } -> FinanceView.Detail(openWidget!!)
+                        financePage != null -> FinanceView.Page(financePage!!, openCount)
+                        openWidget != null && widgets.any { it.id == openWidget } -> FinanceView.Detail(openWidget!!, openCount)
                         else -> FinanceView.Home
                     }
                     SharedTransitionLayout {
@@ -262,7 +267,8 @@ fun NuoShell(
                             },
                             label = "finance",
                         ) { v ->
-                            // Each view keeps its own state, so the home is scrolled where it was on the way back.
+                            // The home keeps its state, so it is scrolled where it was on the way back and a
+                            // closing widget lands in its own card; pages and widgets open fresh each time.
                             saved.SaveableStateProvider(v.key) {
                                 CompositionLocalProvider(LocalSharedTransition provides this@SharedTransitionLayout, LocalViewAnimation provides this) {
                                     when (v) {
@@ -274,7 +280,7 @@ fun NuoShell(
                                             onEditing = { editingWidgets = it },
                                             period = financePeriod,
                                             onPeriod = { financePeriod = it },
-                                            onOpen = { openWidget = it.id },
+                                            onOpen = { openCount++; openWidget = it.id },
                                         )
                                         is FinanceView.Page -> FinancePageScreen(v.page, DemoLedger.ledger, onBack = { financePage = null })
                                         is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
@@ -319,7 +325,7 @@ fun NuoShell(
                     FinanceDrawer(
                         records = DemoLedger.ledger.records,
                         current = financePage,
-                        onPage = { financePage = it; openWidget = null; editingWidgets = false; setMenu(false) },
+                        onPage = { openCount++; financePage = it; openWidget = null; editingWidgets = false; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else {

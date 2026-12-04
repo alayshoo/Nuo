@@ -278,10 +278,21 @@ class Analytics(val ledger: Ledger, val period: Period) {
             .sortedByDescending { it.value }
     }
 
-    /** Descriptions seen in three or more months at about the same amount: rent, bills, subscriptions. */
+    /**
+     * Regulars, which are not one-offs: paid in at least three months and in most
+     * of the months since first seen (rent, bills whose amount moves with the
+     * season, subscriptions, the weekly shop), or at about the same amount each
+     * time. A trip or a new laptop now and then stays a one-off.
+     */
     private val recurring: Set<String> by lazy {
         ledger.transactions.groupBy { it.description }
-            .filterValues { t -> t.map { it.date.withDayOfMonth(1) }.distinct().size >= 3 && t.maxOf { it.amount.abs() }.toDouble() <= 1.25 * t.minOf { it.amount.abs() }.toDouble() }
+            .filterValues { t ->
+                val months = t.map { it.date.withDayOfMonth(1) }.distinct()
+                if (months.size < 3) return@filterValues false
+                val span = java.time.temporal.ChronoUnit.MONTHS.between(months.min(), today.withDayOfMonth(1)) + 1
+                val steady = t.maxOf { it.amount.abs() }.toDouble() <= 1.25 * t.minOf { it.amount.abs() }.toDouble()
+                steady || months.size * 2 >= span
+            }
             .keys
     }
 
