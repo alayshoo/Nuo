@@ -12,3 +12,5 @@ data_dir = "/var/lib/nuo"
 api_key_env = "OPENROUTER_API_KEY"
 # base_url = "https://openrouter.ai/api/v1"
 # timeout_secs = 120
+# Retries for temporary failures (network, 429, 5xx, no ZDR endpoint), with backoff.
+# max_retries = 5

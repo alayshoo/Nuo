@@ -6,6 +6,12 @@
 //! OpenRouter routes only to zero-data-retention endpoints and returns an
 //! error when there is none, so the gateway fails closed.
 //!
+//! Failures that can be temporary (network errors, timeouts, rate limits,
+//! 5xx, and "no endpoint matches your data policy", which happens while the
+//! only ZDR provider for a model is down) are retried with exponential
+//! backoff, up to `RetryPolicy::max_retries` times. Every retry carries the
+//! same policy: retrying never relaxes ZDR.
+//!
 //! Logs carry metadata only (model, provider, tokens, cost, latency), never
 //! prompt or response text.
 
@@ -156,10 +162,55 @@ pub enum GatewayError {
     Empty,
 }
 
+impl GatewayError {
+    /// Whether trying the same request again could succeed.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            GatewayError::NoApiKey(_) => false,
+            // A body that didn't parse won't parse next time either.
+            GatewayError::Transport(e) => !e.is_decode() && !e.is_builder(),
+            // 404 is how OpenRouter says no endpoint matches the data policy.
+            GatewayError::Upstream { status, .. } => {
+                matches!(status, 404 | 408 | 429 | 500..=599)
+            }
+            GatewayError::Empty => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RetryPolicy {
+    /// Retries after the first attempt, so at most `max_retries + 1` calls.
+    pub max_retries: u32,
+    /// Wait before the first retry; doubles each time, up to `max_delay`.
+    pub base_delay: Duration,
+    pub max_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    /// 0.5 s, 1 s, 2 s, 4 s, 8 s: about 15 s of waiting at most.
+    fn default() -> Self {
+        Self {
+            max_retries: 5,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(8),
+        }
+    }
+}
+
+impl RetryPolicy {
+    fn delay(&self, retry: u32) -> Duration {
+        self.base_delay
+            .saturating_mul(2u32.saturating_pow(retry))
+            .min(self.max_delay)
+    }
+}
+
 pub struct Gateway {
     http: reqwest::Client,
     base_url: String,
     api_key: SecretString,
+    retry: RetryPolicy,
 }
 
 impl Gateway {
@@ -173,7 +224,13 @@ impl Gateway {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
+            retry: RetryPolicy::default(),
         })
+    }
+
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
     }
 
     pub fn from_config(cfg: &OpenRouterConfig) -> Result<Self, GatewayError> {
@@ -181,14 +238,41 @@ impl Gateway {
             .ok()
             .filter(|k| !k.is_empty())
             .ok_or_else(|| GatewayError::NoApiKey(cfg.api_key_env.clone()))?;
-        Self::new(
+        Ok(Self::new(
             &cfg.base_url,
             SecretString::from(key),
             Duration::from_secs(cfg.timeout_secs),
-        )
+        )?
+        .with_retry(RetryPolicy {
+            max_retries: cfg.max_retries,
+            ..RetryPolicy::default()
+        }))
     }
 
+    /// Send a chat request, retrying temporary failures (see module docs).
     pub async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, GatewayError> {
+        let mut retry = 0;
+        loop {
+            match self.chat_once(request).await {
+                Err(e) if e.is_retryable() && retry < self.retry.max_retries => {
+                    let delay = self.retry.delay(retry);
+                    retry += 1;
+                    tracing::warn!(
+                        model = %request.model,
+                        error = %e,
+                        retry,
+                        of = self.retry.max_retries,
+                        delay_ms = delay.as_millis() as u64,
+                        "llm call failed, retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn chat_once(&self, request: &ChatRequest) -> Result<ChatResponse, GatewayError> {
         let started = Instant::now();
         let resp = self
             .http
@@ -248,15 +332,23 @@ mod tests {
     struct Seen(Arc<Mutex<Vec<(HeaderMap, Value)>>>);
 
     async fn fake_openrouter(status: StatusCode, reply: Value) -> (String, Seen) {
+        fake_openrouter_seq(vec![(status, reply)]).await
+    }
+
+    /// Answers with `replies` in order; the last one repeats.
+    async fn fake_openrouter_seq(replies: Vec<(StatusCode, Value)>) -> (String, Seen) {
         let seen = Seen::default();
         let app = Router::new()
             .route(
                 "/api/v1/chat/completions",
                 post(
                     move |State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| {
-                        let reply = reply.clone();
+                        let replies = replies.clone();
                         async move {
-                            seen.0.lock().unwrap().push((headers, body));
+                            let mut seen = seen.0.lock().unwrap();
+                            seen.push((headers, body));
+                            let (status, reply) =
+                                replies[(seen.len() - 1).min(replies.len() - 1)].clone();
                             (status, Json(reply))
                         }
                     },
@@ -270,7 +362,26 @@ mod tests {
     }
 
     fn gateway(base: &str) -> Gateway {
-        Gateway::new(base, SecretString::from("sk-test"), Duration::from_secs(5)).unwrap()
+        Gateway::new(base, SecretString::from("sk-test"), Duration::from_secs(5))
+            .unwrap()
+            .with_retry(RetryPolicy {
+                base_delay: Duration::from_millis(1),
+                ..RetryPolicy::default()
+            })
+    }
+
+    fn ok_reply() -> Value {
+        json!({
+            "model": "some/model",
+            "choices": [{"message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}]
+        })
+    }
+
+    fn no_zdr_endpoint() -> (StatusCode, Value) {
+        (
+            StatusCode::NOT_FOUND,
+            json!({"error": {"code": 404, "message": "No endpoints found matching your data policy"}}),
+        )
     }
 
     fn request() -> ChatRequest {
@@ -315,13 +426,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_zdr_endpoint_is_an_error() {
-        let (base, _) = fake_openrouter(
-            StatusCode::NOT_FOUND,
-            json!({"error": {"code": 404, "message": "No endpoints found matching your data policy"}}),
-        )
-        .await;
-        match gateway(&base).chat(&request()).await {
+    async fn no_zdr_endpoint_is_an_error_after_five_retries() {
+        let (base, seen) = fake_openrouter_seq(vec![no_zdr_endpoint()]).await;
+        let result = gateway(&base).chat(&request()).await;
+        assert_eq!(seen.0.lock().unwrap().len(), 6, "1 attempt + 5 retries");
+        match result {
             Err(GatewayError::Upstream {
                 status: 404,
                 message,
@@ -348,5 +457,53 @@ mod tests {
         let resp = gateway(&base).chat(&request()).await.unwrap();
         let calls = resp.choices[0].message.tool_calls.as_ref().unwrap();
         assert_eq!(calls[0].function.name, "get_trend");
+    }
+
+    #[tokio::test]
+    async fn temporary_failures_are_retried_with_the_same_policy() {
+        let (base, seen) = fake_openrouter_seq(vec![
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": {"message": "overloaded"}}),
+            ),
+            no_zdr_endpoint(),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({"error": {"message": "slow down"}}),
+            ),
+            (StatusCode::OK, ok_reply()),
+        ])
+        .await;
+        let resp = gateway(&base).chat(&request()).await.unwrap();
+        assert_eq!(resp.choices[0].message.content.as_deref(), Some("hello"));
+
+        let seen = seen.0.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        for (_, body) in seen.iter() {
+            assert_eq!(
+                body["provider"],
+                json!({"zdr": true, "data_collection": "deny"})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn permanent_failures_are_not_retried() {
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::PAYMENT_REQUIRED,
+        ] {
+            let (base, seen) = fake_openrouter(status, json!({"error": {"message": "no"}})).await;
+            assert!(gateway(&base).chat(&request()).await.is_err());
+            assert_eq!(seen.0.lock().unwrap().len(), 1, "{status} retried");
+        }
+    }
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let p = RetryPolicy::default();
+        let delays: Vec<u64> = (0..7).map(|r| p.delay(r).as_millis() as u64).collect();
+        assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 8000, 8000]);
     }
 }

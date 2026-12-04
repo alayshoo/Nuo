@@ -27,6 +27,7 @@
 - All inference goes through one module; nothing else may call OpenRouter.
 - Every request carries `provider: { zdr: true, data_collection: "deny" }` (checked against OpenRouter's provider-routing docs). The request type has no provider field, so callers cannot override it.
 - **Fail closed:** if no ZDR-eligible provider is available for the chosen model, the request errors out rather than falling back.
+- **Retries:** temporary failures (network errors, timeouts, 429, 5xx, and "no endpoint matches your data policy") are retried up to 5 times with backoff (0.5 s doubling to 8 s, about 15 s at most). Each retry carries the same ZDR policy; errors such as 400, 401 or 402 are not retried.
 - Prompts are built from query results and aggregates, not raw record dumps.
 - Log request metadata (model, tokens, cost, latency) but never prompt or response bodies on the server.
 
