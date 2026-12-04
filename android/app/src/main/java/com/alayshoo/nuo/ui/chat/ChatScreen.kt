@@ -59,6 +59,7 @@ import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import kotlin.random.Random
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -91,7 +92,11 @@ fun ChatScreen(
     // Keep the newest content in view as the conversation grows.
     LaunchedEffect(chat.turns.size, (lastTurn as? Turn.Nuo)?.answer, (lastTurn as? Turn.Nuo)?.steps?.size) {
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
-        if (chat.turns.isNotEmpty()) list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        if (chat.turns.isEmpty()) return@LaunchedEffect
+        list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        // A new answer expands in over a few hundred ms; follow it once it has its full height.
+        delay(700)
+        list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
