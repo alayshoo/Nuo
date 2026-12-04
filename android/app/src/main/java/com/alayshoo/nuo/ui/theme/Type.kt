@@ -9,8 +9,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 
-/** Poppins ExtraBold: big, confident titles. */
-val Poppins = FontFamily(Font(R.font.poppins_extrabold, FontWeight.ExtraBold))
+/** Poppins: ExtraBold for big, confident titles; Medium and SemiBold for small labels. */
+val Poppins = FontFamily(
+    Font(R.font.poppins_medium, FontWeight.Medium),
+    Font(R.font.poppins_semibold, FontWeight.SemiBold),
+    Font(R.font.poppins_extrabold, FontWeight.ExtraBold),
+)
 
 /** Figtree (variable): the everyday UI face. */
 val Figtree = FontFamily(

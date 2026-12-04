@@ -69,20 +69,20 @@ private val BottomCorner = ListInset + RowHeight / 2
 /** Square on the left, where the menu meets the screen's edge. */
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
 
-/** Candidate styles for the "Today", "Yesterday" labels, under review. */
-enum class GroupLabel { Current, TrackedCaps, SectionTitle, Display, TealCaps }
+/** Candidate styles for the "Today", "Yesterday" labels, under review. Never all caps. */
+enum class GroupLabel { Current, SectionTitle, DisplaySemiBold, DisplayMedium }
 
 @Composable
 private fun groupLabelStyle(option: GroupLabel): Pair<TextStyle, Color> {
     val type = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
-    val caps = type.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 1.1.sp)
+    fun poppins(weight: FontWeight) = TextStyle(fontFamily = Poppins, fontWeight = weight, fontSize = 13.sp, lineHeight = 18.sp)
     return when (option) {
         GroupLabel.Current -> type.labelMedium to colors.onSurfaceVariant
-        GroupLabel.TrackedCaps -> caps to colors.onSurfaceVariant
-        GroupLabel.SectionTitle -> type.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp) to colors.onSurface
-        GroupLabel.Display -> TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp) to colors.primary
-        GroupLabel.TealCaps -> caps to colors.secondary
+        // Same size as the current label, but dark and semibold.
+        GroupLabel.SectionTitle -> type.labelMedium.copy(fontWeight = FontWeight.SemiBold) to colors.onSurface
+        GroupLabel.DisplaySemiBold -> poppins(FontWeight.SemiBold) to colors.primary
+        GroupLabel.DisplayMedium -> poppins(FontWeight.Medium) to colors.primary
     }
 }
 
@@ -101,7 +101,6 @@ fun ChatDrawer(
     groupLabel: GroupLabel = GroupLabel.Current,
 ) {
     val (labelStyle, labelColor) = groupLabelStyle(groupLabel)
-    val upper = groupLabel == GroupLabel.TrackedCaps || groupLabel == GroupLabel.TealCaps
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(chats, query) {
@@ -133,7 +132,7 @@ fun ChatDrawer(
             shown.groupBy { it.group }.forEach { (group, inGroup) ->
                 item(key = "group-$group") {
                     Text(
-                        if (upper) group.uppercase() else group,
+                        group,
                         style = labelStyle,
                         color = labelColor,
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
