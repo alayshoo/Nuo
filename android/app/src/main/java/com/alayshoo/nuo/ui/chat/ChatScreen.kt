@@ -90,7 +90,8 @@ fun ChatScreen(
     val lastTurn = chat.turns.lastOrNull()
     // Keep the newest content in view as the conversation grows.
     LaunchedEffect(chat.turns.size, (lastTurn as? Turn.Nuo)?.answer, (lastTurn as? Turn.Nuo)?.steps?.size) {
-        list.animateScrollToItem(chat.turns.lastIndex)
+        // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
+        if (chat.turns.isNotEmpty()) list.animateScrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
