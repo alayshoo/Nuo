@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -300,10 +303,12 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
     val f = picked?.let { if (first.size > 1) it.toFloat() / (first.size - 1) else 0f }
     Tick(picked)
     ChartCard {
+        // With nothing picked, the latest values; a pick reads its date instead.
+        val at = f ?: 1f
         Readout(
-            picked?.let { longDate(first[it].date) },
+            longDate(first[picked ?: first.lastIndex].date),
             metrics.mapIndexed { i, m ->
-                Reading(ledger.label(m), ledger.seriesOf(m, i).color, f?.let { at -> series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(at, it.size)].value) } })
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(at, it.size)].value) })
             },
             widest = metrics.mapIndexed { i, m -> series[i].map { figure(m, it.value) }.maxByOrNull { it.length } ?: "" },
         )
@@ -337,19 +342,40 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
     val reach = with(LocalDensity.current) { Reach.toPx() }
     Tick(picked)
     ChartCard {
+        // With nothing picked: stacked, the total of what is shown; grouped, each series' total over the range.
+        val total = shown.sumOf { values[it].sum() }
         Readout(
-            picked?.let { b -> bucketLabel(buckets[b], data.period.bucket) + if (stacked && shown.size > 1) " · ${money(shown.sumOf { values[it][b] })}" else "" },
+            when {
+                picked != null -> bucketLabel(buckets[picked!!], data.period.bucket) + if (stacked && shown.size > 1) " · ${money(shown.sumOf { values[it][picked!!] })}" else ""
+                stacked -> "Total · ${money(total)}"
+                else -> "Over the range"
+            },
             names.indices.map { i ->
                 Reading(
-                    names[i], colors[i], picked?.let { money(values[i][it]) },
+                    names[i], colors[i], picked?.let { money(values[i][it]) } ?: if (stacked) null else money(values[i].sum()),
                     shown = i !in hidden,
                     // Never hide the last one: an empty chart says nothing.
                     onToggle = if (stacked) ({ if (i in hidden) hidden.remove(i) else if (shown.size > 1) hidden.add(i) }) else null,
                     onSolo = if (stacked) ({ hidden.clear(); hidden.addAll(names.indices.filter { it != i }) }) else null,
                 )
             },
-            hint = if (stacked) "Touch a bar for values. Tap a name to hide it, or hold it to see it alone." else "Touch a bar to see its values",
-            widest = values.map { v -> v.map { money(it) }.maxByOrNull { it.length } ?: "" },
+            widest = values.map { v -> (v.map { money(it) } + money(v.sum())).maxByOrNull { it.length } ?: "" },
+            action = {
+                // With some layers hidden, one tap shows them all again.
+                AnimatedVisibility(
+                    hidden.isNotEmpty(),
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.6f),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.6f),
+                ) {
+                    Box(
+                        Modifier.offset(x = CornerNudge.x, y = CornerNudge.y).size(40.dp).clip(CircleShape)
+                            .clickable(onClickLabel = "Show all", role = androidx.compose.ui.semantics.Role.Button) { hidden.clear() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_revert), "Show all", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                }
+            },
         )
         Spacer(Modifier.height(16.dp))
         // Where each bucket's bars reach, as the charts draw them, so a touch above them is empty space.
@@ -372,27 +398,10 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
             b.takeIf { o.y in (top - reach)..(bottom + reach) }
         }
         val along = { o: Offset, size: Size -> bucketAt((o.x / size.width).coerceIn(0f, 1f), buckets.size) }
-        Box {
-            val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
-                .scrub(picked = { picked }, onPick = { picked = it }, hit = hit, slide = along)
-            if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
-            else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
-            // With some layers hidden, one tap shows them all again.
-            AnimatedVisibility(
-                hidden.isNotEmpty(),
-                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.6f),
-                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.6f),
-                modifier = Modifier.align(Alignment.TopStart),
-            ) {
-                NuoIconButton(
-                    R.drawable.ic_revert, "Show all", onClick = { hidden.clear() },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .shadow(2.dp, CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
-                )
-            }
-        }
+        val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
+            .scrub(picked = { picked }, onPick = { picked = it }, hit = hit, slide = along)
+        if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
+        else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
         BucketAxis(data)
     }
 }
@@ -482,6 +491,13 @@ private fun Tick(at: Int?) {
 
 private val LongDate = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK)
 private fun longDate(d: LocalDate) = LongDate.format(d)
+
+/**
+ * Moves a 40 dp touch area at the readout's top end to share a centre with
+ * the card's top-right corner (24 dp radius): 4 dp in from the top and the
+ * side, past the card's 18 dp top and 16 dp side padding.
+ */
+private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 4.dp, 4.dp - 18.dp)
 
 @Composable
 private fun ChartCard(content: @Composable () -> Unit) {
