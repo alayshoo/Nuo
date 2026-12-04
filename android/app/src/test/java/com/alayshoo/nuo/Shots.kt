@@ -354,6 +354,12 @@ class Shots {
         compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, top + 4f)) }
         advance(3_000)
         save("touch_stacked_cleared")
+        // So does a tap on the card's free space, here the readout's headline.
+        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, bottom - 10f)) }
+        advance(3_000)
+        compose.onAllNodesWithText(" · ", substring = true)[0].performTouchInput { click(centerRight - Offset(4f, 0f)) }
+        advance(3_000)
+        save("touch_stacked_cleared_card")
         // Holding a name shows it alone.
         compose.onAllNodesWithText("Leisure")[1].performTouchInput { longClick() }
         advance(3_000)
