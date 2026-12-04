@@ -23,10 +23,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         splash.setOnExitAnimationListener(::playSplashExit)
 
-        // Light system bars over the light sheet (top) and dock (bottom).
+        // Transparent system bars whose icons follow the light or dark theme.
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
 
         setContent {

@@ -88,7 +88,7 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
             state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = TopBarHeight + 8.dp, bottom = 24.dp,
+                start = 20.dp, end = 20.dp, top = TopBarBottom + 4.dp, bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -110,8 +110,14 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
 
 private val TopBarHeight = 64.dp
 
-/** Extra fade below the bar, where messages dissolve as they scroll up. */
-private val TopFade = 28.dp
+/** Solid background ends here, just under the title. */
+private val TopSolid = 52.dp
+
+/** Then fades out over this distance; messages only reach it once scrolled. */
+private val TopFade = 24.dp
+
+/** Where the bar's fade ends. The first message starts just below, so at rest nothing sits under it. */
+private val TopBarBottom = TopSolid + TopFade
 
 /**
  * Burger and the conversation's generated title, over a gradient from the
@@ -123,11 +129,11 @@ private fun TopBar(title: String) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(TopBarHeight + TopFade)
+            .height(TopBarBottom)
             .background(
                 Brush.verticalGradient(
                     0f to surface,
-                    TopBarHeight / (TopBarHeight + TopFade) * 0.75f to surface,
+                    TopSolid / TopBarBottom to surface,
                     1f to surface.copy(alpha = 0f),
                 ),
             ),
@@ -270,31 +276,63 @@ private fun Steps(turn: Turn.Nuo) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.surfaceContainer)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                turn.steps.forEach { StepRow(it) }
+                turn.steps.forEachIndexed { i, step -> StepRow(step, key = "${turn.id}-$i") }
             }
         }
     }
 }
 
+/**
+ * One step, itself folded: just "Reasoned" or "Used ledger.search" until
+ * opened, since a step's detail (reasoning, tool arguments and results)
+ * can run long.
+ */
 @Composable
-private fun StepRow(step: Step) {
-    Column {
-        Text(
-            text = when (step.kind) {
-                Step.Kind.Reasoning -> step.label
-                Step.Kind.Tool -> "Used ${step.label}"
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        Text(
-            text = step.detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun StepRow(step: Step, key: String) {
+    var open by rememberSaveable(key) { mutableStateOf(false) }
+    val motion = MaterialTheme.motionScheme
+    val colors = MaterialTheme.colorScheme
+    val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .toggleable(value = open, onValueChange = { open = it }, role = Role.Button)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when (step.kind) {
+                    Step.Kind.Reasoning -> step.label
+                    Step.Kind.Tool -> "Used ${step.label}"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSecondaryContainer,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                painterResource(R.drawable.ic_chevron), contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
+            )
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+        ) {
+            Text(
+                text = step.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+            )
+        }
     }
 }
 
