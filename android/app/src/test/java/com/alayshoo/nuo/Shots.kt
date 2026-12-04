@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
@@ -139,5 +141,55 @@ class Shots {
             compose.onNodeWithText("Setup").performClick()
             advance(3_000)
         }
+    }
+
+    /** Arranging widgets: held from the dock, a widget mid-drag, a resize, and the picker. */
+    @Test
+    fun arrange() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Nuo) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
+        advance(2_000)
+        save("arrange_light_editing")
+        // Drag the savings-rate tile down over the income chart.
+        compose.onNodeWithTag("widget-rate").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 40f))
+            moveBy(Offset(-60f, 260f))
+        }
+        advance(600)
+        save("arrange_light_dragging")
+        compose.onNodeWithTag("widget-rate").performTouchInput { up() }
+        advance(1_200)
+        save("arrange_light_dropped")
+        // Grow the asset-class ring to the full width.
+        compose.onNodeWithTag("widget-alloc").performTouchInput {
+            down(Offset(right - 30f, bottom - 30f))
+            moveBy(Offset(40f, 0f))
+            moveBy(Offset(width * 1.1f, 0f))
+            up()
+        }
+        advance(1_200)
+        save("arrange_light_resized")
+        compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(3_000)
+        save("arrange_light_end")
+        compose.onNodeWithText("Add widget").performClick()
+        advance(1_500)
+        save("arrange_light_picker")
+        compose.onNodeWithText("Line").performClick()
+        advance(800)
+        compose.onNodeWithText("Net worth").performClick()
+        compose.onNodeWithText("ETFs").performClick()
+        advance(400)
+        save("arrange_light_picker_line")
+        compose.onNodeWithText("Add").performClick()
+        advance(3_000)
+        save("arrange_light_added")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_500)
+        save("arrange_light_done")
     }
 }

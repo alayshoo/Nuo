@@ -34,7 +34,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -73,25 +86,82 @@ fun FinanceScreen(
     onOpenMenu: () -> Unit = {},
     ledger: Ledger = DemoLedger.ledger,
     widgets: List<Widget> = DefaultWidgets,
+    onWidgets: (List<Widget>) -> Unit = {},
+    editing: Boolean = false,
+    onEditing: (Boolean) -> Unit = {},
 ) {
     var period by rememberSaveable { mutableStateOf(Period.Year) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var rootTop by remember { mutableFloatStateOf(0f) }
 
-    Box(modifier.fillMaxSize()) {
+    BackHandler(enabled = editing) { onEditing(false) }
+
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { rootTop = it.positionInRoot().y }) {
+        val viewport = constraints.maxHeight.toFloat()
         Column(
             Modifier
                 .fillMaxSize()
                 .testTag("finance")
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(start = PageInset, end = PageInset, top = TopBarBottom, bottom = PageInset + 8.dp),
         ) {
-            NetWorthCard(data)
+            // While editing, the fixed parts step back so the widgets read as the thing being changed.
+            val rest by animateFloatAsState(if (editing) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "rest")
+            Column(Modifier.graphicsLayer { alpha = rest }) {
+                NetWorthCard(data)
+                Spacer(Modifier.height(14.dp))
+                PeriodToggle(period, { period = it })
+            }
             Spacer(Modifier.height(14.dp))
-            PeriodToggle(period, { period = it })
-            Spacer(Modifier.height(14.dp))
-            WidgetGrid(widgets) { WidgetBody(it, data) }
+            WidgetGrid(
+                widgets = widgets,
+                editing = editing,
+                onChange = onWidgets,
+                onStartEditing = { onEditing(true) },
+                onAdd = { adding = true },
+                scrollBy = { scroll.scrollBy(it) },
+                viewportTop = { rootTop },
+                viewportHeight = viewport,
+            ) { WidgetBody(it, data) }
         }
-        NuoTopBar(title = "Finance", onOpenMenu = onOpenMenu)
+        NuoTopBar(title = if (editing) "Arrange widgets" else "Finance", onOpenMenu = { onEditing(false); onOpenMenu() })
+        AnimatedVisibility(
+            editing,
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.8f),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 16.dp),
+        ) {
+            Text(
+                "Done",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable { onEditing(false) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+        }
+    }
+
+    if (adding) {
+        AddWidgetSheet(
+            ledger = ledger,
+            onDismiss = { adding = false },
+            onAdd = { kind ->
+                adding = false
+                val (w, h) = kind.defaultSize
+                onWidgets(widgets + Widget("w${System.currentTimeMillis()}", kind, w, h))
+                // Show where it landed: the end of the grid.
+                scope.launch {
+                    kotlinx.coroutines.delay(350)
+                    scroll.animateScrollTo(scroll.maxValue)
+                }
+            },
+        )
     }
 }
 
@@ -185,54 +255,5 @@ private fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
                 }
             }
         }
-    }
-}
-
-/**
- * Four square columns. Widgets are packed in order, each into the first
- * place it fits, scanning rows top to bottom; a smaller widget later in the
- * list can fill a hole an earlier, bigger one left.
- */
-@Composable
-fun WidgetGrid(widgets: List<Widget>, content: @Composable (Widget) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Layout(
-        content = {
-            widgets.forEach { w ->
-                Box(
-                    Modifier
-                        .shadow(3.dp, RoundedCornerShape(CardCorner), ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.10f))
-                        .background(colors.surfaceContainerHigh),
-                ) { content(w) }
-            }
-        },
-    ) { measurables, constraints ->
-        val gap = GridGap.roundToPx()
-        val cell = (constraints.maxWidth - gap * (Columns - 1)) / Columns
-        val places = pack(widgets)
-        val rows = places.maxOfOrNull { (p, w) -> p.second + w.h } ?: 0
-        val placeables = measurables.mapIndexed { i, m ->
-            val w = widgets[i]
-            m.measure(Constraints.fixed(cell * w.w + gap * (w.w - 1), cell * w.h + gap * (w.h - 1)))
-        }
-        layout(constraints.maxWidth, (rows * cell + (rows - 1).coerceAtLeast(0) * gap)) {
-            placeables.forEachIndexed { i, p ->
-                val (col, row) = places[i].first
-                p.place(col * (cell + gap), row * (cell + gap))
-            }
-        }
-    }
-}
-
-/** First-fit packing: (column, row) for each widget, in order. */
-internal fun pack(widgets: List<Widget>): List<Pair<Pair<Int, Int>, Widget>> {
-    val taken = mutableSetOf<Pair<Int, Int>>()
-    fun fits(c: Int, r: Int, w: Int, h: Int) = (0 until w).all { dx -> (0 until h).all { dy -> (c + dx to r + dy) !in taken } }
-    return widgets.map { w ->
-        val width = w.w.coerceIn(1, Columns)
-        val (col, row) = generateSequence(0) { it + 1 }
-            .firstNotNullOf { r -> (0..Columns - width).firstOrNull { c -> fits(c, r, width, w.h) }?.let { it to r } }
-        for (dx in 0 until width) for (dy in 0 until w.h) taken += col + dx to row + dy
-        (col to row) to w
     }
 }

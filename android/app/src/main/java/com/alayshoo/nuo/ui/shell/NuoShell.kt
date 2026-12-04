@@ -60,6 +60,8 @@ import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
 import com.alayshoo.nuo.finance.DemoLedger
 import com.alayshoo.nuo.ui.finance.FinanceScreen
+import com.alayshoo.nuo.ui.finance.WidgetStore
+import androidx.compose.ui.platform.LocalContext
 import com.alayshoo.nuo.ui.theme.NuoPalette
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
@@ -93,6 +95,10 @@ fun NuoShell(
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     var selectedChat by rememberSaveable { mutableIntStateOf(DemoHistory.CURRENT) }
+    val context = LocalContext.current
+    val widgetStore = remember { WidgetStore(context) }
+    var widgets by remember { mutableStateOf(widgetStore.load()) }
+    var editingWidgets by rememberSaveable { mutableStateOf(false) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
@@ -180,7 +186,15 @@ fun NuoShell(
                     .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding(),
             ) {
-                DestinationContent(current, onOpenMenu = { setMenu(true) })
+                DestinationContent(current, onOpenMenu = { setMenu(true) }) {
+                    FinanceScreen(
+                        onOpenMenu = { setMenu(true) },
+                        widgets = widgets,
+                        onWidgets = { widgets = it; widgetStore.save(it) },
+                        editing = editingWidgets,
+                        onEditing = { editingWidgets = it },
+                    )
+                }
                 if (menuOpen) {
                     // Tapping or dragging the sheet beside the menu closes it.
                     Box(
@@ -223,7 +237,15 @@ fun NuoShell(
         if (!keyboardUp) {
             Dock(
                 selected = current,
-                onSelect = { current = it; if (menuOpen) setMenu(false) },
+                onSelect = { current = it; editingWidgets = false; if (menuOpen) setMenu(false) },
+                onLongPress = {
+                    // Holding Finance opens it, ready to arrange.
+                    if (it == Destination.Finance) {
+                        current = it
+                        if (menuOpen) setMenu(false)
+                        editingWidgets = true
+                    }
+                },
                 modifier = Modifier.navigationBarsPadding(),
             )
         }
@@ -238,7 +260,7 @@ fun NuoShell(
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit) {
+private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -254,7 +276,7 @@ private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit) {
     ) { destination ->
         when (destination) {
             Destination.Nuo -> ChatScreen(onOpenMenu = onOpenMenu)
-            Destination.Finance -> FinanceScreen(onOpenMenu = onOpenMenu)
+            Destination.Finance -> finance()
             else -> Placeholder(destination)
         }
     }

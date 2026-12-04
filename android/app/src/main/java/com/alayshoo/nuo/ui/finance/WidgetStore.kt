@@ -1,0 +1,82 @@
+package com.alayshoo.nuo.ui.finance
+
+import android.content.Context
+import com.alayshoo.nuo.finance.Breakdown
+import com.alayshoo.nuo.finance.Metric
+
+/** Smallest and largest a widget of this kind may be, in cells. */
+data class SizeRange(val minW: Int, val minH: Int, val maxW: Int = 4, val maxH: Int = 4)
+
+val WidgetKind.sizes: SizeRange
+    get() = when (this) {
+        is WidgetKind.Stat, WidgetKind.SavingsRate -> SizeRange(1, 1, maxH = 2)
+        is WidgetKind.Line -> SizeRange(2, 1)
+        is WidgetKind.Bars, is WidgetKind.Stacked, is WidgetKind.Ring, WidgetKind.Largest -> SizeRange(2, 2)
+    }
+
+/** The size a new widget of this kind starts at. */
+val WidgetKind.defaultSize: Pair<Int, Int>
+    get() = when (this) {
+        is WidgetKind.Stat, WidgetKind.SavingsRate -> 2 to 1
+        is WidgetKind.Ring, WidgetKind.Largest -> 2 to 2
+        is WidgetKind.Line, is WidgetKind.Bars, is WidgetKind.Stacked -> 4 to 2
+    }
+
+/**
+ * Keeps the user's arrangement between launches, as one line per widget:
+ * `id|w|h|kind`. Unreadable lines are skipped rather than failing the page.
+ */
+class WidgetStore(context: Context) {
+    private val prefs = context.getSharedPreferences("finance", Context.MODE_PRIVATE)
+
+    fun load(): List<Widget> =
+        prefs.getString(KEY, null)?.lines()?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() } ?: DefaultWidgets
+
+    fun save(widgets: List<Widget>) {
+        prefs.edit().putString(KEY, widgets.joinToString("\n", transform = ::encode)).apply()
+    }
+
+    companion object {
+        private const val KEY = "widgets.v1"
+
+        fun encode(w: Widget): String = "${w.id}|${w.w}|${w.h}|${encode(w.kind)}"
+
+        private fun encode(k: WidgetKind): String = when (k) {
+            is WidgetKind.Stat -> "stat:${k.metric.key}"
+            is WidgetKind.Line -> "line:" + k.metrics.joinToString(",") { it.key }
+            is WidgetKind.Bars -> "bars:" + k.metrics.joinToString(",") { it.key }
+            is WidgetKind.Stacked -> "stacked:${k.breakdown.name}"
+            is WidgetKind.Ring -> "ring:${k.breakdown.name}"
+            WidgetKind.Largest -> "largest"
+            WidgetKind.SavingsRate -> "rate"
+        }
+
+        fun decode(line: String): Widget? = runCatching {
+            val (id, w, h, kind) = line.split("|", limit = 4)
+            val type = kind.substringBefore(":")
+            val arg = kind.substringAfter(":", "")
+            val k = when (type) {
+                "stat" -> WidgetKind.Stat(metric(arg)!!)
+                "line" -> WidgetKind.Line(arg.split(",").map { metric(it)!! })
+                "bars" -> WidgetKind.Bars(arg.split(",").map { metric(it) as Metric.Flow })
+                "stacked" -> WidgetKind.Stacked(Breakdown.valueOf(arg))
+                "ring" -> WidgetKind.Ring(Breakdown.valueOf(arg))
+                "largest" -> WidgetKind.Largest
+                "rate" -> WidgetKind.SavingsRate
+                else -> return null
+            }
+            Widget(id, k, w.toInt(), h.toInt())
+        }.getOrNull()
+
+        fun metric(key: String): Metric? = when {
+            key == Metric.NetWorth.key -> Metric.NetWorth
+            key == Metric.Income.key -> Metric.Income
+            key == Metric.Spending.key -> Metric.Spending
+            key == Metric.Saved.key -> Metric.Saved
+            key.startsWith("class-") -> Metric.AssetClassValue(key.removePrefix("class-").toLong())
+            key.startsWith("inst-") -> Metric.InstitutionValue(key.removePrefix("inst-").toLong())
+            key.startsWith("cat-") -> Metric.CategorySpending(key.removePrefix("cat-").toLong())
+            else -> null
+        }
+    }
+}
