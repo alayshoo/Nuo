@@ -243,7 +243,7 @@ class Shots {
         advance(1_500)
         compose.onAllNodesWithText("Holdings")[0].performClick()
         var t = 0L
-        for (at in listOf(64L, 160, 240, 320, 420, 600)) {
+        for (at in listOf(100L, 160, 220, 300, 400, 600)) {
             advance(at - t); t = at
             save("motion_open_%04d".format(at))
         }

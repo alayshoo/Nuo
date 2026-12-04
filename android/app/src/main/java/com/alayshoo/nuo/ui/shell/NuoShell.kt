@@ -81,8 +81,12 @@ private const val FadeOutMs = 90
 private const val FadeInMs = 210
 
 /** Finance pages: a longer enter, and a short wait for the closing menu. */
-private const val PageInMs = 300
-private const val PageEnterDelayMs = 120
+private const val PageSlideMs = 450
+private const val PageFadeMs = 220
+private const val PageFadeOutMs = 120
+private const val PageEnterDelayMs = 100
+private val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+private val LinearOutSlowIn = CubicBezierEasing(0f, 0f, 0.2f, 1f)
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
@@ -216,11 +220,13 @@ fun NuoShell(
                             val forward = targetState != null
                             val delay = if (forward) PageEnterDelayMs else 0
                             val dir = if (forward) 1 else -1
-                            (fadeIn(tween(PageInMs, delayMillis = delay + FadeOutMs, easing = EmphasizedDecelerate)) +
-                                slideInHorizontally(tween(PageInMs + FadeOutMs, delayMillis = delay, easing = EmphasizedDecelerate)) { dir * it / 5 })
+                            // The fade starts with the slide (not after the old page has gone), or
+                            // the new page would only show up once its movement was nearly over.
+                            (fadeIn(tween(PageFadeMs, delayMillis = delay + 40, easing = LinearOutSlowIn)) +
+                                slideInHorizontally(tween(PageSlideMs, delayMillis = delay, easing = Emphasized)) { dir * it / 4 })
                                 .togetherWith(
-                                    fadeOut(tween(FadeOutMs, delayMillis = delay, easing = EmphasizedAccelerate)) +
-                                        slideOutHorizontally(tween(PageInMs + FadeOutMs, delayMillis = delay, easing = EmphasizedDecelerate)) { -dir * it / 5 },
+                                    fadeOut(tween(PageFadeOutMs, delayMillis = delay, easing = EmphasizedAccelerate)) +
+                                        slideOutHorizontally(tween(PageSlideMs, delayMillis = delay, easing = Emphasized)) { -dir * it / 4 },
                                 )
                         },
                         label = "financePage",
