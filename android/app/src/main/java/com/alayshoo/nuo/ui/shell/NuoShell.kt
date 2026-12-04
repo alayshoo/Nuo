@@ -83,10 +83,9 @@ private const val FadeOutMs = 90
 private const val FadeInMs = 210
 
 /** Finance pages: a longer enter, and a short wait for the closing menu. */
-private const val PageSlideMs = 400
-private const val PageFadeMs = 200
+private const val PageSlideMs = 350
+private const val PageFadeMs = 180
 private const val PageFadeOutMs = 120
-private const val PageEnterDelayMs = 100
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
@@ -213,20 +212,15 @@ fun NuoShell(
                     AnimatedContent(
                         targetState = financePage,
                         // Material's shared axis on x: going into a page slides in from the right,
-                        // back slides out to it. Opened from the menu, the page starts a beat later and
-                        // runs longer, so the motion plays as the sheet comes back into view rather than
-                        // finishing while it is still beside the menu.
+                        // back slides out to it. Opened from the menu, it starts at once and runs as long
+                        // as the menu takes to close, so both move as one gesture rather than two steps.
                         transitionSpec = {
-                            val forward = targetState != null
-                            val delay = if (forward) PageEnterDelayMs else 0
-                            val dir = if (forward) 1 else -1
-                            // The fade starts with the slide (not after the old page has gone), or
-                            // the new page would only show up once its movement was nearly over.
-                            (fadeIn(tween(PageFadeMs, delayMillis = delay + 60, easing = LinearEasing)) +
-                                slideInHorizontally(tween(PageSlideMs, delayMillis = delay, easing = FastOutSlowInEasing)) { dir * it / 4 })
+                            val dir = if (targetState != null) 1 else -1
+                            (fadeIn(tween(PageFadeMs, easing = LinearEasing)) +
+                                slideInHorizontally(tween(PageSlideMs, easing = FastOutSlowInEasing)) { dir * it / 4 })
                                 .togetherWith(
-                                    fadeOut(tween(PageFadeOutMs, delayMillis = delay, easing = EmphasizedAccelerate)) +
-                                        slideOutHorizontally(tween(PageSlideMs, delayMillis = delay, easing = FastOutSlowInEasing)) { -dir * it / 4 },
+                                    fadeOut(tween(PageFadeOutMs, easing = EmphasizedAccelerate)) +
+                                        slideOutHorizontally(tween(PageSlideMs, easing = FastOutSlowInEasing)) { -dir * it / 4 },
                                 )
                         },
                         label = "financePage",
