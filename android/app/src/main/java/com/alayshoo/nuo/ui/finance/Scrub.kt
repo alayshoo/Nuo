@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -113,35 +112,28 @@ fun Readout(
     Box {
         if (widest != null) {
             // Takes the room the fullest state needs, every value at its widest, unseen.
-            ReadoutBody(title, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, Modifier.alpha(0f), interactive = false) {}
+            ReadoutBody(title, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, Modifier.alpha(0f), interactive = false)
         }
-        ReadoutBody(title, readings, Modifier, interactive = true, action = action)
+        ReadoutBody(title, readings, Modifier, interactive = true)
+        // Over the title's end rather than beside it, so it adds no height of its own.
+        Box(Modifier.align(Alignment.TopEnd)) { action() }
     }
 }
 
 /** The total, or the picked date and its total: the readout's headline. */
 private val ReadoutTitle = androidx.compose.ui.text.TextStyle(
-    fontFamily = com.alayshoo.nuo.ui.theme.Poppins, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
+    fontFamily = com.alayshoo.nuo.ui.theme.Poppins, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 24.sp,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReadoutBody(title: String, readings: List<Reading>, modifier: Modifier, interactive: Boolean, action: @Composable () -> Unit) {
+private fun ReadoutBody(title: String, readings: List<Reading>, modifier: Modifier, interactive: Boolean) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     Column(modifier) {
-        // As tall as the action's button whether or not it shows, so nothing shifts when it comes and goes.
-        Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                title,
-                style = ReadoutTitle,
-                color = colors.onSurface,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            action()
-        }
-        Spacer(Modifier.size(2.dp))
+        // Leaves the end free for the action.
+        Text(title, style = ReadoutTitle, color = colors.onSurface, maxLines = 1, modifier = Modifier.padding(end = 28.dp))
+        Spacer(Modifier.size(4.dp))
         val toggles = readings.any { it.onToggle != null }
         FlowRow(
             Modifier.offset(x = if (toggles) (-8).dp else 0.dp),

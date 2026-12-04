@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -365,10 +367,13 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
                     enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.6f),
                     exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.6f),
                 ) {
-                    NuoIconButton(
-                        R.drawable.ic_revert, "Show all", onClick = { hidden.clear() },
-                        modifier = Modifier.offset(x = CornerNudge.x, y = CornerNudge.y).size(36.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-                    )
+                    Box(
+                        Modifier.offset(x = CornerNudge.x, y = CornerNudge.y).size(40.dp).clip(CircleShape)
+                            .clickable(onClickLabel = "Show all", role = androidx.compose.ui.semantics.Role.Button) { hidden.clear() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_revert), "Show all", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
                 }
             },
         )
@@ -488,11 +493,11 @@ private val LongDate = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy
 private fun longDate(d: LocalDate) = LongDate.format(d)
 
 /**
- * Moves a 36 dp button at the end of the readout's first row to share a
- * centre with the card's top-right corner (24 dp radius): 6 dp in from the
- * top and the side, past the card's 18 dp top and 16 dp side padding.
+ * Moves a 40 dp touch area at the readout's top end to share a centre with
+ * the card's top-right corner (24 dp radius): 4 dp in from the top and the
+ * side, past the card's 18 dp top and 16 dp side padding.
  */
-private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 6.dp, 24.dp - (18.dp + 18.dp))
+private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 4.dp, 4.dp - 18.dp)
 
 @Composable
 private fun ChartCard(content: @Composable () -> Unit) {
