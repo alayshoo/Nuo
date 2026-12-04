@@ -254,4 +254,59 @@ class Shots {
             save("motion_back_%04d".format(at))
         }
     }
+
+    /** Every default widget opened up, and its page scrolled, in light; a few in dark. */
+    @Test
+    fun details() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+        val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes")
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
+                // Swipe until the widget sits well inside the page: the test clock only moves when told.
+                repeat(8) {
+                    val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
+                    val card = compose.onNodeWithTag("widget-$id").fetchSemanticsNode().boundsInRoot
+                    val by = (card.center.y - page.center.y).coerceIn(-page.height * 0.6f, page.height * 0.6f)
+                    if (kotlin.math.abs(by) < page.height * 0.2f) return@repeat
+                    compose.onNodeWithTag("finance").performTouchInput {
+                        val x = width * 0.02f
+                        swipe(Offset(x, centerY + by / 2), Offset(x, centerY - by / 2), durationMillis = 600)
+                    }
+                    advance(1_500)
+                }
+                compose.onNodeWithTag("widget-$id").performClick()
+                advance(1_500)
+                save("detail_${theme}_$id")
+                compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+                advance(2_500)
+                save("detail_${theme}_${id}_2")
+                compose.onNodeWithContentDescription("Back").performClick()
+                advance(1_500)
+            }
+        }
+    }
+
+    /** A widget growing into its page, and shrinking back. */
+    @Test
+    fun detailMotion() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+        compose.onNodeWithTag("widget-spent").performClick()
+        var t = 0L
+        for (at in listOf(32L, 96, 160, 240, 320, 480)) {
+            advance(at - t); t = at
+            save("expand_open_%04d".format(at))
+        }
+        compose.onNodeWithContentDescription("Back").performClick()
+        t = 0L
+        for (at in listOf(32L, 96, 160, 240, 320, 480)) {
+            advance(at - t); t = at
+            save("expand_back_%04d".format(at))
+        }
+    }
 }

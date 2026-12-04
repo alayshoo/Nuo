@@ -171,7 +171,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
         Metric.SavingsRate -> {
             val income = flow(Metric.Income)
             val saved = flow(Metric.Saved)
-            income.indices.map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
+            // A bucket whose income has not arrived yet (the month just begun) has no rate; it is left off the end.
+            val last = income.indexOfLast { it.value > 0 }
+            (0..last).map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
         }
     }
 
@@ -246,10 +248,51 @@ class Analytics(val ledger: Ledger, val period: Period) {
         }
     }
 
-    /** Descriptions seen in three or more months at about the same amount: rent, bills, subscriptions. */
+    // Detail: what sits behind one figure.
+
+    /** How a metric moved over the range: a balance from first to last, a ratio from first bucket to last. */
+    fun change(metric: Metric): Double? = when (metric) {
+        is Metric.Balance -> balance(metric).let { if (it.size < 2) null else it.last().value - it.first().value }
+        else -> null
+    }
+
+    /** The products a balance is made of, with today's signed value, largest first. */
+    fun holdings(metric: Metric.Balance): List<Pair<Product, Double>> {
+        val last = byDate.values.lastOrNull().orEmpty()
+        return ledger.products.filter { metric.includes(it) }
+            .map { p -> p to last.filter { it.productId == p.id }.sumOf(::signed) }
+            .filter { it.second != 0.0 }
+            .sortedByDescending { it.second }
+    }
+
+    /** The transactions a flow counts in range, newest first. */
+    fun transactions(metric: Metric.Flow): List<Transaction> =
+        inRange.filter { it.counts(metric) != 0.0 }.sortedWith(compareByDescending<Transaction> { it.date }.thenByDescending { it.id })
+
+    /** Where a category's spending went: its sub-categories over the range, largest first. */
+    fun subcategorySlices(categoryId: Long): List<Slice> {
+        val top = ledger.category(categoryId)
+        return inRange.filter { it.kind == TxKind.Expense && ledger.topCategory(it.categoryId)?.id == categoryId }
+            .groupBy { ledger.category(it.categoryId) }
+            .map { (c, t) -> Slice("cat-${c?.id}", if (c == null || c.id == categoryId) "Other ${top?.name?.lowercase() ?: ""}".trim() else c.name, null, -t.sumOf { it.amount.toDouble() }) }
+            .sortedByDescending { it.value }
+    }
+
+    /**
+     * Regulars, which are not one-offs: paid in at least three months and in most
+     * of the months since first seen (rent, bills whose amount moves with the
+     * season, subscriptions, the weekly shop), or at about the same amount each
+     * time. A trip or a new laptop now and then stays a one-off.
+     */
     private val recurring: Set<String> by lazy {
         ledger.transactions.groupBy { it.description }
-            .filterValues { t -> t.map { it.date.withDayOfMonth(1) }.distinct().size >= 3 && t.maxOf { it.amount.abs() }.toDouble() <= 1.25 * t.minOf { it.amount.abs() }.toDouble() }
+            .filterValues { t ->
+                val months = t.map { it.date.withDayOfMonth(1) }.distinct()
+                if (months.size < 3) return@filterValues false
+                val span = java.time.temporal.ChronoUnit.MONTHS.between(months.min(), today.withDayOfMonth(1)) + 1
+                val steady = t.maxOf { it.amount.abs() }.toDouble() <= 1.25 * t.minOf { it.amount.abs() }.toDouble()
+                steady || months.size * 2 >= span
+            }
             .keys
     }
 
