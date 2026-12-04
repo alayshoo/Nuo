@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -77,6 +79,10 @@ private val SheetCorner = 28.dp
 // Material motion tokens for fade-through.
 private const val FadeOutMs = 90
 private const val FadeInMs = 210
+
+/** Finance pages: a longer enter, and a short wait for the closing menu. */
+private const val PageInMs = 300
+private const val PageEnterDelayMs = 120
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
@@ -202,10 +208,20 @@ fun NuoShell(
                     // The Finance pages replace its home in the sheet; back returns to it.
                     AnimatedContent(
                         targetState = financePage,
+                        // Material's shared axis on x: going into a page slides in from the right,
+                        // back slides out to it. Opened from the menu, the page starts a beat later and
+                        // runs longer, so the motion plays as the sheet comes back into view rather than
+                        // finishing while it is still beside the menu.
                         transitionSpec = {
-                            (fadeIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate)) +
-                                scaleIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate), initialScale = 0.92f, transformOrigin = TransformOrigin(0f, 0f)))
-                                .togetherWith(fadeOut(tween(FadeOutMs, easing = EmphasizedAccelerate)))
+                            val forward = targetState != null
+                            val delay = if (forward) PageEnterDelayMs else 0
+                            val dir = if (forward) 1 else -1
+                            (fadeIn(tween(PageInMs, delayMillis = delay + FadeOutMs, easing = EmphasizedDecelerate)) +
+                                slideInHorizontally(tween(PageInMs + FadeOutMs, delayMillis = delay, easing = EmphasizedDecelerate)) { dir * it / 5 })
+                                .togetherWith(
+                                    fadeOut(tween(FadeOutMs, delayMillis = delay, easing = EmphasizedAccelerate)) +
+                                        slideOutHorizontally(tween(PageInMs + FadeOutMs, delayMillis = delay, easing = EmphasizedDecelerate)) { -dir * it / 5 },
+                                )
                         },
                         label = "financePage",
                     ) { page ->
