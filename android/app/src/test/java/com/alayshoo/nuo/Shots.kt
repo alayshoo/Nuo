@@ -54,7 +54,16 @@ class Shots {
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun advance(ms: Long) = compose.mainClock.advanceTimeBy(ms)
+    /**
+     * Moves the test clock on, then runs what is waiting on the main looper:
+     * state written by a touch reaches composition through a looper post, which
+     * the clock alone does not run while nothing on screen is animating.
+     */
+    private fun advance(ms: Long) {
+        compose.mainClock.advanceTimeBy(ms)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(32)
+    }
 
     /** The menu opening over the chat, fully open, and searching, in both themes. */
     @Test

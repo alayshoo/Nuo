@@ -140,7 +140,14 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
         when (val kind = widget.kind) {
             is WidgetKind.Stat -> {
                 val metric = kind.metric
-                Title(ledger.label(metric))
+                if (pinned && !small) {
+                    // Set to last month, the card says so beside its title, where there is room.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Title(ledger.label(metric), Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Last month", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                    }
+                } else Title(ledger.label(metric))
                 val value = data.value(metric)
                 val line = data.series(metric).map { it.value }
                 val trend = metric !is Metric.Flow && !pinned
@@ -162,8 +169,8 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                         LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp))
                     }
                 } else figure()
-                // Set to last month, the card says so under its figure.
-                if (pinned && widget.h == 1) Caption("Last month")
+                // A one-cell card has no room beside its title, so it says so under its figure.
+                if (pinned && small && widget.h == 1) Caption("Last month")
                 if (widget.h >= 2 && widget.w >= 2 && trend) {
                     Spacer(Modifier.height(6.dp))
                     LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
