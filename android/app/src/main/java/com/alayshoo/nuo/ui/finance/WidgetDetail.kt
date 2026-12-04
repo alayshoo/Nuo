@@ -367,7 +367,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
                 ) {
                     NuoIconButton(
                         R.drawable.ic_revert, "Show all", onClick = { hidden.clear() },
-                        modifier = Modifier.offset(x = 6.dp).size(36.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
+                        modifier = Modifier.offset(x = CornerNudge.x, y = CornerNudge.y).size(36.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
                     )
                 }
             },
@@ -486,6 +486,13 @@ private fun Tick(at: Int?) {
 
 private val LongDate = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK)
 private fun longDate(d: LocalDate) = LongDate.format(d)
+
+/**
+ * Moves a 36 dp button at the end of the readout's first row to share a
+ * centre with the card's top-right corner (24 dp radius): 6 dp in from the
+ * top and the side, past the card's 18 dp top and 16 dp side padding.
+ */
+private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 6.dp, 24.dp - (18.dp + 18.dp))
 
 @Composable
 private fun ChartCard(content: @Composable () -> Unit) {

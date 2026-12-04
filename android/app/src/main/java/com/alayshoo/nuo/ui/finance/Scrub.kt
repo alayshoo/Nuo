@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 /**
@@ -118,6 +119,11 @@ fun Readout(
     }
 }
 
+/** The total, or the picked date and its total: the readout's headline. */
+private val ReadoutTitle = androidx.compose.ui.text.TextStyle(
+    fontFamily = com.alayshoo.nuo.ui.theme.Poppins, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReadoutBody(title: String, readings: List<Reading>, modifier: Modifier, interactive: Boolean, action: @Composable () -> Unit) {
@@ -128,7 +134,7 @@ private fun ReadoutBody(title: String, readings: List<Reading>, modifier: Modifi
         Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = ReadoutTitle,
                 color = colors.onSurface,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
