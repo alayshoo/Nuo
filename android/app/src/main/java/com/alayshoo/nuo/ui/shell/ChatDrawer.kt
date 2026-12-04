@@ -39,6 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.alayshoo.nuo.ui.theme.Poppins
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
@@ -63,6 +67,14 @@ private val BottomCorner = ListInset + RowHeight / 2
 
 /** Square on the left, where the menu meets the screen's edge. */
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
+
+/** "Today", "Yesterday"…: the titles' face, Poppins, at a small size in ink teal. */
+private val GroupLabelStyle = TextStyle(
+    fontFamily = Poppins,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 13.sp,
+    lineHeight = 18.sp,
+)
 
 /**
  * The menu behind the burger: settings, search and a new chat across the
@@ -109,8 +121,8 @@ fun ChatDrawer(
                 item(key = "group-$group") {
                     Text(
                         group,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
+                        style = GroupLabelStyle,
+                        color = colors.primary,
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }

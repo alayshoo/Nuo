@@ -88,7 +88,11 @@ class DemoChat {
         update(
             listOf(reasoning, sleep, compare),
             answer = """
+                ## Your sleep this week
+
                 Fairly well. You've averaged **7 h 05 min** a night, with Tuesday the outlier at just under six hours.
+
+                ### Night by night
 
                 | Night | Asleep | Woke | Duration | Deep | REM | vs. last week |
                 |-------|-------:|-----:|---------:|-----:|----:|:-------------:|
