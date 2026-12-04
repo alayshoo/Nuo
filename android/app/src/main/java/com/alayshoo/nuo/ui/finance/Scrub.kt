@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -96,40 +97,45 @@ data class Reading(
 )
 
 /**
- * Above a chart: with nothing picked, a hint and the series' names; with a
- * pick, its date and each series' value there. It is as tall as its fullest
- * state from the start (every value at its widest, from [widest]), so the
- * chart below never moves as a finger lands or slides.
+ * Above a chart: a title (a total, or the picked date) with [action] at its
+ * end, then each series' name and, where there is one, its value. It is as
+ * tall as its fullest state from the start (every value at its widest, from
+ * [widest]), so the chart below never moves as a finger lands or slides.
  */
 @Composable
 fun Readout(
-    title: String?,
+    title: String,
     readings: List<Reading>,
-    hint: String = "Touch the chart to see its values",
     widest: List<String>? = null,
+    action: @Composable () -> Unit = {},
 ) {
     Box {
         if (widest != null) {
-            // Takes the room the fullest state needs (the longer of hint and title, every value at its widest), unseen.
-            ReadoutBody(hint, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, hint, Modifier.alpha(0f), interactive = false)
+            // Takes the room the fullest state needs, every value at its widest, unseen.
+            ReadoutBody(title, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, Modifier.alpha(0f), interactive = false) {}
         }
-        ReadoutBody(title, readings, hint, Modifier, interactive = true)
+        ReadoutBody(title, readings, Modifier, interactive = true, action = action)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReadoutBody(title: String?, readings: List<Reading>, hint: String, modifier: Modifier, interactive: Boolean) {
+private fun ReadoutBody(title: String, readings: List<Reading>, modifier: Modifier, interactive: Boolean, action: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     Column(modifier) {
-        Text(
-            title ?: hint,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (title != null) colors.onSurface else colors.onSurfaceVariant,
-            maxLines = 2,
-        )
-        Spacer(Modifier.size(6.dp))
+        // As tall as the action's button whether or not it shows, so nothing shifts when it comes and goes.
+        Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onSurface,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            action()
+        }
+        Spacer(Modifier.size(2.dp))
         val toggles = readings.any { it.onToggle != null }
         FlowRow(
             Modifier.offset(x = if (toggles) (-8).dp else 0.dp),
