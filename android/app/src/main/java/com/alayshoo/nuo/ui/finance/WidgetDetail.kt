@@ -348,7 +348,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
                     onSolo = if (stacked) ({ hidden.clear(); hidden.addAll(names.indices.filter { it != i }) }) else null,
                 )
             },
-            hint = if (stacked) "Touch a bar for values; tap a name to hide it, hold it to see it alone" else "Touch a bar to see its values",
+            hint = if (stacked) "Touch a bar for values. Tap a name to hide it, or hold it to see it alone." else "Touch a bar to see its values",
             widest = values.map { v -> v.map { money(it) }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))

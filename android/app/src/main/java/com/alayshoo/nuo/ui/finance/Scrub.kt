@@ -110,8 +110,8 @@ fun Readout(
 ) {
     Box {
         if (widest != null) {
-            // Takes the room the fullest pick needs, without being seen.
-            ReadoutBody("Widest", readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, hint, Modifier.alpha(0f), interactive = false)
+            // Takes the room the fullest state needs (the longer of hint and title, every value at its widest), unseen.
+            ReadoutBody(hint, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, hint, Modifier.alpha(0f), interactive = false)
         }
         ReadoutBody(title, readings, hint, Modifier, interactive = true)
     }
@@ -127,7 +127,7 @@ private fun ReadoutBody(title: String?, readings: List<Reading>, hint: String, m
             title ?: hint,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal),
             color = if (title != null) colors.onSurface else colors.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
         )
         Spacer(Modifier.size(6.dp))
         val toggles = readings.any { it.onToggle != null }

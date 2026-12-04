@@ -344,7 +344,7 @@ class Shots {
         compose.onNodeWithTag("widget-cats").performClick()
         advance(1_500)
         save("touch_stacked")
-        compose.onAllNodesWithText("Home")[0].performClick()
+        compose.onAllNodesWithText("Home").onLast().performClick()
         advance(3_000)
         save("touch_stacked_hidden")
         compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, bottom - 10f)) }
@@ -355,7 +355,7 @@ class Shots {
         advance(3_000)
         save("touch_stacked_cleared")
         // Holding a name shows it alone.
-        compose.onAllNodesWithText("Leisure")[0].performTouchInput { longClick() }
+        compose.onAllNodesWithText("Leisure").onLast().performTouchInput { longClick() }
         advance(3_000)
         save("touch_stacked_solo")
         compose.onNodeWithContentDescription("Show all").performClick()
