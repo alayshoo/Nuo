@@ -127,7 +127,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     // Flows.
 
-    private val inRange = ledger.transactions.filter { from == null || !it.date.isBefore(from) }
+    /** Flows count whole buckets, so the first bar is never a sliver of a month. */
+    private val flowFrom = from?.let { period.bucket.start(it) }
+    private val inRange = ledger.transactions.filter { flowFrom == null || !it.date.isBefore(flowFrom) }
 
     private fun Transaction.counts(metric: Metric.Flow): Double {
         val a = amount.toDouble()
@@ -143,7 +145,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     /** Bucket starts covering the range. */
     val buckets: List<LocalDate> by lazy {
         val b = period.bucket
-        val first = b.start(from ?: ledger.transactions.minOf { it.date })
+        val first = flowFrom ?: b.start(ledger.transactions.minOf { it.date })
         generateSequence(first) { b.next(it) }.takeWhile { !it.isAfter(today) }.toList()
     }
 

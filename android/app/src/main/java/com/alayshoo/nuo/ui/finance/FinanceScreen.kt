@@ -83,7 +83,7 @@ fun FinanceScreen(
                 .fillMaxSize()
                 .testTag("finance")
                 .verticalScroll(rememberScrollState())
-                .padding(start = PageInset, end = PageInset, top = TopBarBottom - 12.dp, bottom = PageInset + 8.dp),
+                .padding(start = PageInset, end = PageInset, top = TopBarBottom, bottom = PageInset + 8.dp),
         ) {
             NetWorthCard(data)
             Spacer(Modifier.height(14.dp))
@@ -98,32 +98,33 @@ fun FinanceScreen(
 /** The total, how it moved over the range, and its line, on the app's ink. */
 @Composable
 private fun NetWorthCard(data: Analytics) {
-    val colors = MaterialTheme.colorScheme
+    // Nuo's ink in both themes, like Nuo's own colours; text in the light canvas colour.
+    val onCard = NuoPalette.Canvas
     val change = data.netWorthChange
     val start = data.netWorthNow - change
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(CardCorner + 4.dp))
-            .background(colors.primary)
+            .background(NuoPalette.Ink)
             .padding(top = 20.dp, bottom = 16.dp),
     ) {
         Column(Modifier.padding(horizontal = 22.dp)) {
-            Text("Net worth", style = MaterialTheme.typography.labelLarge, color = colors.onPrimary.copy(alpha = 0.75f))
-            Text(money(data.netWorthNow), style = NetWorthStyle, color = colors.onPrimary)
+            Text("Net worth", style = MaterialTheme.typography.labelLarge, color = onCard.copy(alpha = 0.75f))
+            Text(money(data.netWorthNow), style = NetWorthStyle, color = onCard)
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "${moneyDelta(change)}  ·  ${if (start != 0.0) percent(change / start) else "—"}",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.onPrimary,
+                    color = onCard,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.onPrimary.copy(alpha = 0.12f))
+                        .background(onCard.copy(alpha = 0.12f))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(sinceLabel(data.period), style = MaterialTheme.typography.labelMedium, color = colors.onPrimary.copy(alpha = 0.75f))
+                Text(sinceLabel(data.period), style = MaterialTheme.typography.labelMedium, color = onCard.copy(alpha = 0.75f))
             }
         }
         Spacer(Modifier.height(14.dp))

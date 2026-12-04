@@ -110,14 +110,24 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                     is Metric.Flow -> data.total(metric) to data.flow(metric).map { it.value }
                     is Metric.Balance -> data.balance(metric).let { it.last().value to it.map { p -> p.value } }
                 }
-                Text(
-                    if (small) moneyShort(value) else money(value),
-                    style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
-                )
-                if (widget.w >= 2 && metric is Metric.Balance) {
+                val figure = @Composable {
+                    Text(
+                        if (small) moneyShort(value) else money(value),
+                        style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
+                    )
+                }
+                if (widget.h == 1 && widget.w >= 2 && metric is Metric.Balance) {
+                    // One row high: the sparkline sits beside the figure.
+                    Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        figure()
+                        Spacer(Modifier.width(12.dp))
+                        LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp))
+                    }
+                } else figure()
+                if (widget.h >= 2 && widget.w >= 2 && metric is Metric.Balance) {
                     Spacer(Modifier.height(6.dp))
                     LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
-                } else if (metric is Metric.Flow && !small) {
+                } else if (metric is Metric.Flow && widget.h >= 2) {
                     Spacer(Modifier.weight(1f))
                     Caption("Over the selected range")
                 }
@@ -125,11 +135,13 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
             WidgetKind.SavingsRate -> {
                 Title("Savings rate")
                 Text(percent(data.savingsRate), style = FigureLarge, color = colors.onSurface)
-                Spacer(Modifier.weight(1f))
-                Caption("${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}")
+                if (widget.h >= 2) {
+                    Spacer(Modifier.weight(1f))
+                    Caption("${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}")
+                }
             }
             is WidgetKind.Line -> {
-                Title(kind.metrics.joinToString(" and ") { ledger.label(it) })
+                Title(sentence(kind.metrics.map { ledger.label(it) }))
                 val lines = kind.metrics.map { m ->
                     when (m) { is Metric.Flow -> data.flow(m); is Metric.Balance -> data.balance(m) }.map { it.value }
                 }
@@ -138,7 +150,7 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
             }
             is WidgetKind.Bars -> {
                 Row(verticalAlignment = Alignment.Top) {
-                    Title(kind.metrics.joinToString(" and ") { ledger.label(it) }, Modifier.weight(1f))
+                    Title(sentence(kind.metrics.map { ledger.label(it) }), Modifier.weight(1f))
                     Legend(kind.metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color })
                 }
                 Spacer(Modifier.height(10.dp))
@@ -171,9 +183,9 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                 Title(kind.breakdown.label)
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.fillMaxHeight().width(64.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.size(64.dp), thickness = 0.22f)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         slices.forEach { SliceRow(it, total) }
                     }
                 }
@@ -181,13 +193,11 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
             WidgetKind.Largest -> {
                 Title("Largest expenses")
                 Spacer(Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    data.largestExpenses(if (widget.h >= 3) 7 else 4).forEach { t ->
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    data.largestExpenses(widget.h * 3 - 1).forEach { t ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(t.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(shortDate(t.date), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                            }
+                            Text(t.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
                             Text(moneyShort(-t.amount.toDouble()), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                         }
                     }
@@ -196,6 +206,11 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** "Income and spending": names after the first lose their capital unless they are proper names. */
+private fun sentence(labels: List<String>): String = labels.mapIndexed { i, l ->
+    if (i > 0 && l in setOf("Income", "Spending", "Saved", "Net worth")) l.lowercase() else l
+}.joinToString(" and ")
 
 @Composable
 private fun Title(text: String, modifier: Modifier = Modifier) {
@@ -237,7 +252,7 @@ private fun SliceRow(slice: Slice, total: Double) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(slice.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant))
         Spacer(Modifier.width(6.dp))
-        Text(slice.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.width(52.dp), maxLines = 1)
+        Text(slice.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(percent(slice.value / total), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
