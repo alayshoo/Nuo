@@ -149,7 +149,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     /** Flows count whole buckets, so the first bar is never a sliver of a month. */
     private val flowFrom = from?.let { period.bucket.start(it) }
-    private val inRange = ledger.transactions.filter { (flowFrom == null || !it.date.isBefore(flowFrom)) && !it.date.isAfter(until) }
+    // Last month counts from its first day, not from the Monday before it.
+    private val countFrom = if (period == Period.LastMonth) from else flowFrom
+    private val inRange = ledger.transactions.filter { (countFrom == null || !it.date.isBefore(countFrom)) && !it.date.isAfter(until) }
 
     private fun Transaction.counts(metric: Metric.Flow): Double {
         val a = amount.toDouble()
