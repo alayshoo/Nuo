@@ -38,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -69,22 +68,13 @@ private val BottomCorner = ListInset + RowHeight / 2
 /** Square on the left, where the menu meets the screen's edge. */
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
 
-/** Candidate styles for the "Today", "Yesterday" labels, under review. Never all caps. */
-enum class GroupLabel { Current, SectionTitle, DisplaySemiBold, DisplayMedium }
-
-@Composable
-private fun groupLabelStyle(option: GroupLabel): Pair<TextStyle, Color> {
-    val type = MaterialTheme.typography
-    val colors = MaterialTheme.colorScheme
-    fun poppins(weight: FontWeight) = TextStyle(fontFamily = Poppins, fontWeight = weight, fontSize = 13.sp, lineHeight = 18.sp)
-    return when (option) {
-        GroupLabel.Current -> type.labelMedium to colors.onSurfaceVariant
-        // Same size as the current label, but dark and semibold.
-        GroupLabel.SectionTitle -> type.labelMedium.copy(fontWeight = FontWeight.SemiBold) to colors.onSurface
-        GroupLabel.DisplaySemiBold -> poppins(FontWeight.SemiBold) to colors.primary
-        GroupLabel.DisplayMedium -> poppins(FontWeight.Medium) to colors.primary
-    }
-}
+/** "Today", "Yesterday"…: the titles' face, Poppins, at a small size in ink teal. */
+private val GroupLabelStyle = TextStyle(
+    fontFamily = Poppins,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 13.sp,
+    lineHeight = 18.sp,
+)
 
 /**
  * The menu behind the burger: settings, search and a new chat across the
@@ -98,9 +88,7 @@ fun ChatDrawer(
     onNewChat: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    groupLabel: GroupLabel = GroupLabel.Current,
 ) {
-    val (labelStyle, labelColor) = groupLabelStyle(groupLabel)
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(chats, query) {
@@ -133,8 +121,8 @@ fun ChatDrawer(
                 item(key = "group-$group") {
                     Text(
                         group,
-                        style = labelStyle,
-                        color = labelColor,
+                        style = GroupLabelStyle,
+                        color = colors.primary,
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }

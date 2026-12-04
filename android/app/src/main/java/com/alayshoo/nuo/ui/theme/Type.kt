@@ -9,9 +9,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 
-/** Poppins: ExtraBold for big, confident titles; Medium and SemiBold for small labels. */
+/** Poppins: ExtraBold for big, confident titles; SemiBold for small labels. */
 val Poppins = FontFamily(
-    Font(R.font.poppins_medium, FontWeight.Medium),
     Font(R.font.poppins_semibold, FontWeight.SemiBold),
     Font(R.font.poppins_extrabold, FontWeight.ExtraBold),
 )
