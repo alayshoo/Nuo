@@ -1,12 +1,9 @@
 package com.alayshoo.nuo.ui.finance
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.draw.alpha
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -23,41 +22,60 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 /**
- * Lets a finger pick a place along a chart. Touching selects at once; sliding
- * sideways moves the selection, while a mostly vertical move is left to the
- * page so it still scrolls. The pick stays after the finger lifts, so the
- * values can be read without holding on; [onSelect] gets how far along the
- * chart (0 to 1) it is.
+ * Lets a finger pick a place on a chart. [hit] says what lies under a point
+ * (null: nothing, such as the empty space above the bars); [slide] what lies
+ * under it while sliding sideways, where only the across matters.
+ *
+ * Touching picks at once. Touching empty space clears the pick, and so does
+ * tapping what is already picked. Sliding sideways moves the pick; a mostly
+ * vertical move is left to the page, so it still scrolls. A pick stays after
+ * the finger lifts, so its values can be read without holding on.
  */
-fun Modifier.scrub(onSelect: (Float) -> Unit): Modifier = pointerInput(Unit) {
+fun Modifier.scrub(
+    picked: () -> Int?,
+    onPick: (Int?) -> Unit,
+    hit: (Offset, Size) -> Int?,
+    slide: (Offset, Size) -> Int,
+): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        fun along(x: Float) = (x / size.width).coerceIn(0f, 1f)
-        onSelect(along(down.position.x))
+        val box = Size(size.width.toFloat(), size.height.toFloat())
+        val under = hit(down.position, box)
+        // Touching what is picked again lets go of it, unless the finger then slides.
+        val again = under != null && under == picked()
+        if (!again) onPick(under)
         var sideways = false
         var moved = Offset.Zero
         val slop = viewConfiguration.touchSlop
         while (true) {
-            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (!change.pressed) {
+                if (again && !sideways) onPick(null)
+                return@awaitEachGesture
+            }
             if (!sideways) {
                 moved += change.positionChange()
-                if (abs(moved.y) > slop && abs(moved.y) > abs(moved.x)) break
+                if (abs(moved.y) > slop && abs(moved.y) > abs(moved.x)) return@awaitEachGesture
                 if (abs(moved.x) > slop) sideways = true
             }
             if (sideways) {
                 change.consume()
-                onSelect(along(change.position.x))
+                onPick(slide(change.position, box))
             }
         }
     }
@@ -65,7 +83,8 @@ fun Modifier.scrub(onSelect: (Float) -> Unit): Modifier = pointerInput(Unit) {
 
 /**
  * One series in a readout: its colour, its name, and its value at the pick.
- * With [onToggle], tapping it hides or shows the series; [shown] says which.
+ * With [onToggle], tapping it hides or shows the series and [onSolo], a long
+ * press, shows it alone; [shown] says whether it is on the chart.
  */
 data class Reading(
     val label: String,
@@ -73,21 +92,42 @@ data class Reading(
     val value: String?,
     val shown: Boolean = true,
     val onToggle: (() -> Unit)? = null,
+    val onSolo: (() -> Unit)? = null,
 )
 
 /**
  * Above a chart: with nothing picked, a hint and the series' names; with a
- * pick, its date and each series' value there. It keeps its height either
- * way, so the chart does not jump as a finger lands.
+ * pick, its date and each series' value there. It is as tall as its fullest
+ * state from the start (every value at its widest, from [widest]), so the
+ * chart below never moves as a finger lands or slides.
  */
 @Composable
-fun Readout(title: String?, readings: List<Reading>, hint: String = "Touch the chart to see its values") {
+fun Readout(
+    title: String?,
+    readings: List<Reading>,
+    hint: String = "Touch the chart to see its values",
+    widest: List<String>? = null,
+) {
+    Box {
+        if (widest != null) {
+            // Takes the room the fullest pick needs, without being seen.
+            ReadoutBody("Widest", readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, hint, Modifier.alpha(0f), interactive = false)
+        }
+        ReadoutBody(title, readings, hint, Modifier, interactive = true)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReadoutBody(title: String?, readings: List<Reading>, hint: String, modifier: Modifier, interactive: Boolean) {
     val colors = MaterialTheme.colorScheme
-    Column {
+    val haptics = LocalHapticFeedback.current
+    Column(modifier) {
         Text(
             title ?: hint,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal),
             color = if (title != null) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1,
         )
         Spacer(Modifier.size(6.dp))
         val toggles = readings.any { it.onToggle != null }
@@ -103,7 +143,17 @@ fun Readout(title: String?, readings: List<Reading>, hint: String = "Touch the c
                             // Toggles get a pill to land a thumb on; a hidden series keeps a ring for a dot.
                             if (r.onToggle != null) Modifier
                                 .clip(CircleShape)
-                                .clickable(onClick = r.onToggle)
+                                .then(
+                                    if (interactive) Modifier.combinedClickable(
+                                        onClick = r.onToggle,
+                                        onLongClick = r.onSolo?.let { solo ->
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                solo()
+                                            }
+                                        },
+                                    ) else Modifier,
+                                )
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                             else Modifier,
                         )

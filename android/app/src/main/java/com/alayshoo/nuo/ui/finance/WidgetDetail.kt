@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +21,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
+import com.alayshoo.nuo.ui.components.NuoIconButton
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.font.FontWeight
@@ -73,32 +84,39 @@ fun WidgetDetail(
     onChange: (Widget) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onBack)
+    var editing by rememberSaveable { mutableStateOf(false) }
+    BackHandler(onBack = { if (editing) editing = false else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
     Box(modifier.fillMaxSize().testTag("detail-${widget.id}")) {
         val range: @Composable () -> Unit = { PeriodToggle(period, { period = it }) }
         Page {
-            // Widgets that can read last month say, under the range, which they show on the dashboard.
-            val pin: (@Composable () -> Unit)? =
-                if (widget.kind.canUseLastMonth) ({ DashboardChoice(widget, ledger, initialPeriod, onChange) }) else null
             when (val kind = widget.kind) {
-                is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range, pin)
+                is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range)
                 is WidgetKind.Line -> metrics(kind.metrics, data, range)
                 is WidgetKind.Bars -> bars(kind.metrics, data, range)
                 is WidgetKind.Stacked -> breakdown(kind.breakdown, data, range, stacked = true)
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
-                is WidgetKind.Rows -> rows(kind.list, data, range, pin)
+                is WidgetKind.Rows -> rows(kind.list, data, range)
             }
         }
-        NuoTopBar(title = ledger.title(widget.kind), onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back")
+        NuoTopBar(
+            title = ledger.title(widget.kind), onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
+            actions = {
+                // Widgets with something to set have a pencil: for now, what they show on the dashboard.
+                if (widget.kind.canUseLastMonth) NuoIconButton(R.drawable.ic_edit, "Edit widget", onClick = { editing = true })
+            },
+        )
+        EditPopover(editing, onDismiss = { editing = false }) {
+            DashboardChoice(widget, ledger, initialPeriod) { onChange(it); editing = false }
+        }
     }
 }
 
 // Sections.
 
 /** The range sits under the chart it changes; a list has no chart, so there it leads. */
-private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit, pin: (@Composable () -> Unit)? = null) {
+private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit) {
     val ledger = data.ledger
     val single = metrics.singleOrNull()
     if (single != null) item(key = "hero") { Hero(single, data) }
@@ -110,7 +128,6 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
         }
     }
     item(key = "period") { range() }
-    if (pin != null) item(key = "pin") { pin() }
 
     if (single == null) {
         item(key = "now-title") { Section("Each line") }
@@ -222,9 +239,8 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
     sliceSection("The parts", slices, data)
 }
 
-private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit, pin: (@Composable () -> Unit)? = null) {
+private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit) {
     item(key = "period") { range() }
-    if (pin != null) item(key = "pin") { pin() }
     val txs = if (list == TxList.Largest) data.largestExpenses(ListLimit) else data.latest(ListLimit)
     item(key = "intro") {
         Intro(
@@ -268,41 +284,49 @@ private fun describe(metric: Metric, data: Analytics): String = when (metric) {
     Metric.SavingsRate -> "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
 }
 
+/** How close to a bar a touch must land to pick it; above that it is empty space. */
+private val Reach = 20.dp
+
 /**
  * Lines over the range. A finger on the chart drops a guide and reads every
- * line's value on that date above it.
+ * line's value on that date above it; tapping the same date again clears it.
  */
 @Composable
 private fun LinesCard(data: Analytics, metrics: List<Metric>) {
     val ledger = data.ledger
     val series = remember(data, metrics) { metrics.map { data.series(it) } }
     val first = series.first()
-    var picked by remember(data) { mutableStateOf<Float?>(null) }
-    val at = picked?.let { nearest(it, first.size) }
-    Tick(at)
+    var picked by remember(data) { mutableStateOf<Int?>(null) }
+    val f = picked?.let { if (first.size > 1) it.toFloat() / (first.size - 1) else 0f }
+    Tick(picked)
     ChartCard {
         Readout(
-            at?.let { longDate(first[it].date) },
+            picked?.let { longDate(first[it].date) },
             metrics.mapIndexed { i, m ->
-                Reading(ledger.label(m), ledger.seriesOf(m, i).color, picked?.let { f -> series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(f, it.size)].value) } })
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, f?.let { at -> series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(at, it.size)].value) } })
             },
+            widest = metrics.mapIndexed { i, m -> series[i].map { figure(m, it.value) }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))
+        val along = { o: Offset, size: Size -> nearest((o.x / size.width).coerceIn(0f, 1f), first.size) }
         LineChart(
             series.map { s -> s.map { it.value } },
             metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
-            Modifier.fillMaxWidth().height(ChartHeight).testTag("chart").scrub { picked = it },
+            Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
+                .scrub(picked = { picked }, onPick = { picked = it }, hit = along, slide = along),
             guideColor(),
-            selected = picked,
+            selected = f,
         )
         if (first.isNotEmpty()) DateAxis(monthLabel(first.first().date), monthLabel(first.last().date))
     }
 }
 
 /**
- * Bars per bucket, grouped or stacked. A finger on the chart picks a bucket
- * and reads its values above; stacked, tapping a name there hides that layer,
- * and the rest rescale, for when one part dwarfs the others.
+ * Bars per bucket, grouped or stacked. A finger on a bar picks its bucket and
+ * reads its values above; touching the empty space above the bars, or the
+ * picked bar again, clears it. Stacked, tapping a name hides that layer and
+ * the rest rescale, for when one part dwarfs the others; holding a name shows
+ * it alone, and a revert button brings everything back.
  */
 @Composable
 private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Double>>, colors: List<Color>, stacked: Boolean) {
@@ -310,6 +334,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
     val hidden = remember(names) { mutableStateListOf<Int>() }
     val shown = names.indices.filter { it !in hidden }
     val buckets = data.buckets
+    val reach = with(LocalDensity.current) { Reach.toPx() }
     Tick(picked)
     ChartCard {
         Readout(
@@ -320,14 +345,54 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
                     shown = i !in hidden,
                     // Never hide the last one: an empty chart says nothing.
                     onToggle = if (stacked) ({ if (i in hidden) hidden.remove(i) else if (shown.size > 1) hidden.add(i) }) else null,
+                    onSolo = if (stacked) ({ hidden.clear(); hidden.addAll(names.indices.filter { it != i }) }) else null,
                 )
             },
-            hint = if (stacked) "Touch the chart for values, or a name to hide it" else "Touch the chart to see its values",
+            hint = if (stacked) "Touch a bar for values; tap a name to hide it, hold it to see it alone" else "Touch a bar to see its values",
+            widest = values.map { v -> v.map { money(it) }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))
-        val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart").scrub { picked = bucketAt(it, buckets.size) }
-        if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
-        else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
+        // Where each bucket's bars reach, as the charts draw them, so a touch above them is empty space.
+        val hit = { o: Offset, size: Size ->
+            val b = bucketAt((o.x / size.width).coerceIn(0f, 1f), buckets.size)
+            val h = size.height
+            val (top, bottom) = if (stacked) {
+                val totals = buckets.indices.map { k -> shown.sumOf { values[it][k].coerceAtLeast(0.0) } }
+                val hi = totals.max().takeIf { it > 0 } ?: 1.0
+                (h - h * (totals[b] / hi).toFloat()) to h
+            } else {
+                val all = values.flatten()
+                val hi = maxOf(all.max(), 0.0)
+                val span = (hi - minOf(all.min(), 0.0)).takeIf { it > 0 } ?: 1.0
+                val base = h * (hi / span).toFloat()
+                val up = values.maxOf { it[b] }.coerceAtLeast(0.0)
+                val down = (-values.minOf { it[b] }).coerceAtLeast(0.0)
+                (base - h * (up / span).toFloat()) to (base + h * (down / span).toFloat())
+            }
+            b.takeIf { o.y in (top - reach)..(bottom + reach) }
+        }
+        val along = { o: Offset, size: Size -> bucketAt((o.x / size.width).coerceIn(0f, 1f), buckets.size) }
+        Box {
+            val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
+                .scrub(picked = { picked }, onPick = { picked = it }, hit = hit, slide = along)
+            if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
+            else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
+            // With some layers hidden, one tap shows them all again.
+            AnimatedVisibility(
+                hidden.isNotEmpty(),
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.6f),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.6f),
+                modifier = Modifier.align(Alignment.TopStart),
+            ) {
+                NuoIconButton(
+                    R.drawable.ic_revert, "Show all", onClick = { hidden.clear() },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .shadow(2.dp, CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                )
+            }
+        }
         BucketAxis(data)
     }
 }
@@ -343,8 +408,8 @@ private fun DashboardChoice(widget: Widget, ledger: Ledger, dashboard: Period, o
     val range = remember(ledger, dashboard) { Analytics(ledger, dashboard) }
     val month = remember(ledger) { Analytics(ledger, Period.LastMonth) }
     val metric = (widget.kind as? WidgetKind.Stat)?.metric
-    Column(Modifier.padding(horizontal = 4.dp)) {
-        Text("On your dashboard", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+    Column {
+        Text("On your dashboard", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(false, true).forEach { last ->
@@ -369,6 +434,41 @@ private fun DashboardChoice(widget: Widget, ledger: Ledger, dashboard: Period, o
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * A card that drops from the pencil in the top bar, over a dimmed page; a tap
+ * outside or back puts it away.
+ */
+@Composable
+private fun EditPopover(visible: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            )
+        }
+        AnimatedVisibility(
+            visible,
+            enter = fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)),
+            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 56.dp, start = 16.dp, end = 12.dp),
+        ) {
+            Box(
+                Modifier
+                    .widthIn(max = 360.dp)
+                    .shadow(8.dp, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                    // Swallows taps, so touching the card does not dismiss it.
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {}
+                    .padding(20.dp),
+            ) { content() }
         }
     }
 }
