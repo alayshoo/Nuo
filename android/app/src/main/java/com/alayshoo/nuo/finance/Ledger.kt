@@ -1,0 +1,149 @@
+package com.alayshoo.nuo.finance
+
+import com.alayshoo.nuo.ui.theme.Series
+import java.math.BigDecimal
+import java.time.LocalDate
+
+/*
+ * The finance data model, carried over from Strata:
+ *
+ *   Institution ──┐
+ *                 ├── Product (an account or holding, one currency) ──┬── Snapshot (its value on a date)
+ *   AssetClass ───┘                                                   └── Transaction (a signed flow)
+ *   Category ── Category (sub-categories) ────────────────────────────────┘ (expenses and income only)
+ *   Record ── every change the model made, so it can be looked at and reverted
+ *
+ * Recorded values are anchors: exact on their own dates. Amounts are exact
+ * decimals in the product's own currency.
+ */
+
+enum class InstitutionType(val label: String) {
+    Bank("Bank"),
+    Broker("Broker"),
+    Exchange("Exchange"),
+    Wallet("Wallet"),
+    Employer("Employer"),
+    Pension("Pension fund"),
+    Insurance("Insurance"),
+    Other("Other"),
+}
+
+/** Where products are held: a bank, broker, exchange, employer… */
+data class Institution(
+    val id: Long,
+    val name: String,
+    val type: InstitutionType,
+    val notes: String = "",
+)
+
+/** How holdings are grouped in charts. Liabilities (a mortgage, a card balance) count against net worth. */
+data class AssetClass(
+    val id: Long,
+    val name: String,
+    val series: Series,
+    val isLiability: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+enum class FlowKind(val label: String) { Expense("Expense"), Income("Income") }
+
+/**
+ * Where money comes from or goes. A category with a [parentId] is a
+ * sub-category and takes its parent's kind; colours belong to top-level
+ * categories, so sub-categories share their parent's hue.
+ */
+data class Category(
+    val id: Long,
+    val name: String,
+    val kind: FlowKind,
+    val series: Series,
+    val parentId: Long? = null,
+)
+
+/** An account or holding at one institution, in one currency. */
+data class Product(
+    val id: Long,
+    val institutionId: Long,
+    val assetClassId: Long,
+    val name: String,
+    /** ISO 4217 code; every snapshot and transaction of this product is in it. */
+    val currency: String = "EUR",
+    /** IBAN tail, ISIN, ticker: whatever identifies it on statements. */
+    val identifier: String = "",
+    val archived: Boolean = false,
+)
+
+/** A product's value on a date. Liabilities store what is owed as a positive number. */
+data class Snapshot(
+    val productId: Long,
+    val date: LocalDate,
+    val value: BigDecimal,
+    val quantity: BigDecimal? = null,
+)
+
+/**
+ * What a transaction means. Only expenses and income take a category and
+ * count as spending or earning; transfers and trades move money between the
+ * user's own products.
+ */
+enum class TxKind(val label: String) {
+    Expense("Expense"),
+    Income("Income"),
+    Transfer("Transfer"),
+    Trade("Trade"),
+    Dividend("Dividend"),
+    Interest("Interest"),
+    Fee("Fee"),
+}
+
+data class Transaction(
+    val id: Long,
+    val productId: Long,
+    val date: LocalDate,
+    /** Signed, in the product's currency, from the product's point of view. */
+    val amount: BigDecimal,
+    val description: String,
+    val kind: TxKind,
+    val counterparty: String = "",
+    /** The most specific category: a sub-category where one fits. */
+    val categoryId: Long? = null,
+    /** Shared by the legs of one transfer or trade. */
+    val transferGroup: String? = null,
+)
+
+/** One change the model made to the ledger, kept so it can be reviewed and reverted. */
+data class Record(
+    val id: Long,
+    val at: java.time.LocalDateTime,
+    val summary: String,
+    val added: Int = 0,
+    val edited: Int = 0,
+    val removed: Int = 0,
+    val reverted: Boolean = false,
+)
+
+/** Everything in the ledger at once. Plain lists for now; Room comes later. */
+data class Ledger(
+    val institutions: List<Institution>,
+    val assetClasses: List<AssetClass>,
+    val categories: List<Category>,
+    val products: List<Product>,
+    val snapshots: List<Snapshot>,
+    val transactions: List<Transaction>,
+    val records: List<Record>,
+    /** The day the figures are as of. */
+    val today: LocalDate,
+) {
+    private val categoryById = categories.associateBy { it.id }
+
+    fun category(id: Long?): Category? = id?.let { categoryById[it] }
+
+    /** The top-level category a category belongs to (itself, if it is top-level). */
+    fun topCategory(id: Long?): Category? {
+        var c = category(id) ?: return null
+        while (c.parentId != null) c = categoryById[c.parentId] ?: break
+        return c
+    }
+
+    fun subcategories(parentId: Long): List<Category> = categories.filter { it.parentId == parentId }
+}

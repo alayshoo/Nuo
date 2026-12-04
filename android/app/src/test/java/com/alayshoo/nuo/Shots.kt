@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -102,6 +104,40 @@ class Shots {
             save("chat_${theme}_typing_long")
             compose.onNodeWithTag("composer").performTextReplacement("")
             advance(800)
+        }
+    }
+
+    /** The Finance tab: top, scrolled through the grid, another range, and its menu. */
+    @Test
+    fun finance() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(3_000)
+            save("finance_${theme}_top")
+            compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
+            advance(2_000)
+            save("finance_${theme}_mid")
+            compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
+            advance(2_000)
+            save("finance_${theme}_end")
+            compose.onNodeWithTag("finance").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
+            compose.onNodeWithTag("finance").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
+            advance(2_000)
+            compose.onNodeWithText("3M").performClick()
+            advance(1_500)
+            save("finance_${theme}_3m")
+            compose.onNodeWithText("All").performClick()
+            advance(1_500)
+            save("finance_${theme}_all")
+            compose.onNodeWithText("1Y").performClick()
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            save("finance_${theme}_menu")
+            compose.onNodeWithText("Setup").performClick()
+            advance(1_500)
         }
     }
 }

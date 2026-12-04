@@ -1,0 +1,255 @@
+package com.alayshoo.nuo.ui.finance
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alayshoo.nuo.finance.Analytics
+import com.alayshoo.nuo.finance.Breakdown
+import com.alayshoo.nuo.finance.Ledger
+import com.alayshoo.nuo.finance.Metric
+import com.alayshoo.nuo.finance.Slice
+import com.alayshoo.nuo.finance.money
+import com.alayshoo.nuo.finance.moneyShort
+import com.alayshoo.nuo.finance.percent
+import com.alayshoo.nuo.finance.shortDate
+import com.alayshoo.nuo.ui.theme.Poppins
+import com.alayshoo.nuo.ui.theme.Series
+
+/** What a widget draws. The user picks one of these, then the metrics in it. */
+sealed interface WidgetKind {
+    /** One figure; with room, a sparkline under it. */
+    data class Stat(val metric: Metric) : WidgetKind
+    /** Metrics over time as lines. */
+    data class Line(val metrics: List<Metric>) : WidgetKind
+    /** Flows per period, side by side. */
+    data class Bars(val metrics: List<Metric.Flow>) : WidgetKind
+    /** A breakdown per period, stacked. */
+    data class Stacked(val breakdown: Breakdown) : WidgetKind
+    /** A breakdown as a ring, with its parts listed. */
+    data class Ring(val breakdown: Breakdown) : WidgetKind
+    /** The biggest expenses in range. */
+    data object Largest : WidgetKind
+    /** The share of income kept. */
+    data object SavingsRate : WidgetKind
+}
+
+/** A widget on the grid: [w] by [h] cells of the four-column grid. */
+data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
+
+/** What the Finance tab starts with, until the user arranges their own. */
+val DefaultWidgets = listOf(
+    Widget("alloc", WidgetKind.Ring(Breakdown.AssetClass), 2, 2),
+    Widget("rate", WidgetKind.SavingsRate, 2, 1),
+    Widget("spent", WidgetKind.Stat(Metric.Spending), 2, 1),
+    Widget("flows", WidgetKind.Bars(listOf(Metric.Income, Metric.Spending)), 4, 2),
+    Widget("cats", WidgetKind.Stacked(Breakdown.SpendingCategory), 4, 2),
+    Widget("largest", WidgetKind.Largest, 2, 2),
+    Widget("cash", WidgetKind.Stat(Metric.AssetClassValue(1)), 1, 1),
+    Widget("crypto", WidgetKind.Stat(Metric.AssetClassValue(4)), 1, 1),
+    Widget("etfs", WidgetKind.Stat(Metric.AssetClassValue(2)), 2, 1),
+    Widget("classes", WidgetKind.Stacked(Breakdown.AssetClass), 4, 2),
+)
+
+fun Ledger.label(metric: Metric): String = when (metric) {
+    Metric.NetWorth -> "Net worth"
+    is Metric.AssetClassValue -> assetClasses.first { it.id == metric.id }.name
+    is Metric.InstitutionValue -> institutions.first { it.id == metric.id }.name
+    Metric.Income -> "Income"
+    Metric.Spending -> "Spending"
+    Metric.Saved -> "Saved"
+    is Metric.CategorySpending -> category(metric.id)?.name ?: "Category"
+}
+
+private fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) {
+    is Metric.AssetClassValue -> assetClasses.first { it.id == metric.id }.series
+    is Metric.CategorySpending -> topCategory(metric.id)?.series ?: Series.Teal
+    Metric.Income -> Series.Teal
+    Metric.Spending -> Series.Saffron
+    else -> Series.entries[index % Series.entries.size]
+}
+
+private val FigureLarge = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+private val FigureSmall = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
+
+/** The inside of one widget card. */
+@Composable
+fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
+    val ledger = data.ledger
+    val colors = MaterialTheme.colorScheme
+    val guide = colors.onSurfaceVariant.copy(alpha = 0.25f)
+    val small = widget.w == 1
+    Column(modifier.fillMaxSize().padding(if (small) 12.dp else 16.dp)) {
+        when (val kind = widget.kind) {
+            is WidgetKind.Stat -> {
+                val metric = kind.metric
+                Title(ledger.label(metric))
+                val (value, line) = when (metric) {
+                    is Metric.Flow -> data.total(metric) to data.flow(metric).map { it.value }
+                    is Metric.Balance -> data.balance(metric).let { it.last().value to it.map { p -> p.value } }
+                }
+                Text(
+                    if (small) moneyShort(value) else money(value),
+                    style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
+                )
+                if (widget.w >= 2 && metric is Metric.Balance) {
+                    Spacer(Modifier.height(6.dp))
+                    LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
+                } else if (metric is Metric.Flow && !small) {
+                    Spacer(Modifier.weight(1f))
+                    Caption("Over the selected range")
+                }
+            }
+            WidgetKind.SavingsRate -> {
+                Title("Savings rate")
+                Text(percent(data.savingsRate), style = FigureLarge, color = colors.onSurface)
+                Spacer(Modifier.weight(1f))
+                Caption("${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}")
+            }
+            is WidgetKind.Line -> {
+                Title(kind.metrics.joinToString(" and ") { ledger.label(it) })
+                val lines = kind.metrics.map { m ->
+                    when (m) { is Metric.Flow -> data.flow(m); is Metric.Balance -> data.balance(m) }.map { it.value }
+                }
+                Spacer(Modifier.height(8.dp))
+                LineChart(lines, kind.metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, Modifier.fillMaxWidth().weight(1f), guide)
+            }
+            is WidgetKind.Bars -> {
+                Row(verticalAlignment = Alignment.Top) {
+                    Title(kind.metrics.joinToString(" and ") { ledger.label(it) }, Modifier.weight(1f))
+                    Legend(kind.metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color })
+                }
+                Spacer(Modifier.height(10.dp))
+                val flows = kind.metrics.map { data.flow(it) }
+                GroupedBars(
+                    groups = data.buckets.indices.map { b -> flows.map { it[b].value } },
+                    colors = kind.metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    guide = guide,
+                )
+                Axis(data)
+            }
+            is WidgetKind.Stacked -> {
+                val stack = data.stack(kind.breakdown)
+                Title(kind.breakdown.label)
+                Spacer(Modifier.height(6.dp))
+                Legend(stack.layers.map { it.label to (it.series?.color ?: colors.onSurfaceVariant) }, wrap = true)
+                Spacer(Modifier.height(10.dp))
+                StackedBars(
+                    stack.layers.map { it.values },
+                    stack.layers.map { it.series?.color ?: colors.onSurfaceVariant },
+                    Modifier.fillMaxWidth().weight(1f),
+                    guide,
+                )
+                Axis(data)
+            }
+            is WidgetKind.Ring -> {
+                val slices = data.slices(kind.breakdown)
+                val total = slices.sumOf { it.value }
+                Title(kind.breakdown.label)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.fillMaxHeight().width(64.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        slices.forEach { SliceRow(it, total) }
+                    }
+                }
+            }
+            WidgetKind.Largest -> {
+                Title("Largest expenses")
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    data.largestExpenses(if (widget.h >= 3) 7 else 4).forEach { t ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(t.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(shortDate(t.date), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                            }
+                            Text(moneyShort(-t.amount.toDouble()), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Title(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, modifier = modifier,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSecondaryContainer,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun Caption(text: String) {
+    Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+}
+
+/** Dot and name per series. Text stays in text colours; only the dot carries the hue. */
+@Composable
+private fun Legend(items: List<Pair<String, Color>>, wrap: Boolean = false) {
+    @Composable
+    fun item(label: String, color: Color) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+    }
+    if (wrap) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.forEach { (l, c) -> item(l, c) }
+        }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { items.forEach { (l, c) -> item(l, c) } }
+    }
+}
+
+@Composable
+private fun SliceRow(slice: Slice, total: Double) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(slice.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant))
+        Spacer(Modifier.width(6.dp))
+        Text(slice.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.width(52.dp), maxLines = 1)
+        Text(percent(slice.value / total), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** First and last bucket under a chart. */
+@Composable
+private fun Axis(data: Analytics) {
+    val b = data.buckets
+    if (b.isEmpty()) return
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Caption(com.alayshoo.nuo.finance.monthLabel(b.first()))
+        Spacer(Modifier.weight(1f))
+        Caption(com.alayshoo.nuo.finance.monthLabel(b.last()))
+    }
+}

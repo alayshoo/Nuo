@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
+import com.alayshoo.nuo.finance.DemoLedger
+import com.alayshoo.nuo.ui.finance.FinanceScreen
 import com.alayshoo.nuo.ui.theme.NuoPalette
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
@@ -192,20 +194,29 @@ fun NuoShell(
 
             // The menu: on the left edge, as tall as the inset sheet and level with it.
             if (menu.value > 0f || menuOpen) {
-                ChatDrawer(
-                    chats = DemoHistory.chats,
-                    selected = selectedChat,
-                    onSelect = { selectedChat = it; setMenu(false) },
-                    onNewChat = { setMenu(false) },
-                    onSettings = {},
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .width(menuWidth)
-                        .fillMaxHeight(openScale)
-                        // Moves with the sheet; held at the left edge if the spring overshoots.
-                        .graphicsLayer { translationX = ((menu.value - 1f) * travelPx).coerceAtMost(0f) }
-                        .then(dragModifier),
-                )
+                val drawerModifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .width(menuWidth)
+                    .fillMaxHeight(openScale)
+                    // Moves with the sheet; held at the left edge if the spring overshoots.
+                    .graphicsLayer { translationX = ((menu.value - 1f) * travelPx).coerceAtMost(0f) }
+                    .then(dragModifier)
+                if (current == Destination.Finance) {
+                    FinanceDrawer(
+                        records = DemoLedger.ledger.records,
+                        onPage = { setMenu(false) },
+                        modifier = drawerModifier,
+                    )
+                } else {
+                    ChatDrawer(
+                        chats = DemoHistory.chats,
+                        selected = selectedChat,
+                        onSelect = { selectedChat = it; setMenu(false) },
+                        onNewChat = { setMenu(false) },
+                        onSettings = {},
+                        modifier = drawerModifier,
+                    )
+                }
             }
         }
         // The dock stays put; picking a tab also closes the menu.
@@ -243,6 +254,7 @@ private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit) {
     ) { destination ->
         when (destination) {
             Destination.Nuo -> ChatScreen(onOpenMenu = onOpenMenu)
+            Destination.Finance -> FinanceScreen(onOpenMenu = onOpenMenu)
             else -> Placeholder(destination)
         }
     }
