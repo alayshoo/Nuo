@@ -1,6 +1,8 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +31,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Dp
@@ -55,7 +58,7 @@ import org.junit.runner.RunWith
 class ScreenshotCaptures {
 
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val outDir: File by lazy {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -86,6 +89,36 @@ class ScreenshotCaptures {
             compose.onAllNodesWithText("Used ledger.search")[0].performClick()
             compose.mainClock.advanceTimeBy(1_000)
             save("${theme}_chat")
+        }
+    }
+
+    /** The menu opening over the chat, frame by frame, then fully open, in both themes. */
+    @Test
+    fun menu() {
+        var dark by mutableStateOf(false)
+        // Edge to edge like the real app, so the sheet has a status bar to clear.
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = com.alayshoo.nuo.ui.shell.Destination.Nuo) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            compose.mainClock.advanceTimeBy(9_000)
+            compose.onNodeWithContentDescription("Menu").performClick()
+            var t = 0L
+            for (at in listOf(96L, 200, 1_000)) {
+                compose.mainClock.advanceTimeBy(at - t)
+                t = at
+                save("menu_${theme}_%04d".format(at))
+            }
+            // Tapping search fades settings and new chat away; the bar takes their place.
+            compose.onNodeWithText("Search chats").performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+            save("menu_${theme}_search")
+            // Back ends the search, then closes the menu.
+            repeat(2) {
+                compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                compose.mainClock.advanceTimeBy(1_000)
+            }
         }
     }
 

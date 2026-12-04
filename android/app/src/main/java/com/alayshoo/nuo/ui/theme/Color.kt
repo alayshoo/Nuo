@@ -18,6 +18,9 @@ object NuoPalette {
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFFDFDDD8)
 
+    /** What the dock's surface dims to while the menu is open: warmer and darker. */
+    val DockDimmed = Color(0xFFDACBB7)
+
     /** Dock icons at rest. */
     val IconRest = Color(0xFF8A8684)
 
@@ -46,8 +49,11 @@ object NuoNightPalette {
     /** The content sheet. */
     val Canvas = Color(0xFF161615)
 
-    /** The dock, and boxes on the sheet. A step lighter than the sheet, as raised surfaces are in the dark. */
-    val Dock = Color(0xFF232220)
+    /** The dock: below the sheet, so darker than it. */
+    val Dock = Color(0xFF0C0C0B)
+
+    /** Boxes on the sheet (messages, steps, search): a step lighter, as raised surfaces are in the dark. */
+    val Box = Color(0xFF232220)
 
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFF34332F)
@@ -71,6 +77,8 @@ object NuoNightPalette {
 /**
  * Nuo's palette mapped onto Material 3 roles, so stock components pick up the
  * right colours. Roles the brainstorm does not define yet keep M3 defaults.
+ * The dock sits on surfaceDim; boxes on the sheet use surfaceContainer. In
+ * light they are the same colour, in dark the dock goes darker and boxes lighter.
  */
 internal val NuoLightColors = lightColorScheme(
     primary = NuoPalette.Ink,
@@ -83,6 +91,7 @@ internal val NuoLightColors = lightColorScheme(
     onSurface = NuoPalette.Text,
     onSurfaceVariant = NuoPalette.IconRest,
     surfaceContainer = NuoPalette.Dock,
+    surfaceDim = NuoPalette.Dock,
     secondaryContainer = NuoPalette.Indicator,
     onSecondaryContainer = NuoPalette.IconActive,
 )
@@ -97,7 +106,8 @@ internal val NuoDarkColors = darkColorScheme(
     surface = NuoNightPalette.Canvas,
     onSurface = NuoNightPalette.Text,
     onSurfaceVariant = NuoNightPalette.IconRest,
-    surfaceContainer = NuoNightPalette.Dock,
+    surfaceContainer = NuoNightPalette.Box,
+    surfaceDim = NuoNightPalette.Dock,
     secondaryContainer = NuoNightPalette.Indicator,
     onSecondaryContainer = NuoNightPalette.IconActive,
 )

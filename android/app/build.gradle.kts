@@ -4,6 +4,17 @@ plugins {
 }
 
 android {
+    testOptions {
+        unitTests {
+            // Robolectric needs the merged resources, fonts included.
+            isIncludeAndroidResources = true
+            all { test ->
+                test.maxHeapSize = "3g"
+                // Where the JVM screenshots are written.
+                test.systemProperty("nuo.shots", layout.buildDirectory.dir("shots").get().asFile.absolutePath)
+            }
+        }
+    }
     namespace = "com.alayshoo.nuo"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
@@ -66,6 +77,12 @@ dependencies {
     implementation(libs.compose.material3)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
+
+    // Screenshots on the JVM (Robolectric native graphics): ./gradlew :app:testDebugUnitTest
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.robolectric)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
