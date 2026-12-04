@@ -82,6 +82,23 @@ fun FinanceDrawer(
             .background(colors.surface)
             .padding(Inset),
     ) {
+        // Back to the dashboard: the pill the selected chat sits on in the chat menu.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(PageRowHeight)
+                .clip(CircleShape)
+                .background(if (current == null) colors.secondaryContainer else colors.surface)
+                .clickable(onClick = onHome)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_tab_finance), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Text("Overview", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
+        }
+
+        Spacer(Modifier.height(6.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 FinancePage.Holdings to moneyShort(glance.netWorthNow),
@@ -106,23 +123,6 @@ fun FinanceDrawer(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        // Back to the dashboard: the pill the selected chat sits on in the chat menu.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(RowHeight)
-                .clip(CircleShape)
-                .background(if (current == null) colors.secondaryContainer else colors.surface)
-                .clickable(onClick = onHome)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(R.drawable.ic_tab_finance), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("Overview", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
-        }
-
         Text(
             "Latest changes by Nuo", style = LabelStyle, color = colors.primary,
             modifier = Modifier.padding(start = 14.dp, top = 18.dp, bottom = 4.dp),
