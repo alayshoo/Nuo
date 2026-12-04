@@ -18,8 +18,8 @@ object NuoPalette {
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFFDFDDD8)
 
-    /** What the dock's surface dims to while the menu is open: a soft rose, darker than the dock. */
-    val DockDimmed = Color(0xFFF5D9D2)
+    /** What the dock's surface dims to while the menu is open: a soft pink, darker than the dock. */
+    val DockDimmed = Color(0xFFEAD0DF)
 
     /** The typing box: brighter than the sheet, lifted by a soft shadow. */
     val Field = Color(0xFFFFFFFF)
