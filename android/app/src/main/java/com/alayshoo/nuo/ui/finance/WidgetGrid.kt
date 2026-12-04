@@ -113,6 +113,8 @@ fun WidgetGrid(
     onChange: (List<Widget>) -> Unit,
     onStartEditing: () -> Unit,
     onAdd: () -> Unit,
+    /** Tapping a widget, outside editing, opens it. */
+    onOpen: (Widget) -> Unit = {},
     /** Scrolls the page by this many pixels and returns how far it actually went. */
     scrollBy: suspend (Float) -> Float,
     /** The page's top in root coordinates and its height, for scrolling at the edges. */
@@ -220,6 +222,7 @@ fun WidgetGrid(
                         step = step,
                         gap = gap,
                         onStartEditing = onStartEditing,
+                        onOpen = { onOpen(w) },
                         onDragMoved = ::reorder,
                         onResize = { nw, nh ->
                             val list = current
@@ -261,6 +264,7 @@ private fun Cell(
     step: Float,
     gap: Float,
     onStartEditing: () -> Unit,
+    onOpen: () -> Unit,
     onDragMoved: () -> Unit,
     onResize: (Int, Int) -> Unit,
     onRemove: () -> Unit,
@@ -280,6 +284,9 @@ private fun Cell(
     val w by animateIntAsState(width, motion.defaultSpatialSpec(), label = "w")
     val h by animateIntAsState(height, motion.defaultSpatialSpec(), label = "h")
     val lift by animateFloatAsState(if (dragged) 1f else 0f, motion.fastSpatialSpec(), label = "lift")
+    // Pressed, the card gives a little, so a tap feels like it lands.
+    var pressed by remember { mutableStateOf(false) }
+    val press by animateFloatAsState(if (pressed) 1f else 0f, motion.fastSpatialSpec(), label = "press")
 
     val angle = if (editing) wiggle(index) else 0f
     val latest by rememberUpdatedState(widget)
@@ -293,16 +300,24 @@ private fun Cell(
             .zIndex(if (dragged) 2f else if (position.isRunning) 1f else 0f)
             .graphicsLayer {
                 rotationZ = if (editing && !dragged) angle * (if (index % 2 == 0) 1 else -1) else 0f
-                val s = 1f + 0.04f * lift
+                val s = 1f + 0.04f * lift - 0.03f * press
                 scaleX = s; scaleY = s
             }
             .testTag("widget-${widget.id}")
             .pointerInput(editing) {
                 if (!editing) {
-                    detectTapGestures(onLongPress = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onStartEditing()
-                    })
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { onOpen() },
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onStartEditing()
+                        },
+                    )
                 } else {
                     detectDragGestures(
                         onDragStart = { at ->
@@ -337,6 +352,7 @@ private fun Cell(
         Box(
             Modifier
                 .fillMaxSize()
+                .expands(expandKey(widget), shape)
                 .shadow(
                     (3 + 9 * lift).dp, shape,
                     ambientColor = Color.Black.copy(alpha = 0.06f + 0.06f * lift),

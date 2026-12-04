@@ -92,8 +92,10 @@ fun FinanceScreen(
     onWidgets: (List<Widget>) -> Unit = {},
     editing: Boolean = false,
     onEditing: (Boolean) -> Unit = {},
+    period: Period = Period.Year,
+    onPeriod: (Period) -> Unit = {},
+    onOpen: (Widget) -> Unit = {},
 ) {
-    var period by rememberSaveable { mutableStateOf(Period.Year) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
@@ -118,7 +120,7 @@ fun FinanceScreen(
                 Column(Modifier.graphicsLayer { alpha = rest }) {
                     NetWorthCard(data)
                     Spacer(Modifier.height(14.dp))
-                    PeriodToggle(period, { period = it })
+                    PeriodToggle(period, onPeriod)
                 }
                 Spacer(Modifier.height(14.dp))
                 WidgetGrid(
@@ -127,6 +129,7 @@ fun FinanceScreen(
                     onChange = onWidgets,
                     onStartEditing = { onEditing(true) },
                     onAdd = { adding = true },
+                    onOpen = onOpen,
                     scrollBy = { scroll.scrollBy(it) },
                     viewportTop = { rootTop },
                     viewportHeight = viewport,
@@ -233,7 +236,7 @@ private fun NetWorthCard(data: Analytics) {
     }
 }
 
-private fun sinceLabel(p: Period) = when (p) {
+internal fun sinceLabel(p: Period) = when (p) {
     Period.All -> "since you started"
     Period.Year -> "over the last year"
     Period.YearToDate -> "this year"
@@ -243,7 +246,7 @@ private fun sinceLabel(p: Period) = when (p) {
 
 /** All, 1Y, YTD, 6M, 3M on a track; the chosen one sits on a raised pill that slides between them. */
 @Composable
-private fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
+internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints(

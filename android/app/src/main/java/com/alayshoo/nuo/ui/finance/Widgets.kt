@@ -89,7 +89,7 @@ fun Ledger.label(metric: Metric): String = when (metric) {
     Metric.SavingsRate -> "Savings rate"
 }
 
-private fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) {
+internal fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) {
     is Metric.AssetClassValue -> assetClasses.first { it.id == metric.id }.series
     is Metric.CategorySpending -> topCategory(metric.id)?.series ?: Series.Teal
     Metric.Income -> Series.Teal
@@ -218,7 +218,7 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
 }
 
 /** "Income and spending": names after the first lose their capital unless they are proper names. */
-private fun sentence(labels: List<String>): String = labels.mapIndexed { i, l ->
+internal fun sentence(labels: List<String>): String = labels.mapIndexed { i, l ->
     if (i > 0 && l in setOf("Income", "Spending", "Saved", "Net worth")) l.lowercase() else l
 }.joinToString(" and ")
 
@@ -239,7 +239,7 @@ private fun Caption(text: String) {
 
 /** Dot and name per series. Text stays in text colours; only the dot carries the hue. */
 @Composable
-private fun Legend(items: List<Pair<String, Color>>, wrap: Boolean = false) {
+internal fun Legend(items: List<Pair<String, Color>>, wrap: Boolean = false) {
     @Composable
     fun item(label: String, color: Color) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -281,4 +281,14 @@ private fun Axis(data: Analytics) {
         Spacer(Modifier.weight(1f))
         Caption(com.alayshoo.nuo.finance.monthLabel(b.last()))
     }
+}
+
+/** What a widget is called, on its card and on its expanded page. */
+fun Ledger.title(kind: WidgetKind): String = when (kind) {
+    is WidgetKind.Stat -> label(kind.metric)
+    is WidgetKind.Line -> sentence(kind.metrics.map { label(it) })
+    is WidgetKind.Bars -> sentence(kind.metrics.map { label(it) })
+    is WidgetKind.Stacked -> kind.breakdown.label
+    is WidgetKind.Ring -> kind.breakdown.label
+    is WidgetKind.Rows -> kind.list.label
 }

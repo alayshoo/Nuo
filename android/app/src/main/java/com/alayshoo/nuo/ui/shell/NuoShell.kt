@@ -3,6 +3,16 @@ package com.alayshoo.nuo.ui.shell
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.alayshoo.nuo.finance.Period
+import com.alayshoo.nuo.ui.finance.ExpandMs
+import com.alayshoo.nuo.ui.finance.LocalSharedTransition
+import com.alayshoo.nuo.ui.finance.LocalViewAnimation
+import com.alayshoo.nuo.ui.finance.WidgetDetail
+import com.alayshoo.nuo.ui.finance.expandKey
+import com.alayshoo.nuo.ui.finance.expands
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -91,6 +101,14 @@ private const val PageFadeOutMs = 120
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
+/** What the Finance tab shows: its home, a page from the menu, or one widget opened up. */
+private sealed interface FinanceView {
+    val key: String
+    data object Home : FinanceView { override val key = "home" }
+    data class Page(val page: FinancePage) : FinanceView { override val key = "page-${page.name}" }
+    data class Detail(val id: String) : FinanceView { override val key = "widget-$id" }
+}
+
 /** Space between the menu and the app beside it. */
 private val MenuGap = 10.dp
 
@@ -115,6 +133,9 @@ fun NuoShell(
     var widgets by remember { mutableStateOf(widgetStore.load()) }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
     var financePage by rememberSaveable { mutableStateOf<FinancePage?>(null) }
+    var openWidget by rememberSaveable { mutableStateOf<String?>(null) }
+    var financePeriod by rememberSaveable { mutableStateOf(Period.Year) }
+    val saved = rememberSaveableStateHolder()
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
@@ -212,33 +233,65 @@ fun NuoShell(
                     },
             ) {
                 DestinationContent(current, onOpenMenu = { setMenu(true) }) {
-                    // The Finance pages replace its home in the sheet; back returns to it.
-                    AnimatedContent(
-                        targetState = financePage,
-                        // Material's shared axis on x: going into a page slides in from the right,
-                        // back slides out to it. Opened from the menu, it starts at once and runs as long
-                        // as the menu takes to close, so both move as one gesture rather than two steps.
-                        transitionSpec = {
-                            val dir = if (targetState != null) 1 else -1
-                            (fadeIn(tween(PageFadeMs, easing = LinearEasing)) +
-                                slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { dir * it / 12 })
-                                .togetherWith(
-                                    fadeOut(tween(PageFadeOutMs, easing = EmphasizedAccelerate)) +
-                                        slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { -dir * it / 12 },
-                                )
-                        },
-                        label = "financePage",
-                    ) { page ->
-                        if (page == null) {
-                            FinanceScreen(
-                                onOpenMenu = { setMenu(true) },
-                                widgets = widgets,
-                                onWidgets = { widgets = it; widgetStore.save(it) },
-                                editing = editingWidgets,
-                                onEditing = { editingWidgets = it },
-                            )
-                        } else {
-                            FinancePageScreen(page, DemoLedger.ledger, onBack = { financePage = null })
+                    // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
+                    val view: FinanceView = when {
+                        financePage != null -> FinanceView.Page(financePage!!)
+                        openWidget != null && widgets.any { it.id == openWidget } -> FinanceView.Detail(openWidget!!)
+                        else -> FinanceView.Home
+                    }
+                    SharedTransitionLayout {
+                        AnimatedContent(
+                            targetState = view,
+                            transitionSpec = {
+                                if (initialState is FinanceView.Detail || targetState is FinanceView.Detail) {
+                                    // A widget opening or closing: the card itself carries the motion, and
+                                    // the home behind it fades out as it grows, back in as it shrinks.
+                                    fadeIn(tween(ExpandMs / 2, delayMillis = ExpandMs / 4)) togetherWith fadeOut(tween(ExpandMs / 3))
+                                } else {
+                                    // Material's shared axis on x: going into a page slides in from the right,
+                                    // back slides out to it. Opened from the menu, it starts at once and runs as long
+                                    // as the menu takes to close, so both move as one gesture rather than two steps.
+                                    val dir = if (targetState is FinanceView.Page) 1 else -1
+                                    (fadeIn(tween(PageFadeMs, easing = LinearEasing)) +
+                                        slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { dir * it / 12 })
+                                        .togetherWith(
+                                            fadeOut(tween(PageFadeOutMs, easing = EmphasizedAccelerate)) +
+                                                slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { -dir * it / 12 },
+                                        )
+                                }
+                            },
+                            label = "finance",
+                        ) { v ->
+                            // Each view keeps its own state, so the home is scrolled where it was on the way back.
+                            saved.SaveableStateProvider(v.key) {
+                                CompositionLocalProvider(LocalSharedTransition provides this@SharedTransitionLayout, LocalViewAnimation provides this) {
+                                    when (v) {
+                                        FinanceView.Home -> FinanceScreen(
+                                            onOpenMenu = { setMenu(true) },
+                                            widgets = widgets,
+                                            onWidgets = { widgets = it; widgetStore.save(it) },
+                                            editing = editingWidgets,
+                                            onEditing = { editingWidgets = it },
+                                            period = financePeriod,
+                                            onPeriod = { financePeriod = it },
+                                            onOpen = { openWidget = it.id },
+                                        )
+                                        is FinanceView.Page -> FinancePageScreen(v.page, DemoLedger.ledger, onBack = { financePage = null })
+                                        is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
+                                          WidgetDetail(
+                                            widget = w,
+                                            ledger = DemoLedger.ledger,
+                                            period = financePeriod,
+                                            onPeriod = { financePeriod = it },
+                                            onBack = { openWidget = null },
+                                            modifier = Modifier
+                                                .expands(expandKey(w), RoundedCornerShape(SheetCorner))
+                                                .background(MaterialTheme.colorScheme.surface),
+                                          )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -266,7 +319,7 @@ fun NuoShell(
                     FinanceDrawer(
                         records = DemoLedger.ledger.records,
                         current = financePage,
-                        onPage = { financePage = it; editingWidgets = false; setMenu(false) },
+                        onPage = { financePage = it; openWidget = null; editingWidgets = false; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else {
@@ -291,6 +344,7 @@ fun NuoShell(
                     if (it == Destination.Finance) {
                         current = it
                         financePage = null
+                        openWidget = null
                         if (menuOpen) setMenu(false)
                         editingWidgets = true
                     }

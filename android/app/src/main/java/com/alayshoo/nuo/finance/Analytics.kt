@@ -246,6 +246,36 @@ class Analytics(val ledger: Ledger, val period: Period) {
         }
     }
 
+    // Detail: what sits behind one figure.
+
+    /** How a metric moved over the range: a balance from first to last, a ratio from first bucket to last. */
+    fun change(metric: Metric): Double? = when (metric) {
+        is Metric.Balance -> balance(metric).let { if (it.size < 2) null else it.last().value - it.first().value }
+        else -> null
+    }
+
+    /** The products a balance is made of, with today's signed value, largest first. */
+    fun holdings(metric: Metric.Balance): List<Pair<Product, Double>> {
+        val last = byDate.values.lastOrNull().orEmpty()
+        return ledger.products.filter { metric.includes(it) }
+            .map { p -> p to last.filter { it.productId == p.id }.sumOf(::signed) }
+            .filter { it.second != 0.0 }
+            .sortedByDescending { it.second }
+    }
+
+    /** The transactions a flow counts in range, newest first. */
+    fun transactions(metric: Metric.Flow): List<Transaction> =
+        inRange.filter { it.counts(metric) != 0.0 }.sortedWith(compareByDescending<Transaction> { it.date }.thenByDescending { it.id })
+
+    /** Where a category's spending went: its sub-categories over the range, largest first. */
+    fun subcategorySlices(categoryId: Long): List<Slice> {
+        val top = ledger.category(categoryId)
+        return inRange.filter { it.kind == TxKind.Expense && ledger.topCategory(it.categoryId)?.id == categoryId }
+            .groupBy { ledger.category(it.categoryId) }
+            .map { (c, t) -> Slice("cat-${c?.id}", if (c == null || c.id == categoryId) "Other ${top?.name?.lowercase() ?: ""}".trim() else c.name, null, -t.sumOf { it.amount.toDouble() }) }
+            .sortedByDescending { it.value }
+    }
+
     /** Descriptions seen in three or more months at about the same amount: rent, bills, subscriptions. */
     private val recurring: Set<String> by lazy {
         ledger.transactions.groupBy { it.description }

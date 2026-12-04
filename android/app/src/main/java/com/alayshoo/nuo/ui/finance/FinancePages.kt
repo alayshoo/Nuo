@@ -67,8 +67,8 @@ import com.alayshoo.nuo.ui.theme.Poppins
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val Hero = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp)
-private val SectionStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
+internal val Hero = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp)
+internal val SectionStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
 private val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
 private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
 
@@ -88,7 +88,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
 }
 
 @Composable
-private fun Page(content: LazyListScope.() -> Unit) {
+internal fun Page(content: LazyListScope.() -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize().testTag("page"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = TopBarBottom, bottom = 24.dp),
@@ -99,7 +99,7 @@ private fun Page(content: LazyListScope.() -> Unit) {
 
 /** A raised card, like a widget. */
 @Composable
-private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier
             .fillMaxWidth()
@@ -110,18 +110,18 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 }
 
 @Composable
-private fun Intro(text: String) {
+internal fun Intro(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 4.dp))
 }
 
 @Composable
-private fun Section(text: String, modifier: Modifier = Modifier) {
+internal fun Section(text: String, modifier: Modifier = Modifier) {
     Text(text, style = SectionStyle, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(start = 4.dp, top = 8.dp))
 }
 
 /** A row in a card: badge, two lines, and a figure on the right. */
 @Composable
-private fun Line(
+internal fun Line(
     title: String,
     subtitle: String? = null,
     trailing: String? = null,
@@ -304,7 +304,7 @@ private fun TransactionsPage(ledger: Ledger) {
 }
 
 /** "Food › Groceries", or just "Salary" for a top-level category. */
-private fun categoryPath(top: Category?, cat: Category?): String? = when {
+internal fun categoryPath(top: Category?, cat: Category?): String? = when {
     top == null -> null
     cat == null || cat.id == top.id -> top.name
     else -> "${top.name} › ${cat.name}"
@@ -505,7 +505,7 @@ private fun CategoryRow(ledger: Ledger, top: Category) {
 // Shared controls.
 
 @Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Text(
         label,
