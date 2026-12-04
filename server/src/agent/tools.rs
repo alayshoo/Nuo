@@ -5,7 +5,12 @@
 //! `deny_unknown_fields`, so a malformed call becomes an error the model sees
 //! and can correct, never a guess.
 
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+};
 
 use serde::de::DeserializeOwned;
 
@@ -52,6 +57,8 @@ pub struct TurnContext {
 #[derive(Debug, Default)]
 pub struct Workspace {
     files: Vec<File>,
+    /// Names written during this turn (as opposed to carried over).
+    changed: BTreeSet<String>,
 }
 
 /// Keeps a turn's files to a size that is fine to hold in RAM and to send.
@@ -62,8 +69,25 @@ impl Workspace {
         &self.files
     }
 
-    pub fn into_files(self) -> Vec<File> {
+    /// Start from files earlier turns produced. They don't count as
+    /// changed; past the size cap, the rest are left out.
+    pub fn seeded(files: Vec<File>) -> Self {
+        let mut ws = Self::default();
+        for f in files {
+            if ws.total_bytes() + f.bytes.len() <= WORKSPACE_MAX_BYTES {
+                ws.files.push(f);
+            }
+        }
+        ws
+    }
+
+    /// The files written during this turn.
+    pub fn into_changed(self) -> Vec<File> {
+        let changed = self.changed;
         self.files
+            .into_iter()
+            .filter(|f| changed.contains(&f.name))
+            .collect()
     }
 
     pub fn total_bytes(&self) -> usize {
@@ -78,6 +102,7 @@ impl Workspace {
         if self.total_bytes() - freed + file.bytes.len() > WORKSPACE_MAX_BYTES {
             return false;
         }
+        self.changed.insert(file.name.clone());
         match existing {
             Some(i) => self.files[i] = file,
             None => self.files.push(file),
@@ -154,6 +179,16 @@ mod tests {
             ws.put(file("a", WORKSPACE_MAX_BYTES)),
             "replacing frees the old size"
         );
+    }
+
+    #[test]
+    fn only_files_written_this_turn_count_as_changed() {
+        let mut ws = Workspace::seeded(vec![file("old", 1), file("kept", 1)]);
+        assert_eq!(ws.files().len(), 2);
+        ws.put(file("old", 2));
+        ws.put(file("new", 3));
+        let changed: Vec<_> = ws.into_changed().into_iter().map(|f| f.name).collect();
+        assert_eq!(changed, ["old", "new"]);
     }
 
     #[test]

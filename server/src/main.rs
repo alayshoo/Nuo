@@ -221,12 +221,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     };
     let agent = build_agent(&config, gateway.clone()).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
-    let app = api::router(AppState {
-        vaults: vaults.clone(),
-        auth,
-        gateway,
-        agent,
-    });
+    let app = api::router(AppState::new(vaults.clone(), auth, gateway, agent));
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await

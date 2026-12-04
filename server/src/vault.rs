@@ -24,15 +24,18 @@ pub const KEY_LEN: usize = 32;
 pub enum Domain {
     Finance,
     Health,
+    /// Conversations with the agent.
+    Chat,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 2] = [Domain::Finance, Domain::Health];
+    pub const ALL: [Domain; 3] = [Domain::Finance, Domain::Health, Domain::Chat];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Domain::Finance => "finance",
             Domain::Health => "health",
+            Domain::Chat => "chat",
         }
     }
 
@@ -40,6 +43,7 @@ impl Domain {
         match self {
             Domain::Finance => crate::finance::schema::MIGRATIONS,
             Domain::Health => HEALTH_MIGRATIONS,
+            Domain::Chat => crate::chat::MIGRATIONS,
         }
     }
 }
@@ -217,7 +221,10 @@ impl Vaults {
             Err(e) => return Err(e.into()),
         }
 
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        // secure_delete: deleted rows are overwritten, not left in free pages.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+        )?;
         migrate(&conn, domain)?;
         restrict_file(&path)?;
 

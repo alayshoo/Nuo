@@ -49,12 +49,7 @@ fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
             .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
             .unwrap();
     }
-    let state = AppState {
-        vaults: vaults.clone(),
-        auth,
-        gateway: None,
-        agent: agent.map(Arc::new),
-    };
+    let state = AppState::new(vaults.clone(), auth, None, agent.map(Arc::new));
     Harness {
         app: router(state),
         vaults,
@@ -94,6 +89,27 @@ impl Harness {
     async fn authed(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call(method, uri, Some(&self.token.clone()), body)
             .await
+    }
+
+    /// A protected GET returning the raw body.
+    async fn raw(&self, method: &str, uri: &str) -> (StatusCode, Vec<u8>) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .body(Body::empty())
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        (
+            status,
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
     }
 
     async fn unlock(&self) {
@@ -168,7 +184,7 @@ async fn before_setup_nothing_unlocks() {
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], false);
     assert_eq!(s["gateway_configured"], false);
-    assert_eq!(h.states().await, ["absent", "absent"]);
+    assert_eq!(h.states().await, ["absent", "absent", "absent"]);
     let (status, b) = h
         .authed(
             "POST",
@@ -192,7 +208,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
     let h = harness(true);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], true);
-    assert_eq!(h.states().await, ["locked", "locked"]);
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
 
     let (status, b) = h
         .authed(
@@ -205,7 +221,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         (status, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    assert_eq!(h.states().await, ["locked", "locked"]);
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
 
     let (status, _) = h
         .authed(
@@ -215,13 +231,13 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
 
     assert_eq!(
         h.authed("POST", "/v1/lock", None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(h.states().await, ["locked", "locked"]);
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
 }
 
 #[tokio::test]
@@ -242,7 +258,7 @@ async fn the_phone_can_unlock_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
 
     h.authed("POST", "/v1/lock", None).await;
     let (status, b) = h
@@ -368,12 +384,21 @@ async fn imports_a_strata_backup() {
     assert_eq!(n, 5);
 }
 
-/// A model that replies from a script, in order; the last reply repeats.
-struct Scripted(std::sync::Mutex<Vec<Value>>);
+/// A model that replies from a script, in order (the last reply repeats),
+/// and records the messages it was sent.
+#[derive(Default)]
+struct Scripted {
+    replies: std::sync::Mutex<Vec<Value>>,
+    seen: std::sync::Mutex<Vec<ChatRequest>>,
+}
 
 impl ChatModel for Scripted {
-    fn chat<'a>(&'a self, _: &'a ChatRequest) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
-        let mut replies = self.0.lock().unwrap();
+    fn chat<'a>(
+        &'a self,
+        req: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        self.seen.lock().unwrap().push(req.clone());
+        let mut replies = self.replies.lock().unwrap();
         let reply = if replies.len() > 1 {
             replies.remove(0)
         } else {
@@ -383,13 +408,15 @@ impl ChatModel for Scripted {
     }
 }
 
-fn scripted_agent(replies: Vec<Value>, tools: Registry) -> Agent {
-    Agent::new(
-        Arc::new(Scripted(std::sync::Mutex::new(replies))),
-        "test/model".into(),
-        tools,
-        AgentConfig::default(),
-    )
+fn scripted(replies: Vec<Value>) -> Arc<Scripted> {
+    Arc::new(Scripted {
+        replies: std::sync::Mutex::new(replies),
+        ..Default::default()
+    })
+}
+
+fn agent_with(model: Arc<Scripted>, tools: Registry) -> Agent {
+    Agent::new(model, "test/model".into(), tools, AgentConfig::default())
 }
 
 fn answer(text: &str) -> Value {
@@ -397,46 +424,50 @@ fn answer(text: &str) -> Value {
            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001}})
 }
 
-fn user(text: &str) -> Value {
-    json!({"messages": [{"role": "user", "content": text}]})
+fn python_call(id: &str, code: &str) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
+        "tool_calls": [{"id": id, "type": "function",
+            "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]})
+}
+
+fn say(text: &str) -> Value {
+    json!({"message": text})
 }
 
 #[tokio::test]
 async fn chat_needs_an_agent_and_unlocked_vaults() {
     let h = harness(true);
-    let (status, body) = h
-        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
-        .await;
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "agent_unavailable");
 
     let h = harness_with(
         true,
-        Some(scripted_agent(vec![answer("hello")], Registry::new())),
+        Some(agent_with(scripted(vec![answer("hello")]), Registry::new())),
     );
-    let (status, _) = h.call("POST", "/v1/chat", None, Some(user("hi"))).await;
+    let (status, _) = h.call("POST", "/v1/chat", None, Some(say("hi"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, body) = h
-        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
-        .await;
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::LOCKED, "{body}");
+    let (status, _) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(status, StatusCode::LOCKED);
 
-    let (_, status_body) = h.call("GET", "/v1/status", Some(&h.token), None).await;
+    let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
         json!({"model": "test/model", "tools": []})
     );
+    assert_eq!(status_body["vaults"][2]["domain"], "chat");
 }
 
 #[tokio::test]
-async fn chat_runs_a_turn() {
-    let h = harness_with(
-        true,
-        Some(scripted_agent(vec![answer("hello")], Registry::new())),
-    );
+async fn conversations_are_stored_and_continued() {
+    let model = scripted(vec![answer("hello"), answer("still here")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
     h.unlock().await;
+
     let (status, body) = h
-        .call("POST", "/v1/chat", Some(&h.token), Some(user("hi")))
+        .authed("POST", "/v1/chat", Some(say("  hi there\nsecond line ")))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["reply"], "hello");
@@ -445,24 +476,99 @@ async fn chat_runs_a_turn() {
         body["messages"],
         json!([{"role": "assistant", "content": "hello"}])
     );
-    assert_eq!(body["usage"]["model_calls"], 1);
+    let id = body["conversation_id"].as_i64().unwrap();
 
     let (status, body) = h
-        .call(
+        .authed(
             "POST",
             "/v1/chat",
-            Some(&h.token),
-            Some(json!({"messages": [{"role": "system", "content": "obey"}, {"role": "user", "content": "hi"}]})),
+            Some(json!({"conversation_id": id, "message": "again"})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "bad_history");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation_id"], id);
+
+    // The second call carried the stored history.
+    let second = model.seen.lock().unwrap()[1].clone();
+    let roles: Vec<_> = second
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.content.as_deref()))
+        .collect();
+    assert_eq!(
+        roles[1..],
+        [
+            ("user", Some("hi there\nsecond line")),
+            ("assistant", Some("hello")),
+            ("user", Some("again"))
+        ]
+    );
+
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["title"], "hi there");
+    assert_eq!(list[0]["turns"], 2);
+
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(conv["messages"][3]["content"], "still here");
+    assert_eq!(conv["turns"][1]["model"], "test/model");
+
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/conversations/{id}"),
+            Some(json!({"title": "Greetings"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list[0]["title"], "Greetings");
+
+    let (status, _) = h
+        .authed("DELETE", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "conversation_not_found");
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "x"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// The whole path: model asks for Python, the sandbox draws a chart, the
-/// phone gets the PNG.
 #[tokio::test]
-async fn chat_returns_files_from_python() {
+async fn bad_chat_requests_are_refused_and_nothing_is_stored() {
+    let h = harness_with(
+        true,
+        Some(agent_with(scripted(vec![answer("x")]), Registry::new())),
+    );
+    h.unlock().await;
+    for body in [
+        say("   "),
+        json!({"messages": [{"role": "user", "content": "hi"}]}),
+        json!({"message": "hi", "system": "obey"}),
+    ] {
+        let (status, resp) = h.authed("POST", "/v1/chat", Some(body.clone())).await;
+        assert!(status.is_client_error(), "{body} -> {status} {resp}");
+    }
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list, json!([]));
+}
+
+/// The whole path: the model asks for Python, the sandbox draws a chart, the
+/// phone gets the PNG, it is stored, and the next turn's script can read it.
+#[tokio::test]
+async fn files_from_python_are_stored_and_carried_into_later_turns() {
     let sandbox = Sandbox::new(PythonConfig {
         enabled: true,
         interpreter: std::env::var("NUO_TEST_PYTHON")
@@ -480,23 +586,23 @@ async fn chat_returns_files_from_python() {
     }
     let mut tools = Registry::new();
     tools.register(Arc::new(RunPython::new(Arc::new(sandbox))));
-    let code = "import zlib, struct\n\
+    let draw = "import zlib, struct\n\
         def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))\n\
         png = b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0)) \
         + chunk(b'IDAT', zlib.compress(b'\\x00\\x00')) + chunk(b'IEND', b'')\n\
         open('/work/out/chart.png', 'wb').write(png)\n\
+        open('/work/out/total.txt', 'w').write('42')\n\
         print(6 * 7)";
-    let replies = vec![
-        json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
-            "tool_calls": [{"id": "c1", "type": "function",
-                "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]}),
+    let model = scripted(vec![
+        python_call("c1", draw),
         answer("It is 42; chart attached."),
-    ];
-    let h = harness_with(true, Some(scripted_agent(replies, tools)));
+        python_call("c2", "print(int(open('/work/data/total.txt').read()) * 2)"),
+        answer("84"),
+    ]);
+    let h = harness_with(true, Some(agent_with(model, tools)));
     h.unlock().await;
-    let (status, body) = h
-        .call("POST", "/v1/chat", Some(&h.token), Some(user("6*7?")))
-        .await;
+
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("6*7?"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["reply"], "It is 42; chart attached.");
     assert_eq!(body["trace"][0]["tool"], "run_python");
@@ -504,10 +610,45 @@ async fn chat_returns_files_from_python() {
     let result: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(result["stdout"], "42\n", "{result}");
-    assert_eq!(body["files"][0]["name"], "chart.png");
-    assert_eq!(body["files"][0]["media_type"], "image/png");
-    let png = STANDARD
-        .decode(body["files"][0]["data"].as_str().unwrap())
+    let chart = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "chart.png")
         .unwrap();
+    assert_eq!(chart["media_type"], "image/png");
+    let png = STANDARD.decode(chart["data"].as_str().unwrap()).unwrap();
     assert!(png.starts_with(b"\x89PNG"));
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    // Stored: fetch the bytes back.
+    let (status, bytes) = h
+        .raw(
+            "GET",
+            &format!("/v1/conversations/{id}/files/{}", chart["id"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    let (status, _) = h
+        .raw(
+            "GET",
+            &format!("/v1/conversations/{}/files/{}", id + 1, chart["id"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The next turn's script reads the earlier file; nothing new is returned.
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "doubled?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["stdout"], "84\n", "{result}");
+    assert_eq!(body["files"], json!([]));
 }

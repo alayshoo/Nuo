@@ -42,7 +42,7 @@ One small service plus a scheduler, no containers required for v1:
 
 ## Vault layout
 
-One vault per domain (`health`, later `finance`), each its own encrypted database file with its own key. The agent context for a domain can only open that domain's vault.
+One vault per domain (`finance`, `health`, `chat` for conversations), each its own encrypted database file with its own key derived from the one passphrase. The agent context for a domain can only open that domain's vault.
 
 ## Chat flow (one turn)
 

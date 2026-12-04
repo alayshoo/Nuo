@@ -1,10 +1,13 @@
 //! HTTP API. Everything except `/healthz` needs the paired device's token.
 
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -17,8 +20,9 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, AgentError, StopReason, TraceStep, Turn, TurnUsage},
+    agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage},
     auth::DeviceAuth,
+    chat,
     finance::strata::{self, ImportError, ImportSummary},
     gateway::{Gateway, GatewayError, Message},
     keys::KdfParams,
@@ -32,6 +36,25 @@ pub struct AppState {
     pub gateway: Option<Arc<Gateway>>,
     /// None when no model is configured or there is no gateway.
     pub agent: Option<Arc<Agent>>,
+    /// Conversations with a turn in flight.
+    chat_busy: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl AppState {
+    pub fn new(
+        vaults: Arc<Vaults>,
+        auth: DeviceAuth,
+        gateway: Option<Arc<Gateway>>,
+        agent: Option<Arc<Agent>>,
+    ) -> Self {
+        Self {
+            vaults,
+            auth,
+            gateway,
+            agent,
+            chat_busy: Arc::default(),
+        }
+    }
 }
 
 /// Backups are JSON; even years of transactions stay far below this.
@@ -53,6 +76,14 @@ pub fn router(state: AppState) -> Router {
             "/v1/chat",
             post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )
+        .route("/v1/conversations", get(list_conversations))
+        .route(
+            "/v1/conversations/{id}",
+            get(get_conversation)
+                .patch(rename_conversation)
+                .delete(delete_conversation),
+        )
+        .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -213,46 +244,77 @@ async fn import_strata(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChatBody {
-    /// The conversation so far, ending with the user's new message. To
-    /// continue, append the previous response's `messages`.
-    messages: Vec<Message>,
+    /// Omit to start a new conversation.
+    conversation_id: Option<i64>,
+    message: String,
 }
 
 #[derive(Serialize)]
 struct ChatResponse {
+    conversation_id: i64,
+    turn_id: i64,
     reply: Option<String>,
     stop: StopReason,
+    /// What the turn added after the user's message (model messages, tool
+    /// calls and results), as stored.
     messages: Vec<Message>,
     trace: Vec<TraceStep>,
     usage: TurnUsage,
-    /// Files the turn produced (charts, CSVs), base64.
+    /// Files the turn wrote (charts, CSVs), with their bytes in base64.
     files: Vec<ChatFile>,
 }
 
 #[derive(Serialize)]
 struct ChatFile {
+    id: i64,
     name: String,
     media_type: &'static str,
+    size: usize,
     data: String,
 }
 
-fn media_type(name: &str) -> &'static str {
-    match name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("svg") => "image/svg+xml",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("csv") => "text/csv",
-        Some("json") => "application/json",
-        Some("txt" | "md") => "text/plain",
-        _ => "application/octet-stream",
+/// Longest user message accepted; far beyond anything typed.
+const MAX_MESSAGE_CHARS: usize = 100_000;
+
+/// Run blocking work against the chat vault.
+async fn chat_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
+) -> Result<R, ApiError> {
+    let vaults = state.vaults.clone();
+    Ok(
+        tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Chat, f))
+            .await
+            .map_err(|_| ApiError::Internal)??,
+    )
+}
+
+/// Marks a conversation as having a turn in flight; one at a time each.
+struct Busy {
+    set: Arc<Mutex<HashSet<i64>>>,
+    id: i64,
+}
+
+impl Busy {
+    fn acquire(state: &AppState, id: i64) -> Result<Self, ApiError> {
+        if !state.chat_busy.lock().unwrap().insert(id) {
+            return Err(ApiError::ConversationBusy);
+        }
+        Ok(Self {
+            set: state.chat_busy.clone(),
+            id,
+        })
     }
 }
 
-/// One agent turn. Needs every vault unlocked: the agent's tools read them.
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.set.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// One agent turn in a stored conversation. Needs every vault unlocked: the
+/// conversation lives in the chat vault and the agent's tools read the rest.
 async fn chat(
     State(state): State<AppState>,
     Json(body): Json<ChatBody>,
@@ -267,29 +329,126 @@ async fn chat(
     {
         return Err(ApiError::Vault(VaultError::Locked));
     }
-    let Turn {
-        messages,
-        reply,
-        stop,
-        trace,
-        usage,
-        files,
-    } = agent.run_turn(body.messages).await?;
+    let message = body.message.trim().to_string();
+    if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(ApiError::BadRequest);
+    }
+
+    let _busy = body
+        .conversation_id
+        .map(|id| Busy::acquire(&state, id))
+        .transpose()?;
+    let (mut history, files) = match body.conversation_id {
+        None => (Vec::new(), Vec::new()),
+        Some(id) => chat_db(&state, move |c| {
+            if !chat::exists(c, id)? {
+                return Ok(None);
+            }
+            Ok(Some((chat::history(c, id)?, chat::latest_files(c, id)?)))
+        })
+        .await?
+        .ok_or(ApiError::ConversationNotFound)?,
+    };
+    history.push(Message::user(message.clone()));
+
+    let started_at = chrono::Utc::now().timestamp_millis();
+    let turn = Arc::new(agent.run_turn(history, files).await?);
+
+    let model = agent.model_id().to_string();
+    let saved = {
+        let turn = turn.clone();
+        chat_db(&state, move |c| {
+            chat::save_turn(c, body.conversation_id, &message, &model, started_at, &turn)
+        })
+        .await?
+    };
+    let turn = Arc::into_inner(turn).ok_or(ApiError::Internal)?;
     Ok(Json(ChatResponse {
-        reply,
-        stop,
-        messages,
-        trace,
-        usage,
-        files: files
+        conversation_id: saved.conversation_id,
+        turn_id: saved.turn_id,
+        reply: turn.reply,
+        stop: turn.stop,
+        messages: turn.messages,
+        trace: turn.trace,
+        usage: turn.usage,
+        files: turn
+            .files
             .into_iter()
-            .map(|f| ChatFile {
-                media_type: media_type(&f.name),
+            .zip(saved.file_ids)
+            .map(|(f, id)| ChatFile {
+                id,
+                media_type: chat::media_type(&f.name),
+                size: f.bytes.len(),
                 data: STANDARD.encode(&f.bytes),
                 name: f.name,
             })
             .collect(),
     }))
+}
+
+async fn list_conversations(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<chat::ConversationSummary>>, ApiError> {
+    Ok(Json(chat_db(&state, chat::list).await?))
+}
+
+async fn get_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<chat::Conversation>, ApiError> {
+    chat_db(&state, move |c| chat::get(c, id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::ConversationNotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameBody {
+    title: String,
+}
+
+async fn rename_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<RenameBody>,
+) -> Result<StatusCode, ApiError> {
+    let title = body.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(ApiError::BadRequest);
+    }
+    match chat_db(&state, move |c| chat::rename(c, id, &title)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
+    }
+}
+
+async fn delete_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let _busy = Busy::acquire(&state, id)?;
+    match chat_db(&state, move |c| chat::delete(c, id)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
+    }
+}
+
+async fn get_file(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(i64, i64)>,
+) -> Result<Response, ApiError> {
+    let (media_type, bytes) = chat_db(&state, move |c| chat::file(c, id, file_id))
+        .await?
+        .ok_or(ApiError::FileNotFound)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Debug)]
@@ -300,6 +459,9 @@ pub enum ApiError {
     Import(ImportError),
     AgentUnavailable,
     Agent(AgentError),
+    ConversationNotFound,
+    ConversationBusy,
+    FileNotFound,
     Internal,
 }
 
@@ -357,6 +519,9 @@ impl IntoResponse for ApiError {
                 ImportError::Vault(v) => vault_error(v),
             },
             ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
+            ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
+            ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
+            ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::Agent(AgentError::BadHistory(what)) => {
                 detail = Some((*what).to_string());
                 (StatusCode::BAD_REQUEST, "bad_history")

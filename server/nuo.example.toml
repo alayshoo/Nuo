@@ -30,6 +30,6 @@ api_key_env = "OPENROUTER_API_KEY"
 # python/requirements.txt (see server/README.md). Off by default.
 enabled = true
 interpreter = "/opt/nuo/python/bin/python"
-# timeout_secs = 30
-# memory_mib = 2048
+# timeout_secs = 60
+# memory_mib = 1024
 # max_file_mib = 16

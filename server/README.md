@@ -9,9 +9,10 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 | `api` | HTTP routes (axum). Everything but `/healthz` needs the device token |
 | `auth` | Device pairing: one random token per phone, only its SHA-256 stored |
 | `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
-| `vault` | One SQLCipher database per domain (`finance`, `health`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
+| `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
 | `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |
 | `agent` | The agent loop (model, tool calls, results, until an answer or a limit), the tool trait and registry (`tools.rs`), the system prompt and `run_python` |
+| `chat` | Conversations in the chat vault: turns, messages, traces, files |
 | `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
@@ -43,7 +44,12 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | GET | `/v1/kdf` | | the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 |
 | POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
 | POST | `/v1/lock` | | 204, every vault locked |
-| POST | `/v1/chat` | `{"messages": [...]}`: the conversation so far, ending with a user message | one agent turn: `reply`, `stop` (`done`, `max_rounds`, `budget`, `timeout`), `messages` (append them to continue), `trace` (each tool call), `usage` (calls, tokens, cost), `files` (name, media type, base64); `agent_unavailable` 503, `locked` 423, `bad_history` 400, `llm_error` 502 |
+| POST | `/v1/chat` | `{"message": "...", "conversation_id": 1}` (omit the id to start a conversation) | one agent turn, stored: `conversation_id`, `turn_id`, `reply`, `stop` (`done`, `max_rounds`, `budget`, `timeout`), `messages` (what the turn added), `trace` (each tool call), `usage` (calls, tokens, cost), `files` (id, name, media type, size, base64); `agent_unavailable` 503, `locked` 423, `conversation_not_found` 404, `conversation_busy` 409, `llm_error` 502 |
+| GET | `/v1/conversations` | | every conversation, most recent first: id, title, timestamps, turn count, total cost |
+| GET | `/v1/conversations/{id}` | | the conversation: messages (with their turn), turns (model, stop, usage, trace), files (metadata) |
+| PATCH | `/v1/conversations/{id}` | `{"title": "..."}` | 204 |
+| DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
+| GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
 | POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
 
 The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
@@ -66,11 +72,11 @@ The server decrypts and checks the whole file before writing anything, then writ
 
 ## Agent and Python
 
-`POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds and USD. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). The server keeps no conversation yet: the phone sends the history each time. Files a turn produces live only for that turn and come back in the response.
+`POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds and USD. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). Conversations live in the `chat` vault (a vault added after the first release is created at the next unlock). Each turn is saved in one transaction with the user's message, or not at all if it fails, so the phone can just resend. The model gets the stored history every turn. One turn at a time per conversation (`conversation_busy` otherwise). Files a turn writes are stored, returned inline, and fetchable later; the newest version of each is in `/work/data` for later turns' scripts.
 
 Tools implement `agent::tools::Tool`: a name, a description, a JSON schema, and an async `call` that parses its arguments with `parse_args` into a struct with `deny_unknown_fields`. Errors go back to the model as `{"error": ...}` so it can correct itself. Register a tool in `build_agent` (`main.rs`). For now the only tool is `run_python`.
 
-`run_python` runs each script in a fresh bubblewrap sandbox: no network; an empty filesystem except `/usr`, the venv and `/work`; no environment variables from the server; 30 s, 2 GiB, 16 MiB per file by default (`[python]`). Files from earlier in the turn are read-only at `/work/data`; what the script writes to `/work/out` is kept. The scratch directory lives in `/dev/shm`, so data never reaches the disk, and is deleted after each run. The libraries are exactly what `python/requirements.txt` installs into the venv; the tool description given to the model lists them. To add one, add it there and reinstall the venv.
+`run_python` runs each script in a fresh bubblewrap sandbox: no network; an empty filesystem except `/usr`, the venv and `/work`; no environment variables from the server; 60 s, 1 GiB, 16 MiB per file by default (`[python]`). The conversation's earlier files are read-only at `/work/data`; what the script writes to `/work/out` is kept. The scratch directory lives in `/dev/shm`, so data never reaches the disk, and is deleted after each run. The libraries are exactly what `python/requirements.txt` installs into the venv; the tool description given to the model lists them. To add one, add it there and reinstall the venv.
 
 ```sh
 sudo apt install -y bubblewrap python3-venv

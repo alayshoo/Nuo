@@ -13,7 +13,8 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - The system prompt is the server's; clients can't send `system` messages.
 - The response carries the trace (every tool call with its arguments, outcome and duration), token and cost usage, and any files produced.
 - `run_python` (below). No data tools yet: the finance and health tools are still to be designed, not ported from Strata.
-- Not yet: streaming, server-side conversation storage (the phone sends the history each turn), and files that outlive a turn.
+- Conversations are stored in the `chat` vault: messages, each turn's trace and usage, and files. A turn is saved together with the user's message or not at all. Routes to list, read, rename and delete conversations and fetch files (`server/README.md`).
+- Not yet: streaming, trimming or summarising long histories (every turn currently sends the whole conversation), and model-written titles (the title is the first line of the first message).
 
 ## Python sandbox (`run_python`)
 
@@ -21,8 +22,8 @@ The model writes a script; the server runs it in a fresh bubblewrap sandbox and 
 
 - **Libraries:** the standard library plus exactly what `server/python/requirements.txt` installs into the venv (now numpy, pandas, scipy, matplotlib). That file is the whitelist; the tool description given to the model is built from it.
 - **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included); read-only `/usr`. New user, PID and network namespaces, all capabilities dropped.
-- **Limits:** 30 s wall clock (kills the whole sandbox), 2 GiB of memory, 16 MiB per file, 20 files per run; output cut at 64 KiB.
-- **Data flow:** files from earlier steps of the turn appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Scratch files live in `/dev/shm` (RAM) and are deleted after each run.
+- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run; output cut at 64 KiB.
+- **Data flow:** the conversation's earlier files (the newest version of each) appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Scratch files live in `/dev/shm` (RAM) and are deleted after each run.
 
 ## Tools (health, v1 sketch)
 
