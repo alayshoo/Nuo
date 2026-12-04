@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -121,10 +123,14 @@ fun NuoShell(
     val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
     val progress = { menu.value.coerceIn(0f, 1f) }
 
+    // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
+    val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     Column(
         modifier
             .fillMaxSize()
-            .drawBehind { drawRect(lerp(base, dimmed, progress())) },
+            .drawBehind { drawRect(lerp(base, dimmed, progress())) }
+            .imePadding(),
     ) {
         // The area above the dock: the sheet, and the menu beside it when open.
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -203,11 +209,13 @@ fun NuoShell(
             }
         }
         // The dock stays put; picking a tab also closes the menu.
-        Dock(
-            selected = current,
-            onSelect = { current = it; if (menuOpen) setMenu(false) },
-            modifier = Modifier.navigationBarsPadding(),
-        )
+        if (!keyboardUp) {
+            Dock(
+                selected = current,
+                onSelect = { current = it; if (menuOpen) setMenu(false) },
+                modifier = Modifier.navigationBarsPadding(),
+            )
+        }
     }
 }
 
