@@ -29,6 +29,8 @@ Nuo is a trusted personal agent that organizes, analyzes and answers questions a
 | D6 | Phone keeps an encrypted local cache (stats, chat) plus periodic encrypted backups from the server |  |
 | D7 | Everything in flight is encrypted | Tunnel/TLS; details in doc 02 |
 | D8 | Reuse selected code from Strata-V2 | Keep Strata running for now |
+| D9 | Server written in **Rust** (axum, tokio, rusqlite + SQLCipher) | Chosen for control over key material in RAM (wipe on lock, no GC copies), a small hardened single binary, and compile-time checks on tool arguments. Cost: Strata's Kotlin agent code is ported, not reused |
+| D10 | Interim host: Windows laptop at home, server in WSL2 (systemd), reached only over Tailscale | No Docker for now; moves to Hetzner (D2) unchanged. Setup in doc 05 |
 
 ## Principles
 

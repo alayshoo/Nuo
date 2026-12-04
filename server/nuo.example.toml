@@ -1,0 +1,14 @@
+# Copy to nuo.toml (or point NUO_CONFIG at it) and adjust.
+
+# Listen on the machine's Tailscale IP only (find it with `tailscale ip -4`),
+# so the API is unreachable outside your tailnet.
+bind = "100.64.0.1:8740"
+
+# Vault files and the paired device's token hash. Holds no plaintext data.
+data_dir = "/var/lib/nuo"
+
+[openrouter]
+# The key itself is read from this environment variable, never from this file.
+api_key_env = "OPENROUTER_API_KEY"
+# base_url = "https://openrouter.ai/api/v1"
+# timeout_secs = 120

@@ -1,0 +1,151 @@
+# 05 - Home server (interim host)
+
+Until Nuo moves to the Hetzner box (D2), the server runs on a Windows laptop at home, inside WSL2, reached only through Tailscale (D10).
+
+## Why WSL2 and not Docker
+
+- `nuo-server` is one static binary with no runtime, so a container adds little.
+- Docker Desktop on Windows runs its own Linux VM anyway. Running directly in WSL2 is one layer less, and the same systemd unit will move to the Hetzner box unchanged.
+- Docker can come later if there are more services to run beside Nuo.
+
+## Shape
+
+```
+ Phone (Tailscale app) ──tailnet (WireGuard)──► WSL2 Ubuntu on the laptop
+                                                 ├─ tailscaled   (own tailnet node, e.g. "nuo-home")
+                                                 └─ nuo-server   (systemd, bound to the tailnet IP only)
+```
+
+Tailscale runs **inside** WSL2, so the server gets its own tailnet IP and Windows needs no port forwarding or firewall rules. If Tailscale also runs on Windows itself, that is fine: they are two separate nodes.
+
+## Setup
+
+### 1. Windows
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Keep the laptop awake when plugged in (Settings > System > Power: sleep "Never" on power), and make closing the lid do nothing:
+
+```powershell
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setactive SCHEME_CURRENT
+```
+
+Recommended: turn on BitLocker (or Device Encryption). The vaults are encrypted anyway, but it also covers the WSL disk image, logs and the OpenRouter key file.
+
+### 2. Enable systemd in WSL
+
+In Ubuntu, `/etc/wsl.conf`:
+
+```ini
+[boot]
+systemd=true
+```
+
+Then `wsl --shutdown` from Windows and open Ubuntu again.
+
+### 3. Keep WSL running
+
+WSL can stop a distro when no Windows-side session is open, which would stop Nuo. To keep it up, create a Task Scheduler task:
+
+- Trigger: **At startup**
+- Action: `wsl.exe -d Ubuntu-24.04 --exec /bin/sleep infinity`
+- "Run whether user is logged on or not"
+
+Check it after a reboot: `wsl -l -v` should show the distro as Running without opening a terminal, and `/healthz` should answer from the phone.
+
+### 4. Tailscale (inside Ubuntu)
+
+```sh
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --hostname nuo-home
+tailscale ip -4          # the address to put in nuo.toml as bind
+```
+
+In the Tailscale admin console, consider turning off key expiry for this node so it doesn't drop off the tailnet after the default expiry period.
+
+### 5. Build and install
+
+```sh
+sudo apt install -y build-essential perl git
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+git clone <repo> && cd Nuo/server
+cargo build --release
+sudo install -m 0755 target/release/nuo-server /usr/local/bin/
+```
+
+Alternatively, download the `nuo-server-linux-x86_64` artifact from the "Server" GitHub Actions run.
+
+```sh
+sudo useradd --system --home /var/lib/nuo --shell /usr/sbin/nologin nuo
+sudo install -d -o nuo -g nuo -m 0700 /var/lib/nuo
+sudo install -d -m 0755 /etc/nuo
+sudo install -m 0644 nuo.example.toml /etc/nuo/nuo.toml   # then set bind to the tailnet IP
+sudo install -m 0600 /dev/null /etc/nuo/env
+echo 'OPENROUTER_API_KEY=sk-or-...' | sudo tee /etc/nuo/env >/dev/null
+```
+
+### 6. systemd unit
+
+`/etc/systemd/system/nuo.service`:
+
+```ini
+[Unit]
+Description=Nuo server
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+User=nuo
+Group=nuo
+Environment=NUO_CONFIG=/etc/nuo/nuo.toml
+EnvironmentFile=/etc/nuo/env
+ExecStart=/usr/local/bin/nuo-server serve
+# The tailnet IP may not be up yet at boot; retry until bind succeeds.
+Restart=on-failure
+RestartSec=5
+
+# Hardening: no core dumps of keys in RAM, minimal filesystem access.
+LimitCORE=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nuo
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now nuo
+journalctl -u nuo -f
+```
+
+### 7. Pair the phone
+
+```sh
+sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server pair
+```
+
+The token is shown once. Until the app has a pairing screen, test from the phone or another tailnet device:
+
+```sh
+curl http://nuo-home:8740/healthz
+curl -H "Authorization: Bearer <token>" http://nuo-home:8740/v1/status
+```
+
+## Operational notes
+
+- **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until the phone unlocks again. Set Windows Update active hours so restarts happen at a predictable time.
+- **Traffic is plain HTTP inside WireGuard.** Tailscale encrypts it end to end (D7), and the device token is checked on top. TLS via `tailscale serve` or `tailscale cert` can be added later without changing the server.
+- **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys.
+- **Moving to Hetzner later:** same binary, same unit file, same Tailscale setup; copy `/var/lib/nuo`.

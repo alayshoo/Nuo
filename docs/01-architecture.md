@@ -54,7 +54,8 @@ One vault per domain (`health`, later `finance`), each its own encrypted databas
 
 | Piece | Choice |
 |---|---|
-| Server language | **Open**: Kotlin (max reuse of Strata agent code) vs TypeScript/Python (faster data-analysis iteration) |
-| Vault | SQLite + SQLCipher (or equivalent) |
+| Server language | **Rust** (D9): axum + tokio, `rusqlite` with bundled SQLCipher, `reqwest` for OpenRouter. Code in `server/` |
+| Vault | SQLite + SQLCipher, one file per domain, raw 256-bit key per domain |
 | Phone | Kotlin, Compose, Room + SQLCipher, same patterns as Strata |
-| Transport | WireGuard/Tailscale |
+| Transport | Tailscale; server binds to its tailnet IP only |
+| Host | Home laptop in WSL2 for now (D10, doc 05), Hetzner later |

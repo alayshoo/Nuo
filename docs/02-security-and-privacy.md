@@ -20,11 +20,12 @@
 - Consequence: routines run unattended until the next reboot, then the vault is locked until the user unlocks again.
 - Recovery: a printed recovery phrase for the master secret. Losing both phone and phrase means the data is gone, by design.
 - Open: should the server drop the key after N days of no phone contact?
+- Implemented: keys never touch disk; locking a vault closes its SQLCipher connection (with `cipher_memory_security` on, so freed memory is wiped); request buffers holding keys are zeroized; the process is marked non-dumpable and the systemd unit sets `LimitCORE=0`.
 
 ## LLM gateway (D3)
 
 - All inference goes through one module; nothing else may call OpenRouter.
-- Every request carries the zero-data-retention routing option and denies data collection (verify exact parameter names against current OpenRouter docs when implementing).
+- Every request carries `provider: { zdr: true, data_collection: "deny" }` (checked against OpenRouter's provider-routing docs). The request type has no provider field, so callers cannot override it.
 - **Fail closed:** if no ZDR-eligible provider is available for the chosen model, the request errors out rather than falling back.
 - Prompts are built from query results and aggregates, not raw record dumps.
 - Log request metadata (model, tokens, cost, latency) but never prompt or response bodies on the server.
@@ -34,6 +35,8 @@
 - **Private tunnel** (WireGuard or Tailscale): server has no public API port; phone must be on the tunnel.
 
 Either way, add an application-layer layer of device authentication so a leaked URL is useless.
+
+- Implemented (v0): `nuo-server pair` creates a random 256-bit device token, shows it once and stores only its SHA-256. Pairing again revokes the old token. Every route except `/healthz` requires it. A signed-request scheme with a device key pair in the Android Keystore can replace it later.
 
 ## Notifications
 
