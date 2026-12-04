@@ -183,15 +183,15 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                 Title(kind.breakdown.label)
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.size(64.dp), thickness = 0.22f)
-                    Spacer(Modifier.width(14.dp))
+                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.size(56.dp), thickness = 0.24f)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         slices.forEach { SliceRow(it, total) }
                     }
                 }
             }
             WidgetKind.Largest -> {
-                Title("Largest expenses")
+                Title("Largest one-offs")
                 Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     data.largestExpenses(widget.h * 3 - 1).forEach { t ->
@@ -253,7 +253,11 @@ private fun SliceRow(slice: Slice, total: Double) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(slice.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant))
         Spacer(Modifier.width(6.dp))
         Text(slice.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(percent(slice.value / total), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(4.dp))
+        Text(
+            percent(slice.value / total), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(30.dp),
+        )
     }
 }
 

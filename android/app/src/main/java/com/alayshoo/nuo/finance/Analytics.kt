@@ -219,7 +219,14 @@ class Analytics(val ledger: Ledger, val period: Period) {
         }
     }
 
-    /** The biggest single expenses in range. */
+    /** Descriptions seen in three or more months: rent, bills, subscriptions. */
+    private val recurring: Set<String> by lazy {
+        ledger.transactions.groupBy { it.description }
+            .filterValues { t -> t.map { it.date.withDayOfMonth(1) }.distinct().size >= 3 && t.map { it.amount }.distinct().size <= 3 }
+            .keys
+    }
+
+    /** The biggest one-off expenses in range; recurring bills are left out, or rent would fill the list. */
     fun largestExpenses(n: Int): List<Transaction> =
-        inRange.filter { it.kind == TxKind.Expense }.sortedBy { it.amount }.take(n)
+        inRange.filter { it.kind == TxKind.Expense && it.description !in recurring }.sortedBy { it.amount }.take(n)
 }

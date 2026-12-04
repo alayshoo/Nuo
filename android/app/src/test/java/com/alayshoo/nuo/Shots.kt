@@ -125,7 +125,7 @@ class Shots {
             save("finance_${theme}_end")
             compose.onNodeWithTag("finance").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
             compose.onNodeWithTag("finance").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
-            advance(2_000)
+            advance(4_000)
             compose.onNodeWithText("3M").performClick()
             advance(1_500)
             save("finance_${theme}_3m")
@@ -137,7 +137,7 @@ class Shots {
             advance(1_500)
             save("finance_${theme}_menu")
             compose.onNodeWithText("Setup").performClick()
-            advance(1_500)
+            advance(3_000)
         }
     }
 }
