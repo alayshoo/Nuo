@@ -359,14 +359,13 @@ private fun DashboardChoice(widget: Widget, ledger: Ledger, dashboard: Period, o
                         .clickable { if (!on) onChange(widget.copy(kind = widget.kind.withLastMonth(last))) }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    Text(
-                        if (last) "Always ${lastMonthName(ledger.today)}" else "Follows the range, ${dashboard.label}",
-                        style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.8f), maxLines = 1,
-                    )
+                    val label = if (last) "Last month" else "Follows the range, ${dashboard.label}"
                     if (metric != null) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.8f), maxLines = 1)
                         Text(figure(metric, (if (last) month else range).value(metric)), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = fg)
                     } else {
-                        Text(if (last) "Last month only" else "Over the range", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+                        // A list has no figure to show; the choice is the whole label.
+                        Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
                     }
                 }
             }

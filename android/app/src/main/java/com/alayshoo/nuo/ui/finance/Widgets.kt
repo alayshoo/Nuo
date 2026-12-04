@@ -80,13 +80,6 @@ fun WidgetKind.withLastMonth(on: Boolean): WidgetKind = when (this) {
     else -> this
 }
 
-private val MonthShort = java.time.format.DateTimeFormatter.ofPattern("MMM", java.util.Locale.UK)
-private val MonthLong = java.time.format.DateTimeFormatter.ofPattern("MMMM", java.util.Locale.UK)
-
-/** "Nov", "November": the last whole month before [today]. */
-fun lastMonthName(today: java.time.LocalDate, short: Boolean = false): String =
-    (if (short) MonthShort else MonthLong).format(today.withDayOfMonth(1).minusMonths(1))
-
 /** Which transactions a list widget shows. */
 enum class TxList(val label: String) {
     Largest("Largest one-offs"),
@@ -140,7 +133,6 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
     // Set to last month, a widget reads last month whatever the dashboard's range.
     val pinned = widget.kind.lastMonth && widget.kind.canUseLastMonth
     val data = if (pinned) remember(ledger) { Analytics(ledger, Period.LastMonth) } else range
-    val month = lastMonthName(ledger.today, short = true)
     val colors = MaterialTheme.colorScheme
     val guide = colors.onSurfaceVariant.copy(alpha = 0.25f)
     val small = widget.w == 1
@@ -148,7 +140,7 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
         when (val kind = widget.kind) {
             is WidgetKind.Stat -> {
                 val metric = kind.metric
-                Title(if (pinned) "${ledger.label(metric)} · $month" else ledger.label(metric))
+                Title(ledger.label(metric))
                 val value = data.value(metric)
                 val line = data.series(metric).map { it.value }
                 val trend = metric !is Metric.Flow && !pinned
@@ -170,14 +162,16 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                         LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp))
                     }
                 } else figure()
+                // Set to last month, the card says so under its figure.
+                if (pinned && widget.h == 1) Caption("Last month")
                 if (widget.h >= 2 && widget.w >= 2 && trend) {
                     Spacer(Modifier.height(6.dp))
                     LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
                 } else if (widget.h >= 2) {
                     Spacer(Modifier.weight(1f))
                     Caption(
-                        if (metric == Metric.SavingsRate) "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
-                        else if (pinned) "In ${lastMonthName(ledger.today)}"
+                        if (metric == Metric.SavingsRate) (if (pinned) "Last month: " else "") + "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
+                        else if (pinned) "Last month"
                         else "Over the selected range",
                     )
                 }
@@ -237,7 +231,7 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                 }
             }
             is WidgetKind.Rows -> {
-                Title(if (pinned) "${kind.list.label} · $month" else kind.list.label)
+                Title(if (pinned) "Last month's largest" else kind.list.label)
                 Spacer(Modifier.height(8.dp))
                 val n = widget.h * 3 - 1
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
