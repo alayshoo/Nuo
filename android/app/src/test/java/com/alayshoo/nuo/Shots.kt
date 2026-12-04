@@ -60,9 +60,8 @@ class Shots {
      * the clock alone does not run while nothing on screen is animating.
      */
     private fun advance(ms: Long) {
-        compose.mainClock.advanceTimeBy(ms)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        compose.mainClock.advanceTimeBy(32)
+        compose.mainClock.advanceTimeBy(ms)
     }
 
     /** The menu opening over the chat, fully open, and searching, in both themes. */
