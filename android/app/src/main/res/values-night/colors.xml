@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors NuoNightPalette in ui/theme/Color.kt. -->
+    <color name="nuo_canvas">#161615</color>
+    <color name="nuo_dock">#232220</color>
+</resources>

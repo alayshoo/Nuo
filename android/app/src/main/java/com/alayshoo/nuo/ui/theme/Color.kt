@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.ui.theme
 
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
@@ -37,6 +38,37 @@ object NuoPalette {
 }
 
 /**
+ * Dark counterparts of the neutrals: warm near-blacks rather than pure black,
+ * so the canvas keeps the paper-like warmth of the light theme. Nuo's own
+ * colours ([NuoPalette.Pink], [NuoPalette.Teal]) are the same in both themes.
+ */
+object NuoNightPalette {
+    /** The content sheet. */
+    val Canvas = Color(0xFF161615)
+
+    /** The dock, and boxes on the sheet. A step lighter than the sheet, as raised surfaces are in the dark. */
+    val Dock = Color(0xFF232220)
+
+    /** The pill behind the selected dock item. */
+    val Indicator = Color(0xFF34332F)
+
+    /** Dock icons at rest; quiet labels. */
+    val IconRest = Color(0xFF8F8B88)
+
+    /** Dock icon when selected; also secondary text. */
+    val IconActive = Color(0xFFDAD7D3)
+
+    /** Display titles: the ink's teal, lifted for a dark ground. */
+    val Ink = Color(0xFFC4E2E6)
+
+    /** Body text. */
+    val Text = Color(0xFFE9E7E4)
+
+    /** The teal role on a dark ground (UI only; Nuo's eyes keep [NuoPalette.Teal]). */
+    val Teal = Color(0xFF7FC9D4)
+}
+
+/**
  * Nuo's palette mapped onto Material 3 roles, so stock components pick up the
  * right colours. Roles the brainstorm does not define yet keep M3 defaults.
  */
@@ -53,4 +85,19 @@ internal val NuoLightColors = lightColorScheme(
     surfaceContainer = NuoPalette.Dock,
     secondaryContainer = NuoPalette.Indicator,
     onSecondaryContainer = NuoPalette.IconActive,
+)
+
+internal val NuoDarkColors = darkColorScheme(
+    primary = NuoNightPalette.Ink,
+    onPrimary = NuoNightPalette.Canvas,
+    secondary = NuoNightPalette.Teal,
+    tertiary = NuoPalette.Pink,
+    background = NuoNightPalette.Canvas,
+    onBackground = NuoNightPalette.Text,
+    surface = NuoNightPalette.Canvas,
+    onSurface = NuoNightPalette.Text,
+    onSurfaceVariant = NuoNightPalette.IconRest,
+    surfaceContainer = NuoNightPalette.Dock,
+    secondaryContainer = NuoNightPalette.Indicator,
+    onSecondaryContainer = NuoNightPalette.IconActive,
 )

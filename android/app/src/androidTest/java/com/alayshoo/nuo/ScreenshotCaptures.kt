@@ -17,6 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +30,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -61,6 +65,28 @@ class ScreenshotCaptures {
     private fun save(name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** The whole app in both themes: Home, then the chat with the steps and one step open. */
+    @Test
+    fun themes() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell() } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.onNodeWithContentDescription("Home").performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+            save("${theme}_home")
+            compose.onNodeWithContentDescription("Nuo").performClick()
+            compose.mainClock.advanceTimeBy(9_000)
+            compose.onAllNodesWithText("Reasoned, used 2 tools")[0].performClick()
+            compose.mainClock.advanceTimeBy(600)
+            compose.onAllNodesWithText("Used ledger.search")[0].performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+            save("${theme}_chat")
+        }
     }
 
     /**

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Light only for now; dark mode is a later, deliberate step. -->
+    <!-- values-night/themes.xml has the dark parent; colours come from values(-night)/colors.xml. -->
     <style name="Theme.Nuo" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/nuo_canvas</item>
     </style>
