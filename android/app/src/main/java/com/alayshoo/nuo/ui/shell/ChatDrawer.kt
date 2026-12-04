@@ -1,5 +1,11 @@
 package com.alayshoo.nuo.ui.shell
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -30,8 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,9 +48,25 @@ import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.chat.ChatSummary
 import com.alayshoo.nuo.ui.components.NuoIconButton
 
+// The menu's corners are drawn from its contents rather than the screen's:
+// each one shares a centre with the control nearest it.
+private val TopInset = 12.dp
+private val ControlSize = 48.dp
+private val ListInset = 12.dp
+private val RowHeight = 40.dp
+
+/** Top right: centred on the new-chat button. */
+private val TopCorner = TopInset + ControlSize / 2
+
+/** Bottom right: centred on the end cap of a chat row's pill. */
+private val BottomCorner = ListInset + RowHeight / 2
+
+/** Square on the left, where the menu meets the screen's edge. */
+private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
+
 /**
- * The menu behind the burger: search at the top, past chats grouped by when
- * they happened, then settings and a new chat at the bottom.
+ * The menu behind the burger: settings, search and a new chat across the
+ * top, then past chats grouped by when they happened.
  */
 @Composable
 fun ChatDrawer(
@@ -51,7 +75,6 @@ fun ChatDrawer(
     onSelect: (Int) -> Unit,
     onNewChat: () -> Unit,
     onSettings: () -> Unit,
-    shape: Shape,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -62,15 +85,15 @@ fun ChatDrawer(
 
     Column(
         modifier
-            .clip(shape)
+            .clip(MenuShape)
             .background(colors.surface)
             .imePadding(),
     ) {
-        SearchField(query, { query = it }, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
+        TopRow(query, { query = it }, onSettings, onNewChat)
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(start = ListInset, end = ListInset, top = 4.dp, bottom = ListInset),
         ) {
             if (shown.isEmpty()) {
                 item {
@@ -88,7 +111,7 @@ fun ChatDrawer(
                         group,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }
                 items(inGroup, key = { it.id }) { chat ->
@@ -96,16 +119,52 @@ fun ChatDrawer(
                 }
             }
         }
+    }
+}
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NuoIconButton(R.drawable.ic_settings, "Settings", onSettings)
-            Spacer(Modifier.weight(1f))
-            NuoIconButton(R.drawable.ic_plus, "New chat", onNewChat)
+/**
+ * Settings and new chat on circles either side of the search bar. Typing in
+ * search fades them out and lets the bar grow into their place.
+ */
+@Composable
+private fun TopRow(query: String, onQuery: (String) -> Unit, onSettings: () -> Unit, onNewChat: () -> Unit) {
+    var searching by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    BackHandler(enabled = searching) { focus.clearFocus() }
+    val motion = MaterialTheme.motionScheme
+    val enter = fadeIn(motion.defaultEffectsSpec()) + expandHorizontally(motion.defaultSpatialSpec())
+    val exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.defaultSpatialSpec())
+
+    Row(
+        Modifier.fillMaxWidth().padding(start = TopInset, end = TopInset, top = TopInset),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedVisibility(!searching, enter = enter, exit = exit) {
+            Row {
+                CircleButton(R.drawable.ic_settings, "Settings", onSettings)
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+        SearchField(
+            query, onQuery,
+            Modifier.weight(1f).onFocusChanged { searching = it.isFocused },
+        )
+        AnimatedVisibility(!searching, enter = enter, exit = exit) {
+            Row {
+                Spacer(Modifier.width(8.dp))
+                CircleButton(R.drawable.ic_plus, "New chat", onNewChat)
+            }
         }
     }
+}
+
+/** An icon on a circle the colour of the search bar. */
+@Composable
+private fun CircleButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
+    NuoIconButton(
+        icon, contentDescription, onClick,
+        modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer),
+    )
 }
 
 /** A pill-shaped search field on the container colour, like the user's message boxes. */
@@ -125,7 +184,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modi
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(ControlSize)
                     .clip(CircleShape)
                     .background(colors.surfaceContainer)
                     .padding(start = 14.dp, end = 16.dp),
@@ -152,7 +211,7 @@ private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(RowHeight)
             .clip(CircleShape)
             .background(if (selected) colors.secondaryContainer else colors.surface)
             .clickable(onClick = onClick)

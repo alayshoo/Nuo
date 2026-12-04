@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.ui.shell
 
-import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -16,25 +15,24 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,19 +40,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
-import androidx.core.view.WindowCompat
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
 import kotlin.coroutines.cancellation.CancellationException
@@ -62,7 +61,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 /** The brainstorm's sheet has 28 dp bottom corners: M3's extra-large shape. */
-private val SheetShape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
+private val SheetCorner = 28.dp
 
 // Material motion tokens for fade-through.
 private const val FadeOutMs = 90
@@ -70,16 +69,16 @@ private const val FadeInMs = 210
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-/** How far the app shrinks while the menu is open. */
-private const val AppScale = 0.9f
-
-/** Space between the menu and the shrunken app. */
-private val MenuGap = 12.dp
+/** Space between the menu and the app beside it. */
+private val MenuGap = 10.dp
 
 /**
- * The whole app. Opening the menu shrinks the app onto pure black (whatever
- * the theme, so OLED screens switch those pixels off), its corners matching
- * the screen's, while the menu swoops in from the left edge.
+ * The whole app: a content sheet with rounded bottom corners above the dock.
+ * Opening the menu dims the dock's surface (to pure black in dark mode, so
+ * OLED screens switch those pixels off) while the sheet slides right and
+ * insets, and the menu comes in from the left edge beside it at the same
+ * height. The dock stays where it is. Nuo opens the chat mock-up; the rest
+ * are placeholders.
  */
 @Composable
 fun NuoShell(
@@ -94,7 +93,10 @@ fun NuoShell(
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val closeSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val focus = LocalFocusManager.current
     fun setMenu(open: Boolean, velocity: Float = 0f) {
+        // Closing also ends any search, so the keyboard goes with the menu.
+        if (!open) focus.clearFocus()
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -113,117 +115,96 @@ fun NuoShell(
         }
     }
 
-    // Over black the system bar icons must be light, whatever the theme.
-    val dark = isSystemInDarkTheme()
-    val view = LocalView.current
-    val barsOverBlack = menu.value > 0.5f
-    if (!view.isInEditMode) {
-        SideEffect {
-            (view.context as? Activity)?.window?.let { window ->
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !dark && !barsOverBlack
-                    isAppearanceLightNavigationBars = !dark && !barsOverBlack
+    // The dock surface dims as the menu opens: all the way to black in dark mode, a step in light.
+    val base = MaterialTheme.colorScheme.surfaceDim
+    val dimTo = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) 1f else 0.12f
+    val progress = { menu.value.coerceIn(0f, 1f) }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(lerp(base, Color.Black, dimTo * progress())) },
+    ) {
+        // The area above the dock: the sheet, and the menu beside it when open.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val density = LocalDensity.current
+            val menuWidth = min(maxWidth * 0.8f, 340.dp)
+            val travelPx = with(density) { (menuWidth + MenuGap).toPx() }
+            // Open, the sheet insets from the top until it clears the status bar.
+            val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val openScale = 1f - (statusBar + MenuGap) / maxHeight
+            val cornerPx = with(density) { SheetCorner.toPx() }
+
+            val drag = rememberDraggableState { delta ->
+                scope.launch { menu.snapTo((menu.value + delta / travelPx).coerceIn(0f, 1f)) }
+            }
+            val dragModifier = Modifier.draggable(
+                state = drag,
+                orientation = Orientation.Horizontal,
+                enabled = menuOpen,
+                onDragStopped = { velocity ->
+                    val v = velocity / travelPx
+                    setMenu(if (abs(v) > 1.5f) v > 0 else menu.value > 0.5f, v)
+                },
+            )
+
+            // The sheet slides right and shrinks towards its bottom edge, which stays on the dock.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val f = menu.value
+                        val scale = 1f - (1f - openScale) * f
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 1f)
+                        translationX = f * travelPx
+                        // Radii are in unscaled pixels; divide so they land at their nominal size.
+                        val top = cornerPx * progress() / scale
+                        val bottom = cornerPx / scale
+                        shape = RoundedCornerShape(
+                            topStart = CornerSize(top), topEnd = CornerSize(top),
+                            bottomEnd = CornerSize(bottom), bottomStart = CornerSize(bottom),
+                        )
+                        clip = true
+                    }
+                    .background(MaterialTheme.colorScheme.surface)
+                    .statusBarsPadding(),
+            ) {
+                DestinationContent(current, onOpenMenu = { setMenu(true) })
+                if (menuOpen) {
+                    // Tapping or dragging the sheet beside the menu closes it.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(dragModifier)
+                            .pointerInput(Unit) { detectTapGestures { setMenu(false) } },
+                    )
                 }
             }
-        }
-    }
 
-    val corner = displayCornerRadius()
-    BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
-        val density = LocalDensity.current
-        val menuWidth = min(maxWidth * 0.8f, 360.dp)
-        val menuWidthPx = with(density) { menuWidth.toPx() }
-        val gapPx = with(density) { MenuGap.toPx() }
-        val drag = rememberDraggableState { delta ->
-            scope.launch { menu.snapTo((menu.value + delta / menuWidthPx).coerceIn(0f, 1f)) }
-        }
-        val dragModifier = Modifier.draggable(
-            state = drag,
-            orientation = Orientation.Horizontal,
-            enabled = menuOpen,
-            onDragStopped = { velocity ->
-                val v = velocity / menuWidthPx
-                setMenu(if (abs(v) > 1.5f) v > 0 else menu.value > 0.5f, v)
-            },
-        )
-
-        // The app, shrinking and sliding right so its left edge clears the menu.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val f = menu.value
-                    val scale = 1f - (1f - AppScale) * f
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = f * (menuWidthPx + gapPx - size.width * (1f - AppScale) / 2f)
-                    // Clip radius is in unscaled pixels; divide so it lands on the screen's own.
-                    shape = RoundedCornerShape(corner / scale)
-                    clip = f > 0f
-                },
-        ) {
-            AppFrame(current, { current = it }, onOpenMenu = { setMenu(true) })
-            if (menuOpen) {
-                // Tapping or dragging the shrunken app closes the menu.
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .then(dragModifier)
-                        .pointerInput(Unit) { detectTapGestures { setMenu(false) } },
+            // The menu: on the left edge, as tall as the inset sheet and level with it.
+            if (menu.value > 0f || menuOpen) {
+                ChatDrawer(
+                    chats = DemoHistory.chats,
+                    selected = selectedChat,
+                    onSelect = { selectedChat = it; setMenu(false) },
+                    onNewChat = { setMenu(false) },
+                    onSettings = {},
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .width(menuWidth)
+                        .fillMaxHeight(openScale)
+                        // Moves with the sheet; held at the left edge if the spring overshoots.
+                        .graphicsLayer { translationX = ((menu.value - 1f) * travelPx).coerceAtMost(0f) }
+                        .then(dragModifier),
                 )
             }
         }
-
-        // The menu: attached to the left edge, as tall as the shrunken app,
-        // with the screen's corner radius on its free (right) side.
-        val inset = maxHeight * (1f - AppScale) / 2f
-        val bars = WindowInsets.systemBars.asPaddingValues()
-        if (menu.value > 0f || menuOpen) {
-            ChatDrawer(
-                chats = DemoHistory.chats,
-                selected = selectedChat,
-                onSelect = { selectedChat = it; setMenu(false) },
-                onNewChat = { setMenu(false) },
-                onSettings = {},
-                shape = RoundedCornerShape(topEnd = corner, bottomEnd = corner),
-                modifier = Modifier
-                    .padding(
-                        top = max(inset, bars.calculateTopPadding()),
-                        bottom = max(inset, bars.calculateBottomPadding()),
-                    )
-                    .width(menuWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer { translationX = -(1f - menu.value.coerceAtMost(1f)) * (menuWidthPx + gapPx) }
-                    .then(dragModifier),
-            )
-        }
-    }
-}
-
-/**
- * The app frame: a light content sheet with rounded bottom corners, resting on
- * the darker dock surface. Nuo opens the chat mock-up; the rest are placeholders.
- */
-@Composable
-private fun AppFrame(current: Destination, onSelect: (Destination) -> Unit, onOpenMenu: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceDim),
-    ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(SheetShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .statusBarsPadding(),
-        ) {
-            DestinationContent(current, onOpenMenu)
-        }
+        // The dock stays put; picking a tab also closes the menu.
         Dock(
             selected = current,
-            onSelect = onSelect,
+            onSelect = { current = it; if (menuOpen) setMenu(false) },
             modifier = Modifier.navigationBarsPadding(),
         )
     }
