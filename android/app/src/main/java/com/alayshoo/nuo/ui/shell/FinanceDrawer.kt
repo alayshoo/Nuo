@@ -49,13 +49,13 @@ enum class FinancePage(val title: String, val icon: Int) {
 
 // Corners share a centre with the control nearest them, as in the chat menu.
 private val Inset = 12.dp
-private val TileHeight = 92.dp
+private val PageRowHeight = 52.dp
 private val RowHeight = 44.dp
 private val TileCorner = 22.dp
 private val SetupHeight = 48.dp
-private val DrawerShape = RoundedCornerShape(topEnd = Inset + TileCorner, bottomEnd = Inset + SetupHeight / 2)
+private val DrawerShape = RoundedCornerShape(topEnd = Inset + PageRowHeight / 2, bottomEnd = Inset + SetupHeight / 2)
 
-private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 19.sp)
+private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 private val LabelStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
 
 /**
@@ -82,26 +82,27 @@ fun FinanceDrawer(
             .background(colors.surface)
             .padding(Inset),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 FinancePage.Holdings to moneyShort(glance.netWorthNow),
                 FinancePage.Transactions to "$thisMonth this month",
                 FinancePage.Records to "${records.count { !it.reverted }} changes",
             ).forEach { (page, figure) ->
                 val on = current == page
-                Column(
+                Row(
                     Modifier
-                        .weight(1f)
-                        .height(TileHeight)
-                        .clip(RoundedCornerShape(TileCorner))
+                        .fillMaxWidth()
+                        .height(PageRowHeight)
+                        .clip(CircleShape)
                         .background(if (on) colors.secondaryContainer else colors.surfaceContainer)
                         .clickable { onPage(page) }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(painterResource(page.icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.weight(1f))
-                    Text(page.title, style = TileTitle, color = colors.onSurface, maxLines = 1)
-                    Text(figure, style = MaterialTheme.typography.labelSmall, color = colors.onSecondaryContainer, maxLines = 1)
+                    Spacer(Modifier.width(14.dp))
+                    Text(page.title, style = TileTitle, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
+                    Text(figure, style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer, maxLines = 1)
                 }
             }
         }
