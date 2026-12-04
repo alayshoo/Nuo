@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -20,7 +20,8 @@ use crate::{
     auth::DeviceAuth,
     finance::strata::{self, ImportError, ImportSummary},
     gateway::Gateway,
-    vault::{Domain, VaultError, VaultState, Vaults},
+    keys::KdfParams,
+    vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
 
 #[derive(Clone)]
@@ -36,8 +37,9 @@ const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/v1/status", get(status))
-        .route("/v1/vaults/{domain}/unlock", post(unlock))
-        .route("/v1/vaults/{domain}/lock", post(lock))
+        .route("/v1/kdf", get(kdf))
+        .route("/v1/unlock", post(unlock))
+        .route("/v1/lock", post(lock))
         .route(
             "/v1/finance/import/strata",
             post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
@@ -67,6 +69,8 @@ async fn require_device(State(state): State<AppState>, req: Request, next: Next)
 
 #[derive(Serialize)]
 struct Status {
+    /// False until `nuo-server init` has run.
+    initialized: bool,
     vaults: Vec<VaultStatus>,
     gateway_configured: bool,
 }
@@ -79,6 +83,7 @@ struct VaultStatus {
 
 async fn status(State(state): State<AppState>) -> Json<Status> {
     Json(Status {
+        initialized: state.vaults.is_initialized(),
         vaults: Domain::ALL
             .into_iter()
             .map(|domain| VaultStatus {
@@ -90,37 +95,58 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
     })
 }
 
-#[derive(Deserialize)]
-struct UnlockBody {
-    /// The domain's 32-byte vault key, base64.
-    key: SecretString,
-    /// Create the vault if it does not exist. Must be set explicitly so a
-    /// typo in a domain or a missing file never silently starts a new vault.
-    #[serde(default)]
-    create: bool,
+/// Salt and Argon2 parameters, so the phone can derive the master key itself.
+async fn kdf(State(state): State<AppState>) -> Result<Json<KdfParams>, ApiError> {
+    Ok(Json(state.vaults.kdf_params()?))
 }
 
+/// Exactly one of the two.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnlockBody {
+    passphrase: Option<SecretString>,
+    /// The 32-byte master key, base64.
+    master_key: Option<SecretString>,
+}
+
+/// Unlock every vault.
 async fn unlock(
     State(state): State<AppState>,
-    Path(domain): Path<Domain>,
     Json(body): Json<UnlockBody>,
 ) -> Result<StatusCode, ApiError> {
-    let create = body.create;
-    let key = Zeroizing::new(
-        STANDARD
-            .decode(body.key.expose_secret().as_bytes())
-            .map_err(|_| ApiError::Vault(VaultError::BadKey))?,
-    );
-    drop(body); // wipes the base64 copy
+    enum Owned {
+        Passphrase(SecretString),
+        MasterKey(Zeroizing<[u8; KEY_LEN]>),
+    }
+    let secret = match (body.passphrase, body.master_key) {
+        (Some(p), None) => Owned::Passphrase(p),
+        (None, Some(k)) => {
+            let bytes = Zeroizing::new(
+                STANDARD
+                    .decode(k.expose_secret().as_bytes())
+                    .map_err(|_| ApiError::BadRequest)?,
+            );
+            let key: [u8; KEY_LEN] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| ApiError::BadRequest)?;
+            Owned::MasterKey(Zeroizing::new(key))
+        }
+        _ => return Err(ApiError::BadRequest),
+    };
     let vaults = state.vaults.clone();
-    tokio::task::spawn_blocking(move || vaults.unlock(domain, &key, create))
-        .await
-        .map_err(|_| ApiError::Internal)??;
+    tokio::task::spawn_blocking(move || match &secret {
+        Owned::Passphrase(p) => vaults.unlock_all(Secret::Passphrase(p.expose_secret().as_bytes())),
+        Owned::MasterKey(k) => vaults.unlock_all(Secret::MasterKey(k)),
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn lock(State(state): State<AppState>, Path(domain): Path<Domain>) -> StatusCode {
-    state.vaults.lock(domain);
+/// Lock every vault: keys leave memory until the next unlock.
+async fn lock(State(state): State<AppState>) -> StatusCode {
+    state.vaults.lock_all();
     StatusCode::NO_CONTENT
 }
 
@@ -166,6 +192,7 @@ async fn import_strata(
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
+    BadRequest,
     Vault(VaultError),
     Import(ImportError),
     Internal,
@@ -181,10 +208,12 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
     match e {
         VaultError::NotFound => (StatusCode::NOT_FOUND, "vault_not_found"),
         VaultError::AlreadyExists => (StatusCode::CONFLICT, "vault_exists"),
-        VaultError::WrongKey => (StatusCode::FORBIDDEN, "wrong_key"),
+        VaultError::WrongKey => (StatusCode::FORBIDDEN, "wrong_passphrase"),
+        VaultError::NotInitialized => (StatusCode::CONFLICT, "not_initialized"),
+        VaultError::AlreadyInitialized => (StatusCode::CONFLICT, "already_initialized"),
         VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
         VaultError::Locked => (StatusCode::LOCKED, "locked"),
-        VaultError::Db(_) | VaultError::Io(_) => {
+        VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {
             tracing::error!(error = %e, "vault error");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
@@ -196,6 +225,7 @@ impl IntoResponse for ApiError {
         let mut detail = None;
         let (status, code) = match &self {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             ApiError::Vault(e) => vault_error(e),
             ApiError::Import(e) => match e {
                 ImportError::NotABackup => (StatusCode::BAD_REQUEST, "not_a_strata_backup"),

@@ -18,7 +18,8 @@
 ## Phone responsibilities
 
 - Read Health Connect and upload data.
-- Hold the user's master secret; unlock server vault on demand (biometric).
+- Unlock the server's vaults on demand: passphrase once, then biometric (doc 02).
+- Encrypt everything it stores under a biometric-bound Keystore key.
 - Chat interface; show tool-call traces (useful for debugging routines).
 - Keep an encrypted cache of daily stats and chat history for offline viewing.
 - Store periodic encrypted backups pulled from the server.
@@ -46,7 +47,7 @@ One vault per domain (`health`, later `finance`), each its own encrypted databas
 ## Chat flow (one turn)
 
 1. Phone sends message over the tunnel.
-2. Server checks the vault key is in RAM (else replies "locked", phone prompts biometric unlock).
+2. Server checks the vaults are unlocked (else replies "locked"; the phone asks for a biometric and sends the master key).
 3. Agent loop runs: LLM requests tool calls, server executes them against the vault, results go back to the LLM via the ZDR gateway.
 4. Final answer and trace stream back to the phone.
 

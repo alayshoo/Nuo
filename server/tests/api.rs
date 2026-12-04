@@ -12,28 +12,40 @@ use http_body_util::BodyExt;
 use nuo_server::{
     api::{AppState, router},
     auth::DeviceAuth,
+    keys::KdfParams,
     vault::Vaults,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+const PASSPHRASE: &str = "four random words here";
+
 struct Harness {
     _dir: tempfile::TempDir,
     app: Router,
+    vaults: Arc<Vaults>,
     token: String,
 }
 
-fn harness() -> Harness {
+/// A paired server; `init` also sets up the vaults (cheap KDF for speed).
+fn harness(init: bool) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let auth = DeviceAuth::new(dir.path());
     let token = auth.pair().unwrap().to_string();
+    let vaults = Arc::new(Vaults::new(dir.path()));
+    if init {
+        vaults
+            .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
+            .unwrap();
+    }
     let state = AppState {
-        vaults: Arc::new(Vaults::new(dir.path())),
+        vaults: vaults.clone(),
         auth,
         gateway: None,
     };
     Harness {
         app: router(state),
+        vaults,
         token,
         _dir: dir,
     }
@@ -71,22 +83,28 @@ impl Harness {
         self.call(method, uri, Some(&self.token.clone()), body)
             .await
     }
-}
 
-fn key(b: u8) -> String {
-    STANDARD.encode([b; 32])
+    async fn states(&self) -> Vec<String> {
+        let (_, s) = self.authed("GET", "/v1/status", None).await;
+        s["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["state"].as_str().unwrap().to_owned())
+            .collect()
+    }
 }
 
 #[tokio::test]
 async fn healthz_is_open() {
-    let h = harness();
+    let h = harness(false);
     let (status, _) = h.call("GET", "/healthz", None, None).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn everything_else_needs_the_device_token() {
-    let h = harness();
+    let h = harness(true);
     assert_eq!(
         h.call("GET", "/v1/status", None, None).await.0,
         StatusCode::UNAUTHORIZED
@@ -95,11 +113,17 @@ async fn everything_else_needs_the_device_token() {
         h.call("GET", "/v1/status", Some("nope"), None).await.0,
         StatusCode::UNAUTHORIZED
     );
-    let unlock = json!({"key": key(1), "create": true});
     assert_eq!(
-        h.call("POST", "/v1/vaults/health/unlock", None, Some(unlock))
-            .await
-            .0,
+        h.call("GET", "/v1/kdf", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let unlock = json!({"passphrase": PASSPHRASE});
+    assert_eq!(
+        h.call("POST", "/v1/unlock", None, Some(unlock)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("POST", "/v1/lock", None, None).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(h.authed("GET", "/v1/status", None).await.0, StatusCode::OK);
@@ -116,104 +140,126 @@ async fn re_pairing_revokes_the_old_token() {
 }
 
 #[tokio::test]
-async fn vault_lifecycle() {
-    let h = harness();
+async fn before_setup_nothing_unlocks() {
+    let h = harness(false);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
-    assert_eq!(
-        s["vaults"],
-        json!([{"domain": "finance", "state": "absent"}, {"domain": "health", "state": "absent"}])
-    );
+    assert_eq!(s["initialized"], false);
     assert_eq!(s["gateway_configured"], false);
-
-    // Unlocking a vault that doesn't exist needs an explicit create.
-    let (status, body) = h
+    assert_eq!(h.states().await, ["absent", "absent"]);
+    let (status, b) = h
         .authed(
             "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": key(1)})),
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE})),
         )
         .await;
     assert_eq!(
-        (status, body["error"].as_str()),
-        (StatusCode::NOT_FOUND, Some("vault_not_found"))
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
     );
-
-    let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": key(1), "create": true})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, s) = h.authed("GET", "/v1/status", None).await;
-    assert_eq!(s["vaults"][1]["state"], "unlocked");
-
+    let (status, b) = h.authed("GET", "/v1/kdf", None).await;
     assert_eq!(
-        h.authed("POST", "/v1/vaults/health/lock", None).await.0,
-        StatusCode::NO_CONTENT
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
     );
-    let (_, s) = h.authed("GET", "/v1/status", None).await;
-    assert_eq!(s["vaults"][1]["state"], "locked");
-
-    let (status, body) = h
-        .authed(
-            "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": key(2)})),
-        )
-        .await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (StatusCode::FORBIDDEN, Some("wrong_key"))
-    );
-
-    let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": key(1)})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
-async fn bad_input_is_rejected() {
-    let h = harness();
-    let (status, body) = h
+async fn one_passphrase_unlocks_and_lock_locks_everything() {
+    let h = harness(true);
+    let (_, s) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(s["initialized"], true);
+    assert_eq!(h.states().await, ["locked", "locked"]);
+
+    let (status, b) = h
         .authed(
             "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": "not base64!", "create": true})),
+            "/v1/unlock",
+            Some(json!({"passphrase": "four random words hers"})),
         )
         .await;
     assert_eq!(
-        (status, body["error"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("bad_key"))
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    let short = STANDARD.encode([0u8; 16]);
+    assert_eq!(h.states().await, ["locked", "locked"]);
+
     let (status, _) = h
         .authed(
             "POST",
-            "/v1/vaults/health/unlock",
-            Some(json!({"key": short, "create": true})),
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(h.states().await, ["unlocked", "unlocked"]);
+
+    assert_eq!(
+        h.authed("POST", "/v1/lock", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(h.states().await, ["locked", "locked"]);
+}
+
+#[tokio::test]
+async fn the_phone_can_unlock_with_the_master_key() {
+    let h = harness(true);
+    let (status, params) = h.authed("GET", "/v1/kdf", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(params["algorithm"], "argon2id");
+    // What the phone would do with these parameters.
+    let params: KdfParams = serde_json::from_value(params).unwrap();
+    let master = params.master_key(PASSPHRASE.as_bytes()).unwrap();
+
     let (status, _) = h
         .authed(
             "POST",
-            "/v1/vaults/movies/unlock",
-            Some(json!({"key": key(1), "create": true})),
+            "/v1/unlock",
+            Some(json!({"master_key": STANDARD.encode(*master)})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(h.states().await, ["unlocked", "unlocked"]);
+
+    h.authed("POST", "/v1/lock", None).await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"master_key": STANDARD.encode([9u8; 32])})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+}
+
+#[tokio::test]
+async fn unlock_takes_exactly_one_secret() {
+    let h = harness(true);
+    for body in [
+        json!({}),
+        json!({"passphrase": PASSPHRASE, "master_key": STANDARD.encode([0u8; 32])}),
+        json!({"master_key": "not base64!"}),
+        json!({"master_key": STANDARD.encode([0u8; 16])}),
+    ] {
+        let (status, _) = h.authed("POST", "/v1/unlock", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE, "extra": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
 async fn imports_a_strata_backup() {
-    let h = harness();
+    let h = harness(true);
     let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
     let body = || json!({"backup": backup, "passphrase": "correct horse ünïcode"});
 
@@ -227,8 +273,8 @@ async fn imports_a_strata_backup() {
 
     h.authed(
         "POST",
-        "/v1/vaults/finance/unlock",
-        Some(json!({"key": key(1), "create": true})),
+        "/v1/unlock",
+        Some(json!({"passphrase": PASSPHRASE})),
     )
     .await;
     let (status, b) = h
@@ -281,4 +327,20 @@ async fn imports_a_strata_backup() {
         (status, b["error"].as_str()),
         (StatusCode::BAD_REQUEST, Some("not_a_strata_backup"))
     );
+
+    // The data survives a lock and unlock.
+    h.authed("POST", "/v1/lock", None).await;
+    h.authed(
+        "POST",
+        "/v1/unlock",
+        Some(json!({"passphrase": PASSPHRASE})),
+    )
+    .await;
+    let n: i64 = h
+        .vaults
+        .with_conn(nuo_server::vault::Domain::Finance, |c| {
+            c.query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
+        })
+        .unwrap();
+    assert_eq!(n, 5);
 }

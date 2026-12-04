@@ -87,7 +87,15 @@ sudo install -m 0600 /dev/null /etc/nuo/env
 echo 'OPENROUTER_API_KEY=sk-or-...' | sudo tee /etc/nuo/env >/dev/null
 ```
 
-### 6. systemd unit
+### 6. Choose the passphrase
+
+```sh
+sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server init
+```
+
+This passphrase unlocks everything and is the only way back into the data, so pick four or five random words and keep a copy somewhere safe (doc 02).
+
+### 7. systemd unit
 
 `/etc/systemd/system/nuo.service`:
 
@@ -130,7 +138,7 @@ sudo systemctl enable --now nuo
 journalctl -u nuo -f
 ```
 
-### 7. Pair the phone
+### 8. Pair the phone and unlock
 
 ```sh
 sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server pair
@@ -143,9 +151,15 @@ curl http://nuo-home:8740/healthz
 curl -H "Authorization: Bearer <token>" http://nuo-home:8740/v1/status
 ```
 
-### 8. Import from Strata
+Unlock from the laptop (the phone will do this with a biometric prompt once the app supports it):
 
-Export an encrypted backup from Strata's Setup screen and copy it to the laptop. Once the finance vault is unlocked:
+```sh
+NUO_DEVICE_TOKEN=<token> NUO_CONFIG=/etc/nuo/nuo.toml nuo-server unlock
+```
+
+### 9. Import from Strata
+
+Export an encrypted backup from Strata's Setup screen and copy it to the laptop. Once unlocked:
 
 ```sh
 NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin
@@ -155,7 +169,7 @@ It asks for the backup passphrase; the running server does the decryption and im
 
 ## Operational notes
 
-- **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until the phone unlocks again. Set Windows Update active hours so restarts happen at a predictable time.
+- **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until you unlock again (phone or `nuo-server unlock`). Set Windows Update active hours so restarts happen at a predictable time.
 - **Traffic is plain HTTP inside WireGuard.** Tailscale encrypts it end to end (D7), and the device token is checked on top. TLS via `tailscale serve` or `tailscale cert` can be added later without changing the server.
 - **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys.
 - **Moving to Hetzner later:** same binary, same unit file, same Tailscale setup; copy `/var/lib/nuo`.

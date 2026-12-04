@@ -12,6 +12,8 @@ use std::{
 };
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+
+use crate::keys::{KdfParams, KeyError, vault_key};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -63,13 +65,36 @@ pub enum VaultError {
     BadKey,
     #[error("vault is locked")]
     Locked,
+    #[error("not set up yet: run `nuo-server init`")]
+    NotInitialized,
+    #[error("already set up")]
+    AlreadyInitialized,
+    #[error("key derivation: {0}")]
+    Kdf(String),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
 
+impl From<KeyError> for VaultError {
+    fn from(e: KeyError) -> Self {
+        match e {
+            KeyError::Io(e) => VaultError::Io(e),
+            other => VaultError::Kdf(other.to_string()),
+        }
+    }
+}
+
+/// What the user unlocks with: the passphrase, or the master key derived
+/// from it (which the phone may keep behind its biometric-bound key).
+pub enum Secret<'a> {
+    Passphrase(&'a [u8]),
+    MasterKey(&'a [u8; KEY_LEN]),
+}
+
 pub struct Vaults {
+    data_dir: PathBuf,
     dir: PathBuf,
     open: Mutex<HashMap<Domain, Connection>>,
 }
@@ -77,9 +102,68 @@ pub struct Vaults {
 impl Vaults {
     pub fn new(data_dir: &Path) -> Self {
         Self {
+            data_dir: data_dir.to_path_buf(),
             dir: data_dir.join("vaults"),
             open: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn is_initialized(&self) -> bool {
+        KdfParams::path(&self.data_dir).exists()
+    }
+
+    pub fn kdf_params(&self) -> Result<KdfParams, VaultError> {
+        KdfParams::load(&self.data_dir)?.ok_or(VaultError::NotInitialized)
+    }
+
+    /// First-time setup: create every vault under keys derived from
+    /// `passphrase`, then leave them locked. Blocking.
+    pub fn init(&self, passphrase: &[u8], params: KdfParams) -> Result<(), VaultError> {
+        if self.is_initialized() || Domain::ALL.iter().any(|d| self.path(*d).exists()) {
+            return Err(VaultError::AlreadyInitialized);
+        }
+        let master = params.master_key(passphrase)?;
+        for domain in Domain::ALL {
+            self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
+        }
+        self.lock_all();
+        // Written last: a setup cut short leaves no kdf.json pointing at missing vaults.
+        params.save(&self.data_dir)?;
+        tracing::info!("vaults initialized");
+        Ok(())
+    }
+
+    /// Unlock every vault with one secret. Vaults already unlocked stay as
+    /// they are. On a wrong secret, nothing opened by this call stays open.
+    /// A domain with no vault yet (added in a later version) is created once
+    /// the secret has opened an existing one. Blocking.
+    pub fn unlock_all(&self, secret: Secret) -> Result<(), VaultError> {
+        let params = self.kdf_params()?;
+        let master = match secret {
+            Secret::Passphrase(p) => params.master_key(p)?,
+            Secret::MasterKey(k) => Zeroizing::new(*k),
+        };
+        let (existing, missing): (Vec<Domain>, Vec<Domain>) = Domain::ALL
+            .into_iter()
+            .partition(|d| self.path(*d).exists());
+        if existing.is_empty() {
+            return Err(VaultError::NotInitialized);
+        }
+        let mut opened = Vec::new();
+        for domain in existing {
+            if self.state(domain) == VaultState::Unlocked {
+                continue;
+            }
+            if let Err(e) = self.unlock(domain, vault_key(&master, domain).as_ref(), false) {
+                opened.into_iter().for_each(|d| self.lock(d));
+                return Err(e);
+            }
+            opened.push(domain);
+        }
+        for domain in missing {
+            self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
+        }
+        Ok(())
     }
 
     pub fn path(&self, domain: Domain) -> PathBuf {
@@ -115,6 +199,9 @@ impl Vaults {
         }
 
         let conn = Connection::open_with_flags(&path, flags)?;
+        // A wrong key is reported as VaultError::WrongKey; SQLCipher's own
+        // "hmac check failed" log lines would only be noise.
+        conn.execute_batch("PRAGMA cipher_log_level = NONE;")?;
         conn.execute_batch(&key_pragma(key))?;
         // Ask SQLCipher to wipe the memory it frees, key material included.
         conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
@@ -339,6 +426,75 @@ mod tests {
         let bytes = std::fs::read(v.path(Domain::Health)).unwrap();
         assert!(!bytes.starts_with(b"SQLite format 3"));
         assert!(!bytes.windows(13).any(|w| w == b"resting-hr-52"));
+    }
+
+    fn cheap() -> KdfParams {
+        KdfParams::with_costs(64, 1, 1)
+    }
+
+    #[test]
+    fn one_passphrase_opens_every_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        assert!(matches!(
+            v.unlock_all(Secret::Passphrase(b"pw")),
+            Err(VaultError::NotInitialized)
+        ));
+
+        v.init(b"four random words here", cheap()).unwrap();
+        assert!(v.is_initialized());
+        assert!(matches!(
+            v.init(b"again", cheap()),
+            Err(VaultError::AlreadyInitialized)
+        ));
+        for d in Domain::ALL {
+            assert_eq!(v.state(d), VaultState::Locked);
+        }
+
+        assert!(matches!(
+            v.unlock_all(Secret::Passphrase(b"four random words hers")),
+            Err(VaultError::WrongKey)
+        ));
+        for d in Domain::ALL {
+            assert_eq!(v.state(d), VaultState::Locked);
+        }
+
+        v.unlock_all(Secret::Passphrase(b"four random words here"))
+            .unwrap();
+        for d in Domain::ALL {
+            assert_eq!(v.state(d), VaultState::Unlocked);
+        }
+        // A wrong attempt doesn't lock what is already open.
+        assert!(v.unlock_all(Secret::Passphrase(b"nope")).is_ok());
+        v.lock(Domain::Health);
+        assert!(matches!(
+            v.unlock_all(Secret::Passphrase(b"nope")),
+            Err(VaultError::WrongKey)
+        ));
+        assert_eq!(v.state(Domain::Finance), VaultState::Unlocked);
+        assert_eq!(v.state(Domain::Health), VaultState::Locked);
+
+        // The master key works in place of the passphrase.
+        v.lock_all();
+        let master = v
+            .kdf_params()
+            .unwrap()
+            .master_key(b"four random words here")
+            .unwrap();
+        v.unlock_all(Secret::MasterKey(&master)).unwrap();
+        assert_eq!(v.state(Domain::Health), VaultState::Unlocked);
+    }
+
+    #[test]
+    fn a_new_domain_is_created_after_a_good_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        std::fs::remove_file(v.path(Domain::Health)).unwrap();
+        assert!(v.unlock_all(Secret::Passphrase(b"wrong")).is_err());
+        assert!(!v.path(Domain::Health).exists());
+        v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
+        assert_eq!(v.state(Domain::Health), VaultState::Unlocked);
     }
 
     #[test]

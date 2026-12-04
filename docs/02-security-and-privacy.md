@@ -6,21 +6,38 @@
 |---|---|
 | Stolen disk, provider snapshot, leaked offsite backup | Data is encrypted at rest, key not on disk |
 | Network eavesdropping | Everything in flight is encrypted |
-| Lost or stolen phone | Keystore-wrapped key, biometric gate, encrypted local DB |
+| Lost or stolen phone, including AFU extraction | All app data encrypted under a Keystore key that needs a fresh biometric (see Phone) |
 | Compromise of the running server (root access while key is in RAM) | **No.** Accepted trade-off of decision D4 |
 | Hypervisor-level memory access by the hosting provider | **No.** Same reason |
 | LLM provider seeing prompt content | Reduced, not eliminated: ZDR plus minimal prompts |
 | Metadata (push notifications, traffic timing) | Minimized: content-free pings |
 
-## Key handling (D4)
+## Key handling (D4, D12)
 
-- A master secret lives on the phone, wrapped by the Android Keystore and released only after biometric or device credential.
-- Vault keys are derived from the master secret per domain.
-- Unlock flow: after a server (re)boot, the phone sends the vault key over the encrypted channel; the server keeps it **in RAM only**, never written to disk or logs.
-- Consequence: routines run unattended until the next reboot, then the vault is locked until the user unlocks again.
-- Recovery: a printed recovery phrase for the master secret. Losing both phone and phrase means the data is gone, by design.
-- Open: should the server drop the key after N days of no phone contact?
-- Implemented: keys never touch disk; locking a vault closes its SQLCipher connection (with `cipher_memory_security` on, so freed memory is wiped); request buffers holding keys are zeroized; the process is marked non-dumpable and the systemd unit sets `LimitCORE=0`.
+One passphrase, chosen by the user, unlocks everything. There is no other secret to keep.
+
+```
+passphrase ──Argon2id (salt + costs in kdf.json)──► master key (32 bytes)
+master key ──HKDF-SHA256 ("nuo/vault/<domain>/v1")──► one SQLCipher key per vault
+```
+
+- `kdf.json` sits in the server's data directory: salt and Argon2id costs (256 MiB, 3 passes, 1 lane; about half a second on the laptop). None of it is secret. Test vectors in `server/src/keys.rs` were checked against an independent implementation, so the phone can verify its own derivation against them.
+- **Setup:** `nuo-server init` asks for the passphrase (at least 12 characters; four or five random words recommended) and creates every vault.
+- **Unlock:** `POST /v1/unlock` with the passphrase, or with the master key. Every vault opens at once. From the laptop, `nuo-server unlock`; from the phone, see below.
+- The server keeps the keys **in RAM only**, never on disk or in logs. A reboot, `nuo-server lock` or `POST /v1/lock` drops them; routines then pause until the next unlock.
+- **Recovery is the passphrase.** Forgetting it means the data is gone, by design. Losing the phone costs nothing: unlock from the laptop and pair a new phone.
+- Implemented: locking a vault closes its SQLCipher connection (with `cipher_memory_security` on, so freed memory is wiped); buffers holding the passphrase or keys are zeroized; the process is marked non-dumpable and the systemd unit sets `LimitCORE=0`.
+- Open: should the server lock itself after N days of no phone contact?
+- Not yet: changing the passphrase (re-key every vault with `PRAGMA rekey` and write a new `kdf.json`).
+
+## Phone (for the app)
+
+The threat to design for is an **AFU extraction**: after the first unlock following a reboot ("After First Unlock"), Android keeps the file-encryption keys in memory, and forensic tools can copy app data off a seized phone in that state. A biometric screen in the UI does nothing against that; only keys the secure hardware refuses to use without a fresh biometric do.
+
+- **Everything the app stores is encrypted** with a key that never exists outside the Keystore unwrapped: the local database (SQLCipher, as in Strata), the device token, the cached master key and any cached files.
+- That key is an Android Keystore AES key with `setUserAuthenticationRequired(true)` for strong biometrics (`BIOMETRIC_STRONG`; device credential as fallback), `setUnlockedDeviceRequired(true)`, and `setIsStrongBoxBacked(true)` where available (the Pixel's Titan M2). Biometric enrollment changes invalidate it; the app then asks for the passphrase again.
+- **Unlocking the server from the phone:** the first time, the user types the passphrase; the app fetches `GET /v1/kdf`, derives the master key itself with Argon2id, sends `{"master_key": ...}` to `POST /v1/unlock`, and stores the master key encrypted under the Keystore key. Later unlocks are one biometric prompt. The passphrase itself is never stored.
+- Re-lock after a short time in the background, `FLAG_SECURE`, no cloud backup of app data (as in Strata).
 
 ## LLM gateway (D3)
 
@@ -48,7 +65,7 @@ Either way, add an application-layer layer of device authentication so a leaked 
 
 - Server produces encrypted backup archives on a schedule.
 - Copies go to the phone (encrypted local storage).
-- Backups are encrypted with a key the server does not keep, or that is wrapped to the master secret, so offsite copies stay unreadable even if the server is lost.
+- Backups are encrypted with a key derived from the passphrase, so offsite copies stay unreadable even if the server is lost.
 - Test restores regularly.
 
 ## Hygiene
