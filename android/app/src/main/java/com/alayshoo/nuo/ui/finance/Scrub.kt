@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -109,7 +110,7 @@ fun Readout(
     widest: List<String>? = null,
     action: @Composable () -> Unit = {},
 ) {
-    Box {
+    Box(Modifier.fillMaxWidth()) {
         if (widest != null) {
             // Takes the room the fullest state needs, every value at its widest, unseen.
             ReadoutBody(title, readings.mapIndexed { i, r -> r.copy(value = widest[i], shown = true) }, Modifier.alpha(0f), interactive = false)
