@@ -12,8 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +52,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import com.alayshoo.nuo.ui.theme.NuoVoice
@@ -67,7 +66,11 @@ import kotlin.random.Random
  * single expandable row above its answer.
  */
 @Composable
-fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
+fun ChatScreen(
+    modifier: Modifier = Modifier,
+    onOpenMenu: () -> Unit = {},
+    ballSeed: Long? = null,
+) {
     val chat = remember { DemoChat() }
     var replays by remember { mutableIntStateOf(0) }
     LaunchedEffect(replays) {
@@ -104,7 +107,7 @@ fun ChatScreen(modifier: Modifier = Modifier, ballSeed: Long? = null) {
                 }
             }
         }
-        TopBar(title = chat.title)
+        TopBar(title = chat.title, onOpenMenu = onOpenMenu)
     }
 }
 
@@ -124,7 +127,7 @@ private val TopBarBottom = TopSolid + TopFade
  * background colour to transparent, so messages fade out as they scroll under.
  */
 @Composable
-private fun TopBar(title: String) {
+private fun TopBar(title: String, onOpenMenu: () -> Unit) {
     val surface = MaterialTheme.colorScheme.surface
     Box(
         Modifier
@@ -142,7 +145,7 @@ private fun TopBar(title: String) {
             Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = {})
+            NuoIconButton(icon = R.drawable.ic_menu, contentDescription = "Menu", onClick = onOpenMenu)
             Spacer(Modifier.width(4.dp))
             Text(
                 text = title,
@@ -152,33 +155,6 @@ private fun TopBar(title: String) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-/** A bare icon with a 48 dp touch target that gives slightly under the finger. */
-@Composable
-private fun IconButton(icon: Int, contentDescription: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) 0.9f else 1f,
-        MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "press",
-    )
-    Box(
-        Modifier
-            .size(48.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .toggleable(
-                value = false,
-                onValueChange = { onClick() },
-                role = Role.Button,
-                interactionSource = interaction,
-                indication = null,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(painterResource(icon), contentDescription, tint = MaterialTheme.colorScheme.onSecondaryContainer)
     }
 }
 

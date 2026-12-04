@@ -89,6 +89,27 @@ class ScreenshotCaptures {
         }
     }
 
+    /** The menu opening over the chat, frame by frame, then fully open, in both themes. */
+    @Test
+    fun menu() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = com.alayshoo.nuo.ui.shell.Destination.Nuo) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            compose.mainClock.advanceTimeBy(9_000)
+            compose.onNodeWithContentDescription("Menu").performClick()
+            var t = 0L
+            for (at in listOf(0L, 48, 96, 160, 240, 400, 1_000)) {
+                compose.mainClock.advanceTimeBy(at - t)
+                t = at
+                save("menu_${theme}_%04d".format(at))
+            }
+            compose.onNodeWithContentDescription("New chat").performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+        }
+    }
+
     /**
      * Home -> Health with the animation clock paused, frame by frame, so the
      * springs can be judged regardless of how fast the device is.
