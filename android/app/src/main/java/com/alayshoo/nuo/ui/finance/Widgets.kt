@@ -141,12 +141,17 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
             is WidgetKind.Stat -> {
                 val metric = kind.metric
                 if (pinned && !small) {
-                    // Set to last month, the card says so beside its title, where there is room.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Title(ledger.label(metric), Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Last month", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
-                    }
+                    // Set to last month, the card says so after its title, in a quieter colour.
+                    Text(
+                        androidx.compose.ui.text.buildAnnotatedString {
+                            append(ledger.label(metric))
+                            pushStyle(androidx.compose.ui.text.SpanStyle(color = colors.onSurfaceVariant))
+                            append(" · Last month")
+                            pop()
+                        },
+                        style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 } else Title(ledger.label(metric))
                 val value = data.value(metric)
                 val line = data.series(metric).map { it.value }

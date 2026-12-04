@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipe
@@ -343,13 +344,23 @@ class Shots {
         compose.onNodeWithTag("widget-cats").performClick()
         advance(1_500)
         save("touch_stacked")
-        compose.onAllNodesWithText("Home")[0].performClick()
-        advance(800)
+        compose.onAllNodesWithText("Home")[1].performClick()
         advance(3_000)
         save("touch_stacked_hidden")
-        compose.onNodeWithTag("chart").performClick()
+        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, bottom - 10f)) }
         advance(3_000)
         save("touch_stacked_picked")
+        // Empty space above the bars lets go of the pick.
+        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, top + 4f)) }
+        advance(3_000)
+        save("touch_stacked_cleared")
+        // Holding a name shows it alone.
+        compose.onAllNodesWithText("Leisure")[1].performTouchInput { longClick() }
+        advance(3_000)
+        save("touch_stacked_solo")
+        compose.onNodeWithContentDescription("Show all").performClick()
+        advance(3_000)
+        save("touch_stacked_all")
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
 
@@ -358,6 +369,9 @@ class Shots {
         advance(1_500)
         compose.onNodeWithTag("widget-spent").performClick()
         advance(1_500)
+        compose.onNodeWithContentDescription("Edit widget").performClick()
+        advance(3_000)
+        save("touch_pin_edit")
         compose.onNodeWithText("Last month").performClick()
         advance(3_000)
         save("touch_pin")

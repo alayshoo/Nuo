@@ -39,6 +39,8 @@ fun NuoTopBar(
     onOpenMenu: () -> Unit,
     icon: Int = R.drawable.ic_menu,
     iconDescription: String = "Menu",
+    /** Controls on the right end, such as an edit pencil. */
+    actions: @Composable () -> Unit = {},
 ) {
     val surface = MaterialTheme.colorScheme.surface
     Box(
@@ -65,7 +67,9 @@ fun NuoTopBar(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            actions()
         }
     }
 }
