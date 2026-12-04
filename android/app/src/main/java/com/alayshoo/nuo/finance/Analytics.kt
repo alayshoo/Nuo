@@ -219,10 +219,10 @@ class Analytics(val ledger: Ledger, val period: Period) {
         }
     }
 
-    /** Descriptions seen in three or more months: rent, bills, subscriptions. */
+    /** Descriptions seen in three or more months at about the same amount: rent, bills, subscriptions. */
     private val recurring: Set<String> by lazy {
         ledger.transactions.groupBy { it.description }
-            .filterValues { t -> t.map { it.date.withDayOfMonth(1) }.distinct().size >= 3 && t.map { it.amount }.distinct().size <= 3 }
+            .filterValues { t -> t.map { it.date.withDayOfMonth(1) }.distinct().size >= 3 && t.maxOf { it.amount.abs() }.toDouble() <= 1.25 * t.minOf { it.amount.abs() }.toDouble() }
             .keys
     }
 
