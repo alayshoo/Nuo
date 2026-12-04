@@ -140,7 +140,9 @@ class Shots {
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             save("finance_${theme}_menu")
-            compose.onNodeWithText("Overview").performClick()
+            compose.onAllNodesWithText("Holdings")[0].performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Back").performClick()
             advance(3_000)
         }
     }
@@ -224,8 +226,32 @@ class Shots {
                 compose.onNodeWithContentDescription("Menu").performClick()
                 advance(1_500)
             }
-            compose.onNodeWithText("Overview").performClick()
+            compose.onAllNodesWithText("Holdings")[0].performClick()
             advance(1_500)
+            compose.onNodeWithContentDescription("Back").performClick()
+            advance(1_500)
+        }
+    }
+
+    /** Opening Holdings from the menu, frame by frame, then going back. */
+    @Test
+    fun pageMotion() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Holdings")[0].performClick()
+        var t = 0L
+        for (at in listOf(100L, 160, 220, 300, 400, 600)) {
+            advance(at - t); t = at
+            save("motion_open_%04d".format(at))
+        }
+        compose.onNodeWithContentDescription("Back").performClick()
+        t = 0L
+        for (at in listOf(64L, 160, 320)) {
+            advance(at - t); t = at
+            save("motion_back_%04d".format(at))
         }
     }
 }

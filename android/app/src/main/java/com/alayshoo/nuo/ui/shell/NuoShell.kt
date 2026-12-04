@@ -5,10 +5,14 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -56,6 +60,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
 import com.alayshoo.nuo.finance.DemoLedger
@@ -74,6 +81,12 @@ private val SheetCorner = 28.dp
 // Material motion tokens for fade-through.
 private const val FadeOutMs = 90
 private const val FadeInMs = 210
+
+/** Finance pages: a longer enter, and a short wait for the closing menu. */
+private const val PageSlideMs = 400
+private const val PageFadeMs = 200
+private const val PageFadeOutMs = 120
+private const val PageEnterDelayMs = 100
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
@@ -151,6 +164,7 @@ fun NuoShell(
             val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val openScale = 1f - (statusBar + MenuGap) / maxHeight
             val cornerPx = with(density) { SheetCorner.toPx() }
+            val statusBarPx = with(density) { statusBar.toPx() }
 
             val drag = rememberDraggableState { delta ->
                 scope.launch { menu.snapTo((menu.value + delta / travelPx).coerceIn(0f, 1f)) }
@@ -186,16 +200,34 @@ fun NuoShell(
                         clip = true
                     }
                     .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding(),
+                    // The status-bar inset fades out as the menu opens: inset, the sheet sits
+                    // below the status bar already, so keeping it would leave an empty band on top.
+                    .layout { measurable, constraints ->
+                        val inset = (statusBarPx * (1f - progress())).roundToInt()
+                        val placeable = measurable.measure(constraints.offset(vertical = -inset))
+                        layout(placeable.width, placeable.height + inset) { placeable.place(0, inset) }
+                    },
             ) {
                 DestinationContent(current, onOpenMenu = { setMenu(true) }) {
                     // The Finance pages replace its home in the sheet; back returns to it.
                     AnimatedContent(
                         targetState = financePage,
+                        // Material's shared axis on x: going into a page slides in from the right,
+                        // back slides out to it. Opened from the menu, the page starts a beat later and
+                        // runs longer, so the motion plays as the sheet comes back into view rather than
+                        // finishing while it is still beside the menu.
                         transitionSpec = {
-                            (fadeIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate)) +
-                                scaleIn(tween(FadeInMs, delayMillis = FadeOutMs, easing = EmphasizedDecelerate), initialScale = 0.92f, transformOrigin = TransformOrigin(0f, 0f)))
-                                .togetherWith(fadeOut(tween(FadeOutMs, easing = EmphasizedAccelerate)))
+                            val forward = targetState != null
+                            val delay = if (forward) PageEnterDelayMs else 0
+                            val dir = if (forward) 1 else -1
+                            // The fade starts with the slide (not after the old page has gone), or
+                            // the new page would only show up once its movement was nearly over.
+                            (fadeIn(tween(PageFadeMs, delayMillis = delay + 60, easing = LinearEasing)) +
+                                slideInHorizontally(tween(PageSlideMs, delayMillis = delay, easing = FastOutSlowInEasing)) { dir * it / 4 })
+                                .togetherWith(
+                                    fadeOut(tween(PageFadeOutMs, delayMillis = delay, easing = EmphasizedAccelerate)) +
+                                        slideOutHorizontally(tween(PageSlideMs, delayMillis = delay, easing = FastOutSlowInEasing)) { -dir * it / 4 },
+                                )
                         },
                         label = "financePage",
                     ) { page ->
@@ -237,7 +269,6 @@ fun NuoShell(
                         records = DemoLedger.ledger.records,
                         current = financePage,
                         onPage = { financePage = it; editingWidgets = false; setMenu(false) },
-                        onHome = { financePage = null; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else {
