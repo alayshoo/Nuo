@@ -146,6 +146,10 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                 val lines = kind.metrics.map { m ->
                     when (m) { is Metric.Flow -> data.flow(m); is Metric.Balance -> data.balance(m) }.map { it.value }
                 }
+                if (kind.metrics.size > 1) {
+                    Spacer(Modifier.height(6.dp))
+                    Legend(kind.metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color }, wrap = true)
+                }
                 Spacer(Modifier.height(8.dp))
                 LineChart(lines, kind.metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, Modifier.fillMaxWidth().weight(1f), guide)
             }
