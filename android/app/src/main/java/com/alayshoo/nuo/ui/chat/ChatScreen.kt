@@ -89,6 +89,11 @@ fun ChatScreen(
 
     val list = rememberLazyListState()
     val lastTurn = chat.turns.lastOrNull()
+    // As the typing box grows or shrinks, keep the end of the conversation just above it.
+    LaunchedEffect(composerHeight) {
+        if (chat.turns.isNotEmpty()) list.scrollToItem(chat.turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+    }
+
     // Keep the newest content in view as the conversation grows.
     LaunchedEffect(chat.turns.size, (lastTurn as? Turn.Nuo)?.answer, (lastTurn as? Turn.Nuo)?.steps?.size) {
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
