@@ -287,9 +287,9 @@ fun NuoShell(
                                           WidgetDetail(
                                             widget = w,
                                             ledger = DemoLedger.ledger,
-                                            period = financePeriod,
-                                            onPeriod = { financePeriod = it },
+                                            initialPeriod = financePeriod,
                                             onBack = { openWidget = null },
+                                            onChange = { changed -> widgets = widgets.map { if (it.id == changed.id) changed else it }.also(widgetStore::save) },
                                             modifier = Modifier
                                                 .expands(expandKey(w), RoundedCornerShape(SheetCorner))
                                                 .background(MaterialTheme.colorScheme.surface),

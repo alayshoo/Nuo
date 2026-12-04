@@ -28,6 +28,17 @@ private val LineWidth = 2.dp
 private val BarEnd = 4.dp
 private val Gap = 2.dp
 
+/** How far unselected bars fade while one is picked out. */
+private const val Recede = 0.3f
+
+/** The point of an [n]-point line nearest to [fraction] of the way along. */
+fun nearest(fraction: Float, n: Int): Int = (fraction * (n - 1)).let { kotlin.math.round(it).toInt() }.coerceIn(0, n - 1)
+
+private fun lineX(fraction: Float, w: Float, n: Int): Float = nearest(fraction, n) * w / (n - 1)
+
+/** The bucket of [n] under [fraction] of the way across. */
+fun bucketAt(fraction: Float, n: Int): Int = (fraction * n).toInt().coerceIn(0, n - 1)
+
 /** One or more lines over evenly spaced points. A single line gets a faint fill beneath it. */
 @Composable
 fun LineChart(
@@ -36,6 +47,8 @@ fun LineChart(
     modifier: Modifier = Modifier,
     guide: Color = Color.Transparent,
     fill: Boolean = lines.size == 1,
+    /** Where along the chart (0 to 1) a finger rests: a guide drops there and each line marks its nearest point. */
+    selected: Float? = null,
 ) {
     Canvas(modifier) {
         val all = lines.flatten()
@@ -53,6 +66,10 @@ fun LineChart(
         fun y(v: Double) = inset + h * (1 - ((v - lo) / (hi - lo))).toFloat()
         if (lo < 0 && hi > 0) drawLine(guide, Offset(0f, y(0.0)), Offset(size.width, y(0.0)), 1.dp.toPx())
 
+        if (selected != null) {
+            val x = lineX(selected, w, lines.first { it.size >= 2 }.size)
+            drawLine(guide.copy(alpha = 0.6f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+        }
         lines.forEachIndexed { i, values ->
             if (values.size < 2) return@forEachIndexed
             val color = colors[i]
@@ -67,7 +84,14 @@ fun LineChart(
                 drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = 0.18f), color.copy(alpha = 0f))))
             }
             drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawCircle(color, stroke * 2, Offset(w, y(values.last())))
+            if (selected == null) {
+                drawCircle(color, stroke * 2, Offset(w, y(values.last())))
+            } else {
+                val j = nearest(selected, values.size)
+                val at = Offset(j * dx, y(values[j]))
+                drawCircle(color.copy(alpha = 0.2f), stroke * 4, at)
+                drawCircle(color, stroke * 2, at)
+            }
         }
     }
 }
@@ -82,6 +106,8 @@ fun GroupedBars(
     colors: List<Color>,
     modifier: Modifier = Modifier,
     guide: Color,
+    /** The bucket a finger rests on; the others step back. */
+    selected: Int? = null,
 ) {
     Canvas(modifier) {
         if (groups.isEmpty()) return@Canvas
@@ -100,8 +126,9 @@ fun GroupedBars(
             values.forEachIndexed { j, v ->
                 val hgt = (size.height * (kotlin.math.abs(v) / span)).toFloat()
                 val x = x0 + j * (bar + gap)
-                if (v >= 0) roundedBar(colors[j], x, baseline - hgt, bar, hgt, top = true)
-                else roundedBar(colors[j], x, baseline, bar, hgt, top = false)
+                val c = if (selected == null || selected == i) colors[j] else colors[j].copy(alpha = Recede)
+                if (v >= 0) roundedBar(c, x, baseline - hgt, bar, hgt, top = true)
+                else roundedBar(c, x, baseline, bar, hgt, top = false)
             }
         }
         drawLine(guide, Offset(0f, baseline), Offset(size.width, baseline), 1.dp.toPx())
@@ -115,6 +142,8 @@ fun StackedBars(
     colors: List<Color>,
     modifier: Modifier = Modifier,
     guide: Color,
+    /** The bucket a finger rests on; the others step back. */
+    selected: Int? = null,
 ) {
     Canvas(modifier) {
         if (layers.isEmpty() || layers.first().isEmpty()) return@Canvas
@@ -132,7 +161,8 @@ fun StackedBars(
                 val hgt = (size.height * (layers[l][b] / hi)).toFloat()
                 val drawn = (hgt - if (k > 0) gap else 0f).coerceAtLeast(0f)
                 y -= hgt
-                roundedBar(colors[l], x, y, bar, drawn, top = k == present.lastIndex, radius = if (k == present.lastIndex) BarEnd.toPx() else 0f)
+                val c = if (selected == null || selected == b) colors[l] else colors[l].copy(alpha = Recede)
+                roundedBar(c, x, y, bar, drawn, top = k == present.lastIndex, radius = if (k == present.lastIndex) BarEnd.toPx() else 0f)
             }
         }
         drawLine(guide, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())

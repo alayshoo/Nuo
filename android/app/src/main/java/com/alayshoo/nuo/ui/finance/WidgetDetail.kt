@@ -19,6 +19,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,23 +66,29 @@ private const val ListLimit = 40
 fun WidgetDetail(
     widget: Widget,
     ledger: Ledger,
-    period: Period,
-    onPeriod: (Period) -> Unit,
+    /** The dashboard's range, which the page starts from; changing it here leaves the dashboard alone. */
+    initialPeriod: Period,
     onBack: () -> Unit,
+    /** The widget changed here, such as set to last month. */
+    onChange: (Widget) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
+    var period by rememberSaveable { mutableStateOf(initialPeriod) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
     Box(modifier.fillMaxSize().testTag("detail-${widget.id}")) {
-        val range: @Composable () -> Unit = { PeriodToggle(period, onPeriod) }
+        val range: @Composable () -> Unit = { PeriodToggle(period, { period = it }) }
         Page {
+            // Widgets that can read last month say, under the range, which they show on the dashboard.
+            val pin: (@Composable () -> Unit)? =
+                if (widget.kind.canUseLastMonth) ({ DashboardChoice(widget, ledger, initialPeriod, onChange) }) else null
             when (val kind = widget.kind) {
-                is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range)
+                is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range, pin)
                 is WidgetKind.Line -> metrics(kind.metrics, data, range)
                 is WidgetKind.Bars -> bars(kind.metrics, data, range)
                 is WidgetKind.Stacked -> breakdown(kind.breakdown, data, range, stacked = true)
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
-                is WidgetKind.Rows -> rows(kind.list, data, range)
+                is WidgetKind.Rows -> rows(kind.list, data, range, pin)
             }
         }
         NuoTopBar(title = ledger.title(widget.kind), onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back")
@@ -81,35 +98,19 @@ fun WidgetDetail(
 // Sections.
 
 /** The range sits under the chart it changes; a list has no chart, so there it leads. */
-private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit) {
+private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit, pin: (@Composable () -> Unit)? = null) {
     val ledger = data.ledger
     val single = metrics.singleOrNull()
-    item(key = "hero") {
-        if (single != null) Hero(single, data) else Legend(metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color }, wrap = true)
-    }
+    if (single != null) item(key = "hero") { Hero(single, data) }
     item(key = "chart") {
-        ChartCard {
-            val flowsOnly = metrics.all { it is Metric.Flow }
-            if (flowsOnly) {
-                val flows = metrics.map { data.flow(it as Metric.Flow) }
-                GroupedBars(
-                    data.buckets.indices.map { b -> flows.map { it[b].value } },
-                    metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
-                    Modifier.fillMaxWidth().height(ChartHeight), guideColor(),
-                )
-                BucketAxis(data)
-            } else {
-                LineChart(
-                    metrics.map { m -> data.series(m).map { it.value } },
-                    metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
-                    Modifier.fillMaxWidth().height(ChartHeight), guideColor(),
-                )
-                val points = data.series(metrics.first())
-                if (points.isNotEmpty()) DateAxis(monthLabel(points.first().date), monthLabel(points.last().date))
-            }
+        if (metrics.all { it is Metric.Flow }) {
+            BarsCard(data, metrics.map { ledger.label(it) }, metrics.map { m -> data.flow(m as Metric.Flow).map { it.value } }, metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, stacked = false)
+        } else {
+            LinesCard(data, metrics)
         }
     }
     item(key = "period") { range() }
+    if (pin != null) item(key = "pin") { pin() }
 
     if (single == null) {
         item(key = "now-title") { Section("Each line") }
@@ -174,17 +175,8 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
 
 private fun LazyListScope.bars(metrics: List<Metric.Flow>, data: Analytics, range: @Composable () -> Unit) {
     val ledger = data.ledger
-    item(key = "legend") { Legend(metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color }, wrap = true) }
     item(key = "chart") {
-        ChartCard {
-            val flows = metrics.map { data.flow(it) }
-            GroupedBars(
-                data.buckets.indices.map { b -> flows.map { it[b].value } },
-                metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
-                Modifier.fillMaxWidth().height(ChartHeight), guideColor(),
-            )
-            BucketAxis(data)
-        }
+        BarsCard(data, metrics.map { ledger.label(it) }, metrics.map { m -> data.flow(m).map { it.value } }, metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, stacked = false)
     }
     item(key = "period") { range() }
     item(key = "totals-title") { Section("Over the range") }
@@ -208,14 +200,14 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
     val slices = data.slices(b)
     val total = slices.sumOf { it.value }
     item(key = "chart") {
-        ChartCard {
-            if (stacked) {
-                val stack = data.stack(b)
-                Legend(stack.layers.map { it.label to (it.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant) }, wrap = true)
-                Spacer(Modifier.height(14.dp))
-                StackedBars(stack.layers.map { it.values }, stack.layers.map { it.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant }, Modifier.fillMaxWidth().height(ChartHeight), guideColor())
-                BucketAxis(data)
-            } else {
+        if (stacked) {
+            val stack = data.stack(b)
+            BarsCard(
+                data, stack.layers.map { it.label }, stack.layers.map { it.values },
+                stack.layers.map { it.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant }, stacked = true,
+            )
+        } else ChartCard {
+            run {
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Donut(slices.map { it.value }, slices.map { colors(it) }, Modifier.size(200.dp), thickness = 0.16f)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -230,8 +222,9 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
     sliceSection("The parts", slices, data)
 }
 
-private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit) {
+private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit, pin: (@Composable () -> Unit)? = null) {
     item(key = "period") { range() }
+    if (pin != null) item(key = "pin") { pin() }
     val txs = if (list == TxList.Largest) data.largestExpenses(ListLimit) else data.latest(ListLimit)
     item(key = "intro") {
         Intro(
@@ -274,6 +267,122 @@ private fun describe(metric: Metric, data: Analytics): String = when (metric) {
     is Metric.Flow -> "In total, ${sinceLabel(data.period)}"
     Metric.SavingsRate -> "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
 }
+
+/**
+ * Lines over the range. A finger on the chart drops a guide and reads every
+ * line's value on that date above it.
+ */
+@Composable
+private fun LinesCard(data: Analytics, metrics: List<Metric>) {
+    val ledger = data.ledger
+    val series = remember(data, metrics) { metrics.map { data.series(it) } }
+    val first = series.first()
+    var picked by remember(data) { mutableStateOf<Float?>(null) }
+    val at = picked?.let { nearest(it, first.size) }
+    Tick(at)
+    ChartCard {
+        Readout(
+            at?.let { longDate(first[it].date) },
+            metrics.mapIndexed { i, m ->
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, picked?.let { f -> series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(f, it.size)].value) } })
+            },
+        )
+        Spacer(Modifier.height(16.dp))
+        LineChart(
+            series.map { s -> s.map { it.value } },
+            metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
+            Modifier.fillMaxWidth().height(ChartHeight).testTag("chart").scrub { picked = it },
+            guideColor(),
+            selected = picked,
+        )
+        if (first.isNotEmpty()) DateAxis(monthLabel(first.first().date), monthLabel(first.last().date))
+    }
+}
+
+/**
+ * Bars per bucket, grouped or stacked. A finger on the chart picks a bucket
+ * and reads its values above; stacked, tapping a name there hides that layer,
+ * and the rest rescale, for when one part dwarfs the others.
+ */
+@Composable
+private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Double>>, colors: List<Color>, stacked: Boolean) {
+    var picked by remember(data) { mutableStateOf<Int?>(null) }
+    val hidden = remember(names) { mutableStateListOf<Int>() }
+    val shown = names.indices.filter { it !in hidden }
+    val buckets = data.buckets
+    Tick(picked)
+    ChartCard {
+        Readout(
+            picked?.let { b -> bucketLabel(buckets[b], data.period.bucket) + if (stacked && shown.size > 1) " · ${money(shown.sumOf { values[it][b] })}" else "" },
+            names.indices.map { i ->
+                Reading(
+                    names[i], colors[i], picked?.let { money(values[i][it]) },
+                    shown = i !in hidden,
+                    // Never hide the last one: an empty chart says nothing.
+                    onToggle = if (stacked) ({ if (i in hidden) hidden.remove(i) else if (shown.size > 1) hidden.add(i) }) else null,
+                )
+            },
+            hint = if (stacked) "Touch the chart for values, or a name to hide it" else "Touch the chart to see its values",
+        )
+        Spacer(Modifier.height(16.dp))
+        val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart").scrub { picked = bucketAt(it, buckets.size) }
+        if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
+        else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
+        BucketAxis(data)
+    }
+}
+
+/**
+ * What this widget shows on the dashboard: the dashboard's range, or always
+ * last month. Each side shows what it would read, so the choice is concrete.
+ */
+@Composable
+private fun DashboardChoice(widget: Widget, ledger: Ledger, dashboard: Period, onChange: (Widget) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val range = remember(ledger, dashboard) { Analytics(ledger, dashboard) }
+    val month = remember(ledger) { Analytics(ledger, Period.LastMonth) }
+    val metric = (widget.kind as? WidgetKind.Stat)?.metric
+    Column(Modifier.padding(horizontal = 4.dp)) {
+        Text("On your dashboard", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false, true).forEach { last ->
+                val on = widget.kind.lastMonth == last
+                val bg by animateColorAsState(if (on) colors.primary else colors.surfaceContainer, motion.fastEffectsSpec(), label = "choiceBg")
+                val fg by animateColorAsState(if (on) colors.onPrimary else colors.onSurface, motion.fastEffectsSpec(), label = "choiceFg")
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                        .background(bg)
+                        .clickable { if (!on) onChange(widget.copy(kind = widget.kind.withLastMonth(last))) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        if (last) "Always ${lastMonthName(ledger.today)}" else "Follows the range, ${dashboard.label}",
+                        style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.8f), maxLines = 1,
+                    )
+                    if (metric != null) {
+                        Text(figure(metric, (if (last) month else range).value(metric)), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = fg)
+                    } else {
+                        Text(if (last) "Last month only" else "Over the range", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A light tick each time the pick moves on, like a dial's detents. */
+@Composable
+private fun Tick(at: Int?) {
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(at) { if (at != null) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) }
+}
+
+private val LongDate = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK)
+private fun longDate(d: LocalDate) = LongDate.format(d)
 
 @Composable
 private fun ChartCard(content: @Composable () -> Unit) {

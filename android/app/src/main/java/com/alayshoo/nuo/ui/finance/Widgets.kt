@@ -31,6 +31,8 @@ import com.alayshoo.nuo.finance.Analytics
 import com.alayshoo.nuo.finance.Breakdown
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Metric
+import com.alayshoo.nuo.finance.Period
+import androidx.compose.runtime.remember
 import com.alayshoo.nuo.finance.Slice
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyShort
@@ -41,8 +43,8 @@ import com.alayshoo.nuo.ui.theme.Series
 
 /** What a widget draws. The user picks one of these, then the metrics in it. */
 sealed interface WidgetKind {
-    /** One figure; with room, a sparkline under it. */
-    data class Stat(val metric: Metric) : WidgetKind
+    /** One figure; with room, a sparkline under it. [lastMonth]: last month's, whatever the range. */
+    data class Stat(val metric: Metric, val lastMonth: Boolean = false) : WidgetKind
     /** Metrics over time as lines. */
     data class Line(val metrics: List<Metric>) : WidgetKind
     /** Flows per period, side by side. */
@@ -51,9 +53,39 @@ sealed interface WidgetKind {
     data class Stacked(val breakdown: Breakdown) : WidgetKind
     /** A breakdown as a ring, with its parts listed. */
     data class Ring(val breakdown: Breakdown) : WidgetKind
-    /** Rows of transactions. */
-    data class Rows(val list: TxList) : WidgetKind
+    /** Rows of transactions. [lastMonth]: from last month only, whatever the range. */
+    data class Rows(val list: TxList, val lastMonth: Boolean = false) : WidgetKind
 }
+
+/** Whether this widget is set to last month rather than the dashboard's range. */
+val WidgetKind.lastMonth: Boolean
+    get() = (this as? WidgetKind.Stat)?.lastMonth == true || (this as? WidgetKind.Rows)?.lastMonth == true
+
+/**
+ * Whether last month means anything for this widget: amounts over time (flows,
+ * the savings rate) and the largest one-offs. A balance is today's either way,
+ * and the latest transactions are the latest.
+ */
+val WidgetKind.canUseLastMonth: Boolean
+    get() = when (this) {
+        is WidgetKind.Stat -> metric !is Metric.Balance
+        is WidgetKind.Rows -> list == TxList.Largest
+        else -> false
+    }
+
+/** The same widget, set to last month or back to the range. */
+fun WidgetKind.withLastMonth(on: Boolean): WidgetKind = when (this) {
+    is WidgetKind.Stat -> copy(lastMonth = on)
+    is WidgetKind.Rows -> copy(lastMonth = on)
+    else -> this
+}
+
+private val MonthShort = java.time.format.DateTimeFormatter.ofPattern("MMM", java.util.Locale.UK)
+private val MonthLong = java.time.format.DateTimeFormatter.ofPattern("MMMM", java.util.Locale.UK)
+
+/** "Nov", "November": the last whole month before [today]. */
+fun lastMonthName(today: java.time.LocalDate, short: Boolean = false): String =
+    (if (short) MonthShort else MonthLong).format(today.withDayOfMonth(1).minusMonths(1))
 
 /** Which transactions a list widget shows. */
 enum class TxList(val label: String) {
@@ -103,8 +135,12 @@ private val FigureSmall = TextStyle(fontFamily = Poppins, fontWeight = FontWeigh
 
 /** The inside of one widget card. */
 @Composable
-fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
-    val ledger = data.ledger
+fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) {
+    val ledger = range.ledger
+    // Set to last month, a widget reads last month whatever the dashboard's range.
+    val pinned = widget.kind.lastMonth && widget.kind.canUseLastMonth
+    val data = if (pinned) remember(ledger) { Analytics(ledger, Period.LastMonth) } else range
+    val month = lastMonthName(ledger.today, short = true)
     val colors = MaterialTheme.colorScheme
     val guide = colors.onSurfaceVariant.copy(alpha = 0.25f)
     val small = widget.w == 1
@@ -112,10 +148,10 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
         when (val kind = widget.kind) {
             is WidgetKind.Stat -> {
                 val metric = kind.metric
-                Title(ledger.label(metric))
+                Title(if (pinned) "${ledger.label(metric)} · $month" else ledger.label(metric))
                 val value = data.value(metric)
                 val line = data.series(metric).map { it.value }
-                val trend = metric !is Metric.Flow
+                val trend = metric !is Metric.Flow && !pinned
                 val figure = @Composable {
                     Text(
                         when {
@@ -141,6 +177,7 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                     Spacer(Modifier.weight(1f))
                     Caption(
                         if (metric == Metric.SavingsRate) "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
+                        else if (pinned) "In ${lastMonthName(ledger.today)}"
                         else "Over the selected range",
                     )
                 }
@@ -200,7 +237,7 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                 }
             }
             is WidgetKind.Rows -> {
-                Title(kind.list.label)
+                Title(if (pinned) "${kind.list.label} · $month" else kind.list.label)
                 Spacer(Modifier.height(8.dp))
                 val n = widget.h * 3 - 1
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

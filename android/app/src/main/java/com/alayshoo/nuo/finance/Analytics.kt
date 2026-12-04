@@ -13,7 +13,20 @@ enum class Period(val label: String) {
     YearToDate("YTD"),
     SixMonths("6M"),
     ThreeMonths("3M"),
+    /** The last whole calendar month. Not on the toggle: a widget can be set to it. */
+    LastMonth("Last month"),
     ;
+
+    companion object {
+        /** The ranges on the toggle. */
+        val choices = listOf(All, Year, YearToDate, SixMonths, ThreeMonths)
+    }
+
+    /** Last day in range: today, or the end of last month. */
+    fun until(today: LocalDate): LocalDate = when (this) {
+        LastMonth -> today.withDayOfMonth(1).minusDays(1)
+        else -> today
+    }
 
     /** First day in range, or null for everything. */
     fun from(today: LocalDate): LocalDate? = when (this) {
@@ -22,12 +35,13 @@ enum class Period(val label: String) {
         YearToDate -> today.withDayOfYear(1)
         SixMonths -> today.minusMonths(6)
         ThreeMonths -> today.minusMonths(3)
+        LastMonth -> today.withDayOfMonth(1).minusMonths(1)
     }
 
     /** How flows are summed: short ranges by week, long ones by quarter, the rest by month. */
     val bucket: Bucket
         get() = when (this) {
-            ThreeMonths -> Bucket.Week
+            ThreeMonths, LastMonth -> Bucket.Week
             All -> Bucket.Quarter
             else -> Bucket.Month
         }
@@ -95,6 +109,7 @@ enum class Breakdown(val label: String) {
 class Analytics(val ledger: Ledger, val period: Period) {
     private val today = ledger.today
     private val from = period.from(today)
+    private val until = period.until(today)
     private val products = ledger.products.associateBy { it.id }
     private val classes = ledger.assetClasses.associateBy { it.id }
 
@@ -104,7 +119,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     private val dates: List<LocalDate> = byDate.keys.toList().let { all ->
         // Keep the last date before the range too, so a line starts at the range's left edge.
-        val inRange = all.filter { from == null || !it.isBefore(from) }
+        val inRange = all.filter { (from == null || !it.isBefore(from)) && !it.isAfter(until) }
         val before = all.lastOrNull { from != null && it.isBefore(from) }
         listOfNotNull(before) + inRange
     }
@@ -134,7 +149,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     /** Flows count whole buckets, so the first bar is never a sliver of a month. */
     private val flowFrom = from?.let { period.bucket.start(it) }
-    private val inRange = ledger.transactions.filter { flowFrom == null || !it.date.isBefore(flowFrom) }
+    private val inRange = ledger.transactions.filter { (flowFrom == null || !it.date.isBefore(flowFrom)) && !it.date.isAfter(until) }
 
     private fun Transaction.counts(metric: Metric.Flow): Double {
         val a = amount.toDouble()
@@ -151,7 +166,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     val buckets: List<LocalDate> by lazy {
         val b = period.bucket
         val first = flowFrom ?: b.start(ledger.transactions.minOf { it.date })
-        generateSequence(first) { b.next(it) }.takeWhile { !it.isAfter(today) }.toList()
+        generateSequence(first) { b.next(it) }.takeWhile { !it.isAfter(until) }.toList()
     }
 
     private fun bucketOf(d: LocalDate) = period.bucket.start(d)

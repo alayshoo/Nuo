@@ -242,6 +242,7 @@ internal fun sinceLabel(p: Period) = when (p) {
     Period.YearToDate -> "this year"
     Period.SixMonths -> "over six months"
     Period.ThreeMonths -> "over three months"
+    Period.LastMonth -> "last month"
 }
 
 /** All, 1Y, YTD, 6M, 3M on a track; the chosen one sits on a raised pill that slides between them. */
@@ -257,7 +258,7 @@ internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
             .background(colors.surfaceContainer)
             .padding(4.dp),
     ) {
-        val slot = maxWidth / Period.entries.size
+        val slot = maxWidth / Period.choices.size
         val x by animateDpAsState(slot * selected.ordinal, motion.fastSpatialSpec(), label = "period")
         Box(
             Modifier
@@ -268,7 +269,7 @@ internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
                 .background(colors.surfaceContainerHigh),
         )
         Row(Modifier.fillMaxSize()) {
-            Period.entries.forEach { p ->
+            Period.choices.forEach { p ->
                 val tint by animateColorAsState(
                     if (p == selected) colors.onSurface else colors.onSurfaceVariant,
                     motion.fastEffectsSpec(), label = "periodTint",
