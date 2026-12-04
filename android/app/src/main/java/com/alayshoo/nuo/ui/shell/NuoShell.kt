@@ -5,7 +5,6 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -83,8 +82,11 @@ private const val FadeOutMs = 90
 private const val FadeInMs = 210
 
 /** Finance pages: a longer enter, and a short wait for the closing menu. */
-private const val PageSlideMs = 350
-private const val PageFadeMs = 180
+private const val PageSlideMs = 450
+private const val PageFadeMs = 260
+
+/** Material's standard curve: an unhurried start and a long, soft landing, with no overshoot. */
+private val PageEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private const val PageFadeOutMs = 120
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
@@ -117,7 +119,9 @@ fun NuoShell(
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    val closeSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    // Closing lands softly, without the spring's bounce, on the same curve as the pages,
+    // so a page opened from the menu arrives as the menu leaves, in one move.
+    val closeSpec = remember { tween<Float>(PageSlideMs, easing = PageEasing) }
     val focus = LocalFocusManager.current
     fun setMenu(open: Boolean, velocity: Float = 0f) {
         // Closing also ends any search, so the keyboard goes with the menu.
@@ -217,10 +221,10 @@ fun NuoShell(
                         transitionSpec = {
                             val dir = if (targetState != null) 1 else -1
                             (fadeIn(tween(PageFadeMs, easing = LinearEasing)) +
-                                slideInHorizontally(tween(PageSlideMs, easing = FastOutSlowInEasing)) { dir * it / 4 })
+                                slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { dir * it / 12 })
                                 .togetherWith(
                                     fadeOut(tween(PageFadeOutMs, easing = EmphasizedAccelerate)) +
-                                        slideOutHorizontally(tween(PageSlideMs, easing = FastOutSlowInEasing)) { -dir * it / 4 },
+                                        slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { -dir * it / 12 },
                                 )
                         },
                         label = "financePage",
