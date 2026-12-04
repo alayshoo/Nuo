@@ -59,8 +59,7 @@ private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.
 private val LabelStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
 
 /**
- * The menu behind the burger on the Finance tab. Overview is the dashboard;
- * the tiles open the raw data behind it (each with a figure, so the menu
+ * The menu behind the burger on the Finance tab. The rows open the raw data behind it (each with a figure, so the menu
  * already says something); then the model's latest changes to the ledger,
  * which open Records; and Setup at the foot.
  */
@@ -69,7 +68,6 @@ fun FinanceDrawer(
     records: List<Record>,
     current: FinancePage?,
     onPage: (FinancePage) -> Unit,
-    onHome: () -> Unit,
     modifier: Modifier = Modifier,
     ledger: Ledger = DemoLedger.ledger,
 ) {
@@ -82,23 +80,6 @@ fun FinanceDrawer(
             .background(colors.surface)
             .padding(Inset),
     ) {
-        // Back to the dashboard: the pill the selected chat sits on in the chat menu.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(PageRowHeight)
-                .clip(CircleShape)
-                .background(if (current == null) colors.secondaryContainer else colors.surface)
-                .clickable(onClick = onHome)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(R.drawable.ic_tab_finance), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("Overview", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
-        }
-
-        Spacer(Modifier.height(6.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 FinancePage.Holdings to moneyShort(glance.netWorthNow),
@@ -172,8 +153,6 @@ fun FinanceDrawer(
             Column {
                 Text("Setup", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
             }
-            Spacer(Modifier.weight(1f))
-            Text("Institutions, classes, categories", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
         }
     }
 }

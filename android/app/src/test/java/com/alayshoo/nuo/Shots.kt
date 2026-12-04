@@ -140,7 +140,9 @@ class Shots {
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             save("finance_${theme}_menu")
-            compose.onNodeWithText("Overview").performClick()
+            compose.onAllNodesWithText("Holdings")[0].performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Back").performClick()
             advance(3_000)
         }
     }
@@ -224,7 +226,9 @@ class Shots {
                 compose.onNodeWithContentDescription("Menu").performClick()
                 advance(1_500)
             }
-            compose.onNodeWithText("Overview").performClick()
+            compose.onAllNodesWithText("Holdings")[0].performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Back").performClick()
             advance(1_500)
         }
     }

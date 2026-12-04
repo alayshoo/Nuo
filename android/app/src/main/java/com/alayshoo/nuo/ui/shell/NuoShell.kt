@@ -56,6 +56,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
 import com.alayshoo.nuo.finance.DemoLedger
@@ -151,6 +154,7 @@ fun NuoShell(
             val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val openScale = 1f - (statusBar + MenuGap) / maxHeight
             val cornerPx = with(density) { SheetCorner.toPx() }
+            val statusBarPx = with(density) { statusBar.toPx() }
 
             val drag = rememberDraggableState { delta ->
                 scope.launch { menu.snapTo((menu.value + delta / travelPx).coerceIn(0f, 1f)) }
@@ -186,7 +190,13 @@ fun NuoShell(
                         clip = true
                     }
                     .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding(),
+                    // The status-bar inset fades out as the menu opens: inset, the sheet sits
+                    // below the status bar already, so keeping it would leave an empty band on top.
+                    .layout { measurable, constraints ->
+                        val inset = (statusBarPx * (1f - progress())).roundToInt()
+                        val placeable = measurable.measure(constraints.offset(vertical = -inset))
+                        layout(placeable.width, placeable.height + inset) { placeable.place(0, inset) }
+                    },
             ) {
                 DestinationContent(current, onOpenMenu = { setMenu(true) }) {
                     // The Finance pages replace its home in the sheet; back returns to it.
@@ -237,7 +247,6 @@ fun NuoShell(
                         records = DemoLedger.ledger.records,
                         current = financePage,
                         onPage = { financePage = it; editingWidgets = false; setMenu(false) },
-                        onHome = { financePage = null; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else {
