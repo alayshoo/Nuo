@@ -23,8 +23,6 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -268,12 +266,18 @@ class Shots {
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
-                // Bring the widget to the middle of the page by hand: the test clock only moves when told.
-                val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
-                val card = compose.onNodeWithTag("widget-$id").fetchSemanticsNode().boundsInRoot
-                val by = card.center.y - page.center.y
-                compose.onNodeWithTag("finance").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
-                advance(1_000)
+                // Swipe until the widget sits well inside the page: the test clock only moves when told.
+                repeat(8) {
+                    val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
+                    val card = compose.onNodeWithTag("widget-$id").fetchSemanticsNode().boundsInRoot
+                    val by = (card.center.y - page.center.y).coerceIn(-page.height * 0.6f, page.height * 0.6f)
+                    if (kotlin.math.abs(by) < page.height * 0.2f) return@repeat
+                    compose.onNodeWithTag("finance").performTouchInput {
+                        val x = width * 0.02f
+                        swipe(Offset(x, centerY + by / 2), Offset(x, centerY - by / 2), durationMillis = 600)
+                    }
+                    advance(1_500)
+                }
                 compose.onNodeWithTag("widget-$id").performClick()
                 advance(1_500)
                 save("detail_${theme}_$id")
