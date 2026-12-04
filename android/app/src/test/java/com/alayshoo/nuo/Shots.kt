@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -181,8 +182,8 @@ class Shots {
         save("arrange_light_picker")
         compose.onNodeWithText("Line").performClick()
         advance(800)
-        compose.onNodeWithText("Net worth").performClick()
-        compose.onNodeWithText("ETFs").performClick()
+        compose.onAllNodesWithText("Net worth").onLast().performClick()
+        compose.onAllNodesWithText("ETFs").onLast().performClick()
         advance(400)
         save("arrange_light_picker_line")
         compose.onNodeWithText("Add").performClick()

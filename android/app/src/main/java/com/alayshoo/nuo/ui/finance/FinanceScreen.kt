@@ -145,10 +145,8 @@ fun FinanceScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
-    }
-
-    if (adding) {
         AddWidgetSheet(
+            visible = adding,
             ledger = ledger,
             onDismiss = { adding = false },
             onAdd = { kind ->
@@ -163,6 +161,7 @@ fun FinanceScreen(
             },
         )
     }
+
 }
 
 /** The total, how it moved over the range, and its line, on the app's ink. */

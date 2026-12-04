@@ -22,11 +22,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -69,29 +73,54 @@ private val SectionStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeig
  * Picks a widget in two steps: the kind of chart, then what goes in it. Kinds
  * that need nothing more are added straight away.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddWidgetSheet(ledger: Ledger, onAdd: (WidgetKind) -> Unit, onDismiss: () -> Unit) {
+fun AddWidgetSheet(visible: Boolean, ledger: Ledger, onAdd: (WidgetKind) -> Unit, onDismiss: () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    BackHandler(enabled = visible, onBack = onDismiss)
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            )
+        }
+        AnimatedVisibility(
+            visible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(motion.defaultSpatialSpec()) { it },
+            exit = slideOutVertically(motion.fastSpatialSpec()) { it },
+        ) {
+            SheetContent(ledger, onAdd)
+        }
+    }
+}
+
+/** The sheet itself: rounded at the top to match the page it rises over. */
+@Composable
+private fun SheetContent(ledger: Ledger, onAdd: (WidgetKind) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var choice by remember { mutableStateOf<Choice?>(null) }
     val picked = remember { mutableStateListOf<Metric>() }
     val fadeInSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val fadeOutSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.4f)))
-        },
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+            .background(colors.surface)
+            .clickable(remember { MutableInteractionSource() }, indication = null) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(Modifier.padding(top = 10.dp, bottom = 2.dp).size(36.dp, 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.4f)))
         AnimatedContent(
             targetState = choice,
             transitionSpec = { fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec) },
             label = "picker",
         ) { step ->
-            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Column(Modifier.fillMaxWidth()) {
                 // Header: back once a kind is chosen, the title, and Add when there is a choice to confirm.
                 Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (step != null) {
@@ -118,7 +147,7 @@ fun AddWidgetSheet(ledger: Ledger, onAdd: (WidgetKind) -> Unit, onDismiss: () ->
                     }
                 }
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 ) {
                     when (step) {

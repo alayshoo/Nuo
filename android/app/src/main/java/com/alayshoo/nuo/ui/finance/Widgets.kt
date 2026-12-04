@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -180,12 +181,14 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
             is WidgetKind.Ring -> {
                 val slices = data.slices(kind.breakdown)
                 val total = slices.sumOf { it.value }
+                val wide = widget.w >= 3
                 Title(kind.breakdown.label)
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.size(56.dp), thickness = 0.24f)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Donut(slices.map { it.value }, slices.map { it.series?.color ?: colors.onSurfaceVariant }, Modifier.size(if (wide) 104.dp else 56.dp), thickness = if (wide) 0.2f else 0.24f)
+                    Spacer(Modifier.width(if (wide) 28.dp else 12.dp))
+                    // Wide, the legend keeps a readable width rather than stretching across the card.
+                    Column(if (wide) Modifier.widthIn(max = 200.dp).weight(1f, fill = false) else Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         slices.forEach { SliceRow(it, total) }
                     }
                 }
