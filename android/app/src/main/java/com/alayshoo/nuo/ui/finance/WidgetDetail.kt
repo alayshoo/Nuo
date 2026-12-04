@@ -165,8 +165,9 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
         Metric.Saved, Metric.SavingsRate -> bucketSection(data) { b ->
             val income = data.flow(Metric.Income)[b].value
             val saved = data.flow(Metric.Saved)[b].value
-            val main = if (single == Metric.Saved) money(saved) else if (income > 0) percent(saved / income) else "—"
-            main to "${money(saved)} kept of ${money(income)}"
+            // A month whose pay has not come in yet has no rate to speak of.
+            if (income <= 0) "—" to "No income yet"
+            else (if (single == Metric.Saved) money(saved) else percent(saved / income)) to "${money(saved)} kept of ${money(income)}"
         }
     }
 }
@@ -196,7 +197,9 @@ private fun LazyListScope.bars(metrics: List<Metric.Flow>, data: Analytics, rang
     }
     bucketSection(data) { b ->
         val values = metrics.map { data.flow(it)[b].value }
-        money(values.first()) to metrics.drop(1).zip(values.drop(1)).joinToString(" · ") { (m, v) -> "${ledger.label(m)} ${money(v)}" }.ifEmpty { null }
+        // Two flows read best as what was left between them; otherwise each is named.
+        if (metrics == listOf(Metric.Income, Metric.Spending)) moneyDelta(values[0] - values[1]) to "Income ${money(values[0])} · spending ${money(values[1])}"
+        else null to metrics.zip(values).joinToString(" · ") { (m, v) -> "${ledger.label(m)} ${money(v)}" }
     }
 }
 
@@ -216,7 +219,7 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Donut(slices.map { it.value }, slices.map { colors(it) }, Modifier.size(200.dp), thickness = 0.16f)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (b.isFlow) "Total" else "Today", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text(if (b.isFlow) "In total" else "Assets today", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(money(total), style = Hero.copy(fontSize = Hero.fontSize * 0.8f), color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
@@ -324,7 +327,7 @@ private fun LazyListScope.sliceSection(title: String, slices: List<Slice>, data:
 }
 
 /** Each bucket in range, newest first: a figure and a line under it. */
-private fun LazyListScope.bucketSection(data: Analytics, row: (Int) -> Pair<String, String?>) {
+private fun LazyListScope.bucketSection(data: Analytics, row: (Int) -> Pair<String?, String?>) {
     val bucket = data.period.bucket
     item(key = "buckets-title") {
         Section(when (bucket) { Bucket.Week -> "Week by week"; Bucket.Month -> "Month by month"; Bucket.Quarter -> "Quarter by quarter" })
@@ -333,7 +336,7 @@ private fun LazyListScope.bucketSection(data: Analytics, row: (Int) -> Pair<Stri
         Card {
             data.buckets.indices.reversed().forEach { i ->
                 val (main, sub) = row(i)
-                Line(bucketLabel(data.buckets[i], bucket), subtitle = sub, trailing = main, leading = { IconBadge(R.drawable.ic_transactions, 32.dp) })
+                Line(bucketLabel(data.buckets[i], bucket), subtitle = sub, trailing = main, leading = null)
             }
         }
     }

@@ -126,7 +126,7 @@ internal fun Line(
     subtitle: String? = null,
     trailing: String? = null,
     trailingSub: String? = null,
-    leading: @Composable () -> Unit,
+    leading: (@Composable () -> Unit)?,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -137,8 +137,10 @@ internal fun Line(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leading()
-        Spacer(Modifier.width(14.dp))
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = RowTitle, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)

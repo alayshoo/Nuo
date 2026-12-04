@@ -246,7 +246,7 @@ fun NuoShell(
                                 if (initialState is FinanceView.Detail || targetState is FinanceView.Detail) {
                                     // A widget opening or closing: the card itself carries the motion, and
                                     // the home behind it fades out as it grows, back in as it shrinks.
-                                    fadeIn(tween(ExpandMs / 2, delayMillis = ExpandMs / 4)) togetherWith fadeOut(tween(ExpandMs / 3))
+                                    fadeIn(tween(ExpandMs / 2)) togetherWith fadeOut(tween(ExpandMs / 3))
                                 } else {
                                     // Material's shared axis on x: going into a page slides in from the right,
                                     // back slides out to it. Opened from the menu, it starts at once and runs as long

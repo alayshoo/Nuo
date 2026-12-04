@@ -267,7 +267,10 @@ class Shots {
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
-                compose.onNodeWithTag("widget-$id").performScrollTo().performClick()
+                compose.mainClock.autoAdvance = true
+                compose.onNodeWithTag("widget-$id").performScrollTo()
+                compose.mainClock.autoAdvance = false
+                compose.onNodeWithTag("widget-$id").performClick()
                 advance(1_500)
                 save("detail_${theme}_$id")
                 compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }

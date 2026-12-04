@@ -171,7 +171,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
         Metric.SavingsRate -> {
             val income = flow(Metric.Income)
             val saved = flow(Metric.Saved)
-            income.indices.map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
+            // A bucket whose income has not arrived yet (the month just begun) has no rate; it is left off the end.
+            val last = income.indexOfLast { it.value > 0 }
+            (0..last).map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
         }
     }
 
