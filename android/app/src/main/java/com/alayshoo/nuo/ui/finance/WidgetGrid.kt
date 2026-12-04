@@ -118,6 +118,8 @@ fun WidgetGrid(
     /** The page's top in root coordinates and its height, for scrolling at the edges. */
     viewportTop: () -> Float,
     viewportHeight: Float,
+    /** How far the page is zoomed out; drags are in the grid's own, unzoomed pixels. */
+    scale: () -> Float = { 1f },
     content: @Composable (Widget) -> Unit,
 ) {
     val current by rememberUpdatedState(widgets)
@@ -179,7 +181,7 @@ fun WidgetGrid(
             val bottomEdge = with(density) { EdgeBottom.toPx() }
             while (true) {
                 withFrameNanos { }
-                val y = gridTop - viewportTop() + drag.start.y + drag.offset.y + drag.touch.y
+                val y = gridTop - viewportTop() + (drag.start.y + drag.offset.y + drag.touch.y) * scale()
                 val speed = when {
                     y < top -> -((top - y) / top).coerceIn(0f, 1f) * 22f
                     y > viewportHeight - bottomEdge -> ((y - (viewportHeight - bottomEdge)) / bottomEdge).coerceIn(0f, 1f) * 22f
@@ -188,7 +190,7 @@ fun WidgetGrid(
                 if (speed != 0f) {
                     val moved = scrollBy(speed)
                     if (moved != 0f) {
-                        drag.offset += Offset(0f, moved)
+                        drag.offset += Offset(0f, moved / scale())
                         reorder()
                     }
                 }

@@ -120,6 +120,10 @@ data class Record(
     val edited: Int = 0,
     val removed: Int = 0,
     val reverted: Boolean = false,
+    /** What the change did, one line per row it touched (or a sample of them). */
+    val details: List<String> = emptyList(),
+    /** Where it came from: the chat or the document Nuo was working from. */
+    val source: String = "",
 )
 
 /** Everything in the ledger at once. Plain lists for now; Room comes later. */

@@ -51,10 +51,14 @@ sealed interface WidgetKind {
     data class Stacked(val breakdown: Breakdown) : WidgetKind
     /** A breakdown as a ring, with its parts listed. */
     data class Ring(val breakdown: Breakdown) : WidgetKind
-    /** The biggest expenses in range. */
-    data object Largest : WidgetKind
-    /** The share of income kept. */
-    data object SavingsRate : WidgetKind
+    /** Rows of transactions. */
+    data class Rows(val list: TxList) : WidgetKind
+}
+
+/** Which transactions a list widget shows. */
+enum class TxList(val label: String) {
+    Largest("Largest one-offs"),
+    Latest("Latest transactions"),
 }
 
 /** A widget on the grid: [w] by [h] cells of the four-column grid. */
@@ -63,11 +67,11 @@ data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
 /** What the Finance tab starts with, until the user arranges their own. */
 val DefaultWidgets = listOf(
     Widget("alloc", WidgetKind.Ring(Breakdown.AssetClass), 2, 2),
-    Widget("rate", WidgetKind.SavingsRate, 2, 1),
+    Widget("rate", WidgetKind.Stat(Metric.SavingsRate), 2, 1),
     Widget("spent", WidgetKind.Stat(Metric.Spending), 2, 1),
     Widget("flows", WidgetKind.Bars(listOf(Metric.Income, Metric.Spending)), 4, 2),
     Widget("cats", WidgetKind.Stacked(Breakdown.SpendingCategory), 4, 2),
-    Widget("largest", WidgetKind.Largest, 2, 2),
+    Widget("largest", WidgetKind.Rows(TxList.Largest), 2, 2),
     Widget("cash", WidgetKind.Stat(Metric.AssetClassValue(1)), 1, 1),
     Widget("crypto", WidgetKind.Stat(Metric.AssetClassValue(4)), 1, 1),
     Widget("etfs", WidgetKind.Stat(Metric.AssetClassValue(2)), 2, 1),
@@ -82,6 +86,7 @@ fun Ledger.label(metric: Metric): String = when (metric) {
     Metric.Spending -> "Spending"
     Metric.Saved -> "Saved"
     is Metric.CategorySpending -> category(metric.id)?.name ?: "Category"
+    Metric.SavingsRate -> "Savings rate"
 }
 
 private fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) {
@@ -89,6 +94,7 @@ private fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) 
     is Metric.CategorySpending -> topCategory(metric.id)?.series ?: Series.Teal
     Metric.Income -> Series.Teal
     Metric.Spending -> Series.Saffron
+    Metric.SavingsRate -> Series.Jade
     else -> Series.entries[index % Series.entries.size]
 }
 
@@ -107,17 +113,20 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
             is WidgetKind.Stat -> {
                 val metric = kind.metric
                 Title(ledger.label(metric))
-                val (value, line) = when (metric) {
-                    is Metric.Flow -> data.total(metric) to data.flow(metric).map { it.value }
-                    is Metric.Balance -> data.balance(metric).let { it.last().value to it.map { p -> p.value } }
-                }
+                val value = data.value(metric)
+                val line = data.series(metric).map { it.value }
+                val trend = metric !is Metric.Flow
                 val figure = @Composable {
                     Text(
-                        if (small) moneyShort(value) else money(value),
+                        when {
+                            metric is Metric.Ratio -> percent(value)
+                            small -> moneyShort(value)
+                            else -> money(value)
+                        },
                         style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
                     )
                 }
-                if (widget.h == 1 && widget.w >= 2 && metric is Metric.Balance) {
+                if (widget.h == 1 && widget.w >= 2 && trend) {
                     // One row high: the sparkline sits beside the figure.
                     Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         figure()
@@ -125,27 +134,20 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                         LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp))
                     }
                 } else figure()
-                if (widget.h >= 2 && widget.w >= 2 && metric is Metric.Balance) {
+                if (widget.h >= 2 && widget.w >= 2 && trend) {
                     Spacer(Modifier.height(6.dp))
                     LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
-                } else if (metric is Metric.Flow && widget.h >= 2) {
+                } else if (widget.h >= 2) {
                     Spacer(Modifier.weight(1f))
-                    Caption("Over the selected range")
-                }
-            }
-            WidgetKind.SavingsRate -> {
-                Title("Savings rate")
-                Text(percent(data.savingsRate), style = FigureLarge, color = colors.onSurface)
-                if (widget.h >= 2) {
-                    Spacer(Modifier.weight(1f))
-                    Caption("${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}")
+                    Caption(
+                        if (metric == Metric.SavingsRate) "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
+                        else "Over the selected range",
+                    )
                 }
             }
             is WidgetKind.Line -> {
                 Title(sentence(kind.metrics.map { ledger.label(it) }))
-                val lines = kind.metrics.map { m ->
-                    when (m) { is Metric.Flow -> data.flow(m); is Metric.Balance -> data.balance(m) }.map { it.value }
-                }
+                val lines = kind.metrics.map { m -> data.series(m).map { it.value } }
                 if (kind.metrics.size > 1) {
                     Spacer(Modifier.height(6.dp))
                     Legend(kind.metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color }, wrap = true)
@@ -197,15 +199,16 @@ fun WidgetBody(widget: Widget, data: Analytics, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            WidgetKind.Largest -> {
-                Title("Largest one-offs")
+            is WidgetKind.Rows -> {
+                Title(kind.list.label)
                 Spacer(Modifier.height(8.dp))
+                val n = widget.h * 3 - 1
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    data.largestExpenses(widget.h * 3 - 1).forEach { t ->
+                    (if (kind.list == TxList.Largest) data.largestExpenses(n) else data.latest(n)).forEach { t ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(t.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Spacer(Modifier.width(8.dp))
-                            Text(moneyShort(-t.amount.toDouble()), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                            Text(moneyShort(kotlin.math.abs(t.amount.toDouble())).let { if (t.amount.signum() > 0) "+$it" else it }, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                         }
                     }
                 }
