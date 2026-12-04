@@ -18,7 +18,18 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.ui.chat.DemoHistory
+import com.alayshoo.nuo.ui.shell.ChatDrawer
 import com.alayshoo.nuo.ui.shell.Destination
+import com.alayshoo.nuo.ui.shell.GroupLabel
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import java.io.File
@@ -102,6 +113,33 @@ class Shots {
             save("chat_${theme}_typing_long")
             compose.onNodeWithTag("composer").performTextReplacement("")
             advance(800)
+        }
+    }
+
+    /** The menu with each candidate style for its group labels, light and dark. */
+    @Test
+    fun groupLabels() {
+        var dark by mutableStateOf(false)
+        var option by mutableStateOf(GroupLabel.Current)
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceDim)) {
+                    ChatDrawer(
+                        chats = DemoHistory.chats, selected = DemoHistory.CURRENT,
+                        onSelect = {}, onNewChat = {}, onSettings = {},
+                        groupLabel = option,
+                        modifier = Modifier.width(340.dp).fillMaxHeight(0.72f),
+                    )
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            for (o in GroupLabel.entries) {
+                option = o
+                compose.waitForIdle()
+                save("labels_${theme}_${o.ordinal}_${o.name}")
+            }
         }
     }
 }
