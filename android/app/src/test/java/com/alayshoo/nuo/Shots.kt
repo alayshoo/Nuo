@@ -23,7 +23,8 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -267,9 +268,12 @@ class Shots {
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
-                compose.mainClock.autoAdvance = true
-                compose.onNodeWithTag("widget-$id").performScrollTo()
-                compose.mainClock.autoAdvance = false
+                // Bring the widget to the middle of the page by hand: the test clock only moves when told.
+                val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
+                val card = compose.onNodeWithTag("widget-$id").fetchSemanticsNode().boundsInRoot
+                val by = card.center.y - page.center.y
+                compose.onNodeWithTag("finance").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
+                advance(1_000)
                 compose.onNodeWithTag("widget-$id").performClick()
                 advance(1_500)
                 save("detail_${theme}_$id")
