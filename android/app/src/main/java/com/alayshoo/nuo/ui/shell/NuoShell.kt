@@ -209,7 +209,7 @@ private fun AppFrame(current: Destination, onSelect: (Destination) -> Unit, onOp
     Column(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainer),
+            .background(MaterialTheme.colorScheme.surfaceDim),
     ) {
         Box(
             Modifier
