@@ -12,7 +12,11 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::{agent::Turn, gateway::Message, python::File};
+use crate::{
+    agent::Turn,
+    gateway::{Message, ToolCall},
+    python::File,
+};
 
 /// Applied in order by the vault; never edit one that has shipped, add a new one.
 pub const MIGRATIONS: &[&str] = &[
@@ -112,6 +116,20 @@ pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     .map(|r| r.is_some())
 }
 
+/// A stored `tool_calls` column. One that doesn't parse is an error: dropping
+/// it would leave tool results without their call, a history no provider
+/// accepts, with nothing to say why.
+fn tool_calls_column(
+    column: usize,
+    raw: Option<String>,
+) -> rusqlite::Result<Option<Vec<ToolCall>>> {
+    raw.map(|t| serde_json::from_str(&t))
+        .transpose()
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, e.into())
+        })
+}
+
 /// The history to give the agent: every stored message, in order.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     let mut stmt = conn.prepare(
@@ -123,7 +141,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         Ok(Message {
             role: r.get(0)?,
             content: r.get(1)?,
-            tool_calls: tool_calls.and_then(|t| serde_json::from_str(&t).ok()),
+            tool_calls: tool_calls_column(2, tool_calls)?,
             tool_call_id: r.get(3)?,
         })
     })?
@@ -383,7 +401,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 message: Message {
                     role: r.get(2)?,
                     content: r.get(3)?,
-                    tool_calls: tool_calls.and_then(|t| serde_json::from_str(&t).ok()),
+                    tool_calls: tool_calls_column(4, tool_calls)?,
                     tool_call_id: r.get(5)?,
                 },
                 created_at: r.get(6)?,
@@ -463,9 +481,22 @@ pub fn rename(conn: &Connection, id: i64, title: &str) -> rusqlite::Result<bool>
 }
 
 /// Delete a conversation and everything in it. The vault runs with
-/// `secure_delete`, so the freed pages are overwritten, not just unlinked.
+/// `secure_delete`, so the freed pages are overwritten, not just unlinked;
+/// a checkpoint then moves the change out of the write-ahead log, which
+/// `secure_delete` doesn't reach, and truncates the log.
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    Ok(conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0)
+    let deleted = conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0;
+    if deleted {
+        // Best effort: (busy, log pages, checkpointed pages).
+        let (busy, log, done): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        if busy != 0 || log != done {
+            tracing::warn!(busy, log, done, "checkpoint after delete was incomplete");
+        }
+    }
+    Ok(deleted)
 }
 
 #[cfg(test)]
@@ -485,6 +516,23 @@ mod tests {
             c.execute_batch(m).unwrap();
         }
         c
+    }
+
+    #[test]
+    fn unreadable_tool_calls_are_an_error_not_a_silent_gap() {
+        let c = db();
+        let id = save_turn(&c, None, "hi", None, "m", 0, &turn("hello", vec![]))
+            .unwrap()
+            .conversation_id;
+        c.execute(
+            "UPDATE messages SET tool_calls = 'not json' WHERE role = 'assistant'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            history(&c, id),
+            Err(rusqlite::Error::FromSqlConversionFailure(2, ..))
+        ));
     }
 
     fn turn(reply: &str, files: Vec<File>) -> Turn {

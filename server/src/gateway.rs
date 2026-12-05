@@ -6,9 +6,9 @@
 //! OpenRouter routes only to zero-data-retention endpoints and returns an
 //! error when there is none, so the gateway fails closed.
 //!
-//! Failures that can be temporary (network errors, timeouts, rate limits,
-//! 5xx, and "no endpoint matches your data policy", which happens while the
-//! only ZDR provider for a model is down) are retried with exponential
+//! Failures that can be temporary (failed connections, rate limits, 5xx,
+//! and "no endpoint matches your data policy", which happens while the only
+//! ZDR provider for a model is down) are retried with exponential
 //! backoff, up to `RetryPolicy::max_retries` times. Every retry carries the
 //! same policy: retrying never relaxes ZDR.
 //!
@@ -174,8 +174,10 @@ impl GatewayError {
     pub fn is_retryable(&self) -> bool {
         match self {
             GatewayError::NoApiKey(_) => false,
-            // A body that didn't parse won't parse next time either.
-            GatewayError::Transport(e) => !e.is_decode() && !e.is_builder(),
+            // Only when the request never reached the provider. After a
+            // timeout or a dropped response it may have been processed and
+            // billed, and a retry's cost would not reach the turn's budget.
+            GatewayError::Transport(e) => e.is_connect(),
             // A 404 about endpoints is OpenRouter saying none currently
             // matches the data policy, which can pass. Any other 404 (a
             // mistyped model id, say) won't.
@@ -535,6 +537,38 @@ mod tests {
             Err(GatewayError::Empty)
         ));
         assert_eq!(seen.0.lock().unwrap().len(), 1);
+    }
+
+    /// The provider may have run (and billed) a request that timed out.
+    #[tokio::test]
+    async fn timeouts_are_not_retried() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = accepted.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(conn); // never answers
+            }
+        });
+        let gw = Gateway::new(
+            &base,
+            SecretString::from("sk-test"),
+            Duration::from_millis(200),
+        )
+        .unwrap()
+        .with_retry(RetryPolicy {
+            base_delay: Duration::from_millis(1),
+            ..RetryPolicy::default()
+        });
+        let err = gw.chat(&request()).await.unwrap_err();
+        assert!(
+            matches!(&err, GatewayError::Transport(e) if e.is_timeout()),
+            "{err}"
+        );
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

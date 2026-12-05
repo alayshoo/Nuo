@@ -195,7 +195,7 @@ impl Agent {
         let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
         let mut messages = Vec::with_capacity(history.len() + 8);
         messages.push(Message::system(prompt::system_prompt(&self.tools)));
-        messages.extend(history);
+        messages.extend(self.replayable(history));
         let first_new = messages.len();
 
         let specs = self.tools.specs();
@@ -218,16 +218,16 @@ impl Agent {
             };
             let response = match tokio::time::timeout_at(deadline, self.model.chat(&request)).await
             {
-                Ok(r) => r?,
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => return Err(failed(e, &usage)),
+                // The cut-off call may still be billed; it can't be counted.
                 Err(_) => break StopReason::Timeout,
             };
             usage.add(response.usage.as_ref());
-            let mut message = response
-                .choices
-                .into_iter()
-                .next()
-                .ok_or(GatewayError::Empty)?
-                .message;
+            let Some(choice) = response.choices.into_iter().next() else {
+                return Err(failed(GatewayError::Empty, &usage));
+            };
+            let mut message = choice.message;
             message.role = "assistant".into();
             // `tool_calls: []` is stored and sent back next turn, and some
             // providers reject an empty list.
@@ -294,6 +294,59 @@ impl Agent {
             usage,
             files: ctx.workspace.into_changed(),
         })
+    }
+
+    /// The stored history, made sendable. If it calls a tool this server no
+    /// longer offers (the Python sandbox failed its startup check), some
+    /// providers reject the request outright when it carries tool calls but
+    /// no definitions, so every exchange between the user's messages is
+    /// folded into one plain assistant message instead.
+    fn replayable(&self, history: Vec<Message>) -> Vec<Message> {
+        let missing = history
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().flatten())
+            .any(|c| self.tools.get(&c.function.name).is_none());
+        if !missing {
+            return history;
+        }
+        let mut out: Vec<Message> = Vec::with_capacity(history.len());
+        let mut parts: Vec<String> = Vec::new();
+        let flush = |out: &mut Vec<Message>, parts: &mut Vec<String>| {
+            if !parts.is_empty() {
+                out.push(Message {
+                    role: "assistant".into(),
+                    content: Some(parts.join("\n\n")),
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                parts.clear();
+            }
+        };
+        for m in history {
+            match m.role.as_str() {
+                "assistant" | "tool" => {
+                    if let Some(c) = m.content.filter(|c| !c.trim().is_empty()) {
+                        parts.push(if m.role == "tool" {
+                            format!("[Result: {c}]")
+                        } else {
+                            c
+                        });
+                    }
+                    for call in m.tool_calls.into_iter().flatten() {
+                        parts.push(format!(
+                            "[Called {}: {}]",
+                            call.function.name, call.function.arguments
+                        ));
+                    }
+                }
+                _ => {
+                    flush(&mut out, &mut parts);
+                    out.push(m);
+                }
+            }
+        }
+        flush(&mut out, &mut parts);
+        out
     }
 
     async fn run_tool(
@@ -367,6 +420,20 @@ impl Agent {
 }
 
 const TOOL_TIMEOUT: &str = "stopped: turn time limit";
+
+/// A failed turn stores nothing, so what it spent is only logged.
+fn failed(e: GatewayError, usage: &TurnUsage) -> AgentError {
+    if usage.model_calls > 0 {
+        tracing::warn!(
+            model_calls = usage.model_calls,
+            prompt_tokens = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            cost = usage.cost_usd,
+            "turn failed; its usage is not stored"
+        );
+    }
+    AgentError::Model(e)
+}
 
 fn validate_history(history: &[Message]) -> Result<(), AgentError> {
     let last = history.last().ok_or(AgentError::BadHistory("empty"))?;
@@ -498,6 +565,89 @@ mod tests {
                 Ok(json!({"sum": a.a + a.b}))
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_history_calling_a_tool_that_is_gone_is_sent_as_text() {
+        let model = Scripted::new(vec![answer("ok")]);
+        let agent = agent(model.clone(), AgentConfig::default());
+        let call: Message = serde_json::from_value(
+            calls(&[("c1", "run_python", r#"{"code":"print(6*7)"}"#)])["choices"][0]["message"]
+                .clone(),
+        )
+        .unwrap();
+        let history = vec![
+            Message::user("q1"),
+            call,
+            Message::tool_result("c1", r#"{"stdout":"42"}"#),
+            Message {
+                role: "assistant".into(),
+                content: Some("It's 42.".into()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            Message::user("q2"),
+        ];
+        agent.run_turn(history, Workspace::default()).await.unwrap();
+        let seen = model.seen.lock().unwrap();
+        let sent: Vec<_> = seen[0].messages[1..]
+            .iter()
+            .map(|m| {
+                (
+                    m.role.as_str(),
+                    m.content.as_deref().unwrap(),
+                    m.tool_calls.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("user", "q1", false),
+                (
+                    "assistant",
+                    "[Called run_python: {\"code\":\"print(6*7)\"}]\n\n[Result: {\"stdout\":\"42\"}]\n\nIt's 42.",
+                    false
+                ),
+                ("user", "q2", false),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_an_error_even_after_spending() {
+        struct FailSecond(Mutex<u32>);
+        impl ChatModel for FailSecond {
+            fn chat<'a>(
+                &'a self,
+                _: &'a ChatRequest,
+            ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+                Box::pin(async move {
+                    let mut n = self.0.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        Ok(
+                            serde_json::from_value(calls(&[("c1", "add", r#"{"a":1,"b":2}"#)]))
+                                .unwrap(),
+                        )
+                    } else {
+                        Err(GatewayError::Empty)
+                    }
+                })
+            }
+        }
+        let mut tools = Registry::new();
+        tools.register(Arc::new(Add));
+        let agent = Agent::new(
+            Arc::new(FailSecond(Mutex::new(0))),
+            "m".into(),
+            tools,
+            AgentConfig::default(),
+        );
+        let r = agent
+            .run_turn(vec![Message::user("1+2?")], Workspace::default())
+            .await;
+        assert!(matches!(r, Err(AgentError::Model(GatewayError::Empty))));
     }
 
     fn agent(model: Arc<Scripted>, cfg: AgentConfig) -> Agent {

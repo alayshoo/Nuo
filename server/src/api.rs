@@ -377,6 +377,14 @@ async fn chat(
             None => {
                 let (turn, title) =
                     tokio::join!(agent.run_turn(history, files), agent.title(&message));
+                if let (Err(_), Some(u)) = (&turn, title.as_ref().and_then(|t| t.usage.as_ref())) {
+                    tracing::warn!(
+                        prompt_tokens = u.prompt_tokens,
+                        completion_tokens = u.completion_tokens,
+                        cost = u.cost,
+                        "turn failed; the title call's usage is not stored"
+                    );
+                }
                 (turn?, title)
             }
             Some(_) => (agent.run_turn(history, files).await?, None),

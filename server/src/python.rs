@@ -38,9 +38,13 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 /// The libraries the agent may import, with their pinned versions.
 pub const REQUIREMENTS: &str = include_str!("../python/requirements.txt");
 
-/// Runs inside the sandbox: runs the script as a child (which doesn't get
-/// fd 3), then writes the files in `/work/out` and the exit code to fd 3 as
-/// JSON lines. Everything it sends is checked again by the server.
+/// Runs inside the sandbox: runs the script as a child, then writes the
+/// files in `/work/out` and the exit code to fd 3 as JSON lines. The script
+/// doesn't inherit fd 3, and the runner makes itself non-dumpable so the
+/// script (same uid, no capabilities) can't open it through
+/// `/proc/<pid>/fd` or ptrace the runner. It can still kill it, which only
+/// loses its own output. Everything the runner sends is checked again by
+/// the server.
 const RUNNER: &str = r#"import base64, json, os, stat, subprocess, sys
 # First in line for the OOM killer; the script inherits it. Set here, not
 # before exec in the server's child: that child is still non-dumpable
@@ -50,7 +54,12 @@ try:
         f.write("1000")
 except OSError as e:
     print(f"nuo: could not raise oom_score_adj: {e}", file=sys.stderr)
-max_files, max_bytes, max_procs = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+# After the write above: non-dumpable makes our /proc entries root's.
+import ctypes
+PR_SET_DUMPABLE = 4
+if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+    sys.exit(f"nuo: prctl failed: {os.strerror(ctypes.get_errno())}")
+max_files, max_bytes, max_total, max_procs = (int(a) for a in sys.argv[1:5])
 # Counted in this user namespace only: the sandbox's tasks, not the server's.
 import resource
 resource.setrlimit(resource.RLIMIT_NPROC, (max_procs, max_procs))
@@ -59,7 +68,7 @@ rc = subprocess.run([sys.executable, "-I", "-B", "/work/main.py"]).returncode
 out = os.fdopen(3, "wb")
 def send(obj):
     out.write(json.dumps(obj).encode() + b"\n")
-kept = 0
+kept = total = 0
 for name in sorted(os.listdir("/work/out")):
     path = os.path.join("/work/out", name)
     try:
@@ -68,16 +77,22 @@ for name in sorted(os.listdir("/work/out")):
             raise ValueError
         with open(path, "rb") as f:
             data = f.read(max_bytes + 1)
-        if len(data) > max_bytes:
+        if len(data) > max_bytes or total + len(data) > max_total:
             raise ValueError
     except (OSError, ValueError):
         send({"skipped": name})
         continue
     send({"file": name, "data": base64.b64encode(data).decode()})
     kept += 1
+    total += len(data)
 send({"exit": rc})
 out.close()
 "#;
+
+/// The most bytes of files one run returns, all files together. Beyond the
+/// first files that fit, the rest are reported as skipped. This bounds what
+/// the server holds in RAM for a run.
+pub const MAX_RETURNED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Package names from [`REQUIREMENTS`], for the tool description.
 pub fn libraries() -> Vec<&'static str> {
@@ -313,7 +328,9 @@ impl Sandbox {
         let stderr = tokio::spawn(read_capped(child.stderr.take().unwrap(), max));
         // base64 grows files by a third; leave room for names and the exit line.
         let max_stream =
-            self.cfg.max_files * (self.max_file_bytes() as usize / 3 * 4 + 1024) + 4096;
+            MAX_RETURNED_BYTES.min(self.cfg.max_files * self.max_file_bytes() as usize) / 3 * 4
+                + self.cfg.max_files * 1024
+                + 4096;
         let files_rx = tokio::net::unix::pipe::Receiver::from_owned_fd(files_rx)?;
         let stream = tokio::spawn(read_capped_bytes(files_rx, max_stream));
 
@@ -447,6 +464,7 @@ impl Sandbox {
         let max_files = std::ffi::OsString::from(self.cfg.max_files.to_string());
         let max_bytes = std::ffi::OsString::from(self.max_file_bytes().to_string());
         let max_procs = std::ffi::OsString::from(self.cfg.max_processes.to_string());
+        let max_total = std::ffi::OsString::from(MAX_RETURNED_BYTES.to_string());
         push(&[
             s("--"),
             self.cfg.interpreter.as_os_str(),
@@ -455,6 +473,7 @@ impl Sandbox {
             s("/nuo/runner.py"),
             &max_files,
             &max_bytes,
+            &max_total,
             &max_procs,
         ]);
         a
@@ -472,6 +491,7 @@ impl Sandbox {
         }
         use base64::{Engine, engine::general_purpose::STANDARD};
         let mut report = Report::default();
+        let mut returned = 0;
         for raw in stream.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let Ok(line) = serde_json::from_slice::<Line>(raw) else {
                 // A line cut short by the size cap, or noise.
@@ -481,7 +501,10 @@ impl Sandbox {
                 report.exit = Some(rc);
             }
             if let Some(name) = line.skipped {
-                report.skipped.push(name);
+                // Names go to the model: only plausible ones, and not too many.
+                if valid_file_name(&name) && report.skipped.len() < self.cfg.max_files * 4 {
+                    report.skipped.push(name);
+                }
             }
             if let (Some(name), Some(data)) = (line.file, line.data) {
                 match STANDARD.decode(data) {
@@ -489,11 +512,14 @@ impl Sandbox {
                         if valid_file_name(&name)
                             && bytes.len() as u64 <= self.max_file_bytes()
                             && report.files.len() < self.cfg.max_files
+                            && returned + bytes.len() <= MAX_RETURNED_BYTES
                             && report.files.iter().all(|f| f.name != name) =>
                     {
+                        returned += bytes.len();
                         report.files.push(File { name, bytes })
                     }
-                    _ => report.skipped.push(name),
+                    _ if valid_file_name(&name) => report.skipped.push(name),
+                    _ => {}
                 }
             }
         }
@@ -786,6 +812,27 @@ for d in ["/tmp", "/work"]:
         assert!(!r.timed_out);
         let r = sb.run("import sys\nsys.exit(3)", &[]).await.unwrap();
         assert_eq!(r.exit_code, Some(3));
+    }
+
+    #[tokio::test]
+    async fn the_script_cannot_forge_the_runners_report() {
+        let Some(sb) = sandbox().await else { return };
+        let r = sb
+            .run(
+                "import os\n\
+                 try:\n    \
+                     with open(f'/proc/{os.getppid()}/fd/3', 'w') as f:\n        \
+                         f.write('{\"file\": \"forged.txt\", \"data\": \"aGk=\"}\\n')\n    \
+                     print('wrote')\n\
+                 except OSError as e:\n    print('blocked', e.errno)\n\
+                 open('/work/out/real.txt', 'w').write('ok')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(r.stdout.starts_with("blocked"), "{r:?}");
+        let names: Vec<_> = r.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["real.txt"]);
     }
 
     /// RLIMIT_NPROC doesn't bind root, so this only checks as another user.
