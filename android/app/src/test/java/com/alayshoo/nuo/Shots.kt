@@ -207,6 +207,36 @@ class Shots {
         save("arrange_light_done")
     }
 
+    /** Goals: the vials swaying over a few seconds, then making a new goal. */
+    @Test
+    fun goals() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Goals")[0].performClick()
+        advance(600)
+        save("goals_filling")
+        advance(2_000)
+        for (i in 1..3) {
+            save("goals_wave_$i")
+            advance(1_200)
+        }
+        compose.onNodeWithContentDescription("New goal").performClick()
+        advance(1_500)
+        save("goals_new_empty")
+        val fields = compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())
+        fields[0].performTextInput("New bike")
+        fields[1].performTextInput("1200")
+        advance(800)
+        save("goals_new_filled")
+        compose.onNodeWithText("Create").performClick()
+        advance(2_500)
+        save("goals_new_added")
+        (com.alayshoo.nuo.finance.DemoLedger.ledger.goals as MutableList).removeAll { it.name == "New bike" }
+    }
+
     /** The Finance menu and each page behind it, in both themes. */
     @Test
     fun pages() {

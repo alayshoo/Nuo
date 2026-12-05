@@ -262,14 +262,14 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         figure()
                         Spacer(Modifier.weight(1f))
-                        GoalPie(progress, color, Modifier.size(if (small) 26.dp else 40.dp))
+                        Vial(progress, color, Modifier.size(if (small) 26.dp else 40.dp))
                     }
                 } else {
                     figure()
                     Spacer(Modifier.height(8.dp))
                     // Taller, the pie takes the rest of the card, tucked into its far corner.
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomEnd) {
-                        GoalPie(progress, color, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true))
+                        Vial(progress, color, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true))
                     }
                 }
             }

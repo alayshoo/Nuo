@@ -60,6 +60,7 @@ import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.percent
 import com.alayshoo.nuo.finance.shortDate
+import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
 import com.alayshoo.nuo.ui.shell.FinancePage
@@ -76,6 +77,7 @@ private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy
 @Composable
 fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
+    var creating by rememberSaveable { mutableStateOf(false) }
     Box(modifier.fillMaxSize()) {
         when (page) {
             FinancePage.Holdings -> HoldingsPage(ledger)
@@ -84,7 +86,11 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
             FinancePage.Records -> RecordsPage(ledger)
             FinancePage.Setup -> SetupPage(ledger)
         }
-        NuoTopBar(title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back")
+        NuoTopBar(
+            title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
+            actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
+        )
+        if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
     }
 }
 
@@ -162,36 +168,6 @@ internal fun Line(
  * Where everything is: today's total, how it splits across asset classes, and
  * each institution with the products held there.
  */
-/** Every goal: what is put aside across them, then each with its pie and how far along it is. */
-@Composable
-private fun GoalsPage(ledger: Ledger) {
-    val colors = MaterialTheme.colorScheme
-    val saved = ledger.goals.sumOf { it.saved.toDouble() }
-    val target = ledger.goals.sumOf { it.target.toDouble() }
-    Page {
-        item {
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                Text("Saved towards goals", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-                Text(money(saved), style = Hero, color = colors.onSurface)
-                Spacer(Modifier.height(4.dp))
-                Text("${percent(if (target > 0) saved / target else 0.0)} of ${money(target)} across ${ledger.goals.size} goals", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-            }
-        }
-        item(key = "goals") {
-            Card {
-                ledger.goals.forEach { g ->
-                    Line(
-                        g.name,
-                        subtitle = "${money(g.saved.toDouble())} of ${money(g.target.toDouble())}",
-                        trailing = percent(g.progress),
-                        leading = { GoalPie(g.progress, g.series.color, Modifier.size(40.dp)) },
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun HoldingsPage(ledger: Ledger) {
     val colors = MaterialTheme.colorScheme

@@ -270,7 +270,7 @@ private fun LazyListScope.goal(id: Long, ledger: Ledger) {
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp),
             contentAlignment = Alignment.Center,
-        ) { GoalPie(goal.progress, goal.series.color, Modifier.size(ChartHeight)) }
+        ) { Vial(goal.progress, goal.series.color, Modifier.size(ChartHeight)) }
     }
     item(key = "sums") {
         Card {

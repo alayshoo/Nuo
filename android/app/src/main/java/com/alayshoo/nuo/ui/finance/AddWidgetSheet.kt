@@ -260,7 +260,7 @@ private fun Preview(c: Choice) {
         Choice.Goal -> Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Text("65%", style = SheetTitle, color = colors.onSurface)
             Spacer(Modifier.weight(1f))
-            GoalPie(0.65, Series.Magenta.color, Modifier.size(52.dp))
+            Vial(0.65, Series.Magenta.color, Modifier.size(52.dp))
         }
         Choice.Rows -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             listOf(54, 40, 62).forEach { w ->
