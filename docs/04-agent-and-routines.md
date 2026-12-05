@@ -14,7 +14,8 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - The response carries the trace (every tool call with its arguments, outcome and duration), token and cost usage, and any files produced.
 - `run_python` (below). No data tools yet: the finance and health tools are still to be designed, not ported from Strata.
 - Conversations are stored in the `chat` vault: messages, each turn's trace and usage, and files. A turn is saved together with the user's message or not at all. Routes to list, read, rename and delete conversations and fetch files (`server/README.md`).
-- Not yet: streaming, trimming or summarising long histories (every turn currently sends the whole conversation), and model-written titles (the title is the first line of the first message).
+- Not yet: streaming, trimming or summarising long histories (every turn currently sends the whole conversation).
+- **Titles:** when a conversation starts, a second model call (`[agent] title_model`, by default the chat model) names it from the first message, at the same time as the first turn, so it adds no wait. Its cost counts in that turn's usage. If it fails, the title is the message's first line. The user can rename it.
 
 ## Python sandbox (`run_python`)
 

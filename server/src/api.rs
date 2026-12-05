@@ -352,13 +352,34 @@ async fn chat(
     history.push(Message::user(message.clone()));
 
     let started_at = chrono::Utc::now().timestamp_millis();
-    let turn = Arc::new(agent.run_turn(history, files).await?);
+    // A new conversation is named by a model, in parallel with its first turn.
+    let (turn, title) = match body.conversation_id {
+        None => {
+            let (turn, title) = tokio::join!(agent.run_turn(history, files), agent.title(&message));
+            (turn?, title)
+        }
+        Some(_) => (agent.run_turn(history, files).await?, None),
+    };
+    let mut turn = turn;
+    let title = title.map(|t| {
+        turn.usage.add(t.usage.as_ref());
+        t.text
+    });
+    let turn = Arc::new(turn);
 
     let model = agent.model_id().to_string();
     let saved = {
         let turn = turn.clone();
         chat_db(&state, move |c| {
-            chat::save_turn(c, body.conversation_id, &message, &model, started_at, &turn)
+            chat::save_turn(
+                c,
+                body.conversation_id,
+                &message,
+                title.as_deref(),
+                &model,
+                started_at,
+                &turn,
+            )
         })
         .await?
     };

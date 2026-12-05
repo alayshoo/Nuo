@@ -13,6 +13,7 @@ use nuo_server::{
     agent::{
         Agent, AgentConfig, ChatModel,
         python_tool::RunPython,
+        title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
     api::{AppState, router},
@@ -390,6 +391,10 @@ async fn imports_a_strata_backup() {
 struct Scripted {
     replies: std::sync::Mutex<Vec<Value>>,
     seen: std::sync::Mutex<Vec<ChatRequest>>,
+    /// Answers title requests, which run in parallel with the first turn
+    /// and so are kept out of `replies` and `seen`. None: the call fails.
+    title: Option<Value>,
+    titles_asked: std::sync::Mutex<Vec<ChatRequest>>,
 }
 
 impl ChatModel for Scripted {
@@ -397,6 +402,19 @@ impl ChatModel for Scripted {
         &'a self,
         req: &'a ChatRequest,
     ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        if req.messages[0].content.as_deref() == Some(TITLE_INSTRUCTIONS) {
+            self.titles_asked.lock().unwrap().push(req.clone());
+            let reply = self.title.clone();
+            return Box::pin(async move {
+                match reply {
+                    Some(r) => Ok(serde_json::from_value(r).unwrap()),
+                    None => Err(GatewayError::Upstream {
+                        status: 400,
+                        message: "no".into(),
+                    }),
+                }
+            });
+        }
         self.seen.lock().unwrap().push(req.clone());
         let mut replies = self.replies.lock().unwrap();
         let reply = if replies.len() > 1 {
@@ -411,6 +429,7 @@ impl ChatModel for Scripted {
 fn scripted(replies: Vec<Value>) -> Arc<Scripted> {
     Arc::new(Scripted {
         replies: std::sync::Mutex::new(replies),
+        title: Some(answer("\"Greeting the assistant.\"")),
         ..Default::default()
     })
 }
@@ -506,7 +525,17 @@ async fn conversations_are_stored_and_continued() {
 
     let (_, list) = h.authed("GET", "/v1/conversations", None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    assert_eq!(list[0]["title"], "hi there");
+    assert_eq!(list[0]["title"], "Greeting the assistant");
+    // Only the first message is titled, and the title call counts in the
+    // first turn's usage.
+    let asked = model.titles_asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].messages[1].content.as_deref(),
+        Some("hi there\nsecond line")
+    );
+    assert!(asked[0].tools.is_empty());
+    assert_eq!(list[0]["cost_usd"], 0.003);
     assert_eq!(list[0]["turns"], 2);
 
     let (_, conv) = h
@@ -651,4 +680,22 @@ async fn files_from_python_are_stored_and_carried_into_later_turns() {
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(result["stdout"], "84\n", "{result}");
     assert_eq!(body["files"], json!([]));
+}
+
+#[tokio::test]
+async fn a_failed_title_falls_back_to_the_first_line() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![answer("hello")]),
+        title: None,
+        ..Default::default()
+    });
+    let h = harness_with(true, Some(agent_with(model, Registry::new())));
+    h.unlock().await;
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Budget for March\nplease")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["usage"]["model_calls"], 1);
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list[0]["title"], "Budget for March");
 }

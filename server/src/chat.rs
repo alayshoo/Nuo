@@ -157,11 +157,13 @@ pub struct SavedTurn {
 }
 
 /// Save a finished turn and the user message that started it, creating the
-/// conversation when `conversation_id` is None. One transaction.
+/// conversation when `conversation_id` is None, named `title` or, without
+/// one, the message's first line. One transaction.
 pub fn save_turn(
     conn: &Connection,
     conversation_id: Option<i64>,
     user_message: &str,
+    title: Option<&str>,
     model: &str,
     started_at: i64,
     turn: &Turn,
@@ -179,7 +181,10 @@ pub fn save_turn(
         None => {
             tx.execute(
                 "INSERT INTO conversations (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
-                params![title_from(user_message), now],
+                params![
+                    title.map_or_else(|| title_from(user_message), str::to_owned),
+                    now
+                ],
             )?;
             tx.last_insert_rowid()
         }
@@ -524,13 +529,23 @@ mod tests {
             &c,
             None,
             "What is 6 × 7?\nThanks",
+            None,
             "m",
             1,
             &turn("42", vec![]),
         )
         .unwrap();
         let id = first.conversation_id;
-        let second = save_turn(&c, Some(id), "And doubled?", "m", 2, &turn("84", vec![])).unwrap();
+        let second = save_turn(
+            &c,
+            Some(id),
+            "And doubled?",
+            None,
+            "m",
+            2,
+            &turn("84", vec![]),
+        )
+        .unwrap();
         assert_eq!(second.conversation_id, id);
 
         let h = history(&c, id).unwrap();
@@ -564,6 +579,7 @@ mod tests {
             &c,
             None,
             "a",
+            None,
             "m",
             1,
             &turn("ok", vec![file("a.csv", b"1"), file("c.png", b"png")]),
@@ -574,6 +590,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            None,
             "m",
             2,
             &turn("ok", vec![file("a.csv", b"2")]),
@@ -598,6 +615,7 @@ mod tests {
             &c,
             None,
             "a",
+            None,
             "m",
             1,
             &turn("ok", vec![file("a.csv", b"1")]),

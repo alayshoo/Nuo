@@ -10,6 +10,7 @@
 
 pub mod prompt;
 pub mod python_tool;
+pub mod title;
 pub mod tools;
 
 use std::{sync::Arc, time::Duration};
@@ -46,6 +47,9 @@ impl ChatModel for Gateway {
 pub struct AgentConfig {
     /// OpenRouter model id. Chat is off until set.
     pub model: Option<String>,
+    /// Model that names new conversations; defaults to `model`. A small,
+    /// cheap one is plenty.
+    pub title_model: Option<String>,
     /// Model calls per turn.
     pub max_rounds: u32,
     pub max_turn_secs: u64,
@@ -62,6 +66,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             model: None,
+            title_model: None,
             max_rounds: 10,
             max_turn_secs: 300,
             max_cost_usd: 0.50,
@@ -91,7 +96,8 @@ pub struct TurnUsage {
 }
 
 impl TurnUsage {
-    fn add(&mut self, u: Option<&Usage>) {
+    /// Count one model call.
+    pub fn add(&mut self, u: Option<&Usage>) {
         self.model_calls += 1;
         if let Some(u) = u {
             self.prompt_tokens += u.prompt_tokens;

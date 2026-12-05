@@ -19,6 +19,9 @@ api_key_env = "OPENROUTER_API_KEY"
 # OpenRouter model id for chat. Chat is off until this is set. Pick one with
 # zero-data-retention endpoints, or every call fails (by design).
 # model = "provider/model-name"
+# Names new conversations from their first message, in parallel with the
+# first turn. Defaults to model; a small, cheap one is plenty.
+# title_model = "provider/small-model"
 # Limits per chat turn: model calls, wall-clock seconds, cost in USD.
 # max_rounds = 10
 # max_turn_secs = 300
