@@ -22,9 +22,9 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 The model writes a script; the server runs it in a fresh bubblewrap sandbox and returns stdout, stderr and any files written to `/work/out` (charts as PNG, CSVs).
 
 - **Libraries:** the standard library plus exactly what `server/python/requirements.txt` installs into the venv (now numpy, pandas, scipy, matplotlib). That file is the whitelist; the tool description given to the model is built from it.
-- **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included); read-only `/usr`. New user, PID and network namespaces, all capabilities dropped.
-- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run; output cut at 64 KiB.
-- **Data flow:** the conversation's earlier files (the newest version of each) appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Scratch files live in `/dev/shm` (RAM) and are deleted after each run.
+- **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included). New user, PID and network namespaces, all capabilities dropped. The only writable places are `/work` and `/tmp`, each a tmpfs capped at 256 MiB; everything else is read-only.
+- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run, 512 processes (Linux counts the server's own threads too); output cut at 64 KiB. The sandbox has `oom_score_adj` 1000, so if memory runs out the kernel kills it before the server, whose vault keys are in RAM.
+- **Data flow:** the conversation's earlier files (the newest version of each) appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Inputs go in through a scratch directory in `/dev/shm` (RAM), deleted after each run. Outputs never touch the host filesystem: a runner inside the sandbox runs the script, then streams `/work/out` back over a pipe that the server reads up to a fixed size and checks again.
 
 ## Tools (health, v1 sketch)
 

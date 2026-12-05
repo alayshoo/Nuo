@@ -225,8 +225,12 @@ async fn import_strata(
         .map_err(|_| ApiError::Import(ImportError::NotABackup))?;
     let vaults = state.vaults.clone();
     let summary = tokio::task::spawn_blocking(move || {
+        // The slow part (310 000 PBKDF2 rounds) and the parse run before the
+        // finance vault is taken, so other work in it isn't held up.
+        let json = strata::decrypt(&file, body.passphrase.expose_secret())?;
+        let (created_at, ledger) = strata::parse(&json)?;
         vaults.with_conn_try(Domain::Finance, |conn| {
-            strata::import(conn, &file, body.passphrase.expose_secret(), body.replace)
+            strata::write(conn, &ledger, created_at, body.replace)
         })
     })
     .await
@@ -505,6 +509,7 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
         VaultError::WrongKey => (StatusCode::FORBIDDEN, "wrong_passphrase"),
         VaultError::NotInitialized => (StatusCode::CONFLICT, "not_initialized"),
         VaultError::AlreadyInitialized => (StatusCode::CONFLICT, "already_initialized"),
+        VaultError::IncompleteSetup => (StatusCode::CONFLICT, "incomplete_setup"),
         VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
         VaultError::Locked => (StatusCode::LOCKED, "locked"),
         VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {

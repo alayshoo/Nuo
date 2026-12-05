@@ -8,7 +8,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
@@ -73,6 +76,11 @@ pub enum VaultError {
     NotInitialized,
     #[error("already set up")]
     AlreadyInitialized,
+    #[error(
+        "vault files exist but kdf.json does not: an earlier `init` did not finish. \
+         If you have no data yet, delete the vaults directory and run `init` again"
+    )]
+    IncompleteSetup,
     #[error("key derivation: {0}")]
     Kdf(String),
     #[error("database error: {0}")]
@@ -100,7 +108,16 @@ pub enum Secret<'a> {
 pub struct Vaults {
     data_dir: PathBuf,
     dir: PathBuf,
-    open: Mutex<HashMap<Domain, Connection>>,
+    /// One lock per domain, so long work in one vault never holds up the
+    /// others.
+    open: HashMap<Domain, Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    conn: Mutex<Option<Connection>>,
+    /// Mirrors `conn.is_some()`, readable without waiting for the lock.
+    unlocked: AtomicBool,
 }
 
 impl Vaults {
@@ -108,7 +125,10 @@ impl Vaults {
         Self {
             data_dir: data_dir.to_path_buf(),
             dir: data_dir.join("vaults"),
-            open: Mutex::new(HashMap::new()),
+            open: Domain::ALL
+                .into_iter()
+                .map(|d| (d, Slot::default()))
+                .collect(),
         }
     }
 
@@ -123,24 +143,30 @@ impl Vaults {
     /// First-time setup: create every vault under keys derived from
     /// `passphrase`, then leave them locked. Blocking.
     pub fn init(&self, passphrase: &[u8], params: KdfParams) -> Result<(), VaultError> {
-        if self.is_initialized() || Domain::ALL.iter().any(|d| self.path(*d).exists()) {
+        if self.is_initialized() {
             return Err(VaultError::AlreadyInitialized);
+        }
+        if Domain::ALL.iter().any(|d| self.path(*d).exists()) {
+            return Err(VaultError::IncompleteSetup);
         }
         let master = params.master_key(passphrase)?;
         for domain in Domain::ALL {
             self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
         }
         self.lock_all();
-        // Written last: a setup cut short leaves no kdf.json pointing at missing vaults.
+        // Written last (atomically): a setup cut short leaves no kdf.json
+        // pointing at missing vaults, and `init` then says how to recover.
         params.save(&self.data_dir)?;
         tracing::info!("vaults initialized");
         Ok(())
     }
 
     /// Unlock every vault with one secret. Vaults already unlocked stay as
-    /// they are. On a wrong secret, nothing opened by this call stays open.
-    /// A domain with no vault yet (added in a later version) is created once
-    /// the secret has opened an existing one. Blocking.
+    /// they are, but the secret is always checked against an existing vault:
+    /// a wrong one is an error even when everything is already open. On a
+    /// wrong secret, nothing opened by this call stays open. A domain with no
+    /// vault yet (added in a later version) is created only after the secret
+    /// has been checked. Blocking.
     pub fn unlock_all(&self, secret: Secret) -> Result<(), VaultError> {
         let params = self.kdf_params()?;
         let master = match secret {
@@ -154,7 +180,7 @@ impl Vaults {
             return Err(VaultError::NotInitialized);
         }
         let mut opened = Vec::new();
-        for domain in existing {
+        for &domain in &existing {
             if self.state(domain) == VaultState::Unlocked {
                 continue;
             }
@@ -163,6 +189,15 @@ impl Vaults {
                 return Err(e);
             }
             opened.push(domain);
+        }
+        if opened.is_empty() {
+            // Everything was already open, so nothing above tested the secret.
+            let domain = existing[0];
+            open_conn(
+                &self.path(domain),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+                vault_key(&master, domain).as_ref(),
+            )?;
         }
         for domain in missing {
             self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
@@ -175,7 +210,7 @@ impl Vaults {
     }
 
     pub fn state(&self, domain: Domain) -> VaultState {
-        if self.open.lock().unwrap().contains_key(&domain) {
+        if self.open[&domain].unlocked.load(Ordering::Acquire) {
             VaultState::Unlocked
         } else if self.path(domain).exists() {
             VaultState::Locked
@@ -202,25 +237,7 @@ impl Vaults {
             (true, false) => {}
         }
 
-        let conn = Connection::open_with_flags(&path, flags)?;
-        // A wrong key is reported as VaultError::WrongKey; SQLCipher's own
-        // "hmac check failed" log lines would only be noise.
-        conn.execute_batch("PRAGMA cipher_log_level = NONE;")?;
-        conn.execute_batch(&key_pragma(key))?;
-        // Ask SQLCipher to wipe the memory it frees, key material included.
-        conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
-
-        // The first read is where a wrong key shows up.
-        match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
-            r.get::<_, i64>(0)
-        }) {
-            Ok(_) => {}
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::NotADatabase => {
-                return Err(VaultError::WrongKey);
-            }
-            Err(e) => return Err(e.into()),
-        }
-
+        let conn = open_conn(&path, flags, key)?;
         // secure_delete: deleted rows are overwritten, not left in free pages.
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
@@ -228,13 +245,23 @@ impl Vaults {
         migrate(&conn, domain)?;
         restrict_file(&path)?;
 
+        let slot = &self.open[&domain];
+        let mut held = slot.conn.lock().unwrap();
+        if held.is_some() {
+            // Another unlock got here first; keep its connection.
+            return Ok(());
+        }
+        *held = Some(conn);
+        slot.unlocked.store(true, Ordering::Release);
         tracing::info!(domain = domain.as_str(), created = create, "vault unlocked");
-        self.open.lock().unwrap().insert(domain, conn);
         Ok(())
     }
 
     pub fn lock(&self, domain: Domain) {
-        if self.open.lock().unwrap().remove(&domain).is_some() {
+        let slot = &self.open[&domain];
+        let mut held = slot.conn.lock().unwrap();
+        slot.unlocked.store(false, Ordering::Release);
+        if held.take().is_some() {
             tracing::info!(domain = domain.as_str(), "vault locked");
         }
     }
@@ -251,8 +278,8 @@ impl Vaults {
         domain: Domain,
         f: impl FnOnce(&Connection) -> Result<R, rusqlite::Error>,
     ) -> Result<R, VaultError> {
-        let open = self.open.lock().unwrap();
-        let conn = open.get(&domain).ok_or(VaultError::Locked)?;
+        let held = self.open[&domain].conn.lock().unwrap();
+        let conn = held.as_ref().ok_or(VaultError::Locked)?;
         Ok(f(conn)?)
     }
 
@@ -262,9 +289,31 @@ impl Vaults {
         domain: Domain,
         f: impl FnOnce(&Connection) -> Result<R, E>,
     ) -> Result<R, E> {
-        let open = self.open.lock().unwrap();
-        let conn = open.get(&domain).ok_or(VaultError::Locked)?;
+        let held = self.open[&domain].conn.lock().unwrap();
+        let conn = held.as_ref().ok_or(VaultError::Locked)?;
         f(conn)
+    }
+}
+
+/// Open a vault file with `key` and check the key with a first read.
+fn open_conn(path: &Path, flags: OpenFlags, key: &[u8]) -> Result<Connection, VaultError> {
+    let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    // A wrong key is reported as VaultError::WrongKey; SQLCipher's own
+    // "hmac check failed" log lines would only be noise.
+    conn.execute_batch("PRAGMA cipher_log_level = NONE;")?;
+    conn.execute_batch(&key_pragma(key))?;
+    // Ask SQLCipher to wipe the memory it frees, key material included.
+    conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
+
+    // The first read is where a wrong key shows up.
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => Ok(conn),
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::NotADatabase => {
+            Err(VaultError::WrongKey)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -471,8 +520,17 @@ mod tests {
         for d in Domain::ALL {
             assert_eq!(v.state(d), VaultState::Unlocked);
         }
-        // A wrong attempt doesn't lock what is already open.
-        assert!(v.unlock_all(Secret::Passphrase(b"nope")).is_ok());
+        // A wrong secret is refused even when everything is open, and
+        // doesn't lock what is.
+        assert!(matches!(
+            v.unlock_all(Secret::Passphrase(b"nope")),
+            Err(VaultError::WrongKey)
+        ));
+        for d in Domain::ALL {
+            assert_eq!(v.state(d), VaultState::Unlocked);
+        }
+        v.unlock_all(Secret::Passphrase(b"four random words here"))
+            .unwrap();
         v.lock(Domain::Health);
         assert!(matches!(
             v.unlock_all(Secret::Passphrase(b"nope")),
@@ -502,6 +560,69 @@ mod tests {
         assert!(!v.path(Domain::Health).exists());
         v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
         assert_eq!(v.state(Domain::Health), VaultState::Unlocked);
+    }
+
+    #[test]
+    fn a_wrong_secret_never_creates_a_missing_vault_even_when_others_are_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
+        v.lock(Domain::Chat);
+        std::fs::remove_file(v.path(Domain::Chat)).unwrap();
+        assert!(matches!(
+            v.unlock_all(Secret::Passphrase(b"wrong")),
+            Err(VaultError::WrongKey)
+        ));
+        assert!(!v.path(Domain::Chat).exists());
+        v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
+        v.lock_all();
+        v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
+        assert_eq!(v.state(Domain::Chat), VaultState::Unlocked);
+    }
+
+    #[test]
+    fn an_unfinished_init_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        std::fs::remove_file(KdfParams::path(dir.path())).unwrap();
+        assert!(matches!(
+            v.init(b"pw pw pw pw", cheap()),
+            Err(VaultError::IncompleteSetup)
+        ));
+        std::fs::remove_dir_all(dir.path().join("vaults")).unwrap();
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        assert!(!dir.path().join("kdf.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_busy_vault_does_not_block_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = std::sync::Arc::new(Vaults::new(dir.path()));
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        v.unlock_all(Secret::Passphrase(b"pw pw pw pw")).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let busy = {
+            let v = v.clone();
+            std::thread::spawn(move || {
+                v.with_conn(Domain::Finance, |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap()
+            })
+        };
+        started_rx.recv().unwrap();
+        // Finance is held; the rest still answer.
+        assert_eq!(v.state(Domain::Finance), VaultState::Unlocked);
+        v.with_conn(Domain::Chat, |c| c.execute_batch("SELECT 1"))
+            .unwrap();
+        v.lock(Domain::Health);
+        release_tx.send(()).unwrap();
+        busy.join().unwrap();
     }
 
     #[test]

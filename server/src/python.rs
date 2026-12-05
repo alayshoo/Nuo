@@ -7,17 +7,23 @@
 //! - an empty root with `/usr` (and the venv) mounted read-only: the data
 //!   directory, vault files, device token, `/etc`, `/home` and the server's
 //!   environment (OpenRouter key included) are not there;
-//! - resource limits: address space, CPU time, file size, open files, and a
-//!   wall-clock timeout that kills the whole sandbox.
+//! - resource limits: address space, CPU time, file size, open files,
+//!   processes, and a wall-clock timeout that kills the whole sandbox;
+//! - the only writable places are `/work` and `/tmp`, each a tmpfs capped at
+//!   `scratch_mib`; the rest of the tree is read-only;
+//! - `oom_score_adj` 1000, so if memory runs out the kernel kills the
+//!   sandbox before the server (whose vault keys are in RAM).
 //!
 //! The libraries the agent may use are the ones installed in the venv that
 //! `interpreter` belongs to, built from `server/python/requirements.txt`.
 //! A venv without system site-packages plus `python -I` means nothing else
 //! is importable.
 //!
-//! Files move in and out through a per-run scratch directory, by default
-//! under `/dev/shm` so they never touch the disk: inputs appear read-only at
-//! `/work/data`, and whatever the script writes to `/work/out` comes back.
+//! Inputs go in through a per-run scratch directory, by default under
+//! `/dev/shm` so they never touch the disk, and appear read-only at
+//! `/work/data`. Outputs never touch the host filesystem: a small runner
+//! inside the sandbox runs the script, then streams the files in `/work/out`
+//! back over a pipe, which the server reads up to a fixed size.
 
 use std::{
     path::{Path, PathBuf},
@@ -26,10 +32,41 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The libraries the agent may import, with their pinned versions.
 pub const REQUIREMENTS: &str = include_str!("../python/requirements.txt");
+
+/// Runs inside the sandbox: runs the script as a child (which doesn't get
+/// fd 3), then writes the files in `/work/out` and the exit code to fd 3 as
+/// JSON lines. Everything it sends is checked again by the server.
+const RUNNER: &str = r#"import base64, json, os, stat, subprocess, sys
+max_files, max_bytes = int(sys.argv[1]), int(sys.argv[2])
+os.mkdir("/work/out")
+rc = subprocess.run([sys.executable, "-I", "-B", "/work/main.py"]).returncode
+out = os.fdopen(3, "wb")
+def send(obj):
+    out.write(json.dumps(obj).encode() + b"\n")
+kept = 0
+for name in sorted(os.listdir("/work/out")):
+    path = os.path.join("/work/out", name)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes or kept >= max_files:
+            raise ValueError
+        with open(path, "rb") as f:
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError
+    except (OSError, ValueError):
+        send({"skipped": name})
+        continue
+    send({"file": name, "data": base64.b64encode(data).decode()})
+    kept += 1
+send({"exit": rc})
+out.close()
+"#;
 
 /// Package names from [`REQUIREMENTS`], for the tool description.
 pub fn libraries() -> Vec<&'static str> {
@@ -64,6 +101,11 @@ pub struct PythonConfig {
     pub max_output_bytes: usize,
     /// Most files a run may return.
     pub max_files: usize,
+    /// Size of each of the sandbox's writable tmpfs mounts (`/work`, `/tmp`).
+    pub scratch_mib: u64,
+    /// RLIMIT_NPROC. Linux counts it per user, so it covers the server's
+    /// own threads too: keep it well above them.
+    pub max_processes: u64,
 }
 
 impl Default for PythonConfig {
@@ -78,6 +120,8 @@ impl Default for PythonConfig {
             max_file_mib: 16,
             max_output_bytes: 64 * 1024,
             max_files: 20,
+            scratch_mib: 256,
+            max_processes: 512,
         }
     }
 }
@@ -207,40 +251,68 @@ impl Sandbox {
             .tempdir_in(self.scratch_parent())?;
         let root = scratch.path();
         let data = root.join("data");
-        let out = root.join("out");
         let script = root.join("main.py");
+        let runner = root.join("runner.py");
         create_private_dir(&data)?;
-        create_private_dir(&out)?;
         // The sandbox user is mapped to ours, so 0700 still lets it in.
         for f in inputs {
             write_private(&data.join(&f.name), &f.bytes)?;
         }
         write_private(&script, code.as_bytes())?;
+        write_private(&runner, RUNNER.as_bytes())?;
 
+        let (files_rx, files_tx) = pipe()?;
         let mut cmd = tokio::process::Command::new(&self.cfg.bwrap);
-        cmd.args(self.bwrap_args(&data, &out, &script))
+        cmd.args(self.bwrap_args(&data, &script, &runner))
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let limits = Limits::from(&self.cfg);
-        // SAFETY: only async-signal-safe calls (setrlimit) between fork and exec.
+        let tx_fd = files_tx.as_raw_fd();
+        // SAFETY: only async-signal-safe calls (setrlimit, dup2, fcntl,
+        // open, write, close) between fork and exec.
         unsafe {
-            cmd.pre_exec(move || limits.apply());
+            cmd.pre_exec(move || {
+                limits.apply()?;
+                // The runner's channel back to us, as fd 3.
+                if tx_fd == 3 {
+                    if libc::fcntl(3, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(tx_fd, 3) != 3 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // First in line for the OOM killer. Best effort.
+                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+                if fd >= 0 {
+                    libc::write(fd, b"1000".as_ptr().cast(), 4);
+                    libc::close(fd);
+                }
+                Ok(())
+            });
         }
 
         let started = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| {
+        let spawned = cmd.spawn();
+        // Only the sandbox may hold the write end, or we'd never see EOF.
+        drop(files_tx);
+        let mut child = spawned.map_err(|e| {
             SandboxError::Setup(format!("starting {}: {e}", self.cfg.bwrap.display()))
         })?;
         let max = self.cfg.max_output_bytes;
         let stdout = tokio::spawn(read_capped(child.stdout.take().unwrap(), max));
         let stderr = tokio::spawn(read_capped(child.stderr.take().unwrap(), max));
+        // base64 grows files by a third; leave room for names and the exit line.
+        let max_stream =
+            self.cfg.max_files * (self.max_file_bytes() as usize / 3 * 4 + 1024) + 4096;
+        let files_rx = tokio::net::unix::pipe::Receiver::from_owned_fd(files_rx)?;
+        let stream = tokio::spawn(read_capped_bytes(files_rx, max_stream));
 
         let timeout = Duration::from_secs(self.cfg.timeout_secs);
-        let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(status) => (status?.code(), false),
+        let (status, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(status) => (Some(status?), false),
             Err(_) => {
                 // Killing bwrap kills the sandbox: its child has
                 // --die-with-parent and is PID 1 of the namespace.
@@ -248,15 +320,21 @@ impl Sandbox {
                 (None, true)
             }
         };
-        let (stdout, out_cut) = stdout
-            .await
-            .map_err(|e| SandboxError::Setup(e.to_string()))??;
-        let (stderr, err_cut) = stderr
-            .await
-            .map_err(|e| SandboxError::Setup(e.to_string()))??;
+        let join = |e: tokio::task::JoinError| SandboxError::Setup(e.to_string());
+        let (stdout, out_cut) = stdout.await.map_err(join)??;
+        let (stderr, err_cut) = stderr.await.map_err(join)??;
+        let (stream, _) = stream.await.map_err(join)??;
         let duration_ms = started.elapsed().as_millis() as u64;
 
-        let (files, skipped_files) = self.collect_outputs(&out)?;
+        let report = self.parse_stream(&stream);
+        let exit_code = match (timed_out, report.exit) {
+            (true, _) => None,
+            // Negative: the script died from a signal (CPU limit, memory...).
+            (false, Some(rc)) => (rc >= 0).then_some(rc),
+            // No report: the sandbox itself failed; bwrap says how.
+            (false, None) => status.and_then(|s| s.code()),
+        };
+        let (files, skipped_files) = (report.files, report.skipped);
         Ok(RunResult {
             exit_code,
             timed_out,
@@ -269,7 +347,13 @@ impl Sandbox {
         })
     }
 
-    fn bwrap_args(&self, data: &Path, out: &Path, script: &Path) -> Vec<std::ffi::OsString> {
+    fn max_file_bytes(&self) -> u64 {
+        self.cfg.max_file_mib * 1024 * 1024
+    }
+
+    fn bwrap_args(&self, data: &Path, script: &Path, runner: &Path) -> Vec<std::ffi::OsString> {
+        let scratch = (self.cfg.scratch_mib * 1024 * 1024).to_string();
+        let scratch = std::ffi::OsString::from(scratch);
         let mut a: Vec<std::ffi::OsString> = Vec::new();
         let mut push =
             |items: &[&std::ffi::OsStr]| a.extend(items.iter().map(|s| s.to_os_string()));
@@ -306,6 +390,8 @@ impl Sandbox {
             s("--dev"),
             s("/dev"),
             // Before the venv bind, which may live under /tmp in tests.
+            s("--size"),
+            &scratch,
             s("--tmpfs"),
             s("/tmp"),
         ]);
@@ -313,17 +399,25 @@ impl Sandbox {
             push(&[s("--ro-bind"), venv.as_os_str(), venv.as_os_str()]);
         }
         push(&[
+            s("--size"),
+            &scratch,
             s("--tmpfs"),
             s("/work"),
             s("--ro-bind"),
             data.as_os_str(),
             s("/work/data"),
-            s("--bind"),
-            out.as_os_str(),
-            s("/work/out"),
             s("--ro-bind"),
             script.as_os_str(),
             s("/work/main.py"),
+            s("--ro-bind"),
+            runner.as_os_str(),
+            s("/nuo/runner.py"),
+            // Everything else read-only: the root and /dev are tmpfs mounts
+            // bwrap makes, with no size cap.
+            s("--remount-ro"),
+            s("/dev"),
+            s("--remount-ro"),
+            s("/"),
             s("--chdir"),
             s("/work"),
         ]);
@@ -343,41 +437,77 @@ impl Sandbox {
         ] {
             push(&[s("--setenv"), s(k), s(v)]);
         }
+        let max_files = std::ffi::OsString::from(self.cfg.max_files.to_string());
+        let max_bytes = std::ffi::OsString::from(self.max_file_bytes().to_string());
         push(&[
             s("--"),
             self.cfg.interpreter.as_os_str(),
             s("-I"),
             s("-B"),
-            s("/work/main.py"),
+            s("/nuo/runner.py"),
+            &max_files,
+            &max_bytes,
         ]);
         a
     }
 
-    fn collect_outputs(&self, out: &Path) -> Result<(Vec<File>, Vec<String>), SandboxError> {
-        let max_bytes = self.cfg.max_file_mib * 1024 * 1024;
-        let mut entries: Vec<_> = std::fs::read_dir(out)?.collect::<Result<_, _>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        let mut files = Vec::new();
-        let mut skipped = Vec::new();
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // symlink_metadata: never follow a link the script planted.
-            let meta = e.path().symlink_metadata()?;
-            if !meta.is_file()
-                || !valid_file_name(&name)
-                || meta.len() > max_bytes
-                || files.len() >= self.cfg.max_files
-            {
-                skipped.push(name);
-                continue;
-            }
-            files.push(File {
-                bytes: std::fs::read(e.path())?,
-                name,
-            });
+    /// Read the runner's report, checking every file again: the runner
+    /// shares the sandbox with the script, so nothing it says is trusted.
+    fn parse_stream(&self, stream: &[u8]) -> Report {
+        #[derive(Deserialize)]
+        struct Line {
+            file: Option<String>,
+            data: Option<String>,
+            skipped: Option<String>,
+            exit: Option<i32>,
         }
-        Ok((files, skipped))
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut report = Report::default();
+        for raw in stream.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let Ok(line) = serde_json::from_slice::<Line>(raw) else {
+                // A line cut short by the size cap, or noise.
+                continue;
+            };
+            if let Some(rc) = line.exit {
+                report.exit = Some(rc);
+            }
+            if let Some(name) = line.skipped {
+                report.skipped.push(name);
+            }
+            if let (Some(name), Some(data)) = (line.file, line.data) {
+                match STANDARD.decode(data) {
+                    Ok(bytes)
+                        if valid_file_name(&name)
+                            && bytes.len() as u64 <= self.max_file_bytes()
+                            && report.files.len() < self.cfg.max_files
+                            && report.files.iter().all(|f| f.name != name) =>
+                    {
+                        report.files.push(File { name, bytes })
+                    }
+                    _ => report.skipped.push(name),
+                }
+            }
+        }
+        report
     }
+}
+
+#[derive(Default)]
+struct Report {
+    files: Vec<File>,
+    skipped: Vec<String>,
+    exit: Option<i32>,
+}
+
+/// A pipe with both ends close-on-exec: (read, write).
+fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills two descriptors we then own.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: just created, owned by nothing else.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 fn create_private_dir(p: &Path) -> std::io::Result<()> {
@@ -395,12 +525,20 @@ fn write_private(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.write_all(bytes)
 }
 
-/// Read everything (so the child never blocks on a full pipe) but keep at
-/// most `max` bytes.
 async fn read_capped(
-    mut r: impl AsyncRead + Unpin,
+    r: impl AsyncRead + Unpin,
     max: usize,
 ) -> Result<(String, bool), SandboxError> {
+    let (bytes, cut) = read_capped_bytes(r, max).await?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), cut))
+}
+
+/// Read everything (so the child never blocks on a full pipe) but keep at
+/// most `max` bytes.
+async fn read_capped_bytes(
+    mut r: impl AsyncRead + Unpin,
+    max: usize,
+) -> Result<(Vec<u8>, bool), SandboxError> {
     let mut kept = Vec::new();
     let mut buf = [0u8; 8192];
     let mut cut = false;
@@ -415,7 +553,7 @@ async fn read_capped(
         }
         kept.extend_from_slice(&buf[..n.min(room)]);
     }
-    Ok((String::from_utf8_lossy(&kept).into_owned(), cut))
+    Ok((kept, cut))
 }
 
 #[derive(Clone, Copy)]
@@ -423,6 +561,7 @@ struct Limits {
     address_space: u64,
     cpu_secs: u64,
     file_size: u64,
+    processes: u64,
 }
 
 impl From<&PythonConfig> for Limits {
@@ -431,6 +570,7 @@ impl From<&PythonConfig> for Limits {
             address_space: c.memory_mib * 1024 * 1024,
             cpu_secs: c.timeout_secs + 1,
             file_size: c.max_file_mib * 1024 * 1024,
+            processes: c.max_processes,
         }
     }
 }
@@ -453,6 +593,7 @@ impl Limits {
         set(libc::RLIMIT_FSIZE, self.file_size)?;
         set(libc::RLIMIT_CORE, 0)?;
         set(libc::RLIMIT_NOFILE, 256)?;
+        set(libc::RLIMIT_NPROC, self.processes)?;
         Ok(())
     }
 }
@@ -474,6 +615,8 @@ pub(crate) mod tests {
             max_file_mib: 1,
             max_output_bytes: 1000,
             max_files: 3,
+            scratch_mib: 8,
+            max_processes: 512,
             ..PythonConfig::default()
         })
         .unwrap();
@@ -579,6 +722,96 @@ except OSError:
         assert!(out.contains("net no"), "{out}");
         assert!(out.contains("usr ro"), "{out}");
         assert!(out.contains("data ro"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn only_capped_scratch_space_is_writable() {
+        let Some(sb) = sandbox().await else { return };
+        let r = sb
+            .run(
+                r#"
+import os
+for d in ["/", "/dev", "/dev/shm", "/nuo", "/usr"]:
+    try:
+        open(os.path.join(d, "probe"), "w").close()
+        print(d, "writable")
+    except OSError:
+        print(d, "read-only")
+print("oom", open("/proc/self/oom_score_adj").read().strip())
+# 1 MiB files (the per-file cap) until the 8 MiB tmpfs is full.
+for d in ["/tmp", "/work"]:
+    n = 0
+    try:
+        while n < 50:
+            open(f"{d}/f{n}", "wb").write(b"x" * (1024 * 1024 - 1))
+            n += 1
+        print(d, "unbounded")
+    except OSError:
+        print(d, "full after", n)
+"#,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(r.success(), "{r:?}");
+        let out = r.stdout;
+        for d in ["/", "/dev", "/dev/shm", "/nuo", "/usr"] {
+            assert!(out.contains(&format!("{d} read-only")), "{out}");
+        }
+        assert!(out.contains("oom 1000"), "{out}");
+        assert!(out.contains("/tmp full after"), "{out}");
+        assert!(out.contains("/work full after"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn a_script_killed_by_a_signal_has_no_exit_code() {
+        let Some(sb) = sandbox().await else { return };
+        let r = sb
+            .run(
+                "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.exit_code, None);
+        assert!(!r.timed_out);
+        let r = sb.run("import sys\nsys.exit(3)", &[]).await.unwrap();
+        assert_eq!(r.exit_code, Some(3));
+    }
+
+    /// RLIMIT_NPROC doesn't bind root, so this only checks as another user.
+    #[tokio::test]
+    async fn fork_bombs_hit_the_process_limit() {
+        let Some(sb) = sandbox().await else { return };
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipping: RLIMIT_NPROC does not apply to root");
+            return;
+        }
+        let sb = Sandbox::new(PythonConfig {
+            max_processes: 64,
+            ..sb.config().clone()
+        })
+        .unwrap();
+        let r = sb
+            .run(
+                "import os, time\n\
+                 n = 0\n\
+                 try:\n    \
+                     while n < 500:\n        \
+                         if os.fork() == 0:\n            time.sleep(30)\n            os._exit(0)\n        \
+                         n += 1\n\
+                 except OSError:\n    pass\n\
+                 print('forked', n, flush=True)\n\
+                 os._exit(0)",
+                &[],
+            )
+            .await
+            .unwrap();
+        let n: u32 = match r.stdout.trim().strip_prefix("forked ") {
+            Some(n) => n.parse().unwrap(),
+            None => panic!("{r:?}"),
+        };
+        assert!(n < 64, "{r:?}");
     }
 
     #[tokio::test]

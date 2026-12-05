@@ -176,11 +176,17 @@ impl GatewayError {
             GatewayError::NoApiKey(_) => false,
             // A body that didn't parse won't parse next time either.
             GatewayError::Transport(e) => !e.is_decode() && !e.is_builder(),
-            // 404 is how OpenRouter says no endpoint matches the data policy.
-            GatewayError::Upstream { status, .. } => {
-                matches!(status, 404 | 408 | 429 | 500..=599)
-            }
-            GatewayError::Empty => true,
+            // A 404 about endpoints is OpenRouter saying none currently
+            // matches the data policy, which can pass. Any other 404 (a
+            // mistyped model id, say) won't.
+            GatewayError::Upstream {
+                status: 404,
+                message,
+            } => message.to_ascii_lowercase().contains("endpoint"),
+            GatewayError::Upstream { status, .. } => matches!(status, 408 | 429 | 500..=599),
+            // The provider may already have billed for it, and a retry's
+            // cost would not reach the turn's budget.
+            GatewayError::Empty => false,
         }
     }
 }
@@ -507,6 +513,28 @@ mod tests {
             assert!(gateway(&base).chat(&request()).await.is_err());
             assert_eq!(seen.0.lock().unwrap().len(), 1, "{status} retried");
         }
+    }
+
+    #[tokio::test]
+    async fn other_404s_and_empty_replies_are_not_retried() {
+        let (base, seen) = fake_openrouter(
+            StatusCode::NOT_FOUND,
+            json!({"error": {"code": 404, "message": "Model some/typo not found"}}),
+        )
+        .await;
+        assert!(gateway(&base).chat(&request()).await.is_err());
+        assert_eq!(seen.0.lock().unwrap().len(), 1);
+
+        let (base, seen) = fake_openrouter(
+            StatusCode::OK,
+            json!({"model": "some/model", "choices": []}),
+        )
+        .await;
+        assert!(matches!(
+            gateway(&base).chat(&request()).await,
+            Err(GatewayError::Empty)
+        ));
+        assert_eq!(seen.0.lock().unwrap().len(), 1);
     }
 
     #[test]

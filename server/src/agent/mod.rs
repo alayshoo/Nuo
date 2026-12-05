@@ -223,6 +223,11 @@ impl Agent {
                 .ok_or(GatewayError::Empty)?
                 .message;
             message.role = "assistant".into();
+            // `tool_calls: []` is stored and sent back next turn, and some
+            // providers reject an empty list.
+            if message.tool_calls.as_ref().is_some_and(Vec::is_empty) {
+                message.tool_calls = None;
+            }
             let calls = message.tool_calls.clone().unwrap_or_default();
             messages.push(message);
             if calls.is_empty() {
@@ -592,6 +597,19 @@ mod tests {
                 .contains("unknown field")
         );
         assert_eq!(turn.trace[1].arguments, json!("{not json"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_tool_call_list_is_dropped() {
+        let reply = json!({"model": "m", "choices": [{"message":
+            {"role": "assistant", "content": "42", "tool_calls": []}}]});
+        let model = Scripted::new(vec![reply]);
+        let turn = agent(model, AgentConfig::default())
+            .run_turn(history(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.messages[0].tool_calls, None);
     }
 
     #[tokio::test]

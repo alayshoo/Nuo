@@ -55,7 +55,22 @@ pub enum ImportError {
 
 impl From<rusqlite::Error> for ImportError {
     fn from(e: rusqlite::Error) -> Self {
-        ImportError::Vault(VaultError::Db(e))
+        match e {
+            // The ledger's own rules (unique names, sub-category kinds, ...)
+            // caught something parse didn't. SQLite's message names the
+            // table and column or the rule, never the values.
+            rusqlite::Error::SqliteFailure(f, msg)
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                let msg = msg.unwrap_or_else(|| "a ledger rule was broken".into());
+                ImportError::Invalid(if msg.contains("categories_name") {
+                    "two categories with the same name and parent".into()
+                } else {
+                    msg
+                })
+            }
+            e => ImportError::Vault(VaultError::Db(e)),
+        }
     }
 }
 
@@ -964,6 +979,14 @@ mod tests {
                 "not an ISO 4217 code",
             ),
             ("sources", 0, "type", "CASTLE".into(), "unknown type"),
+            // Caught by the schema, not parse: still a 422 with a detail.
+            (
+                "spendingCategories",
+                1,
+                "name",
+                "Groceries".into(),
+                "two categories with the same name",
+            ),
         ];
         for (table, i, field, value, expected) in cases {
             let mut json = base.clone();

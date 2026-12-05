@@ -83,12 +83,23 @@ impl KdfParams {
         }
     }
 
+    /// Write atomically (temporary file, fsync, rename), so a crash never
+    /// leaves a half-written `kdf.json`.
     pub fn save(&self, data_dir: &Path) -> Result<(), KeyError> {
+        use std::io::Write;
         std::fs::create_dir_all(data_dir)?;
-        std::fs::write(
-            Self::path(data_dir),
-            serde_json::to_string_pretty(self).expect("serializable"),
+        let path = Self::path(data_dir);
+        let tmp = path.with_extension("json.tmp");
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(
+            serde_json::to_string_pretty(self)
+                .expect("serializable")
+                .as_bytes(),
         )?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)?;
+        std::fs::File::open(data_dir)?.sync_all()?;
         Ok(())
     }
 

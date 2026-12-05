@@ -36,3 +36,7 @@ interpreter = "/opt/nuo/python/bin/python"
 # timeout_secs = 60
 # memory_mib = 1024
 # max_file_mib = 16
+# Each of the sandbox's writable tmpfs mounts (/work, /tmp).
+# scratch_mib = 256
+# RLIMIT_NPROC; Linux counts the server's own threads too.
+# max_processes = 512

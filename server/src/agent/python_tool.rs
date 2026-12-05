@@ -40,7 +40,9 @@ impl Tool for RunPython {
              Use it for every calculation beyond the trivial, and for analysis and charts. \
              Libraries: the standard library plus {libs}; nothing else can be installed. \
              No network. Limits: {secs} s, {mem} MiB of memory. \
-             Files from earlier steps of this turn are in /work/data (read-only). \
+             /work/data (read-only) holds every file this conversation has produced so far, \
+             from earlier turns and earlier steps of this one (the newest version of each name); \
+             list it before writing so you don't replace a file by accident. \
              Write files you want to keep (CSV, JSON, PNG charts) to /work/out: they are \
              shown to the user and appear in /work/data for later scripts. \
              Each run starts fresh: no variables survive between runs. \
