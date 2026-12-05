@@ -787,8 +787,10 @@ for d in ["/tmp", "/work"]:
             eprintln!("skipping: RLIMIT_NPROC does not apply to root");
             return;
         }
+        // Linux counts every process and thread of this user, so allow what
+        // already runs (CI runners have plenty) plus 64.
         let sb = Sandbox::new(PythonConfig {
-            max_processes: 64,
+            max_processes: user_tasks() + 64,
             ..sb.config().clone()
         })
         .unwrap();
@@ -811,7 +813,26 @@ for d in ["/tmp", "/work"]:
             Some(n) => n.parse().unwrap(),
             None => panic!("{r:?}"),
         };
-        assert!(n < 64, "{r:?}");
+        // Without the limit all 500 forks succeed.
+        assert!(n < 400, "{r:?}");
+    }
+
+    /// Processes and threads owned by this user, as RLIMIT_NPROC counts them.
+    fn user_tasks() -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let uid = unsafe { libc::geteuid() };
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            })
+            .filter(|e| e.metadata().is_ok_and(|m| m.uid() == uid))
+            .map(|e| std::fs::read_dir(e.path().join("task")).map_or(0, |t| t.count() as u64))
+            .sum()
     }
 
     #[tokio::test]
