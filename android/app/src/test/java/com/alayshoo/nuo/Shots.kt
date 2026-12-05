@@ -332,9 +332,12 @@ class Shots {
         compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.62f, centerY)) }
         advance(3_000)
         save("touch_bars_hold")
-        compose.onNodeWithTag("chart").performTouchInput { moveTo(Offset(width * 0.2f, centerY)); up() }
+        compose.onNodeWithTag("chart").performTouchInput { moveTo(Offset(width * 0.2f, centerY)) }
         advance(500)
         save("touch_bars_slid")
+        compose.onNodeWithTag("chart").performTouchInput { up() }
+        advance(1_000)
+        save("touch_bars_lifted")
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
 
@@ -347,19 +350,13 @@ class Shots {
         compose.onAllNodesWithText("Home")[1].performClick()
         advance(3_000)
         save("touch_stacked_hidden")
-        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, bottom - 10f)) }
+        // A month reads while the finger stays down, and lets go when it lifts.
+        compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.5f, bottom - 10f)) }
         advance(3_000)
         save("touch_stacked_picked")
-        // Empty space above the bars lets go of the pick.
-        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, top + 4f)) }
+        compose.onNodeWithTag("chart").performTouchInput { up() }
         advance(3_000)
         save("touch_stacked_cleared")
-        // So does a tap on the card's free space, here the readout's headline.
-        compose.onNodeWithTag("chart").performTouchInput { click(Offset(width * 0.5f, bottom - 10f)) }
-        advance(3_000)
-        compose.onAllNodesWithText(" · ", substring = true)[0].performTouchInput { click(centerRight - Offset(4f, 0f)) }
-        advance(3_000)
-        save("touch_stacked_cleared_card")
         // Holding a name shows it alone.
         compose.onAllNodesWithText("Leisure")[1].performTouchInput { longClick() }
         advance(3_000)

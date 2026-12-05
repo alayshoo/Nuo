@@ -292,7 +292,7 @@ private val Reach = 20.dp
 
 /**
  * Lines over the range. A finger on the chart drops a guide and reads every
- * line's value on that date above it; tapping the same date again clears it.
+ * line's value on that date above it, until the finger lifts.
  */
 @Composable
 private fun LinesCard(data: Analytics, metrics: List<Metric>) {
@@ -302,7 +302,7 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
     var picked by remember(data) { mutableStateOf<Int?>(null) }
     val f = picked?.let { if (first.size > 1) it.toFloat() / (first.size - 1) else 0f }
     Tick(picked)
-    ChartCard(onClear = { picked = null }) {
+    ChartCard {
         // With nothing picked, the latest values; a pick reads its date instead.
         val at = f ?: 1f
         Readout(
@@ -318,7 +318,7 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
             series.map { s -> s.map { it.value } },
             metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color },
             Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
-                .scrub(picked = { picked }, onPick = { picked = it }, hit = along, slide = along),
+                .scrub(onPick = { picked = it }, hit = along, slide = along),
             guideColor(),
             selected = f,
         )
@@ -328,8 +328,8 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
 
 /**
  * Bars per bucket, grouped or stacked. A finger on a bar picks its bucket and
- * reads its values above; touching the empty space above the bars, or the
- * picked bar again, clears it. Stacked, tapping a name hides that layer and
+ * reads its values above, until the finger lifts; the empty space above the
+ * bars picks nothing. Stacked, tapping a name hides that layer and
  * the rest rescale, for when one part dwarfs the others; holding a name shows
  * it alone, and a revert button brings everything back.
  */
@@ -341,7 +341,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
     val buckets = data.buckets
     val reach = with(LocalDensity.current) { Reach.toPx() }
     Tick(picked)
-    ChartCard(onClear = { picked = null }) {
+    ChartCard {
         // With nothing picked: stacked, the total of what is shown; grouped, each series' total over the range.
         val total = shown.sumOf { values[it].sum() }
         Readout(
@@ -399,7 +399,7 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
         }
         val along = { o: Offset, size: Size -> bucketAt((o.x / size.width).coerceIn(0f, 1f), buckets.size) }
         val chart = Modifier.fillMaxWidth().height(ChartHeight).testTag("chart")
-            .scrub(picked = { picked }, onPick = { picked = it }, hit = hit, slide = along)
+            .scrub(onPick = { picked = it }, hit = hit, slide = along)
         if (stacked) StackedBars(shown.map { values[it] }, shown.map { colors[it] }, chart, guideColor(), selected = picked)
         else GroupedBars(buckets.indices.map { b -> values.map { it[b] } }, colors, chart, guideColor(), selected = picked)
         BucketAxis(data)
@@ -500,12 +500,11 @@ private fun longDate(d: LocalDate) = LongDate.format(d)
 private val CornerNudge = androidx.compose.ui.unit.DpOffset(16.dp - 4.dp, 4.dp - 18.dp)
 
 @Composable
-private fun ChartCard(onClear: (() -> Unit)? = null, content: @Composable () -> Unit) {
+private fun ChartCard(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-            .then(if (onClear != null) Modifier.tapToClear(onClear) else Modifier)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 14.dp),
     ) { content() }
