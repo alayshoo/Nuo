@@ -9,8 +9,6 @@
 //! meanwhile): the user's message and the turn are saved together, in one
 //! transaction, or not at all.
 
-use std::collections::BTreeMap;
-
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -34,7 +32,7 @@ CREATE TABLE turns (
     id INTEGER PRIMARY KEY,
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
-    stop TEXT NOT NULL CHECK (stop IN ('done','max_rounds','budget','timeout')),
+    stop TEXT NOT NULL CHECK (stop IN ('done','empty','max_rounds','budget','timeout')),
     started_at INTEGER NOT NULL,
     finished_at INTEGER NOT NULL,
     model_calls INTEGER NOT NULL,
@@ -132,20 +130,23 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     .collect()
 }
 
-/// The newest version of each file the conversation has produced, so later
-/// turns' scripts can read them at `/work/data`.
+/// The newest version of each file the conversation has produced, newest
+/// first, so later turns' scripts can read them at `/work/data`.
 pub fn latest_files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<File>> {
-    let mut stmt =
-        conn.prepare("SELECT name, bytes FROM files WHERE conversation_id = ?1 ORDER BY id")?;
-    let mut latest = BTreeMap::new();
-    for row in stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
-        let (name, bytes) = row?;
-        latest.insert(name, bytes);
-    }
-    Ok(latest
-        .into_iter()
-        .map(|(name, bytes)| File { name, bytes })
-        .collect())
+    // Only the newest version of each name is read; newest first, so a
+    // workspace that can't take them all keeps the recent ones.
+    let mut stmt = conn.prepare(
+        "SELECT name, bytes FROM files WHERE id IN
+           (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
+         ORDER BY id DESC",
+    )?;
+    stmt.query_map([id], |r| {
+        Ok(File {
+            name: r.get(0)?,
+            bytes: r.get(1)?,
+        })
+    })?
+    .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -598,6 +599,22 @@ mod tests {
         .unwrap();
         let latest = latest_files(&c, id).unwrap();
         assert_eq!(latest, vec![file("a.csv", b"2"), file("c.png", b"png")]);
+        save_turn(
+            &c,
+            Some(id),
+            "c",
+            None,
+            "m",
+            3,
+            &turn("ok", vec![file("c.png", b"png2")]),
+        )
+        .unwrap();
+        let names: Vec<_> = latest_files(&c, id)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["c.png", "a.csv"], "newest first");
 
         let (media, bytes) = super::file(&c, id, s1.file_ids[1]).unwrap().unwrap();
         assert_eq!(
@@ -605,7 +622,7 @@ mod tests {
             ("image/png", &b"png"[..])
         );
         assert!(super::file(&c, id + 1, s1.file_ids[1]).unwrap().is_none());
-        assert_eq!(get(&c, id).unwrap().unwrap().files.len(), 3);
+        assert_eq!(get(&c, id).unwrap().unwrap().files.len(), 4);
     }
 
     #[test]

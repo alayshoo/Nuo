@@ -81,6 +81,15 @@ pub enum VaultError {
          If you have no data yet, delete the vaults directory and run `init` again"
     )]
     IncompleteSetup,
+    #[error(
+        "the {domain} vault is at schema version {version}, newer than this \
+         nuo-server knows ({known}): upgrade nuo-server"
+    )]
+    TooNew {
+        domain: &'static str,
+        version: i64,
+        known: usize,
+    },
     #[error("key derivation: {0}")]
     Kdf(String),
     #[error("database error: {0}")]
@@ -111,6 +120,8 @@ pub struct Vaults {
     /// One lock per domain, so long work in one vault never holds up the
     /// others.
     open: HashMap<Domain, Slot>,
+    /// Unlocks one at a time, so two can't both create a missing vault.
+    unlocking: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -129,6 +140,7 @@ impl Vaults {
                 .into_iter()
                 .map(|d| (d, Slot::default()))
                 .collect(),
+            unlocking: Mutex::new(()),
         }
     }
 
@@ -168,6 +180,7 @@ impl Vaults {
     /// vault yet (added in a later version) is created only after the secret
     /// has been checked. Blocking.
     pub fn unlock_all(&self, secret: Secret) -> Result<(), VaultError> {
+        let _one_at_a_time = self.unlocking.lock().unwrap();
         let params = self.kdf_params()?;
         let master = match secret {
             Secret::Passphrase(p) => params.master_key(p)?,
@@ -332,8 +345,17 @@ fn key_pragma(key: &[u8]) -> Zeroizing<String> {
     s
 }
 
-fn migrate(conn: &Connection, domain: Domain) -> rusqlite::Result<()> {
+fn migrate(conn: &Connection, domain: Domain) -> Result<(), VaultError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let known = domain.migrations().len();
+    if current as usize > known {
+        // Written by a newer nuo-server: opening it could misread or damage it.
+        return Err(VaultError::TooNew {
+            domain: domain.as_str(),
+            version: current,
+            known,
+        });
+    }
     for (i, sql) in domain
         .migrations()
         .iter()
@@ -623,6 +645,41 @@ mod tests {
         v.lock(Domain::Health);
         release_tx.send(()).unwrap();
         busy.join().unwrap();
+    }
+
+    #[test]
+    fn refuses_a_vault_from_a_newer_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.unlock(Domain::Health, &key(1), true).unwrap();
+        v.with_conn(Domain::Health, |c| {
+            c.execute_batch("PRAGMA user_version = 999")
+        })
+        .unwrap();
+        v.lock(Domain::Health);
+        assert!(matches!(
+            v.unlock(Domain::Health, &key(1), false),
+            Err(VaultError::TooNew { version: 999, .. })
+        ));
+        assert_eq!(v.state(Domain::Health), VaultState::Locked);
+    }
+
+    #[test]
+    fn concurrent_unlocks_create_a_missing_vault_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = std::sync::Arc::new(Vaults::new(dir.path()));
+        v.init(b"pw pw pw pw", cheap()).unwrap();
+        std::fs::remove_file(v.path(Domain::Chat)).unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let v = v.clone();
+                std::thread::spawn(move || v.unlock_all(Secret::Passphrase(b"pw pw pw pw")))
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        assert_eq!(v.state(Domain::Chat), VaultState::Unlocked);
     }
 
     #[test]

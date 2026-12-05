@@ -6,6 +6,7 @@ pub mod auth;
 pub mod chat;
 pub mod config;
 pub mod finance;
+pub mod fsutil;
 pub mod gateway;
 pub mod hardening;
 pub mod keys;

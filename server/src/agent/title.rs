@@ -24,14 +24,16 @@ pub const MAX_TITLE_CHARS: usize = 80;
 
 #[derive(Debug)]
 pub struct Title {
-    pub text: String,
+    /// None when the answer had nothing usable.
+    pub text: Option<String>,
     /// What the call cost, to count with the turn.
     pub usage: Option<Usage>,
 }
 
 impl Agent {
-    /// A title for a conversation starting with `first_message`, or None
-    /// (logged) when the model gives nothing usable.
+    /// A title for a conversation starting with `first_message`. None
+    /// (logged) when the call fails; `text` None when it answered with
+    /// nothing usable (its cost still counts).
     pub async fn title(&self, first_message: &str) -> Option<Title> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
         let request = ChatRequest {
@@ -64,7 +66,7 @@ impl Agent {
         if text.is_none() {
             tracing::warn!("title call returned no usable title");
         }
-        text.map(|text| Title {
+        Some(Title {
             text,
             usage: response.usage,
         })
@@ -142,7 +144,7 @@ mod tests {
         );
         let long = format!("My rent went up {}", "a".repeat(5000));
         let t = agent.title(&long).await.unwrap();
-        assert_eq!(t.text, "Rent increase");
+        assert_eq!(t.text.as_deref(), Some("Rent increase"));
         assert_eq!(t.usage.unwrap().completion_tokens, 4);
 
         let seen = fake.0.lock().unwrap();

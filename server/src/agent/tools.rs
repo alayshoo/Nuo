@@ -59,9 +59,12 @@ pub struct Workspace {
     files: Vec<File>,
     /// Names written during this turn (as opposed to carried over).
     changed: BTreeSet<String>,
+    /// Earlier files left out because the carried-over budget was spent.
+    left_out: Vec<String>,
 }
 
-/// Keeps a turn's files to a size that is fine to hold in RAM and to send.
+/// Budget for the files a turn writes, and separately for the earlier files
+/// it carries over: sizes that are fine to hold in RAM and to send.
 pub const WORKSPACE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl Workspace {
@@ -69,16 +72,26 @@ impl Workspace {
         &self.files
     }
 
-    /// Start from files earlier turns produced. They don't count as
-    /// changed; past the size cap, the rest are left out.
-    pub fn seeded(files: Vec<File>) -> Self {
+    /// Start from files earlier turns produced, newest first. They don't
+    /// count as changed or against the budget for new files; past their own
+    /// budget, older ones are left out (see [`Workspace::left_out`]).
+    pub fn seeded(newest_first: Vec<File>) -> Self {
         let mut ws = Self::default();
-        for f in files {
-            if ws.total_bytes() + f.bytes.len() <= WORKSPACE_MAX_BYTES {
+        let mut carried = 0;
+        for f in newest_first {
+            if carried + f.bytes.len() <= WORKSPACE_MAX_BYTES {
+                carried += f.bytes.len();
                 ws.files.push(f);
+            } else {
+                ws.left_out.push(f.name);
             }
         }
         ws
+    }
+
+    /// Earlier files that didn't fit and aren't in `/work/data`.
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
     }
 
     /// The files written during this turn.
@@ -90,16 +103,23 @@ impl Workspace {
             .collect()
     }
 
-    pub fn total_bytes(&self) -> usize {
-        self.files.iter().map(|f| f.bytes.len()).sum()
+    /// Bytes of the files written this turn.
+    pub fn written_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|f| self.changed.contains(&f.name))
+            .map(|f| f.bytes.len())
+            .sum()
     }
 
-    /// Add or replace a file. False (and nothing changes) if it would take
-    /// the workspace over [`WORKSPACE_MAX_BYTES`].
+    /// Add or replace a file. False (and nothing changes) if the files
+    /// written this turn would go over [`WORKSPACE_MAX_BYTES`].
     pub fn put(&mut self, file: File) -> bool {
         let existing = self.files.iter().position(|f| f.name == file.name);
-        let freed = existing.map_or(0, |i| self.files[i].bytes.len());
-        if self.total_bytes() - freed + file.bytes.len() > WORKSPACE_MAX_BYTES {
+        let freed = existing
+            .filter(|&i| self.changed.contains(&self.files[i].name))
+            .map_or(0, |i| self.files[i].bytes.len());
+        if self.written_bytes() - freed + file.bytes.len() > WORKSPACE_MAX_BYTES {
             return false;
         }
         self.changed.insert(file.name.clone());
@@ -173,12 +193,28 @@ mod tests {
         assert!(ws.put(file("a", 10)));
         assert!(ws.put(file("a", 20)));
         assert_eq!(ws.files().len(), 1);
-        assert_eq!(ws.total_bytes(), 20);
+        assert_eq!(ws.written_bytes(), 20);
         assert!(!ws.put(file("b", WORKSPACE_MAX_BYTES)));
+        assert_eq!(ws.written_bytes(), 20);
         assert!(
             ws.put(file("a", WORKSPACE_MAX_BYTES)),
             "replacing frees the old size"
         );
+    }
+
+    #[test]
+    fn old_files_neither_crowd_out_new_ones_nor_hide_silently() {
+        let half = WORKSPACE_MAX_BYTES / 2 + 1;
+        let mut ws = Workspace::seeded(vec![
+            file("newest", half),
+            file("older", half),
+            file("small", 1),
+        ]);
+        assert_eq!(ws.left_out(), ["older"]);
+        let names: Vec<_> = ws.files().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["newest", "small"]);
+        // The full budget is still there for this turn's files.
+        assert!(ws.put(file("new", WORKSPACE_MAX_BYTES)));
     }
 
     #[test]

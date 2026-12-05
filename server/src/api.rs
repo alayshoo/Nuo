@@ -197,9 +197,13 @@ async fn unlock(
 }
 
 /// Lock every vault: keys leave memory until the next unlock.
-async fn lock(State(state): State<AppState>) -> StatusCode {
-    state.vaults.lock_all();
-    StatusCode::NO_CONTENT
+async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    // Blocking: waits for work in progress in each vault to finish.
+    let vaults = state.vaults.clone();
+    tokio::task::spawn_blocking(move || vaults.lock_all())
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -338,55 +342,65 @@ async fn chat(
         return Err(ApiError::BadRequest);
     }
 
-    let _busy = body
+    let busy = body
         .conversation_id
         .map(|id| Busy::acquire(&state, id))
         .transpose()?;
-    let (mut history, files) = match body.conversation_id {
-        None => (Vec::new(), Vec::new()),
-        Some(id) => chat_db(&state, move |c| {
-            if !chat::exists(c, id)? {
-                return Ok(None);
+    // The turn and its save run in their own task: if the phone disconnects,
+    // the handler is dropped but the turn (already paid for) still finishes
+    // and is stored, and the conversation stays busy until then.
+    let task = tokio::spawn(async move {
+        let _busy = busy;
+        let (mut history, files) = match body.conversation_id {
+            None => (Vec::new(), Vec::new()),
+            Some(id) => chat_db(&state, move |c| {
+                if !chat::exists(c, id)? {
+                    return Ok(None);
+                }
+                Ok(Some((chat::history(c, id)?, chat::latest_files(c, id)?)))
+            })
+            .await?
+            .ok_or(ApiError::ConversationNotFound)?,
+        };
+        history.push(Message::user(message.clone()));
+
+        let started_at = chrono::Utc::now().timestamp_millis();
+        // A new conversation is named by a model, in parallel with its first turn.
+        let (turn, title) = match body.conversation_id {
+            None => {
+                let (turn, title) =
+                    tokio::join!(agent.run_turn(history, files), agent.title(&message));
+                (turn?, title)
             }
-            Ok(Some((chat::history(c, id)?, chat::latest_files(c, id)?)))
-        })
-        .await?
-        .ok_or(ApiError::ConversationNotFound)?,
-    };
-    history.push(Message::user(message.clone()));
+            Some(_) => (agent.run_turn(history, files).await?, None),
+        };
+        let mut turn = turn;
+        let title = title.and_then(|t| {
+            // Billed whether or not the answer was usable.
+            turn.usage.add(t.usage.as_ref());
+            t.text
+        });
+        let turn = Arc::new(turn);
 
-    let started_at = chrono::Utc::now().timestamp_millis();
-    // A new conversation is named by a model, in parallel with its first turn.
-    let (turn, title) = match body.conversation_id {
-        None => {
-            let (turn, title) = tokio::join!(agent.run_turn(history, files), agent.title(&message));
-            (turn?, title)
-        }
-        Some(_) => (agent.run_turn(history, files).await?, None),
-    };
-    let mut turn = turn;
-    let title = title.map(|t| {
-        turn.usage.add(t.usage.as_ref());
-        t.text
+        let model = agent.model_id().to_string();
+        let saved = {
+            let turn = turn.clone();
+            chat_db(&state, move |c| {
+                chat::save_turn(
+                    c,
+                    body.conversation_id,
+                    &message,
+                    title.as_deref(),
+                    &model,
+                    started_at,
+                    &turn,
+                )
+            })
+            .await?
+        };
+        Ok::<_, ApiError>((turn, saved))
     });
-    let turn = Arc::new(turn);
-
-    let model = agent.model_id().to_string();
-    let saved = {
-        let turn = turn.clone();
-        chat_db(&state, move |c| {
-            chat::save_turn(
-                c,
-                body.conversation_id,
-                &message,
-                title.as_deref(),
-                &model,
-                started_at,
-                &turn,
-            )
-        })
-        .await?
-    };
+    let (turn, saved) = task.await.map_err(|_| ApiError::Internal)??;
     let turn = Arc::into_inner(turn).ok_or(ApiError::Internal)?;
     Ok(Json(ChatResponse {
         conversation_id: saved.conversation_id,
@@ -510,6 +524,10 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
         VaultError::NotInitialized => (StatusCode::CONFLICT, "not_initialized"),
         VaultError::AlreadyInitialized => (StatusCode::CONFLICT, "already_initialized"),
         VaultError::IncompleteSetup => (StatusCode::CONFLICT, "incomplete_setup"),
+        VaultError::TooNew { .. } => {
+            tracing::error!(error = %e, "vault too new");
+            (StatusCode::CONFLICT, "vault_too_new")
+        }
         VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
         VaultError::Locked => (StatusCode::LOCKED, "locked"),
         VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {

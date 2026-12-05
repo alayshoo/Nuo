@@ -55,6 +55,9 @@ pub struct AgentConfig {
     pub max_turn_secs: u64,
     /// Stop once a turn has cost this much (USD, as OpenRouter reports it).
     pub max_cost_usd: f64,
+    /// Stop once a turn has used this many tokens (prompt + completion,
+    /// all calls): the budget that still works when cost isn't reported.
+    pub max_turn_tokens: u64,
     /// Per model call.
     pub max_tokens: u32,
     pub temperature: Option<f32>,
@@ -70,6 +73,7 @@ impl Default for AgentConfig {
             max_rounds: 10,
             max_turn_secs: 300,
             max_cost_usd: 0.50,
+            max_turn_tokens: 500_000,
             max_tokens: 4096,
             temperature: None,
             max_tool_result_chars: 20_000,
@@ -82,6 +86,10 @@ impl Default for AgentConfig {
 pub enum StopReason {
     /// The model answered.
     Done,
+    /// The model answered with nothing (no text, no tool calls), e.g. a
+    /// reasoning model that ran out of tokens. Not stored: an empty
+    /// assistant message would make providers reject the next turn.
+    Empty,
     MaxRounds,
     Budget,
     Timeout,
@@ -229,12 +237,24 @@ impl Agent {
                 message.tool_calls = None;
             }
             let calls = message.tool_calls.clone().unwrap_or_default();
+            if calls.is_empty()
+                && message
+                    .content
+                    .as_deref()
+                    .is_none_or(|c| c.trim().is_empty())
+            {
+                break StopReason::Empty;
+            }
             messages.push(message);
             if calls.is_empty() {
                 break StopReason::Done;
             }
 
-            if usage.cost_usd >= self.cfg.max_cost_usd {
+            // Cost when the provider reports it; tokens as a backstop when
+            // it doesn't (a missing cost counts as 0).
+            if usage.cost_usd >= self.cfg.max_cost_usd
+                || usage.prompt_tokens + usage.completion_tokens >= self.cfg.max_turn_tokens
+            {
                 self.answer_unrun(&mut messages, &calls, "turn budget spent");
                 break StopReason::Budget;
             }
@@ -597,6 +617,44 @@ mod tests {
                 .contains("unknown field")
         );
         assert_eq!(turn.trace[1].arguments, json!("{not json"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_not_stored() {
+        for msg in [
+            json!({"role": "assistant", "content": null}),
+            json!({"role": "assistant", "content": "  "}),
+        ] {
+            let model = Scripted::new(vec![
+                json!({"model": "m", "choices": [{"message": msg, "finish_reason": "length"}]}),
+            ]);
+            let turn = agent(model, AgentConfig::default())
+                .run_turn(history(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(turn.stop, StopReason::Empty);
+            assert!(turn.messages.is_empty());
+            assert_eq!(turn.reply, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn token_budget_stops_when_cost_is_not_reported() {
+        let reply = json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": null,
+            "tool_calls": [{"id": "c", "type": "function", "function": {"name": "add", "arguments": "{\"a\":1,\"b\":1}"}}]}}],
+            "usage": {"prompt_tokens": 600, "completion_tokens": 10}});
+        let model = Scripted::new(vec![reply]);
+        let cfg = AgentConfig {
+            max_turn_tokens: 1000,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Budget);
+        assert_eq!(model.seen.lock().unwrap().len(), 2);
+        assert_valid_history(&turn.messages);
     }
 
     #[tokio::test]

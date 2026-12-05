@@ -395,6 +395,8 @@ struct Scripted {
     /// and so are kept out of `replies` and `seen`. None: the call fails.
     title: Option<Value>,
     titles_asked: std::sync::Mutex<Vec<ChatRequest>>,
+    /// How long each chat reply takes.
+    delay: std::time::Duration,
 }
 
 impl ChatModel for Scripted {
@@ -422,7 +424,11 @@ impl ChatModel for Scripted {
         } else {
             replies[0].clone()
         };
-        Box::pin(async move { Ok(serde_json::from_value(reply).unwrap()) })
+        let delay = self.delay;
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(serde_json::from_value(reply).unwrap())
+        })
     }
 }
 
@@ -698,4 +704,44 @@ async fn a_failed_title_falls_back_to_the_first_line() {
     assert_eq!(body["usage"]["model_calls"], 1);
     let (_, list) = h.authed("GET", "/v1/conversations", None).await;
     assert_eq!(list[0]["title"], "Budget for March");
+}
+
+/// The phone hanging up mid-turn doesn't lose the turn: it finishes and is
+/// stored, and the conversation stays busy until then.
+#[tokio::test]
+async fn a_turn_survives_the_client_disconnecting() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![answer("slow answer")]),
+        title: Some(answer("Slow")),
+        delay: std::time::Duration::from_millis(400),
+        ..Default::default()
+    });
+    let h = harness_with(true, Some(agent_with(model, Registry::new())));
+    h.unlock().await;
+
+    let app = h.app.clone();
+    let token = h.token.clone();
+    let request = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(say("are you there?").to_string()))
+            .unwrap();
+        app.oneshot(req).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    request.abort();
+
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list, json!([]), "not saved yet");
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let id = list[0]["id"].as_i64().unwrap();
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"][1]["content"], "slow answer");
 }

@@ -8,7 +8,8 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 
 **Implemented** (`server/src/agent`, `POST /v1/chat`):
 
-- The loop, with per-turn limits on rounds (10), time (300 s) and cost ($0.50), all set in `[agent]`. A turn stopped by a limit still leaves a valid history: every tool call gets a result.
+- The loop, with per-turn limits on rounds (10), time (300 s), cost ($0.50) and tokens (500 000, for providers that don't report cost), all set in `[agent]`. A turn stopped by a limit still leaves a valid history: every tool call gets a result. An empty answer (no text, no tool calls) ends the turn as `empty` and isn't stored, since providers reject empty assistant messages in later turns.
+- A turn runs in its own task: if the phone disconnects, it still finishes and is saved.
 - Tools are typed (`Tool` trait, JSON schema, arguments parsed with `deny_unknown_fields`). Unknown tools, bad JSON and bad arguments go back to the model as errors it can fix.
 - The system prompt is the server's; clients can't send `system` messages.
 - The response carries the trace (every tool call with its arguments, outcome and duration), token and cost usage, and any files produced.
@@ -23,8 +24,8 @@ The model writes a script; the server runs it in a fresh bubblewrap sandbox and 
 
 - **Libraries:** the standard library plus exactly what `server/python/requirements.txt` installs into the venv (now numpy, pandas, scipy, matplotlib). That file is the whitelist; the tool description given to the model is built from it.
 - **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included). New user, PID and network namespaces, all capabilities dropped. The only writable places are `/work` and `/tmp`, each a tmpfs capped at 256 MiB; everything else is read-only.
-- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run, 512 processes (Linux counts the server's own threads too); output cut at 64 KiB. The sandbox has `oom_score_adj` 1000, so if memory runs out the kernel kills it before the server, whose vault keys are in RAM.
-- **Data flow:** the conversation's earlier files (the newest version of each) appear read-only at `/work/data`; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Inputs go in through a scratch directory in `/dev/shm` (RAM), deleted after each run. Outputs never touch the host filesystem: a runner inside the sandbox runs the script, then streams `/work/out` back over a pipe that the server reads up to a fixed size and checks again.
+- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run, 512 processes (Linux counts the server's own threads too); output cut at 64 KiB. The sandbox's runner sets `oom_score_adj` 1000 on itself (the server's child can't: hardening leaves it non-dumpable until exec), so if memory runs out the kernel kills it before the server, whose vault keys are in RAM.
+- **Data flow:** the conversation's earlier files (the newest version of each, newest first up to 64 MiB; the tool result names any left out) appear read-only at `/work/data`; files a turn writes have their own 64 MiB; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Inputs go in through a scratch directory in `/dev/shm` (RAM), deleted after each run. Outputs never touch the host filesystem: a runner inside the sandbox runs the script, then streams `/work/out` back over a pipe that the server reads up to a fixed size and checks again.
 
 ## Tools (health, v1 sketch)
 

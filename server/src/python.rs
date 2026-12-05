@@ -42,6 +42,14 @@ pub const REQUIREMENTS: &str = include_str!("../python/requirements.txt");
 /// fd 3), then writes the files in `/work/out` and the exit code to fd 3 as
 /// JSON lines. Everything it sends is checked again by the server.
 const RUNNER: &str = r#"import base64, json, os, stat, subprocess, sys
+# First in line for the OOM killer; the script inherits it. Set here, not
+# before exec in the server's child: that child is still non-dumpable
+# (hardening), so its /proc entries belong to root and the write would fail.
+try:
+    with open("/proc/self/oom_score_adj", "w") as f:
+        f.write("1000")
+except OSError as e:
+    print(f"nuo: could not raise oom_score_adj: {e}", file=sys.stderr)
 max_files, max_bytes = int(sys.argv[1]), int(sys.argv[2])
 os.mkdir("/work/out")
 rc = subprocess.run([sys.executable, "-I", "-B", "/work/main.py"]).returncode
@@ -271,8 +279,8 @@ impl Sandbox {
             .kill_on_drop(true);
         let limits = Limits::from(&self.cfg);
         let tx_fd = files_tx.as_raw_fd();
-        // SAFETY: only async-signal-safe calls (setrlimit, dup2, fcntl,
-        // open, write, close) between fork and exec.
+        // SAFETY: only async-signal-safe calls (setrlimit, dup2, fcntl)
+        // between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
                 limits.apply()?;
@@ -283,12 +291,6 @@ impl Sandbox {
                     }
                 } else if libc::dup2(tx_fd, 3) != 3 {
                     return Err(std::io::Error::last_os_error());
-                }
-                // First in line for the OOM killer. Best effort.
-                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
-                if fd >= 0 {
-                    libc::write(fd, b"1000".as_ptr().cast(), 4);
-                    libc::close(fd);
                 }
                 Ok(())
             });
@@ -726,6 +728,9 @@ except OSError:
 
     #[tokio::test]
     async fn only_capped_scratch_space_is_writable() {
+        // As in production (main calls harden_process): a non-dumpable
+        // parent must still get the sandbox to the front of the OOM queue.
+        crate::hardening::harden_process();
         let Some(sb) = sandbox().await else { return };
         let r = sb
             .run(

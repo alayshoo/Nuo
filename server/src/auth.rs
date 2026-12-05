@@ -31,12 +31,12 @@ impl DeviceAuth {
         let mut raw = Zeroizing::new([0u8; 32]);
         getrandom::fill(raw.as_mut()).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
         let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(raw.as_ref()));
-        if let Some(dir) = self.hash_file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(
+        // Atomic: a request during pairing, or a crash, sees the old hash or
+        // the new one, never an empty file that would refuse everyone.
+        crate::fsutil::write_atomic(
             &self.hash_file,
-            hex::encode(Sha256::digest(token.as_bytes())),
+            hex::encode(Sha256::digest(token.as_bytes())).as_bytes(),
+            0o600,
         )?;
         Ok(token)
     }

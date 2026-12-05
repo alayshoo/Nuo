@@ -118,6 +118,10 @@ impl Tool for RunPython {
             if !skipped.is_empty() {
                 out["files_not_kept"] = json!(skipped);
             }
+            if !ctx.workspace.left_out().is_empty() {
+                // Too much for one turn's memory: the oldest weren't loaded.
+                out["earlier_files_not_in_work_data"] = json!(ctx.workspace.left_out());
+            }
             Ok(out)
         })
     }
