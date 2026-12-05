@@ -294,7 +294,8 @@ class Shots {
                 advance(2_500)
                 save("detail_${theme}_${id}_2")
                 compose.onNodeWithContentDescription("Back").performClick()
-                advance(1_500)
+                // Let the card finish shrinking back before scrolling to the next one.
+                advance(3_000)
             }
         }
     }
