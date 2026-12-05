@@ -39,17 +39,16 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 /**
- * Lets a finger pick a place on a chart. [hit] says what lies under a point
- * (null: nothing, such as the empty space above the bars); [slide] what lies
- * under it while sliding sideways, where only the across matters.
+ * Lets a finger read a place on a chart, for as long as it stays down.
+ * [hit] says what lies under a point (null: nothing, such as the empty
+ * space above the bars); [slide] what lies under it while sliding sideways,
+ * where only the across matters.
  *
- * Touching picks at once. Touching empty space clears the pick, and so does
- * tapping what is already picked. Sliding sideways moves the pick; a mostly
- * vertical move is left to the page, so it still scrolls. A pick stays after
- * the finger lifts, so its values can be read without holding on.
+ * Touching picks at once and sliding sideways moves the pick; lifting the
+ * finger lets go, back to the whole chart. A mostly vertical move is left
+ * to the page, so it still scrolls, and lets go too.
  */
 fun Modifier.scrub(
-    picked: () -> Int?,
     onPick: (Int?) -> Unit,
     hit: (Offset, Size) -> Int?,
     slide: (Offset, Size) -> Int,
@@ -57,50 +56,29 @@ fun Modifier.scrub(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val box = Size(size.width.toFloat(), size.height.toFloat())
-        val under = hit(down.position, box)
-        // Touching what is picked again lets go of it, unless the finger then slides.
-        val again = under != null && under == picked()
-        if (!again) onPick(under)
+        onPick(hit(down.position, box))
         var sideways = false
         var moved = Offset.Zero
         val slop = viewConfiguration.touchSlop
-        while (true) {
-            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-            if (!change.pressed) {
-                // Spoken for, so the card around the chart doesn't take the tap as one on empty space.
-                change.consume()
-                if (again && !sideways) onPick(null)
-                return@awaitEachGesture
+        try {
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                if (!change.pressed) {
+                    change.consume()
+                    return@awaitEachGesture
+                }
+                if (!sideways) {
+                    moved += change.positionChange()
+                    if (abs(moved.y) > slop && abs(moved.y) > abs(moved.x)) return@awaitEachGesture
+                    if (abs(moved.x) > slop) sideways = true
+                }
+                if (sideways) {
+                    change.consume()
+                    onPick(slide(change.position, box))
+                }
             }
-            if (!sideways) {
-                moved += change.positionChange()
-                if (abs(moved.y) > slop && abs(moved.y) > abs(moved.x)) return@awaitEachGesture
-                if (abs(moved.x) > slop) sideways = true
-            }
-            if (sideways) {
-                change.consume()
-                onPick(slide(change.position, box))
-            }
-        }
-    }
-}
-
-/**
- * Clears a chart's pick on a tap anywhere in its card that nothing else
- * takes: the readout's free space, the margins, the axis labels. Taps the
- * chart, a legend pill or a button take come to it already consumed, and a
- * finger that moves is scrolling, so neither clears.
- */
-fun Modifier.tapToClear(onClear: () -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        while (true) {
-            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-            if (!change.pressed) {
-                if (!change.isConsumed) onClear()
-                return@awaitEachGesture
-            }
-            if (change.isConsumed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+        } finally {
+            onPick(null)
         }
     }
 }
