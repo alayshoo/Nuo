@@ -274,7 +274,7 @@ class Shots {
         val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
-            for (id in if (dark) listOf("flows", "alloc", "cash", "house") else ids) {
+            for (id in if (dark) listOf("house", "cash", "flows", "alloc") else ids) {
                 // Swipe until the widget sits well inside the page: the test clock only moves when told.
                 repeat(8) {
                     val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
