@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,6 +102,7 @@ fun WidgetDetail(
                 is WidgetKind.Stacked -> breakdown(kind.breakdown, data, range, stacked = true)
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
                 is WidgetKind.Rows -> rows(kind.list, data, range)
+                is WidgetKind.Goal -> goal(kind.id, ledger)
             }
         }
         NuoTopBar(
@@ -252,6 +254,31 @@ private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable
         )
     }
     item(key = "txs") { Card { txs.forEach { TxLine(it, data.ledger) } } }
+}
+
+/** A goal has no range: how far along it is, the pie at full size, and the sums behind it. */
+private fun LazyListScope.goal(id: Long, ledger: Ledger) {
+    val goal = ledger.goal(id) ?: return
+    item(key = "hero") {
+        Column(Modifier.padding(horizontal = 4.dp)) {
+            Text(percent(goal.progress), style = Hero, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(4.dp))
+            Text("${money(goal.saved.toDouble())} saved of ${money(goal.target.toDouble())}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+    }
+    item(key = "pie") {
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) { GoalPie(goal.progress, goal.series.color, Modifier.size(ChartHeight)) }
+    }
+    item(key = "sums") {
+        Card {
+            Line("Saved", trailing = money(goal.saved.toDouble()), leading = null)
+            Line("Still to go", trailing = money((goal.target - goal.saved).toDouble().coerceAtLeast(0.0)), leading = null)
+            Line("Price", trailing = money(goal.target.toDouble()), leading = null)
+        }
+    }
 }
 
 // Pieces.

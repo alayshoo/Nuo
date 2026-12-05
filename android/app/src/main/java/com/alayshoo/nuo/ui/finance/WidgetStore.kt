@@ -9,7 +9,7 @@ data class SizeRange(val minW: Int, val minH: Int, val maxW: Int = 4, val maxH: 
 
 val WidgetKind.sizes: SizeRange
     get() = when (this) {
-        is WidgetKind.Stat -> SizeRange(1, 1, maxH = 2)
+        is WidgetKind.Stat, is WidgetKind.Goal -> SizeRange(1, 1, maxH = 2)
         is WidgetKind.Line -> SizeRange(2, 1)
         is WidgetKind.Bars, is WidgetKind.Stacked, is WidgetKind.Ring, is WidgetKind.Rows -> SizeRange(2, 2)
     }
@@ -18,7 +18,7 @@ val WidgetKind.sizes: SizeRange
 val WidgetKind.defaultSize: Pair<Int, Int>
     get() = when (this) {
         is WidgetKind.Stat -> 2 to 1
-        is WidgetKind.Ring, is WidgetKind.Rows -> 2 to 2
+        is WidgetKind.Ring, is WidgetKind.Rows, is WidgetKind.Goal -> 2 to 2
         is WidgetKind.Line, is WidgetKind.Bars, is WidgetKind.Stacked -> 4 to 2
     }
 
@@ -50,6 +50,7 @@ class WidgetStore(context: Context) {
             is WidgetKind.Stacked -> "stacked:${k.breakdown.name}"
             is WidgetKind.Ring -> "ring:${k.breakdown.name}"
             is WidgetKind.Rows -> "rows:${k.list.name}"
+            is WidgetKind.Goal -> "goal:${k.id}"
         }
 
         fun decode(line: String): Widget? = runCatching {
@@ -64,6 +65,7 @@ class WidgetStore(context: Context) {
                 "stacked" -> WidgetKind.Stacked(Breakdown.valueOf(arg))
                 "ring" -> WidgetKind.Ring(Breakdown.valueOf(arg))
                 "rows" -> WidgetKind.Rows(TxList.valueOf(arg))
+                "goal" -> WidgetKind.Goal(arg.toLong())
                 // Earlier layouts, before savings rate became a metric and lists one kind.
                 "largest" -> WidgetKind.Rows(TxList.Largest)
                 "rate" -> WidgetKind.Stat(Metric.SavingsRate)

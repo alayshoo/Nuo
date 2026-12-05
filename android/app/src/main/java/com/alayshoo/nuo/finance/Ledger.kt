@@ -127,6 +127,21 @@ data class Record(
 )
 
 /** Everything in the ledger at once. Plain lists for now; Room comes later. */
+/**
+ * Something the user is saving for, from retirement to a jacket: a price, and
+ * what they have put towards it so far.
+ */
+data class Goal(
+    val id: Long,
+    val name: String,
+    val target: BigDecimal,
+    val saved: BigDecimal,
+    val series: Series,
+) {
+    /** How far along, from 0 to 1. */
+    val progress: Double get() = if (target.signum() <= 0) 1.0 else (saved.toDouble() / target.toDouble()).coerceIn(0.0, 1.0)
+}
+
 data class Ledger(
     val institutions: List<Institution>,
     val assetClasses: List<AssetClass>,
@@ -137,6 +152,8 @@ data class Ledger(
     val records: List<Record>,
     /** The day the figures are as of. */
     val today: LocalDate,
+    /** What the user is saving towards. */
+    val goals: List<Goal> = emptyList(),
 ) {
     private val categoryById = categories.associateBy { it.id }
 
@@ -148,6 +165,8 @@ data class Ledger(
         while (c.parentId != null) c = categoryById[c.parentId] ?: break
         return c
     }
+
+    fun goal(id: Long): Goal? = goals.firstOrNull { it.id == id }
 
     fun subcategories(parentId: Long): List<Category> = categories.filter { it.parentId == parentId }
 }

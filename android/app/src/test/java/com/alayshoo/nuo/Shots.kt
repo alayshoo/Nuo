@@ -271,10 +271,10 @@ class Shots {
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
         advance(2_000)
-        val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes")
+        val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
-            for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
+            for (id in if (dark) listOf("flows", "alloc", "cash", "house") else ids) {
                 // Swipe until the widget sits well inside the page: the test clock only moves when told.
                 repeat(8) {
                     val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot

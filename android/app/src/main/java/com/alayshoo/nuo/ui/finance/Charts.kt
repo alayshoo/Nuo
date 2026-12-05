@@ -203,3 +203,18 @@ private fun DrawScope.roundedBar(color: Color, x: Float, y: Float, w: Float, h: 
     else RoundRect(x, y, x + w, y + h, bottomLeftCornerRadius = c, bottomRightCornerRadius = c)
     drawPath(Path().apply { addRoundRect(rr) }, color)
 }
+
+/**
+ * A pie filling up clockwise from the top: [progress] of it in [color], the
+ * rest a faint disc of the same hue, so the whole reads as one thing.
+ */
+@Composable
+fun GoalPie(progress: Double, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val d = min(size.width, size.height)
+        val topLeft = Offset((size.width - d) / 2, (size.height - d) / 2)
+        drawCircle(color.copy(alpha = 0.2f), radius = d / 2, center = Offset(size.width / 2, size.height / 2))
+        val sweep = 360f * progress.coerceIn(0.0, 1.0).toFloat()
+        if (sweep > 0f) drawArc(color, -90f, sweep, useCenter = true, topLeft = topLeft, size = Size(d, d))
+    }
+}
