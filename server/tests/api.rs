@@ -92,6 +92,23 @@ impl Harness {
             .await
     }
 
+    /// A protected request's response headers.
+    async fn headers(&self, method: &str, uri: &str) -> axum::http::HeaderMap {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .body(Body::empty())
+            .unwrap();
+        self.app
+            .clone()
+            .oneshot(req)
+            .await
+            .unwrap()
+            .headers()
+            .clone()
+    }
+
     /// A protected GET returning the raw body.
     async fn raw(&self, method: &str, uri: &str) -> (StatusCode, Vec<u8>) {
         let req = Request::builder()
@@ -665,6 +682,20 @@ async fn files_from_python_are_stored_and_carried_into_later_turns() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, png);
+    let headers = h
+        .headers(
+            "GET",
+            &format!("/v1/conversations/{id}/files/{}", chart["id"]),
+        )
+        .await;
+    assert_eq!(headers["content-type"], "image/png");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("sandbox")
+    );
+    assert_eq!(headers["content-disposition"], "attachment");
     let (status, _) = h
         .raw(
             "GET",

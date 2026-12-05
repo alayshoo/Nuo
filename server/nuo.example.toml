@@ -40,5 +40,7 @@ interpreter = "/opt/nuo/python/bin/python"
 # max_file_mib = 16
 # Each of the sandbox's writable tmpfs mounts (/work, /tmp).
 # scratch_mib = 256
-# RLIMIT_NPROC; Linux counts the server's own threads too.
-# max_processes = 512
+# Processes per sandbox, the runner included. Set inside the sandbox's
+# user namespace, so the server's threads don't count. memory_mib applies
+# to each process; the systemd unit's MemoryMax= caps the total.
+# max_processes = 8

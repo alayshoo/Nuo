@@ -72,11 +72,15 @@ impl Workspace {
         &self.files
     }
 
-    /// Start from files earlier turns produced, newest first. They don't
+    /// Start from files earlier turns produced, newest first, and the names
+    /// of those already left out (see `chat::earlier_files`). They don't
     /// count as changed or against the budget for new files; past their own
-    /// budget, older ones are left out (see [`Workspace::left_out`]).
-    pub fn seeded(newest_first: Vec<File>) -> Self {
-        let mut ws = Self::default();
+    /// budget, older ones are left out too (see [`Workspace::left_out`]).
+    pub fn seeded(newest_first: Vec<File>, left_out: Vec<String>) -> Self {
+        let mut ws = Self {
+            left_out,
+            ..Self::default()
+        };
         let mut carried = 0;
         for f in newest_first {
             if carried + f.bytes.len() <= WORKSPACE_MAX_BYTES {
@@ -205,12 +209,11 @@ mod tests {
     #[test]
     fn old_files_neither_crowd_out_new_ones_nor_hide_silently() {
         let half = WORKSPACE_MAX_BYTES / 2 + 1;
-        let mut ws = Workspace::seeded(vec![
-            file("newest", half),
-            file("older", half),
-            file("small", 1),
-        ]);
-        assert_eq!(ws.left_out(), ["older"]);
+        let mut ws = Workspace::seeded(
+            vec![file("newest", half), file("older", half), file("small", 1)],
+            vec!["ancient".into()],
+        );
+        assert_eq!(ws.left_out(), ["ancient", "older"]);
         let names: Vec<_> = ws.files().iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["newest", "small"]);
         // The full budget is still there for this turn's files.
@@ -219,7 +222,7 @@ mod tests {
 
     #[test]
     fn only_files_written_this_turn_count_as_changed() {
-        let mut ws = Workspace::seeded(vec![file("old", 1), file("kept", 1)]);
+        let mut ws = Workspace::seeded(vec![file("old", 1), file("kept", 1)], vec![]);
         assert_eq!(ws.files().len(), 2);
         ws.put(file("old", 2));
         ws.put(file("new", 3));

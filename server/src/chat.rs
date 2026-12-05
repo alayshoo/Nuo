@@ -130,23 +130,39 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     .collect()
 }
 
-/// The newest version of each file the conversation has produced, newest
-/// first, so later turns' scripts can read them at `/work/data`.
-pub fn latest_files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<File>> {
-    // Only the newest version of each name is read; newest first, so a
-    // workspace that can't take them all keeps the recent ones.
+/// The conversation's files for the next turn: the newest version of each
+/// name, newest first, as many as fit in `budget` bytes, plus the names of
+/// those that don't. Sizes are checked before any bytes are read, so a long
+/// conversation costs no more memory than the budget.
+pub fn earlier_files(
+    conn: &Connection,
+    id: i64,
+    budget: usize,
+) -> rusqlite::Result<(Vec<File>, Vec<String>)> {
     let mut stmt = conn.prepare(
-        "SELECT name, bytes FROM files WHERE id IN
+        "SELECT id, name, length(bytes) FROM files WHERE id IN
            (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
          ORDER BY id DESC",
     )?;
-    stmt.query_map([id], |r| {
-        Ok(File {
-            name: r.get(0)?,
-            bytes: r.get(1)?,
-        })
-    })?
-    .collect()
+    let candidates: Vec<(i64, String, i64)> = stmt
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut used = 0;
+    let mut files = Vec::new();
+    let mut left_out = Vec::new();
+    for (file_id, name, size) in candidates {
+        let size = size as usize;
+        if used + size > budget {
+            left_out.push(name);
+            continue;
+        }
+        used += size;
+        let bytes = conn.query_row("SELECT bytes FROM files WHERE id = ?1", [file_id], |r| {
+            r.get(0)
+        })?;
+        files.push(File { name, bytes });
+    }
+    Ok((files, left_out))
 }
 
 #[derive(Debug, Serialize)]
@@ -597,7 +613,8 @@ mod tests {
             &turn("ok", vec![file("a.csv", b"2")]),
         )
         .unwrap();
-        let latest = latest_files(&c, id).unwrap();
+        let (latest, left_out) = earlier_files(&c, id, usize::MAX).unwrap();
+        assert!(left_out.is_empty());
         assert_eq!(latest, vec![file("a.csv", b"2"), file("c.png", b"png")]);
         save_turn(
             &c,
@@ -609,12 +626,17 @@ mod tests {
             &turn("ok", vec![file("c.png", b"png2")]),
         )
         .unwrap();
-        let names: Vec<_> = latest_files(&c, id)
+        let names: Vec<_> = earlier_files(&c, id, usize::MAX)
             .unwrap()
+            .0
             .into_iter()
             .map(|f| f.name)
             .collect();
         assert_eq!(names, ["c.png", "a.csv"], "newest first");
+        // A budget that can't take the newest (4 bytes) still takes what fits.
+        let (fit, left_out) = earlier_files(&c, id, 3).unwrap();
+        assert_eq!(fit, vec![file("a.csv", b"2")]);
+        assert_eq!(left_out, ["c.png"]);
 
         let (media, bytes) = super::file(&c, id, s1.file_ids[1]).unwrap().unwrap();
         assert_eq!(

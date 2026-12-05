@@ -20,7 +20,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage},
+    agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage, tools::Workspace},
     auth::DeviceAuth,
     chat,
     finance::strata::{self, ImportError, ImportSummary},
@@ -59,8 +59,9 @@ impl AppState {
 
 /// Backups are JSON; even years of transactions stay far below this.
 const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
-/// Chat carries the conversation so far; long ones with tool results add up.
-const CHAT_BODY_LIMIT: usize = 8 * 1024 * 1024;
+/// Chat carries one message (at most MAX_MESSAGE_CHARS); the history is
+/// the server's.
+const CHAT_BODY_LIMIT: usize = 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
@@ -207,6 +208,7 @@ async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportBody {
     /// The Strata backup file, base64.
     backup: String,
@@ -352,12 +354,17 @@ async fn chat(
     let task = tokio::spawn(async move {
         let _busy = busy;
         let (mut history, files) = match body.conversation_id {
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Workspace::default()),
             Some(id) => chat_db(&state, move |c| {
                 if !chat::exists(c, id)? {
                     return Ok(None);
                 }
-                Ok(Some((chat::history(c, id)?, chat::latest_files(c, id)?)))
+                let (files, left_out) =
+                    chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
+                Ok(Some((
+                    chat::history(c, id)?,
+                    Workspace::seeded(files, left_out),
+                )))
             })
             .await?
             .ok_or(ApiError::ConversationNotFound)?,
@@ -484,6 +491,13 @@ async fn get_file(
         [
             (header::CONTENT_TYPE, media_type),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            // Files are model-written: if one (an SVG, say) is ever opened
+            // in a web view, it runs no scripts and is offered as a download.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox".to_string(),
+            ),
+            (header::CONTENT_DISPOSITION, "attachment".to_string()),
         ],
         bytes,
     )

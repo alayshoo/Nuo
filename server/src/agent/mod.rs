@@ -184,12 +184,12 @@ impl Agent {
 
     /// Run one turn. `history` is the conversation so far, ending with the
     /// user's new message; the system prompt is the server's, never the
-    /// caller's. `earlier_files` are the conversation's files so far, which
+    /// caller's. `workspace` holds the conversation's files so far, which
     /// scripts can read; the turn returns only files it wrote.
     pub async fn run_turn(
         &self,
         history: Vec<Message>,
-        earlier_files: Vec<File>,
+        workspace: tools::Workspace,
     ) -> Result<Turn, AgentError> {
         validate_history(&history)?;
         let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
@@ -199,9 +199,7 @@ impl Agent {
         let first_new = messages.len();
 
         let specs = self.tools.specs();
-        let mut ctx = TurnContext {
-            workspace: tools::Workspace::seeded(earlier_files),
-        };
+        let mut ctx = TurnContext { workspace };
         let mut trace = Vec::new();
         let mut usage = TurnUsage::default();
         let mut round = 0;
@@ -408,7 +406,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::agent::tools::Tool;
+    use crate::agent::tools::{Tool, Workspace};
 
     /// Replies from a script, recording what it was asked.
     struct Scripted {
@@ -537,7 +535,7 @@ mod tests {
     async fn plain_answer() {
         let model = Scripted::new(vec![answer("42")]);
         let turn = agent(model.clone(), AgentConfig::default())
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Done);
@@ -556,7 +554,7 @@ mod tests {
             answer("It is 42."),
         ]);
         let turn = agent(model.clone(), AgentConfig::default())
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Done);
@@ -588,7 +586,7 @@ mod tests {
             answer("sorry"),
         ]);
         let turn = agent(model.clone(), AgentConfig::default())
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Done);
@@ -629,7 +627,7 @@ mod tests {
                 json!({"model": "m", "choices": [{"message": msg, "finish_reason": "length"}]}),
             ]);
             let turn = agent(model, AgentConfig::default())
-                .run_turn(history(), vec![])
+                .run_turn(history(), Workspace::default())
                 .await
                 .unwrap();
             assert_eq!(turn.stop, StopReason::Empty);
@@ -649,7 +647,7 @@ mod tests {
             ..AgentConfig::default()
         };
         let turn = agent(model.clone(), cfg)
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Budget);
@@ -663,7 +661,7 @@ mod tests {
             {"role": "assistant", "content": "42", "tool_calls": []}}]});
         let model = Scripted::new(vec![reply]);
         let turn = agent(model, AgentConfig::default())
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Done);
@@ -678,7 +676,7 @@ mod tests {
             ..AgentConfig::default()
         };
         let turn = agent(model.clone(), cfg)
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::MaxRounds);
@@ -695,7 +693,7 @@ mod tests {
             ..AgentConfig::default()
         };
         let turn = agent(model.clone(), cfg)
-            .run_turn(history(), vec![])
+            .run_turn(history(), Workspace::default())
             .await
             .unwrap();
         assert_eq!(turn.stop, StopReason::Budget);
@@ -721,7 +719,10 @@ mod tests {
             ..AgentConfig::default()
         };
         let started = std::time::Instant::now();
-        let turn = agent(model, cfg).run_turn(history(), vec![]).await.unwrap();
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_eq!(turn.stop, StopReason::Timeout);
         assert_valid_history(&turn.messages);
@@ -745,7 +746,10 @@ mod tests {
             max_turn_secs: 1,
             ..AgentConfig::default()
         };
-        let turn = agent(model, cfg).run_turn(history(), vec![]).await.unwrap();
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
         assert_eq!(turn.stop, StopReason::Timeout);
         assert!(turn.messages.is_empty());
     }
@@ -760,7 +764,10 @@ mod tests {
             max_tool_result_chars: 4,
             ..AgentConfig::default()
         };
-        let turn = agent(model, cfg).run_turn(history(), vec![]).await.unwrap();
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
         let content = turn.messages[1].content.as_deref().unwrap();
         assert!(
             content.starts_with(r#"{"su… [truncated: 4 of 9"#),
@@ -778,7 +785,7 @@ mod tests {
             vec![Message::user("hi"), Message::tool_result("x", "y")],
         ] {
             assert!(matches!(
-                a.run_turn(bad, vec![]).await,
+                a.run_turn(bad, Workspace::default()).await,
                 Err(AgentError::BadHistory(_))
             ));
         }

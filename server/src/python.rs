@@ -50,7 +50,10 @@ try:
         f.write("1000")
 except OSError as e:
     print(f"nuo: could not raise oom_score_adj: {e}", file=sys.stderr)
-max_files, max_bytes = int(sys.argv[1]), int(sys.argv[2])
+max_files, max_bytes, max_procs = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+# Counted in this user namespace only: the sandbox's tasks, not the server's.
+import resource
+resource.setrlimit(resource.RLIMIT_NPROC, (max_procs, max_procs))
 os.mkdir("/work/out")
 rc = subprocess.run([sys.executable, "-I", "-B", "/work/main.py"]).returncode
 out = os.fdopen(3, "wb")
@@ -111,8 +114,10 @@ pub struct PythonConfig {
     pub max_files: usize,
     /// Size of each of the sandbox's writable tmpfs mounts (`/work`, `/tmp`).
     pub scratch_mib: u64,
-    /// RLIMIT_NPROC. Linux counts it per user, so it covers the server's
-    /// own threads too: keep it well above them.
+    /// Processes and threads per sandbox, bubblewrap's own included. Set
+    /// by the runner inside the sandbox's user namespace, where Linux counts
+    /// only the sandbox's tasks (not the server's threads), and lowered for
+    /// good: the script can't raise it.
     pub max_processes: u64,
 }
 
@@ -129,7 +134,7 @@ impl Default for PythonConfig {
             max_output_bytes: 64 * 1024,
             max_files: 20,
             scratch_mib: 256,
-            max_processes: 512,
+            max_processes: 8,
         }
     }
 }
@@ -441,6 +446,7 @@ impl Sandbox {
         }
         let max_files = std::ffi::OsString::from(self.cfg.max_files.to_string());
         let max_bytes = std::ffi::OsString::from(self.max_file_bytes().to_string());
+        let max_procs = std::ffi::OsString::from(self.cfg.max_processes.to_string());
         push(&[
             s("--"),
             self.cfg.interpreter.as_os_str(),
@@ -449,6 +455,7 @@ impl Sandbox {
             s("/nuo/runner.py"),
             &max_files,
             &max_bytes,
+            &max_procs,
         ]);
         a
     }
@@ -563,7 +570,6 @@ struct Limits {
     address_space: u64,
     cpu_secs: u64,
     file_size: u64,
-    processes: u64,
 }
 
 impl From<&PythonConfig> for Limits {
@@ -572,7 +578,6 @@ impl From<&PythonConfig> for Limits {
             address_space: c.memory_mib * 1024 * 1024,
             cpu_secs: c.timeout_secs + 1,
             file_size: c.max_file_mib * 1024 * 1024,
-            processes: c.max_processes,
         }
     }
 }
@@ -595,7 +600,6 @@ impl Limits {
         set(libc::RLIMIT_FSIZE, self.file_size)?;
         set(libc::RLIMIT_CORE, 0)?;
         set(libc::RLIMIT_NOFILE, 256)?;
-        set(libc::RLIMIT_NPROC, self.processes)?;
         Ok(())
     }
 }
@@ -618,7 +622,7 @@ pub(crate) mod tests {
             max_output_bytes: 1000,
             max_files: 3,
             scratch_mib: 8,
-            max_processes: 512,
+            max_processes: 8,
             ..PythonConfig::default()
         })
         .unwrap();
@@ -785,59 +789,36 @@ for d in ["/tmp", "/work"]:
     }
 
     /// RLIMIT_NPROC doesn't bind root, so this only checks as another user.
+    /// The limit counts only the sandbox's own tasks, however many the user
+    /// already runs elsewhere (the server's threads, other jobs).
     #[tokio::test]
-    async fn fork_bombs_hit_the_process_limit() {
+    async fn fork_bombs_hit_the_per_sandbox_process_limit() {
         let Some(sb) = sandbox().await else { return };
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("skipping: RLIMIT_NPROC does not apply to root");
             return;
         }
-        // Linux counts every process and thread of this user, so allow what
-        // already runs (CI runners have plenty) plus 64.
-        let sb = Sandbox::new(PythonConfig {
-            max_processes: user_tasks() + 64,
-            ..sb.config().clone()
-        })
-        .unwrap();
         let r = sb
             .run(
-                "import os, time\n\
+                "import os, resource, time\n\
                  n = 0\n\
                  try:\n    \
                      while n < 500:\n        \
                          if os.fork() == 0:\n            time.sleep(30)\n            os._exit(0)\n        \
                          n += 1\n\
                  except OSError:\n    pass\n\
-                 print('forked', n, flush=True)\n\
+                 try:\n    \
+                     resource.setrlimit(resource.RLIMIT_NPROC, (1000, 1000))\n    \
+                     raised = 'yes'\n\
+                 except (OSError, ValueError):\n    raised = 'no'\n\
+                 print('forked', n, 'raised', raised, flush=True)\n\
                  os._exit(0)",
                 &[],
             )
             .await
             .unwrap();
-        let n: u32 = match r.stdout.trim().strip_prefix("forked ") {
-            Some(n) => n.parse().unwrap(),
-            None => panic!("{r:?}"),
-        };
-        // Without the limit all 500 forks succeed.
-        assert!(n < 400, "{r:?}");
-    }
-
-    /// Processes and threads owned by this user, as RLIMIT_NPROC counts them.
-    fn user_tasks() -> u64 {
-        use std::os::unix::fs::MetadataExt;
-        let uid = unsafe { libc::geteuid() };
-        std::fs::read_dir("/proc")
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-            })
-            .filter(|e| e.metadata().is_ok_and(|m| m.uid() == uid))
-            .map(|e| std::fs::read_dir(e.path().join("task")).map_or(0, |t| t.count() as u64))
-            .sum()
+        // 8 tasks: bubblewrap's init, the runner, the script, 5 children.
+        assert_eq!(r.stdout.trim(), "forked 5 raised no", "{r:?}");
     }
 
     #[tokio::test]

@@ -144,6 +144,12 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 UMask=0077
+# A hard ceiling for the server and every Python sandbox together (the
+# sandbox's memory limit is per process). If it's hit, the kernel kills a
+# sandbox first (oom_score_adj 1000); continue keeps the server running.
+MemoryMax=4G
+OOMPolicy=continue
+TasksMax=512
 # Don't add RestrictNamespaces= or PrivateUsers=: the Python sandbox
 # (bubblewrap) needs to create user namespaces.
 
