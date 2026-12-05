@@ -1,0 +1,55 @@
+name: Server
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["server/**", ".github/workflows/server.yml"]
+  pull_request:
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot fetch
+      # (it always creates a SHA-1 repository), so check out with git directly.
+      - name: Check out
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      # The Python sandbox tests need bubblewrap, and Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it uses unless told otherwise.
+      - name: Install the sandbox
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 /usr/bin/true
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+        env:
+          NUO_REQUIRE_SANDBOX: "1"
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuo-server-linux-x86_64
+          path: server/target/release/nuo-server

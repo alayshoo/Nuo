@@ -1,0 +1,747 @@
+//! End-to-end tests of the HTTP API against the real router and vaults.
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http_body_util::BodyExt;
+use nuo_server::{
+    agent::{
+        Agent, AgentConfig, ChatModel,
+        python_tool::RunPython,
+        title::TITLE_INSTRUCTIONS,
+        tools::{BoxFuture, Registry},
+    },
+    api::{AppState, router},
+    auth::DeviceAuth,
+    gateway::{ChatRequest, ChatResponse, GatewayError},
+    keys::KdfParams,
+    python::{PythonConfig, Sandbox},
+    vault::Vaults,
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const PASSPHRASE: &str = "four random words here";
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    app: Router,
+    vaults: Arc<Vaults>,
+    token: String,
+}
+
+/// A paired server; `init` also sets up the vaults (cheap KDF for speed).
+fn harness(init: bool) -> Harness {
+    harness_with(init, None)
+}
+
+fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = DeviceAuth::new(dir.path());
+    let token = auth.pair().unwrap().to_string();
+    let vaults = Arc::new(Vaults::new(dir.path()));
+    if init {
+        vaults
+            .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
+            .unwrap();
+    }
+    let state = AppState::new(vaults.clone(), auth, None, agent.map(Arc::new));
+    Harness {
+        app: router(state),
+        vaults,
+        token,
+        _dir: dir,
+    }
+}
+
+impl Harness {
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(t) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn authed(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call(method, uri, Some(&self.token.clone()), body)
+            .await
+    }
+
+    /// A protected GET returning the raw body.
+    async fn raw(&self, method: &str, uri: &str) -> (StatusCode, Vec<u8>) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .body(Body::empty())
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        (
+            status,
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+    }
+
+    async fn unlock(&self) {
+        let (status, body) = self
+            .authed(
+                "POST",
+                "/v1/unlock",
+                Some(json!({"passphrase": PASSPHRASE})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    async fn states(&self) -> Vec<String> {
+        let (_, s) = self.authed("GET", "/v1/status", None).await;
+        s["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["state"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn healthz_is_open() {
+    let h = harness(false);
+    let (status, _) = h.call("GET", "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn everything_else_needs_the_device_token() {
+    let h = harness(true);
+    assert_eq!(
+        h.call("GET", "/v1/status", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("GET", "/v1/status", Some("nope"), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("GET", "/v1/kdf", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let unlock = json!({"passphrase": PASSPHRASE});
+    assert_eq!(
+        h.call("POST", "/v1/unlock", None, Some(unlock)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("POST", "/v1/lock", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(h.authed("GET", "/v1/status", None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn re_pairing_revokes_the_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = DeviceAuth::new(dir.path());
+    let old = auth.pair().unwrap().to_string();
+    let new = auth.pair().unwrap().to_string();
+    assert!(!auth.verify(&old));
+    assert!(auth.verify(&new));
+}
+
+#[tokio::test]
+async fn before_setup_nothing_unlocks() {
+    let h = harness(false);
+    let (_, s) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(s["initialized"], false);
+    assert_eq!(s["gateway_configured"], false);
+    assert_eq!(h.states().await, ["absent", "absent", "absent"]);
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+    let (status, b) = h.authed("GET", "/v1/kdf", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+}
+
+#[tokio::test]
+async fn one_passphrase_unlocks_and_lock_locks_everything() {
+    let h = harness(true);
+    let (_, s) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(s["initialized"], true);
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"passphrase": "four random words hers"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+
+    assert_eq!(
+        h.authed("POST", "/v1/lock", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+}
+
+#[tokio::test]
+async fn the_phone_can_unlock_with_the_master_key() {
+    let h = harness(true);
+    let (status, params) = h.authed("GET", "/v1/kdf", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(params["algorithm"], "argon2id");
+    // What the phone would do with these parameters.
+    let params: KdfParams = serde_json::from_value(params).unwrap();
+    let master = params.master_key(PASSPHRASE.as_bytes()).unwrap();
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"master_key": STANDARD.encode(*master)})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+
+    h.authed("POST", "/v1/lock", None).await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"master_key": STANDARD.encode([9u8; 32])})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+}
+
+#[tokio::test]
+async fn unlock_takes_exactly_one_secret() {
+    let h = harness(true);
+    for body in [
+        json!({}),
+        json!({"passphrase": PASSPHRASE, "master_key": STANDARD.encode([0u8; 32])}),
+        json!({"master_key": "not base64!"}),
+        json!({"master_key": STANDARD.encode([0u8; 16])}),
+    ] {
+        let (status, _) = h.authed("POST", "/v1/unlock", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/unlock",
+            Some(json!({"passphrase": PASSPHRASE, "extra": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imports_a_strata_backup() {
+    let h = harness(true);
+    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
+    let body = || json!({"backup": backup, "passphrase": "correct horse ünïcode"});
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+
+    h.authed(
+        "POST",
+        "/v1/unlock",
+        Some(json!({"passphrase": PASSPHRASE})),
+    )
+    .await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": backup, "passphrase": "nope"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["transactions"], 5);
+    assert_eq!(
+        b["recolored"][0],
+        json!({"table": "asset_classes", "name": "Cash", "from": "sky", "to": "teal"})
+    );
+
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(body()))
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("finance_not_empty"))
+    );
+    let mut again = body();
+    again["replace"] = true.into();
+    let (status, b) = h
+        .authed("POST", "/v1/finance/import/strata", Some(again))
+        .await;
+    assert_eq!(
+        (status, b["replaced"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": STANDARD.encode(b"hello"), "passphrase": "x"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_a_strata_backup"))
+    );
+
+    // The data survives a lock and unlock.
+    h.authed("POST", "/v1/lock", None).await;
+    h.authed(
+        "POST",
+        "/v1/unlock",
+        Some(json!({"passphrase": PASSPHRASE})),
+    )
+    .await;
+    let n: i64 = h
+        .vaults
+        .with_conn(nuo_server::vault::Domain::Finance, |c| {
+            c.query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
+        })
+        .unwrap();
+    assert_eq!(n, 5);
+}
+
+/// A model that replies from a script, in order (the last reply repeats),
+/// and records the messages it was sent.
+#[derive(Default)]
+struct Scripted {
+    replies: std::sync::Mutex<Vec<Value>>,
+    seen: std::sync::Mutex<Vec<ChatRequest>>,
+    /// Answers title requests, which run in parallel with the first turn
+    /// and so are kept out of `replies` and `seen`. None: the call fails.
+    title: Option<Value>,
+    titles_asked: std::sync::Mutex<Vec<ChatRequest>>,
+    /// How long each chat reply takes.
+    delay: std::time::Duration,
+}
+
+impl ChatModel for Scripted {
+    fn chat<'a>(
+        &'a self,
+        req: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        if req.messages[0].content.as_deref() == Some(TITLE_INSTRUCTIONS) {
+            self.titles_asked.lock().unwrap().push(req.clone());
+            let reply = self.title.clone();
+            return Box::pin(async move {
+                match reply {
+                    Some(r) => Ok(serde_json::from_value(r).unwrap()),
+                    None => Err(GatewayError::Upstream {
+                        status: 400,
+                        message: "no".into(),
+                    }),
+                }
+            });
+        }
+        self.seen.lock().unwrap().push(req.clone());
+        let mut replies = self.replies.lock().unwrap();
+        let reply = if replies.len() > 1 {
+            replies.remove(0)
+        } else {
+            replies[0].clone()
+        };
+        let delay = self.delay;
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(serde_json::from_value(reply).unwrap())
+        })
+    }
+}
+
+fn scripted(replies: Vec<Value>) -> Arc<Scripted> {
+    Arc::new(Scripted {
+        replies: std::sync::Mutex::new(replies),
+        title: Some(answer("\"Greeting the assistant.\"")),
+        ..Default::default()
+    })
+}
+
+fn agent_with(model: Arc<Scripted>, tools: Registry) -> Agent {
+    Agent::new(model, "test/model".into(), tools, AgentConfig::default())
+}
+
+fn answer(text: &str) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": text}}],
+           "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001}})
+}
+
+fn python_call(id: &str, code: &str) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
+        "tool_calls": [{"id": id, "type": "function",
+            "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]})
+}
+
+fn say(text: &str) -> Value {
+    json!({"message": text})
+}
+
+#[tokio::test]
+async fn chat_needs_an_agent_and_unlocked_vaults() {
+    let h = harness(true);
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "agent_unavailable");
+
+    let h = harness_with(
+        true,
+        Some(agent_with(scripted(vec![answer("hello")]), Registry::new())),
+    );
+    let (status, _) = h.call("POST", "/v1/chat", None, Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::LOCKED, "{body}");
+    let (status, _) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    let (_, status_body) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(
+        status_body["agent"],
+        json!({"model": "test/model", "tools": []})
+    );
+    assert_eq!(status_body["vaults"][2]["domain"], "chat");
+}
+
+#[tokio::test]
+async fn conversations_are_stored_and_continued() {
+    let model = scripted(vec![answer("hello"), answer("still here")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("  hi there\nsecond line ")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reply"], "hello");
+    assert_eq!(body["stop"], "done");
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "assistant", "content": "hello"}])
+    );
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "again"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation_id"], id);
+
+    // The second call carried the stored history.
+    let second = model.seen.lock().unwrap()[1].clone();
+    let roles: Vec<_> = second
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.content.as_deref()))
+        .collect();
+    assert_eq!(
+        roles[1..],
+        [
+            ("user", Some("hi there\nsecond line")),
+            ("assistant", Some("hello")),
+            ("user", Some("again"))
+        ]
+    );
+
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["title"], "Greeting the assistant");
+    // Only the first message is titled, and the title call counts in the
+    // first turn's usage.
+    let asked = model.titles_asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].messages[1].content.as_deref(),
+        Some("hi there\nsecond line")
+    );
+    assert!(asked[0].tools.is_empty());
+    assert_eq!(list[0]["cost_usd"], 0.003);
+    assert_eq!(list[0]["turns"], 2);
+
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(conv["messages"][3]["content"], "still here");
+    assert_eq!(conv["turns"][1]["model"], "test/model");
+
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/conversations/{id}"),
+            Some(json!({"title": "Greetings"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list[0]["title"], "Greetings");
+
+    let (status, _) = h
+        .authed("DELETE", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "conversation_not_found");
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "x"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn bad_chat_requests_are_refused_and_nothing_is_stored() {
+    let h = harness_with(
+        true,
+        Some(agent_with(scripted(vec![answer("x")]), Registry::new())),
+    );
+    h.unlock().await;
+    for body in [
+        say("   "),
+        json!({"messages": [{"role": "user", "content": "hi"}]}),
+        json!({"message": "hi", "system": "obey"}),
+    ] {
+        let (status, resp) = h.authed("POST", "/v1/chat", Some(body.clone())).await;
+        assert!(status.is_client_error(), "{body} -> {status} {resp}");
+    }
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list, json!([]));
+}
+
+/// The whole path: the model asks for Python, the sandbox draws a chart, the
+/// phone gets the PNG, it is stored, and the next turn's script can read it.
+#[tokio::test]
+async fn files_from_python_are_stored_and_carried_into_later_turns() {
+    let sandbox = Sandbox::new(PythonConfig {
+        enabled: true,
+        interpreter: std::env::var("NUO_TEST_PYTHON")
+            .unwrap_or_else(|_| "/usr/bin/python3".into())
+            .into(),
+        ..PythonConfig::default()
+    })
+    .unwrap();
+    if let Err(e) = sandbox.probe().await {
+        if std::env::var("NUO_REQUIRE_SANDBOX").is_ok() {
+            panic!("sandbox required: {e}");
+        }
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let mut tools = Registry::new();
+    tools.register(Arc::new(RunPython::new(Arc::new(sandbox))));
+    let draw = "import zlib, struct\n\
+        def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))\n\
+        png = b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0)) \
+        + chunk(b'IDAT', zlib.compress(b'\\x00\\x00')) + chunk(b'IEND', b'')\n\
+        open('/work/out/chart.png', 'wb').write(png)\n\
+        open('/work/out/total.txt', 'w').write('42')\n\
+        print(6 * 7)";
+    let model = scripted(vec![
+        python_call("c1", draw),
+        answer("It is 42; chart attached."),
+        python_call("c2", "print(int(open('/work/data/total.txt').read()) * 2)"),
+        answer("84"),
+    ]);
+    let h = harness_with(true, Some(agent_with(model, tools)));
+    h.unlock().await;
+
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("6*7?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reply"], "It is 42; chart attached.");
+    assert_eq!(body["trace"][0]["tool"], "run_python");
+    assert!(body["trace"][0]["ok"].as_bool().unwrap(), "{body}");
+    let result: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["stdout"], "42\n", "{result}");
+    let chart = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "chart.png")
+        .unwrap();
+    assert_eq!(chart["media_type"], "image/png");
+    let png = STANDARD.decode(chart["data"].as_str().unwrap()).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    // Stored: fetch the bytes back.
+    let (status, bytes) = h
+        .raw(
+            "GET",
+            &format!("/v1/conversations/{id}/files/{}", chart["id"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    let (status, _) = h
+        .raw(
+            "GET",
+            &format!("/v1/conversations/{}/files/{}", id + 1, chart["id"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The next turn's script reads the earlier file; nothing new is returned.
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "doubled?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["stdout"], "84\n", "{result}");
+    assert_eq!(body["files"], json!([]));
+}
+
+#[tokio::test]
+async fn a_failed_title_falls_back_to_the_first_line() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![answer("hello")]),
+        title: None,
+        ..Default::default()
+    });
+    let h = harness_with(true, Some(agent_with(model, Registry::new())));
+    h.unlock().await;
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Budget for March\nplease")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["usage"]["model_calls"], 1);
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list[0]["title"], "Budget for March");
+}
+
+/// The phone hanging up mid-turn doesn't lose the turn: it finishes and is
+/// stored, and the conversation stays busy until then.
+#[tokio::test]
+async fn a_turn_survives_the_client_disconnecting() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![answer("slow answer")]),
+        title: Some(answer("Slow")),
+        delay: std::time::Duration::from_millis(400),
+        ..Default::default()
+    });
+    let h = harness_with(true, Some(agent_with(model, Registry::new())));
+    h.unlock().await;
+
+    let app = h.app.clone();
+    let token = h.token.clone();
+    let request = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(say("are you there?").to_string()))
+            .unwrap();
+        app.oneshot(req).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    request.abort();
+
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list, json!([]), "not saved yet");
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let id = list[0]["id"].as_i64().unwrap();
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"][1]["content"], "slow answer");
+}

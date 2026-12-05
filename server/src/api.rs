@@ -1,0 +1,589 @@
+//! HTTP API. Everything except `/healthz` needs the paired device's token.
+
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use crate::{
+    agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage},
+    auth::DeviceAuth,
+    chat,
+    finance::strata::{self, ImportError, ImportSummary},
+    gateway::{Gateway, GatewayError, Message},
+    keys::KdfParams,
+    vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub vaults: Arc<Vaults>,
+    pub auth: DeviceAuth,
+    pub gateway: Option<Arc<Gateway>>,
+    /// None when no model is configured or there is no gateway.
+    pub agent: Option<Arc<Agent>>,
+    /// Conversations with a turn in flight.
+    chat_busy: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl AppState {
+    pub fn new(
+        vaults: Arc<Vaults>,
+        auth: DeviceAuth,
+        gateway: Option<Arc<Gateway>>,
+        agent: Option<Arc<Agent>>,
+    ) -> Self {
+        Self {
+            vaults,
+            auth,
+            gateway,
+            agent,
+            chat_busy: Arc::default(),
+        }
+    }
+}
+
+/// Backups are JSON; even years of transactions stay far below this.
+const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
+/// Chat carries the conversation so far; long ones with tool results add up.
+const CHAT_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+pub fn router(state: AppState) -> Router {
+    let protected = Router::new()
+        .route("/v1/status", get(status))
+        .route("/v1/kdf", get(kdf))
+        .route("/v1/unlock", post(unlock))
+        .route("/v1/lock", post(lock))
+        .route(
+            "/v1/finance/import/strata",
+            post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/chat",
+            post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
+        .route("/v1/conversations", get(list_conversations))
+        .route(
+            "/v1/conversations/{id}",
+            get(get_conversation)
+                .patch(rename_conversation)
+                .delete(delete_conversation),
+        )
+        .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_device,
+        ));
+
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(protected)
+        .with_state(state)
+}
+
+async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match token {
+        Some(t) if state.auth.verify(t) => next.run(req).await,
+        _ => ApiError::Unauthorized.into_response(),
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    /// False until `nuo-server init` has run.
+    initialized: bool,
+    vaults: Vec<VaultStatus>,
+    gateway_configured: bool,
+    /// Null when chat is off (no model configured or no gateway).
+    agent: Option<AgentStatus>,
+}
+
+#[derive(Serialize)]
+struct AgentStatus {
+    model: String,
+    tools: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+struct VaultStatus {
+    domain: Domain,
+    state: VaultState,
+}
+
+async fn status(State(state): State<AppState>) -> Json<Status> {
+    Json(Status {
+        initialized: state.vaults.is_initialized(),
+        vaults: Domain::ALL
+            .into_iter()
+            .map(|domain| VaultStatus {
+                domain,
+                state: state.vaults.state(domain),
+            })
+            .collect(),
+        gateway_configured: state.gateway.is_some(),
+        agent: state.agent.as_ref().map(|a| AgentStatus {
+            model: a.model_id().into(),
+            tools: a.tool_names(),
+        }),
+    })
+}
+
+/// Salt and Argon2 parameters, so the phone can derive the master key itself.
+async fn kdf(State(state): State<AppState>) -> Result<Json<KdfParams>, ApiError> {
+    Ok(Json(state.vaults.kdf_params()?))
+}
+
+/// Exactly one of the two.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnlockBody {
+    passphrase: Option<SecretString>,
+    /// The 32-byte master key, base64.
+    master_key: Option<SecretString>,
+}
+
+/// Unlock every vault.
+async fn unlock(
+    State(state): State<AppState>,
+    Json(body): Json<UnlockBody>,
+) -> Result<StatusCode, ApiError> {
+    enum Owned {
+        Passphrase(SecretString),
+        MasterKey(Zeroizing<[u8; KEY_LEN]>),
+    }
+    let secret = match (body.passphrase, body.master_key) {
+        (Some(p), None) => Owned::Passphrase(p),
+        (None, Some(k)) => {
+            let bytes = Zeroizing::new(
+                STANDARD
+                    .decode(k.expose_secret().as_bytes())
+                    .map_err(|_| ApiError::BadRequest)?,
+            );
+            let key: [u8; KEY_LEN] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| ApiError::BadRequest)?;
+            Owned::MasterKey(Zeroizing::new(key))
+        }
+        _ => return Err(ApiError::BadRequest),
+    };
+    let vaults = state.vaults.clone();
+    tokio::task::spawn_blocking(move || match &secret {
+        Owned::Passphrase(p) => vaults.unlock_all(Secret::Passphrase(p.expose_secret().as_bytes())),
+        Owned::MasterKey(k) => vaults.unlock_all(Secret::MasterKey(k)),
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Lock every vault: keys leave memory until the next unlock.
+async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    // Blocking: waits for work in progress in each vault to finish.
+    let vaults = state.vaults.clone();
+    tokio::task::spawn_blocking(move || vaults.lock_all())
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    /// The Strata backup file, base64.
+    backup: String,
+    passphrase: SecretString,
+    /// Replace the finance ledger if it already has data.
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn import_strata(
+    State(state): State<AppState>,
+    Json(body): Json<ImportBody>,
+) -> Result<Json<ImportSummary>, ApiError> {
+    // Fail fast, before spending a second on key derivation.
+    if state.vaults.state(Domain::Finance) != VaultState::Unlocked {
+        return Err(ApiError::Vault(VaultError::Locked));
+    }
+    let file = STANDARD
+        .decode(body.backup.as_bytes())
+        .map_err(|_| ApiError::Import(ImportError::NotABackup))?;
+    let vaults = state.vaults.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        // The slow part (310 000 PBKDF2 rounds) and the parse run before the
+        // finance vault is taken, so other work in it isn't held up.
+        let json = strata::decrypt(&file, body.passphrase.expose_secret())?;
+        let (created_at, ledger) = strata::parse(&json)?;
+        vaults.with_conn_try(Domain::Finance, |conn| {
+            strata::write(conn, &ledger, created_at, body.replace)
+        })
+    })
+    .await
+    .map_err(|_| ApiError::Internal)?
+    .map_err(ApiError::Import)?;
+    tracing::info!(
+        products = summary.products,
+        transactions = summary.transactions,
+        replaced = summary.replaced,
+        "imported Strata backup"
+    );
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatBody {
+    /// Omit to start a new conversation.
+    conversation_id: Option<i64>,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct ChatResponse {
+    conversation_id: i64,
+    turn_id: i64,
+    reply: Option<String>,
+    stop: StopReason,
+    /// What the turn added after the user's message (model messages, tool
+    /// calls and results), as stored.
+    messages: Vec<Message>,
+    trace: Vec<TraceStep>,
+    usage: TurnUsage,
+    /// Files the turn wrote (charts, CSVs), with their bytes in base64.
+    files: Vec<ChatFile>,
+}
+
+#[derive(Serialize)]
+struct ChatFile {
+    id: i64,
+    name: String,
+    media_type: &'static str,
+    size: usize,
+    data: String,
+}
+
+/// Longest user message accepted; far beyond anything typed.
+const MAX_MESSAGE_CHARS: usize = 100_000;
+
+/// Run blocking work against the chat vault.
+async fn chat_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
+) -> Result<R, ApiError> {
+    let vaults = state.vaults.clone();
+    Ok(
+        tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Chat, f))
+            .await
+            .map_err(|_| ApiError::Internal)??,
+    )
+}
+
+/// Marks a conversation as having a turn in flight; one at a time each.
+struct Busy {
+    set: Arc<Mutex<HashSet<i64>>>,
+    id: i64,
+}
+
+impl Busy {
+    fn acquire(state: &AppState, id: i64) -> Result<Self, ApiError> {
+        if !state.chat_busy.lock().unwrap().insert(id) {
+            return Err(ApiError::ConversationBusy);
+        }
+        Ok(Self {
+            set: state.chat_busy.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.set.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// One agent turn in a stored conversation. Needs every vault unlocked: the
+/// conversation lives in the chat vault and the agent's tools read the rest.
+async fn chat(
+    State(state): State<AppState>,
+    Json(body): Json<ChatBody>,
+) -> Result<Json<ChatResponse>, ApiError> {
+    let agent = state.agent.clone().ok_or(ApiError::AgentUnavailable)?;
+    if !state.vaults.is_initialized() {
+        return Err(ApiError::Vault(VaultError::NotInitialized));
+    }
+    if Domain::ALL
+        .into_iter()
+        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+    {
+        return Err(ApiError::Vault(VaultError::Locked));
+    }
+    let message = body.message.trim().to_string();
+    if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(ApiError::BadRequest);
+    }
+
+    let busy = body
+        .conversation_id
+        .map(|id| Busy::acquire(&state, id))
+        .transpose()?;
+    // The turn and its save run in their own task: if the phone disconnects,
+    // the handler is dropped but the turn (already paid for) still finishes
+    // and is stored, and the conversation stays busy until then.
+    let task = tokio::spawn(async move {
+        let _busy = busy;
+        let (mut history, files) = match body.conversation_id {
+            None => (Vec::new(), Vec::new()),
+            Some(id) => chat_db(&state, move |c| {
+                if !chat::exists(c, id)? {
+                    return Ok(None);
+                }
+                Ok(Some((chat::history(c, id)?, chat::latest_files(c, id)?)))
+            })
+            .await?
+            .ok_or(ApiError::ConversationNotFound)?,
+        };
+        history.push(Message::user(message.clone()));
+
+        let started_at = chrono::Utc::now().timestamp_millis();
+        // A new conversation is named by a model, in parallel with its first turn.
+        let (turn, title) = match body.conversation_id {
+            None => {
+                let (turn, title) =
+                    tokio::join!(agent.run_turn(history, files), agent.title(&message));
+                (turn?, title)
+            }
+            Some(_) => (agent.run_turn(history, files).await?, None),
+        };
+        let mut turn = turn;
+        let title = title.and_then(|t| {
+            // Billed whether or not the answer was usable.
+            turn.usage.add(t.usage.as_ref());
+            t.text
+        });
+        let turn = Arc::new(turn);
+
+        let model = agent.model_id().to_string();
+        let saved = {
+            let turn = turn.clone();
+            chat_db(&state, move |c| {
+                chat::save_turn(
+                    c,
+                    body.conversation_id,
+                    &message,
+                    title.as_deref(),
+                    &model,
+                    started_at,
+                    &turn,
+                )
+            })
+            .await?
+        };
+        Ok::<_, ApiError>((turn, saved))
+    });
+    let (turn, saved) = task.await.map_err(|_| ApiError::Internal)??;
+    let turn = Arc::into_inner(turn).ok_or(ApiError::Internal)?;
+    Ok(Json(ChatResponse {
+        conversation_id: saved.conversation_id,
+        turn_id: saved.turn_id,
+        reply: turn.reply,
+        stop: turn.stop,
+        messages: turn.messages,
+        trace: turn.trace,
+        usage: turn.usage,
+        files: turn
+            .files
+            .into_iter()
+            .zip(saved.file_ids)
+            .map(|(f, id)| ChatFile {
+                id,
+                media_type: chat::media_type(&f.name),
+                size: f.bytes.len(),
+                data: STANDARD.encode(&f.bytes),
+                name: f.name,
+            })
+            .collect(),
+    }))
+}
+
+async fn list_conversations(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<chat::ConversationSummary>>, ApiError> {
+    Ok(Json(chat_db(&state, chat::list).await?))
+}
+
+async fn get_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<chat::Conversation>, ApiError> {
+    chat_db(&state, move |c| chat::get(c, id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::ConversationNotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameBody {
+    title: String,
+}
+
+async fn rename_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<RenameBody>,
+) -> Result<StatusCode, ApiError> {
+    let title = body.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(ApiError::BadRequest);
+    }
+    match chat_db(&state, move |c| chat::rename(c, id, &title)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
+    }
+}
+
+async fn delete_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let _busy = Busy::acquire(&state, id)?;
+    match chat_db(&state, move |c| chat::delete(c, id)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
+    }
+}
+
+async fn get_file(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(i64, i64)>,
+) -> Result<Response, ApiError> {
+    let (media_type, bytes) = chat_db(&state, move |c| chat::file(c, id, file_id))
+        .await?
+        .ok_or(ApiError::FileNotFound)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Debug)]
+pub enum ApiError {
+    Unauthorized,
+    BadRequest,
+    Vault(VaultError),
+    Import(ImportError),
+    AgentUnavailable,
+    Agent(AgentError),
+    ConversationNotFound,
+    ConversationBusy,
+    FileNotFound,
+    Internal,
+}
+
+impl From<AgentError> for ApiError {
+    fn from(e: AgentError) -> Self {
+        ApiError::Agent(e)
+    }
+}
+
+impl From<VaultError> for ApiError {
+    fn from(e: VaultError) -> Self {
+        ApiError::Vault(e)
+    }
+}
+
+fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
+    match e {
+        VaultError::NotFound => (StatusCode::NOT_FOUND, "vault_not_found"),
+        VaultError::AlreadyExists => (StatusCode::CONFLICT, "vault_exists"),
+        VaultError::WrongKey => (StatusCode::FORBIDDEN, "wrong_passphrase"),
+        VaultError::NotInitialized => (StatusCode::CONFLICT, "not_initialized"),
+        VaultError::AlreadyInitialized => (StatusCode::CONFLICT, "already_initialized"),
+        VaultError::IncompleteSetup => (StatusCode::CONFLICT, "incomplete_setup"),
+        VaultError::TooNew { .. } => {
+            tracing::error!(error = %e, "vault too new");
+            (StatusCode::CONFLICT, "vault_too_new")
+        }
+        VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
+        VaultError::Locked => (StatusCode::LOCKED, "locked"),
+        VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {
+            tracing::error!(error = %e, "vault error");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut detail = None;
+        let (status, code) = match &self {
+            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
+            ApiError::Vault(e) => vault_error(e),
+            ApiError::Import(e) => match e {
+                ImportError::NotABackup => (StatusCode::BAD_REQUEST, "not_a_strata_backup"),
+                ImportError::WrongPassphrase => (StatusCode::FORBIDDEN, "wrong_passphrase"),
+                ImportError::UnsupportedVersion(_) => {
+                    detail = Some(e.to_string());
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "unsupported_backup_version",
+                    )
+                }
+                ImportError::Invalid(what) => {
+                    // Names the row and field, never values: safe to return, not logged.
+                    detail = Some(what.clone());
+                    (StatusCode::UNPROCESSABLE_ENTITY, "invalid_backup")
+                }
+                ImportError::NotEmpty => (StatusCode::CONFLICT, "finance_not_empty"),
+                ImportError::Vault(v) => vault_error(v),
+            },
+            ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
+            ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
+            ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
+            ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
+            ApiError::Agent(AgentError::BadHistory(what)) => {
+                detail = Some((*what).to_string());
+                (StatusCode::BAD_REQUEST, "bad_history")
+            }
+            ApiError::Agent(AgentError::Model(e)) => {
+                tracing::warn!(error = %e, "agent turn failed");
+                detail = Some(match e {
+                    GatewayError::Upstream { status, message } => format!("{status}: {message}"),
+                    other => other.to_string(),
+                });
+                (StatusCode::BAD_GATEWAY, "llm_error")
+            }
+            ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        };
+        let body = match detail {
+            Some(d) => json!({ "error": code, "detail": d }),
+            None => json!({ "error": code }),
+        };
+        (status, Json(body)).into_response()
+    }
+}

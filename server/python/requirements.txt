@@ -1,0 +1,9 @@
+# The only third-party libraries the agent's Python sandbox can import (doc 04).
+# Install into the venv named by [python] interpreter in nuo.toml:
+#   python3 -m venv /opt/nuo/python
+#   /opt/nuo/python/bin/pip install -r requirements.txt
+# The tool description shown to the model is built from this list.
+numpy==2.5.5
+pandas==3.1.2
+scipy==1.18.1
+matplotlib==3.11.2

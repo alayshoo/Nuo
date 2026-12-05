@@ -24,11 +24,15 @@ Nuo is a trusted personal agent that organizes, analyzes and answers questions a
 | D1 | Name: **Nuo**, for both app and agent |  |
 | D2 | Server: Hetzner, 2 vCPU / 4 GB RAM / 40 GB disk | Inference is remote, so the box only runs DB, scheduler, agent loop |
 | D3 | Inference: OpenRouter, **always** with zero data retention (ZDR) | Enforced in one gateway module; fail closed |
-| D4 | Encryption model: data encrypted at rest, **key held in server RAM after phone unlocks it** | Compromise chosen so proactive routines can run in the server |
+| D4 | Encryption model: data encrypted at rest, **keys held in server RAM after the user unlocks** | Compromise chosen so proactive routines can run in the server |
 | D5 | Android first, ingest **all** Health Connect data | |
 | D6 | Phone keeps an encrypted local cache (stats, chat) plus periodic encrypted backups from the server |  |
 | D7 | Everything in flight is encrypted | Tunnel/TLS; details in doc 02 |
 | D8 | Reuse selected code from Strata-V2 | Keep Strata running for now |
+| D9 | Server written in **Rust** (axum, tokio, rusqlite + SQLCipher) | Chosen for control over key material in RAM (wipe on lock, no GC copies), a small hardened single binary, and compile-time checks on tool arguments. Cost: Strata's Kotlin agent code is ported, not reused |
+| D10 | Interim host: Windows laptop at home, server in WSL2 (systemd), reached only over Tailscale | No Docker for now; moves to Hetzner (D2) unchanged. Setup in doc 05 |
+| D11 | Strata data comes into Nuo through Strata's encrypted backup file, imported by the server | Finance model follows the Nuo app's (`Ledger.kt`): Strata's plus sub-categories and renames |
+| D12 | **One passphrase unlocks everything** (Argon2id, then a key per vault). The phone encrypts everything it stores under a biometric-bound Keystore key | Replaces Strata-style random master secret plus recovery phrase. Covers AFU extraction on the phone; doc 02 |
 
 ## Principles
 

@@ -18,7 +18,8 @@
 ## Phone responsibilities
 
 - Read Health Connect and upload data.
-- Hold the user's master secret; unlock server vault on demand (biometric).
+- Unlock the server's vaults on demand: passphrase once, then biometric (doc 02).
+- Encrypt everything it stores under a biometric-bound Keystore key.
 - Chat interface; show tool-call traces (useful for debugging routines).
 - Keep an encrypted cache of daily stats and chat history for offline viewing.
 - Store periodic encrypted backups pulled from the server.
@@ -41,12 +42,12 @@ One small service plus a scheduler, no containers required for v1:
 
 ## Vault layout
 
-One vault per domain (`health`, later `finance`), each its own encrypted database file with its own key. The agent context for a domain can only open that domain's vault.
+One vault per domain (`finance`, `health`, `chat` for conversations), each its own encrypted database file with its own key derived from the one passphrase. The agent context for a domain can only open that domain's vault.
 
 ## Chat flow (one turn)
 
 1. Phone sends message over the tunnel.
-2. Server checks the vault key is in RAM (else replies "locked", phone prompts biometric unlock).
+2. Server checks the vaults are unlocked (else replies "locked"; the phone asks for a biometric and sends the master key).
 3. Agent loop runs: LLM requests tool calls, server executes them against the vault, results go back to the LLM via the ZDR gateway.
 4. Final answer and trace stream back to the phone.
 
@@ -54,7 +55,8 @@ One vault per domain (`health`, later `finance`), each its own encrypted databas
 
 | Piece | Choice |
 |---|---|
-| Server language | **Open**: Kotlin (max reuse of Strata agent code) vs TypeScript/Python (faster data-analysis iteration) |
-| Vault | SQLite + SQLCipher (or equivalent) |
+| Server language | **Rust** (D9): axum + tokio, `rusqlite` with bundled SQLCipher, `reqwest` for OpenRouter. Code in `server/` |
+| Vault | SQLite + SQLCipher, one file per domain, raw 256-bit key per domain |
 | Phone | Kotlin, Compose, Room + SQLCipher, same patterns as Strata |
-| Transport | WireGuard/Tailscale |
+| Transport | Tailscale; server binds to its tailnet IP only |
+| Host | Home laptop in WSL2 for now (D10, doc 05), Hetzner later |
