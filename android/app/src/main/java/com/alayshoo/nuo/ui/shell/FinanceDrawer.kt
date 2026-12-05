@@ -43,6 +43,7 @@ import com.alayshoo.nuo.ui.theme.Poppins
 enum class FinancePage(val title: String, val icon: Int) {
     Holdings("Holdings", R.drawable.ic_holdings),
     Transactions("Transactions", R.drawable.ic_transactions),
+    Goals("Goals", R.drawable.ic_goals),
     Records("Records", R.drawable.ic_records),
     Setup("Setup", R.drawable.ic_settings),
 }
@@ -84,6 +85,7 @@ fun FinanceDrawer(
             listOf(
                 FinancePage.Holdings to moneyShort(glance.netWorthNow),
                 FinancePage.Transactions to "$thisMonth this month",
+                FinancePage.Goals to "${ledger.goals.size} goals",
                 FinancePage.Records to "${records.count { !it.reverted }} changes",
             ).forEach { (page, figure) ->
                 val on = current == page

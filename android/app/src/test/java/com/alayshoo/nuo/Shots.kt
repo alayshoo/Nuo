@@ -219,7 +219,7 @@ class Shots {
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             save("pages_${theme}_menu")
-            for (page in listOf("Holdings", "Transactions", "Records", "Setup")) {
+            for (page in listOf("Holdings", "Transactions", "Goals", "Records", "Setup")) {
                 compose.onAllNodesWithText(page)[0].performClick()
                 advance(1_500)
                 if (page == "Records") {

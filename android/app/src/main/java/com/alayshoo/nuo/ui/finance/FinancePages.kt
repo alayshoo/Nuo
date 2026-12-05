@@ -80,6 +80,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
         when (page) {
             FinancePage.Holdings -> HoldingsPage(ledger)
             FinancePage.Transactions -> TransactionsPage(ledger)
+            FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
             FinancePage.Setup -> SetupPage(ledger)
         }
@@ -161,6 +162,36 @@ internal fun Line(
  * Where everything is: today's total, how it splits across asset classes, and
  * each institution with the products held there.
  */
+/** Every goal: what is put aside across them, then each with its pie and how far along it is. */
+@Composable
+private fun GoalsPage(ledger: Ledger) {
+    val colors = MaterialTheme.colorScheme
+    val saved = ledger.goals.sumOf { it.saved.toDouble() }
+    val target = ledger.goals.sumOf { it.target.toDouble() }
+    Page {
+        item {
+            Column(Modifier.padding(horizontal = 4.dp)) {
+                Text("Saved towards goals", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                Text(money(saved), style = Hero, color = colors.onSurface)
+                Spacer(Modifier.height(4.dp))
+                Text("${percent(if (target > 0) saved / target else 0.0)} of ${money(target)} across ${ledger.goals.size} goals", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+            }
+        }
+        item(key = "goals") {
+            Card {
+                ledger.goals.forEach { g ->
+                    Line(
+                        g.name,
+                        subtitle = "${money(g.saved.toDouble())} of ${money(g.target.toDouble())}",
+                        trailing = percent(g.progress),
+                        leading = { GoalPie(g.progress, g.series.color, Modifier.size(40.dp)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HoldingsPage(ledger: Ledger) {
     val colors = MaterialTheme.colorScheme
