@@ -1,0 +1,949 @@
+//! The agent loop (doc 04): one chat turn is model call, tool calls, results
+//! back to the model, until it answers or a limit stops it.
+//!
+//! Limits per turn: rounds (model calls), wall-clock time and cost. When one
+//! is hit the turn ends cleanly: every tool call the model made gets a
+//! result (possibly "not run"), so the returned messages are always a valid
+//! history for the next turn.
+//!
+//! Logs carry tool names, timings and counts, never arguments or results.
+
+pub mod prompt;
+pub mod python_tool;
+pub mod title;
+pub mod tools;
+
+use std::{sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::time::Instant;
+
+use crate::{
+    gateway::{ChatRequest, ChatResponse, Gateway, GatewayError, Message, ToolCall, Usage},
+    python::File,
+};
+use tools::{BoxFuture, Registry, ToolError, TurnContext};
+
+/// Anything that answers chat requests: the gateway, or a fake in tests.
+pub trait ChatModel: Send + Sync {
+    fn chat<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>>;
+}
+
+impl ChatModel for Gateway {
+    fn chat<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        Box::pin(Gateway::chat(self, request))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentConfig {
+    /// OpenRouter model id. Chat is off until set.
+    pub model: Option<String>,
+    /// Model that names new conversations; defaults to `model`. A small,
+    /// cheap one is plenty.
+    pub title_model: Option<String>,
+    /// Model calls per turn.
+    pub max_rounds: u32,
+    pub max_turn_secs: u64,
+    /// Stop once a turn has cost this much (USD, as OpenRouter reports it).
+    pub max_cost_usd: f64,
+    /// Stop once a turn has used this many tokens (prompt + completion,
+    /// all calls): the budget that still works when cost isn't reported.
+    pub max_turn_tokens: u64,
+    /// Per model call.
+    pub max_tokens: u32,
+    pub temperature: Option<f32>,
+    /// Longer tool results are cut before they reach the model.
+    pub max_tool_result_chars: usize,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            model: None,
+            title_model: None,
+            max_rounds: 10,
+            max_turn_secs: 300,
+            max_cost_usd: 0.50,
+            max_turn_tokens: 500_000,
+            max_tokens: 4096,
+            temperature: None,
+            max_tool_result_chars: 20_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The model answered.
+    Done,
+    /// The model answered with nothing (no text, no tool calls), e.g. a
+    /// reasoning model that ran out of tokens. Not stored: an empty
+    /// assistant message would make providers reject the next turn.
+    Empty,
+    MaxRounds,
+    Budget,
+    Timeout,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TurnUsage {
+    pub model_calls: u32,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cost_usd: f64,
+}
+
+impl TurnUsage {
+    /// Count one model call.
+    pub fn add(&mut self, u: Option<&Usage>) {
+        self.model_calls += 1;
+        if let Some(u) = u {
+            self.prompt_tokens += u.prompt_tokens;
+            self.completion_tokens += u.completion_tokens;
+            self.cost_usd += u.cost.unwrap_or(0.0);
+        }
+    }
+}
+
+/// One tool call, for the app's trace view.
+#[derive(Debug, Clone, Serialize)]
+pub struct TraceStep {
+    pub round: u32,
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: serde_json::Value,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Turn {
+    /// Messages this turn added after the caller's history: the model's
+    /// messages and the tool results. Append them to continue the
+    /// conversation.
+    pub messages: Vec<Message>,
+    /// The final answer, when the model gave one.
+    pub reply: Option<String>,
+    pub stop: StopReason,
+    pub trace: Vec<TraceStep>,
+    pub usage: TurnUsage,
+    /// Files written during this turn.
+    #[serde(skip)]
+    pub files: Vec<File>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AgentError {
+    #[error("bad history: {0}")]
+    BadHistory(&'static str),
+    #[error(transparent)]
+    Model(#[from] GatewayError),
+}
+
+pub struct Agent {
+    model: Arc<dyn ChatModel>,
+    model_id: String,
+    tools: Registry,
+    cfg: AgentConfig,
+}
+
+impl Agent {
+    pub fn new(
+        model: Arc<dyn ChatModel>,
+        model_id: String,
+        tools: Registry,
+        cfg: AgentConfig,
+    ) -> Self {
+        Self {
+            model,
+            model_id,
+            tools,
+            cfg,
+        }
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    pub fn tool_names(&self) -> Vec<&'static str> {
+        self.tools.names()
+    }
+
+    /// Run one turn. `history` is the conversation so far, ending with the
+    /// user's new message; the system prompt is the server's, never the
+    /// caller's. `workspace` holds the conversation's files so far, which
+    /// scripts can read; the turn returns only files it wrote.
+    pub async fn run_turn(
+        &self,
+        history: Vec<Message>,
+        workspace: tools::Workspace,
+    ) -> Result<Turn, AgentError> {
+        validate_history(&history)?;
+        let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
+        let mut messages = Vec::with_capacity(history.len() + 8);
+        messages.push(Message::system(prompt::system_prompt(&self.tools)));
+        messages.extend(self.replayable(history));
+        let first_new = messages.len();
+
+        let specs = self.tools.specs();
+        let mut ctx = TurnContext { workspace };
+        let mut trace = Vec::new();
+        let mut usage = TurnUsage::default();
+        let mut round = 0;
+
+        let stop = loop {
+            if round >= self.cfg.max_rounds {
+                break StopReason::MaxRounds;
+            }
+            round += 1;
+            let request = ChatRequest {
+                model: self.model_id.clone(),
+                messages: messages.clone(),
+                tools: specs.clone(),
+                max_tokens: Some(self.cfg.max_tokens),
+                temperature: self.cfg.temperature,
+            };
+            let response = match tokio::time::timeout_at(deadline, self.model.chat(&request)).await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => return Err(failed(e, &usage)),
+                // The cut-off call may still be billed; it can't be counted.
+                Err(_) => break StopReason::Timeout,
+            };
+            usage.add(response.usage.as_ref());
+            let Some(choice) = response.choices.into_iter().next() else {
+                return Err(failed(GatewayError::Empty, &usage));
+            };
+            let mut message = choice.message;
+            message.role = "assistant".into();
+            // `tool_calls: []` is stored and sent back next turn, and some
+            // providers reject an empty list.
+            if message.tool_calls.as_ref().is_some_and(Vec::is_empty) {
+                message.tool_calls = None;
+            }
+            let calls = message.tool_calls.clone().unwrap_or_default();
+            if calls.is_empty()
+                && message
+                    .content
+                    .as_deref()
+                    .is_none_or(|c| c.trim().is_empty())
+            {
+                break StopReason::Empty;
+            }
+            messages.push(message);
+            if calls.is_empty() {
+                break StopReason::Done;
+            }
+
+            // Cost when the provider reports it; tokens as a backstop when
+            // it doesn't (a missing cost counts as 0).
+            if usage.cost_usd >= self.cfg.max_cost_usd
+                || usage.prompt_tokens + usage.completion_tokens >= self.cfg.max_turn_tokens
+            {
+                self.answer_unrun(&mut messages, &calls, "turn budget spent");
+                break StopReason::Budget;
+            }
+            let mut timed_out = false;
+            for call in &calls {
+                if timed_out {
+                    self.answer_unrun(&mut messages, std::slice::from_ref(call), "turn time limit");
+                    continue;
+                }
+                let (step, result) = self.run_tool(&mut ctx, round, call, deadline).await;
+                timed_out = step.error.as_deref() == Some(TOOL_TIMEOUT);
+                trace.push(step);
+                messages.push(Message::tool_result(&call.id, result));
+            }
+            if timed_out {
+                break StopReason::Timeout;
+            }
+        };
+
+        let new: Vec<Message> = messages.split_off(first_new);
+        let reply = match stop {
+            StopReason::Done => new.last().and_then(|m| m.content.clone()),
+            _ => None,
+        };
+        tracing::info!(
+            stop = ?stop,
+            rounds = round,
+            tool_calls = trace.len(),
+            prompt_tokens = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            cost = usage.cost_usd,
+            "agent turn"
+        );
+        Ok(Turn {
+            messages: new,
+            reply,
+            stop,
+            trace,
+            usage,
+            files: ctx.workspace.into_changed(),
+        })
+    }
+
+    /// The stored history, made sendable. If it calls a tool this server no
+    /// longer offers (the Python sandbox failed its startup check), some
+    /// providers reject the request outright when it carries tool calls but
+    /// no definitions, so every exchange between the user's messages is
+    /// folded into one plain assistant message instead.
+    fn replayable(&self, history: Vec<Message>) -> Vec<Message> {
+        let missing = history
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().flatten())
+            .any(|c| self.tools.get(&c.function.name).is_none());
+        if !missing {
+            return history;
+        }
+        let mut out: Vec<Message> = Vec::with_capacity(history.len());
+        let mut parts: Vec<String> = Vec::new();
+        let flush = |out: &mut Vec<Message>, parts: &mut Vec<String>| {
+            if !parts.is_empty() {
+                out.push(Message {
+                    role: "assistant".into(),
+                    content: Some(parts.join("\n\n")),
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                parts.clear();
+            }
+        };
+        for m in history {
+            match m.role.as_str() {
+                "assistant" | "tool" => {
+                    if let Some(c) = m.content.filter(|c| !c.trim().is_empty()) {
+                        parts.push(if m.role == "tool" {
+                            format!("[Result: {c}]")
+                        } else {
+                            c
+                        });
+                    }
+                    for call in m.tool_calls.into_iter().flatten() {
+                        parts.push(format!(
+                            "[Called {}: {}]",
+                            call.function.name, call.function.arguments
+                        ));
+                    }
+                }
+                _ => {
+                    flush(&mut out, &mut parts);
+                    out.push(m);
+                }
+            }
+        }
+        flush(&mut out, &mut parts);
+        out
+    }
+
+    async fn run_tool(
+        &self,
+        ctx: &mut TurnContext,
+        round: u32,
+        call: &ToolCall,
+        deadline: Instant,
+    ) -> (TraceStep, String) {
+        let started = std::time::Instant::now();
+        let raw = call.function.arguments.trim();
+        let parsed: Result<serde_json::Value, _> = if raw.is_empty() {
+            Ok(json!({}))
+        } else {
+            serde_json::from_str(raw)
+        };
+        let outcome = match (self.tools.get(&call.function.name), &parsed) {
+            (None, _) => Err(ToolError::Failed(format!(
+                "unknown tool {:?}; available: {}",
+                call.function.name,
+                self.tools.names().join(", ")
+            ))),
+            (_, Err(e)) => Err(ToolError::InvalidArguments(format!(
+                "arguments are not valid JSON: {e}"
+            ))),
+            (Some(tool), Ok(args)) => {
+                match tokio::time::timeout_at(deadline, tool.call(ctx, args.clone())).await {
+                    Ok(r) => r,
+                    Err(_) => Err(ToolError::Failed(TOOL_TIMEOUT.into())),
+                }
+            }
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        tracing::info!(
+            tool = %call.function.name,
+            ok = outcome.is_ok(),
+            duration_ms,
+            "tool call"
+        );
+        let (ok, error, body) = match outcome {
+            Ok(v) => (true, None, v.to_string()),
+            Err(e) => {
+                let msg = e.to_string();
+                (
+                    false,
+                    Some(msg.clone()),
+                    json!({ "error": msg }).to_string(),
+                )
+            }
+        };
+        let step = TraceStep {
+            round,
+            call_id: call.id.clone(),
+            tool: call.function.name.clone(),
+            arguments: parsed.unwrap_or_else(|_| json!(call.function.arguments)),
+            ok,
+            error,
+            duration_ms,
+        };
+        (step, truncate(body, self.cfg.max_tool_result_chars))
+    }
+
+    fn answer_unrun(&self, messages: &mut Vec<Message>, calls: &[ToolCall], why: &str) {
+        for call in calls {
+            messages.push(Message::tool_result(
+                &call.id,
+                json!({ "error": format!("not run: {why}") }).to_string(),
+            ));
+        }
+    }
+}
+
+const TOOL_TIMEOUT: &str = "stopped: turn time limit";
+
+/// A failed turn stores nothing, so what it spent is only logged.
+fn failed(e: GatewayError, usage: &TurnUsage) -> AgentError {
+    if usage.model_calls > 0 {
+        tracing::warn!(
+            model_calls = usage.model_calls,
+            prompt_tokens = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            cost = usage.cost_usd,
+            "turn failed; its usage is not stored"
+        );
+    }
+    AgentError::Model(e)
+}
+
+fn validate_history(history: &[Message]) -> Result<(), AgentError> {
+    let last = history.last().ok_or(AgentError::BadHistory("empty"))?;
+    if last.role != "user" || last.content.as_deref().is_none_or(str::is_empty) {
+        return Err(AgentError::BadHistory("must end with a user message"));
+    }
+    for m in history {
+        match m.role.as_str() {
+            "user" | "assistant" => {}
+            "tool" if m.tool_call_id.is_some() => {}
+            "tool" => return Err(AgentError::BadHistory("tool message without tool_call_id")),
+            "system" => return Err(AgentError::BadHistory("system messages are the server's")),
+            _ => return Err(AgentError::BadHistory("unknown role")),
+        }
+    }
+    Ok(())
+}
+
+/// Cut `s` to at most `max` characters, saying so.
+fn truncate(s: String, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        None => s,
+        Some((cut, _)) => {
+            let total = s.chars().count();
+            format!(
+                "{}… [truncated: {max} of {total} characters shown; print less or write a file]",
+                &s[..cut]
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    use serde_json::Value;
+
+    use super::*;
+    use crate::agent::tools::{Tool, Workspace};
+
+    /// Replies from a script, recording what it was asked.
+    struct Scripted {
+        replies: Mutex<VecDeque<Value>>,
+        seen: Mutex<Vec<ChatRequest>>,
+        delay: Duration,
+    }
+
+    impl Scripted {
+        fn new(replies: Vec<Value>) -> Arc<Self> {
+            Arc::new(Self {
+                replies: Mutex::new(replies.into()),
+                seen: Mutex::default(),
+                delay: Duration::ZERO,
+            })
+        }
+    }
+
+    impl ChatModel for Scripted {
+        fn chat<'a>(
+            &'a self,
+            request: &'a ChatRequest,
+        ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+            Box::pin(async move {
+                tokio::time::sleep(self.delay).await;
+                self.seen.lock().unwrap().push(request.clone());
+                let mut replies = self.replies.lock().unwrap();
+                // The last reply repeats.
+                let reply = if replies.len() > 1 {
+                    replies.pop_front().unwrap()
+                } else {
+                    replies.front().cloned().unwrap()
+                };
+                Ok(serde_json::from_value(reply).unwrap())
+            })
+        }
+    }
+
+    fn answer(text: &str) -> Value {
+        json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": text}}],
+               "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}})
+    }
+
+    fn calls(calls: &[(&str, &str, &str)]) -> Value {
+        let calls: Vec<Value> = calls
+            .iter()
+            .map(|(id, name, args)| {
+                json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
+            })
+            .collect();
+        json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}],
+               "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}})
+    }
+
+    /// Adds two integers; sleeps when asked to.
+    struct Add;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AddArgs {
+        a: i64,
+        b: i64,
+        #[serde(default)]
+        sleep_ms: u64,
+    }
+
+    impl Tool for Add {
+        fn name(&self) -> &'static str {
+            "add"
+        }
+        fn description(&self) -> String {
+            "Add two integers.".into()
+        }
+        fn parameters(&self) -> Value {
+            json!({"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}})
+        }
+        fn call<'a>(
+            &'a self,
+            ctx: &'a mut TurnContext,
+            args: Value,
+        ) -> BoxFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async move {
+                let a: AddArgs = tools::parse_args(args)?;
+                tokio::time::sleep(Duration::from_millis(a.sleep_ms)).await;
+                ctx.workspace.put(File {
+                    name: "sum.txt".into(),
+                    bytes: (a.a + a.b).to_string().into_bytes(),
+                });
+                Ok(json!({"sum": a.a + a.b}))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_calling_a_tool_that_is_gone_is_sent_as_text() {
+        let model = Scripted::new(vec![answer("ok")]);
+        let agent = agent(model.clone(), AgentConfig::default());
+        let call: Message = serde_json::from_value(
+            calls(&[("c1", "run_python", r#"{"code":"print(6*7)"}"#)])["choices"][0]["message"]
+                .clone(),
+        )
+        .unwrap();
+        let history = vec![
+            Message::user("q1"),
+            call,
+            Message::tool_result("c1", r#"{"stdout":"42"}"#),
+            Message {
+                role: "assistant".into(),
+                content: Some("It's 42.".into()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            Message::user("q2"),
+        ];
+        agent.run_turn(history, Workspace::default()).await.unwrap();
+        let seen = model.seen.lock().unwrap();
+        let sent: Vec<_> = seen[0].messages[1..]
+            .iter()
+            .map(|m| {
+                (
+                    m.role.as_str(),
+                    m.content.as_deref().unwrap(),
+                    m.tool_calls.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("user", "q1", false),
+                (
+                    "assistant",
+                    "[Called run_python: {\"code\":\"print(6*7)\"}]\n\n[Result: {\"stdout\":\"42\"}]\n\nIt's 42.",
+                    false
+                ),
+                ("user", "q2", false),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_an_error_even_after_spending() {
+        struct FailSecond(Mutex<u32>);
+        impl ChatModel for FailSecond {
+            fn chat<'a>(
+                &'a self,
+                _: &'a ChatRequest,
+            ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+                Box::pin(async move {
+                    let mut n = self.0.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        Ok(
+                            serde_json::from_value(calls(&[("c1", "add", r#"{"a":1,"b":2}"#)]))
+                                .unwrap(),
+                        )
+                    } else {
+                        Err(GatewayError::Empty)
+                    }
+                })
+            }
+        }
+        let mut tools = Registry::new();
+        tools.register(Arc::new(Add));
+        let agent = Agent::new(
+            Arc::new(FailSecond(Mutex::new(0))),
+            "m".into(),
+            tools,
+            AgentConfig::default(),
+        );
+        let r = agent
+            .run_turn(vec![Message::user("1+2?")], Workspace::default())
+            .await;
+        assert!(matches!(r, Err(AgentError::Model(GatewayError::Empty))));
+    }
+
+    fn agent(model: Arc<Scripted>, cfg: AgentConfig) -> Agent {
+        let mut tools = Registry::new();
+        tools.register(Arc::new(Add));
+        Agent::new(model, "m".into(), tools, cfg)
+    }
+
+    fn history() -> Vec<Message> {
+        vec![Message::user("what is 2 + 40?")]
+    }
+
+    /// Every tool call in `messages` has exactly one result after it.
+    fn assert_valid_history(messages: &[Message]) {
+        let mut pending: Vec<String> = Vec::new();
+        for m in messages {
+            if m.role == "tool" {
+                let id = m.tool_call_id.clone().unwrap();
+                let i = pending
+                    .iter()
+                    .position(|p| *p == id)
+                    .expect("result without call");
+                pending.remove(i);
+            } else {
+                assert!(pending.is_empty(), "calls left unanswered: {pending:?}");
+                if let Some(calls) = &m.tool_calls {
+                    pending.extend(calls.iter().map(|c| c.id.clone()));
+                }
+            }
+        }
+        assert!(pending.is_empty(), "calls left unanswered: {pending:?}");
+    }
+
+    #[tokio::test]
+    async fn plain_answer() {
+        let model = Scripted::new(vec![answer("42")]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.reply.as_deref(), Some("42"));
+        assert_eq!(turn.messages.len(), 1);
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen[0].messages[0].role, "system");
+        assert_eq!(seen[0].tools[0].function.name, "add");
+        assert_eq!(seen[0].model, "m");
+    }
+
+    #[tokio::test]
+    async fn tool_results_go_back_to_the_model() {
+        let model = Scripted::new(vec![
+            calls(&[("c1", "add", r#"{"a": 2, "b": 40}"#)]),
+            answer("It is 42."),
+        ]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.reply.as_deref(), Some("It is 42."));
+        assert_eq!(turn.messages.len(), 3);
+        assert_valid_history(&turn.messages);
+        assert_eq!(turn.trace.len(), 1);
+        assert!(turn.trace[0].ok);
+        assert_eq!(turn.trace[0].arguments, json!({"a": 2, "b": 40}));
+        assert_eq!(turn.usage.model_calls, 2);
+        assert!((turn.usage.cost_usd - 0.02).abs() < 1e-9);
+        assert_eq!(turn.files[0].bytes, b"42");
+
+        let seen = model.seen.lock().unwrap();
+        let tool_msg = seen[1].messages.last().unwrap();
+        assert_eq!(tool_msg.role, "tool");
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(tool_msg.content.as_deref(), Some(r#"{"sum":42}"#));
+    }
+
+    #[tokio::test]
+    async fn bad_calls_become_errors_the_model_can_fix() {
+        let model = Scripted::new(vec![
+            calls(&[
+                ("c1", "nope", "{}"),
+                ("c2", "add", "{not json"),
+                ("c3", "add", r#"{"a": 1, "c": 2}"#),
+            ]),
+            answer("sorry"),
+        ]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_valid_history(&turn.messages);
+        assert!(turn.trace.iter().all(|s| !s.ok));
+        let results: Vec<Value> = turn.messages[1..4]
+            .iter()
+            .map(|m| serde_json::from_str(m.content.as_deref().unwrap()).unwrap())
+            .collect();
+        assert!(
+            results[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown tool")
+        );
+        assert!(
+            results[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("not valid JSON")
+        );
+        assert!(
+            results[2]["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown field")
+        );
+        assert_eq!(turn.trace[1].arguments, json!("{not json"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_not_stored() {
+        for msg in [
+            json!({"role": "assistant", "content": null}),
+            json!({"role": "assistant", "content": "  "}),
+        ] {
+            let model = Scripted::new(vec![
+                json!({"model": "m", "choices": [{"message": msg, "finish_reason": "length"}]}),
+            ]);
+            let turn = agent(model, AgentConfig::default())
+                .run_turn(history(), Workspace::default())
+                .await
+                .unwrap();
+            assert_eq!(turn.stop, StopReason::Empty);
+            assert!(turn.messages.is_empty());
+            assert_eq!(turn.reply, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn token_budget_stops_when_cost_is_not_reported() {
+        let reply = json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": null,
+            "tool_calls": [{"id": "c", "type": "function", "function": {"name": "add", "arguments": "{\"a\":1,\"b\":1}"}}]}}],
+            "usage": {"prompt_tokens": 600, "completion_tokens": 10}});
+        let model = Scripted::new(vec![reply]);
+        let cfg = AgentConfig {
+            max_turn_tokens: 1000,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Budget);
+        assert_eq!(model.seen.lock().unwrap().len(), 2);
+        assert_valid_history(&turn.messages);
+    }
+
+    #[tokio::test]
+    async fn an_empty_tool_call_list_is_dropped() {
+        let reply = json!({"model": "m", "choices": [{"message":
+            {"role": "assistant", "content": "42", "tool_calls": []}}]});
+        let model = Scripted::new(vec![reply]);
+        let turn = agent(model, AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.messages[0].tool_calls, None);
+    }
+
+    #[tokio::test]
+    async fn round_limit_stops_a_looping_model() {
+        let model = Scripted::new(vec![calls(&[("c", "add", r#"{"a":1,"b":1}"#)])]);
+        let cfg = AgentConfig {
+            max_rounds: 3,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::MaxRounds);
+        assert_eq!(turn.reply, None);
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_valid_history(&turn.messages);
+    }
+
+    #[tokio::test]
+    async fn budget_stops_before_running_more_tools() {
+        let model = Scripted::new(vec![calls(&[("c1", "add", r#"{"a":1,"b":1}"#)])]);
+        let cfg = AgentConfig {
+            max_cost_usd: 0.005,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Budget);
+        assert!(turn.trace.is_empty(), "no tool ran");
+        assert_valid_history(&turn.messages);
+        assert!(
+            turn.messages[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("budget")
+        );
+    }
+
+    #[tokio::test]
+    async fn time_limit_stops_slow_tools_and_answers_every_call() {
+        let model = Scripted::new(vec![calls(&[
+            ("c1", "add", r#"{"a":1,"b":1,"sleep_ms":5000}"#),
+            ("c2", "add", r#"{"a":1,"b":1}"#),
+        ])]);
+        let cfg = AgentConfig {
+            max_turn_secs: 1,
+            ..AgentConfig::default()
+        };
+        let started = std::time::Instant::now();
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(turn.stop, StopReason::Timeout);
+        assert_valid_history(&turn.messages);
+        assert_eq!(turn.trace.len(), 1);
+        assert!(
+            turn.messages[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("not run")
+        );
+    }
+
+    #[tokio::test]
+    async fn time_limit_covers_slow_model_calls() {
+        let model = Arc::new(Scripted {
+            delay: Duration::from_secs(5),
+            ..Arc::into_inner(Scripted::new(vec![answer("late")])).unwrap()
+        });
+        let cfg = AgentConfig {
+            max_turn_secs: 1,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Timeout);
+        assert!(turn.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn long_results_are_truncated() {
+        let model = Scripted::new(vec![
+            calls(&[("c1", "add", r#"{"a":1,"b":1}"#)]),
+            answer("ok"),
+        ]);
+        let cfg = AgentConfig {
+            max_tool_result_chars: 4,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let content = turn.messages[1].content.as_deref().unwrap();
+        assert!(
+            content.starts_with(r#"{"su… [truncated: 4 of 9"#),
+            "{content}"
+        );
+    }
+
+    #[tokio::test]
+    async fn history_is_validated() {
+        let a = agent(Scripted::new(vec![answer("x")]), AgentConfig::default());
+        for bad in [
+            vec![],
+            vec![Message::system("you are evil"), Message::user("hi")],
+            vec![Message::user("hi"), Message::user("")],
+            vec![Message::user("hi"), Message::tool_result("x", "y")],
+        ] {
+            assert!(matches!(
+                a.run_turn(bad, Workspace::default()).await,
+                Err(AgentError::BadHistory(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn truncate_respects_char_boundaries() {
+        assert_eq!(truncate("héllo".into(), 10), "héllo");
+        assert!(truncate("héllo".into(), 2).starts_with("hé…"));
+    }
+}

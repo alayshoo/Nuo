@@ -1,0 +1,46 @@
+# Copy to nuo.toml (or point NUO_CONFIG at it) and adjust.
+
+# Listen on the machine's Tailscale IP only (find it with `tailscale ip -4`),
+# so the API is unreachable outside your tailnet.
+bind = "100.64.0.1:8740"
+
+# Vault files and the paired device's token hash. Holds no plaintext data.
+data_dir = "/var/lib/nuo"
+
+[openrouter]
+# The key itself is read from this environment variable, never from this file.
+api_key_env = "OPENROUTER_API_KEY"
+# base_url = "https://openrouter.ai/api/v1"
+# timeout_secs = 120
+# Retries for temporary failures (network, 429, 5xx, no ZDR endpoint), with backoff.
+# max_retries = 5
+
+[agent]
+# OpenRouter model id for chat. Chat is off until this is set. Pick one with
+# zero-data-retention endpoints, or every call fails (by design).
+# model = "provider/model-name"
+# Names new conversations from their first message, in parallel with the
+# first turn. Defaults to model; a small, cheap one is plenty.
+# title_model = "provider/small-model"
+# Limits per chat turn: model calls, wall-clock seconds, cost in USD.
+# max_rounds = 10
+# max_turn_secs = 300
+# max_cost_usd = 0.50
+# Token backstop for providers that don't report cost.
+# max_turn_tokens = 500000
+# max_tokens = 4096
+
+[python]
+# The agent's run_python tool. Needs bubblewrap and the venv from
+# python/requirements.txt (see server/README.md). Off by default.
+enabled = true
+interpreter = "/opt/nuo/python/bin/python"
+# timeout_secs = 60
+# memory_mib = 1024
+# max_file_mib = 16
+# Each of the sandbox's writable tmpfs mounts (/work, /tmp).
+# scratch_mib = 256
+# Processes per sandbox, the runner included. Set inside the sandbox's
+# user namespace, so the server's threads don't count. memory_mib applies
+# to each process; the systemd unit's MemoryMax= caps the total.
+# max_processes = 8

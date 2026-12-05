@@ -1,0 +1,84 @@
+# nuo-server
+
+The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in one Rust process. Design in [`../docs`](../docs); running it on the home laptop in [`../docs/05-home-server.md`](../docs/05-home-server.md).
+
+## Layout
+
+| Module | What it does |
+|---|---|
+| `api` | HTTP routes (axum). Everything but `/healthz` needs the device token |
+| `auth` | Device pairing: one random token per phone, only its SHA-256 stored |
+| `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
+| `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
+| `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |
+| `agent` | The agent loop (model, tool calls, results, until an answer or a limit), the tool trait and registry (`tools.rs`), the system prompt and `run_python` |
+| `chat` | Conversations in the chat vault: turns, messages, traces, files |
+| `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
+| `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
+| `config` | TOML config (`nuo.example.toml`); no secrets in it |
+| `finance` | Finance vault schema (`schema.rs`), its value types, and the Strata-V2 backup import (`strata.rs`) |
+
+## Develop
+
+```sh
+cargo test                 # unit + API tests, no network needed
+                           # (sandbox tests skip without bubblewrap: apt install bubblewrap)
+cargo clippy --all-targets -- -D warnings
+cp nuo.example.toml nuo.toml   # set bind = "127.0.0.1:8740", data_dir = "./data"
+cargo run -- init          # choose the passphrase; creates the vaults
+cargo run -- pair          # prints a device token
+cargo run -- serve
+NUO_DEVICE_TOKEN=<token> cargo run -- unlock   # in another terminal
+```
+
+The first build compiles SQLCipher and OpenSSL from source (needs a C compiler, `make` and `perl`), so it takes a few minutes.
+
+## API (v1, so far)
+
+All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors are `{"error": "<code>"}`.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | `/healthz` | | `ok` |
+| GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`), whether the LLM gateway has a key, and the agent's model and tools (null when chat is off) |
+| GET | `/v1/kdf` | | the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 |
+| POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
+| POST | `/v1/lock` | | 204, every vault locked |
+| POST | `/v1/chat` | `{"message": "...", "conversation_id": 1}` (omit the id to start a conversation) | one agent turn, stored: `conversation_id`, `turn_id`, `reply`, `stop` (`done`, `empty`, `max_rounds`, `budget`, `timeout`), `messages` (what the turn added), `trace` (each tool call), `usage` (calls, tokens, cost), `files` (id, name, media type, size, base64); `agent_unavailable` 503, `locked` 423, `conversation_not_found` 404, `conversation_busy` 409, `llm_error` 502 |
+| GET | `/v1/conversations` | | every conversation, most recent first: id, title, timestamps, turn count, total cost |
+| GET | `/v1/conversations/{id}` | | the conversation: messages (with their turn), turns (model, stop, usage, trace), files (metadata) |
+| PATCH | `/v1/conversations/{id}` | `{"title": "..."}` | 204 |
+| DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
+| GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
+| POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
+
+The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
+
+## Finance ledger
+
+The schema follows the app's model (`android/.../finance/Ledger.kt`), which is Strata's with these changes: sources are **institutions**, spending categories are **categories** with one level of **sub-categories** (a sub-category has no colour of its own and takes its parent's kind; the schema enforces both), imports are **records**, and colours are the app's eight `Series` hues. Fields the app doesn't show yet (snapshot unit price and note, transaction quantity and FX rate) are kept, since valuation needs them.
+
+Amounts are exact decimals stored as text, dates `YYYY-MM-DD`, enums lowercase.
+
+## Importing from Strata
+
+Export a backup in Strata (Setup, encrypted backup) and copy the file to the server. With the server running and unlocked:
+
+```sh
+NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin    # asks for the backup passphrase
+```
+
+The server decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
+
+## Agent and Python
+
+`POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds, USD, and tokens (a backstop for providers that don't report cost). The turn runs in its own task, so it still finishes and is saved if the phone disconnects. An answer with no text and no tool calls ends the turn as `empty` and isn't stored. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). Conversations live in the `chat` vault (a vault added after the first release is created at the next unlock). A new conversation is named by a model from its first message (`title_model`), in parallel with the first turn; if that call fails, the title is the message's first line. Each turn is saved in one transaction with the user's message, or not at all if it fails, so the phone can just resend. The model gets the stored history every turn. One turn at a time per conversation (`conversation_busy` otherwise). Files a turn writes are stored, returned inline, and fetchable later; the newest version of each is in `/work/data` for later turns' scripts.
+
+Tools implement `agent::tools::Tool`: a name, a description, a JSON schema, and an async `call` that parses its arguments with `parse_args` into a struct with `deny_unknown_fields`. Errors go back to the model as `{"error": ...}` so it can correct itself. Register a tool in `build_agent` (`main.rs`). For now the only tool is `run_python`.
+
+`run_python` runs each script in a fresh bubblewrap sandbox: no network; an empty filesystem except `/usr`, the venv and `/work`; no environment variables from the server; only `/work` and `/tmp` writable, each a tmpfs capped at 256 MiB; 60 s, 1 GiB, 16 MiB per file, 8 processes per sandbox by default (`[python]`); first in line for the OOM killer. The memory limit is per process, so one script can use at most about 8 GiB in theory (plus the two tmpfs mounts); the systemd unit's `MemoryMax=` (doc 05) is the hard ceiling for the server and every sandbox together. The conversation's earlier files are read-only at `/work/data`; what the script writes to `/work/out` is kept. Inputs pass through a scratch directory in `/dev/shm`, so data never reaches the disk; outputs come back over a pipe, at most 64 MiB of files per run. The runner that reports them is non-dumpable, so the script can't write to its pipe; the server checks every file again anyway. The libraries are exactly what `python/requirements.txt` installs into the venv; the tool description given to the model lists them. To add one, add it there and reinstall the venv.
+
+```sh
+sudo apt install -y bubblewrap python3-venv
+python3 -m venv /opt/nuo/python && /opt/nuo/python/bin/pip install -r python/requirements.txt
+```

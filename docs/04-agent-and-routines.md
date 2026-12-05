@@ -6,6 +6,27 @@ Same shape as Strata's agent: the LLM can only act through typed tools; the serv
 
 Per chat turn: build context (system prompt, short domain brief, recent conversation) then loop: model response, tool calls, results, until a final answer. Cap rounds, tokens and cost per turn; stream traces to the app.
 
+**Implemented** (`server/src/agent`, `POST /v1/chat`):
+
+- The loop, with per-turn limits on rounds (10), time (300 s), cost ($0.50) and tokens (500 000, for providers that don't report cost), all set in `[agent]`. A turn stopped by a limit still leaves a valid history: every tool call gets a result. An empty answer (no text, no tool calls) ends the turn as `empty` and isn't stored, since providers reject empty assistant messages in later turns.
+- A turn runs in its own task: if the phone disconnects, it still finishes and is saved. If the vault is locked before it finishes, the turn is dropped (nothing is saved, the message included) and the phone resends it after unlocking.
+- Tools are typed (`Tool` trait, JSON schema, arguments parsed with `deny_unknown_fields`). Unknown tools, bad JSON and bad arguments go back to the model as errors it can fix.
+- The system prompt is the server's; clients can't send `system` messages.
+- The response carries the trace (every tool call with its arguments, outcome and duration), token and cost usage, and any files produced.
+- `run_python` (below). No data tools yet: the finance and health tools are still to be designed, not ported from Strata.
+- Conversations are stored in the `chat` vault: messages, each turn's trace and usage, and files. A turn is saved together with the user's message or not at all. A turn that fails stores nothing, so what it spent before failing is only logged, not counted in the conversation's cost. If a stored history calls a tool the server no longer offers (the sandbox failed its startup check), its tool exchanges are sent to the model as plain text. Routes to list, read, rename and delete conversations and fetch files (`server/README.md`).
+- Not yet: streaming, trimming or summarising long histories (every turn currently sends the whole conversation).
+- **Titles:** when a conversation starts, a second model call (`[agent] title_model`, by default the chat model) names it from the first message, at the same time as the first turn, so it adds no wait. Its cost counts in that turn's usage. If it fails, the title is the message's first line. The user can rename it.
+
+## Python sandbox (`run_python`)
+
+The model writes a script; the server runs it in a fresh bubblewrap sandbox and returns stdout, stderr and any files written to `/work/out` (charts as PNG, CSVs).
+
+- **Libraries:** the standard library plus exactly what `server/python/requirements.txt` installs into the venv (now numpy, pandas, scipy, matplotlib). That file is the whitelist; the tool description given to the model is built from it.
+- **Isolation:** no network; no data directory, vault files, device token, `/etc` or `/home`; none of the server's environment variables (the OpenRouter key included). New user, PID and network namespaces, all capabilities dropped. The only writable places are `/work` and `/tmp`, each a tmpfs capped at 256 MiB; everything else is read-only.
+- **Limits:** 60 s wall clock (kills the whole sandbox), 1 GiB of memory, 16 MiB per file, 20 files per run, 8 processes per sandbox (set by the runner inside the sandbox's user namespace, so the server's own threads don't count and the script can't raise it); output cut at 64 KiB. The memory limit applies to each process, so a script that forks can use several GiB; the hard ceiling for the server and its sandboxes together is the systemd unit's `MemoryMax=` (doc 05). The sandbox's runner sets `oom_score_adj` 1000 on itself (the server's child can't: hardening leaves it non-dumpable until exec), so if memory runs out the kernel kills it before the server, whose vault keys are in RAM.
+- **Data flow:** the conversation's earlier files (the newest version of each, newest first up to 64 MiB; the tool result names any left out) appear read-only at `/work/data`; files a turn writes have their own 64 MiB; data tools will put their extracts there, so the model gets aggregates in its context and does bulk work in Python. Inputs go in through a scratch directory in `/dev/shm` (RAM), deleted after each run. Outputs never touch the host filesystem: a runner inside the sandbox runs the script, then streams `/work/out` back over a pipe that the server reads up to a fixed size and checks again.
+
 ## Tools (health, v1 sketch)
 
 **Read**
@@ -14,7 +35,7 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - `compare_to_baseline(metric, date)`
 - `get_trend(metric, window)`
 - `list_alerts(status)`
-- `calculate(expression)` (exact arithmetic, never mental math, can run python scripts with a codified whitelist of libraries)
+- `run_python(code)` (implemented; replaces `calculate`: every number is computed, never mental math; whitelisted libraries, see below)
 - `sql_readonly(query)`
 
 **Stage (nothing applied until the user confirms)**

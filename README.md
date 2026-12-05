@@ -11,6 +11,14 @@ A private personal AI agent for health and finances. It runs on a small self-man
 | [02-security-and-privacy](docs/02-security-and-privacy.md) | Threat model, key handling, encryption, what leaves the server |
 | [03-data-ingestion](docs/03-data-ingestion.md) | Health Connect to server pipeline, storage model |
 | [04-agent-and-routines](docs/04-agent-and-routines.md) | Agent loop, tools, proactive routines, alerting |
+| [05-home-server](docs/05-home-server.md) | Running the server on the home laptop (WSL2 + Tailscale) |
+
+## Code
+
+| Folder | What |
+|---|---|
+| [`android`](android) | The Nuo app (Kotlin, Compose) |
+| [`server`](server) | `nuo-server` (Rust): API, encrypted vaults, LLM gateway |
 
 ## Related
 

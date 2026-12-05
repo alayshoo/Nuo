@@ -1,0 +1,247 @@
+//! What a tool is, and the registry the agent loop calls into.
+//!
+//! Tools are the only way the model acts. Each one declares a JSON schema
+//! for the model and parses its arguments into a typed struct with
+//! `deny_unknown_fields`, so a malformed call becomes an error the model sees
+//! and can correct, never a guess.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+};
+
+use serde::de::DeserializeOwned;
+
+use crate::{
+    gateway::{FunctionSpec, ToolSpec},
+    python::File,
+};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ToolError {
+    #[error("invalid arguments: {0}")]
+    InvalidArguments(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> String;
+    /// JSON schema of the arguments object.
+    fn parameters(&self) -> serde_json::Value;
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        args: serde_json::Value,
+    ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>>;
+}
+
+/// Parse a tool's arguments. Use a struct with `deny_unknown_fields`.
+pub fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
+    serde_json::from_value(args).map_err(|e| ToolError::InvalidArguments(e.to_string()))
+}
+
+/// State that lives for one turn and that tools share.
+#[derive(Debug, Default)]
+pub struct TurnContext {
+    pub workspace: Workspace,
+}
+
+/// Files produced during a turn (charts, CSVs, data tools' extracts). Python
+/// scripts see them at `/work/data`; the API returns them to the phone.
+#[derive(Debug, Default)]
+pub struct Workspace {
+    files: Vec<File>,
+    /// Names written during this turn (as opposed to carried over).
+    changed: BTreeSet<String>,
+    /// Earlier files left out because the carried-over budget was spent.
+    left_out: Vec<String>,
+}
+
+/// Budget for the files a turn writes, and separately for the earlier files
+/// it carries over: sizes that are fine to hold in RAM and to send.
+pub const WORKSPACE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+impl Workspace {
+    pub fn files(&self) -> &[File] {
+        &self.files
+    }
+
+    /// Start from files earlier turns produced, newest first, and the names
+    /// of those already left out (see `chat::earlier_files`). They don't
+    /// count as changed or against the budget for new files; past their own
+    /// budget, older ones are left out too (see [`Workspace::left_out`]).
+    pub fn seeded(newest_first: Vec<File>, left_out: Vec<String>) -> Self {
+        let mut ws = Self {
+            left_out,
+            ..Self::default()
+        };
+        let mut carried = 0;
+        for f in newest_first {
+            if carried + f.bytes.len() <= WORKSPACE_MAX_BYTES {
+                carried += f.bytes.len();
+                ws.files.push(f);
+            } else {
+                ws.left_out.push(f.name);
+            }
+        }
+        ws
+    }
+
+    /// Earlier files that didn't fit and aren't in `/work/data`.
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
+
+    /// The files written during this turn.
+    pub fn into_changed(self) -> Vec<File> {
+        let changed = self.changed;
+        self.files
+            .into_iter()
+            .filter(|f| changed.contains(&f.name))
+            .collect()
+    }
+
+    /// Bytes of the files written this turn.
+    pub fn written_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|f| self.changed.contains(&f.name))
+            .map(|f| f.bytes.len())
+            .sum()
+    }
+
+    /// Add or replace a file. False (and nothing changes) if the files
+    /// written this turn would go over [`WORKSPACE_MAX_BYTES`].
+    pub fn put(&mut self, file: File) -> bool {
+        let existing = self.files.iter().position(|f| f.name == file.name);
+        let freed = existing
+            .filter(|&i| self.changed.contains(&self.files[i].name))
+            .map_or(0, |i| self.files[i].bytes.len());
+        if self.written_bytes() - freed + file.bytes.len() > WORKSPACE_MAX_BYTES {
+            return false;
+        }
+        self.changed.insert(file.name.clone());
+        match existing {
+            Some(i) => self.files[i] = file,
+            None => self.files.push(file),
+        }
+        true
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Registry {
+    tools: BTreeMap<&'static str, Arc<dyn Tool>>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, tool: Arc<dyn Tool>) {
+        let name = tool.name();
+        assert!(
+            self.tools.insert(name, tool).is_none(),
+            "tool {name} registered twice"
+        );
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.tools.get(name)
+    }
+
+    pub fn names(&self) -> Vec<&'static str> {
+        self.tools.keys().copied().collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.tools
+            .values()
+            .map(|t| ToolSpec {
+                kind: "function",
+                function: FunctionSpec {
+                    name: t.name().into(),
+                    description: t.description(),
+                    parameters: t.parameters(),
+                },
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, len: usize) -> File {
+        File {
+            name: name.into(),
+            bytes: vec![0; len],
+        }
+    }
+
+    #[test]
+    fn workspace_replaces_by_name_and_caps_size() {
+        let mut ws = Workspace::default();
+        assert!(ws.put(file("a", 10)));
+        assert!(ws.put(file("a", 20)));
+        assert_eq!(ws.files().len(), 1);
+        assert_eq!(ws.written_bytes(), 20);
+        assert!(!ws.put(file("b", WORKSPACE_MAX_BYTES)));
+        assert_eq!(ws.written_bytes(), 20);
+        assert!(
+            ws.put(file("a", WORKSPACE_MAX_BYTES)),
+            "replacing frees the old size"
+        );
+    }
+
+    #[test]
+    fn old_files_neither_crowd_out_new_ones_nor_hide_silently() {
+        let half = WORKSPACE_MAX_BYTES / 2 + 1;
+        let mut ws = Workspace::seeded(
+            vec![file("newest", half), file("older", half), file("small", 1)],
+            vec!["ancient".into()],
+        );
+        assert_eq!(ws.left_out(), ["ancient", "older"]);
+        let names: Vec<_> = ws.files().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["newest", "small"]);
+        // The full budget is still there for this turn's files.
+        assert!(ws.put(file("new", WORKSPACE_MAX_BYTES)));
+    }
+
+    #[test]
+    fn only_files_written_this_turn_count_as_changed() {
+        let mut ws = Workspace::seeded(vec![file("old", 1), file("kept", 1)], vec![]);
+        assert_eq!(ws.files().len(), 2);
+        ws.put(file("old", 2));
+        ws.put(file("new", 3));
+        let changed: Vec<_> = ws.into_changed().into_iter().map(|f| f.name).collect();
+        assert_eq!(changed, ["old", "new"]);
+    }
+
+    #[test]
+    fn parse_args_rejects_unknown_fields() {
+        #[derive(serde::Deserialize, Debug)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct A {
+            x: i32,
+        }
+        assert!(parse_args::<A>(serde_json::json!({"x": 1})).is_ok());
+        assert!(matches!(
+            parse_args::<A>(serde_json::json!({"x": 1, "y": 2})),
+            Err(ToolError::InvalidArguments(_))
+        ));
+    }
+}
