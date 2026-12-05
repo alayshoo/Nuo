@@ -75,8 +75,8 @@ import kotlin.math.sqrt
 /**
  * A round vial filling with liquid: [progress] of its area sits under a
  * surface that sways slowly. The sway is a few slow waves at unrelated speeds,
- * so it never quite repeats. Flat colour: the liquid in [color], a lighter
- * wave behind it, and the empty part a faint tint of the same hue.
+ * so it never quite repeats. Flat colour: the liquid in [color], and the
+ * empty part a faint tint of the same hue.
  */
 @Composable
 fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier) {
@@ -97,19 +97,15 @@ fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier) {
         val t = time.floatValue
         val base = c.y + r - h * d
         // Calm when nearly empty or full, so a full vial reads as full.
-        val amp = d * 0.04f * sin(PI.toFloat() * h)
+        val amp = d * 0.055f * sin(PI.toFloat() * h)
         val step = (d / 48f).coerceAtLeast(1f)
-        fun wave(front: Boolean): Path = Path().apply {
+        val wave = Path().apply {
             val left = c.x - r
-            var x = left
             fun y(x: Float): Float {
                 val u = (x - left) / d
-                return if (front) {
-                    base + amp * (0.65f * sin(2f * PI.toFloat() * u / 1.1f + 0.9f * t) + 0.35f * sin(2f * PI.toFloat() * u / 0.47f - 0.53f * t + 1.7f))
-                } else {
-                    base - amp * 0.35f + amp * (0.6f * sin(2f * PI.toFloat() * u / 0.83f - 0.71f * t + 2.4f) + 0.4f * sin(2f * PI.toFloat() * u / 0.37f + 0.37f * t + 0.6f))
-                }
+                return base + amp * (0.65f * sin(2f * PI.toFloat() * u / 1.1f + 0.9f * t) + 0.35f * sin(2f * PI.toFloat() * u / 0.47f - 0.53f * t + 1.7f))
             }
+            var x = left
             moveTo(x, y(x))
             while (x < c.x + r) { x = (x + step).coerceAtMost(c.x + r); lineTo(x, y(x)) }
             lineTo(c.x + r, c.y + r)
@@ -119,10 +115,7 @@ fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier) {
         val circle = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, r)) }
         clipPath(circle) {
             drawCircle(color.copy(alpha = 0.18f), r, c)
-            if (h > 0f) {
-                drawPath(wave(front = false), color.copy(alpha = 0.45f))
-                drawPath(wave(front = true), color)
-            }
+            if (h > 0f) drawPath(wave, color)
         }
     }
 }
