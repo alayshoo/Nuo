@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,6 +56,8 @@ sealed interface WidgetKind {
     data class Ring(val breakdown: Breakdown) : WidgetKind
     /** Rows of transactions. [lastMonth]: from last month only, whatever the range. */
     data class Rows(val list: TxList, val lastMonth: Boolean = false) : WidgetKind
+    /** How far along one savings goal is. */
+    data class Goal(val id: Long) : WidgetKind
 }
 
 /** Whether this widget is set to last month rather than the dashboard's range. */
@@ -101,6 +104,10 @@ val DefaultWidgets = listOf(
     Widget("crypto", WidgetKind.Stat(Metric.AssetClassValue(4)), 1, 1),
     Widget("etfs", WidgetKind.Stat(Metric.AssetClassValue(2)), 2, 1),
     Widget("classes", WidgetKind.Stacked(Breakdown.AssetClass), 4, 2),
+    Widget("house", WidgetKind.Goal(1), 2, 2),
+    Widget("trip", WidgetKind.Goal(3), 2, 1),
+    Widget("jacket", WidgetKind.Goal(4), 1, 1),
+    Widget("retire", WidgetKind.Goal(2), 1, 1),
 )
 
 fun Ledger.label(metric: Metric): String = when (metric) {
@@ -242,6 +249,30 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     }
                 }
             }
+            is WidgetKind.Goal -> {
+                val goal = ledger.goal(kind.id)
+                Title(goal?.name ?: "Goal")
+                val progress = goal?.progress ?: 0.0
+                val color = goal?.series?.color ?: colors.onSurfaceVariant
+                val figure = @Composable {
+                    Text(percent(progress), style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1)
+                }
+                if (widget.h == 1) {
+                    // One row high: the figure, and the pie at the far end.
+                    Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        figure()
+                        Spacer(Modifier.weight(1f))
+                        Vial(progress, color, Modifier.size(if (small) 26.dp else 40.dp))
+                    }
+                } else {
+                    figure()
+                    Spacer(Modifier.height(8.dp))
+                    // Taller, the pie takes the rest of the card, tucked into its far corner.
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomEnd) {
+                        Vial(progress, color, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true))
+                    }
+                }
+            }
             is WidgetKind.Rows -> {
                 Title(if (pinned) "Last month's largest" else kind.list.label)
                 Spacer(Modifier.height(8.dp))
@@ -334,4 +365,5 @@ fun Ledger.title(kind: WidgetKind): String = when (kind) {
     is WidgetKind.Stacked -> kind.breakdown.label
     is WidgetKind.Ring -> kind.breakdown.label
     is WidgetKind.Rows -> kind.list.label
+    is WidgetKind.Goal -> goal(kind.id)?.name ?: "Goal"
 }

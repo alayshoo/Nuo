@@ -207,6 +207,36 @@ class Shots {
         save("arrange_light_done")
     }
 
+    /** Goals: the vials swaying over a few seconds, then making a new goal. */
+    @Test
+    fun goals() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Goals")[0].performClick()
+        advance(600)
+        save("goals_filling")
+        advance(2_000)
+        for (i in 1..3) {
+            save("goals_wave_$i")
+            advance(1_200)
+        }
+        compose.onNodeWithContentDescription("New goal").performClick()
+        advance(1_500)
+        save("goals_new_empty")
+        val fields = compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())
+        fields[0].performTextInput("New bike")
+        fields[1].performTextInput("1200")
+        advance(800)
+        save("goals_new_filled")
+        compose.onNodeWithText("Create").performClick()
+        advance(2_500)
+        save("goals_new_added")
+        (com.alayshoo.nuo.finance.DemoLedger.ledger.goals as MutableList).removeAll { it.name == "New bike" }
+    }
+
     /** The Finance menu and each page behind it, in both themes. */
     @Test
     fun pages() {
@@ -219,7 +249,7 @@ class Shots {
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             save("pages_${theme}_menu")
-            for (page in listOf("Holdings", "Transactions", "Records", "Setup")) {
+            for (page in listOf("Holdings", "Transactions", "Goals", "Records", "Setup")) {
                 compose.onAllNodesWithText(page)[0].performClick()
                 advance(1_500)
                 if (page == "Records") {
@@ -271,10 +301,10 @@ class Shots {
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
         advance(2_000)
-        val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes")
+        val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
-            for (id in if (dark) listOf("flows", "alloc", "cash") else ids) {
+            for (id in if (dark) listOf("house", "cash", "flows", "alloc") else ids) {
                 // Swipe until the widget sits well inside the page: the test clock only moves when told.
                 repeat(8) {
                     val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
@@ -294,7 +324,8 @@ class Shots {
                 advance(2_500)
                 save("detail_${theme}_${id}_2")
                 compose.onNodeWithContentDescription("Back").performClick()
-                advance(1_500)
+                // Let the card finish shrinking back before scrolling to the next one.
+                advance(3_000)
             }
         }
     }

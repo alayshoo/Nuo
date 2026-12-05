@@ -164,6 +164,14 @@ object DemoLedger {
             ),
         )
 
-        return Ledger(institutions, assetClasses, categories, products, snapshots, txs, records, today)
+        // Held as state, so a goal made in the app shows up wherever goals are read.
+        val goals = androidx.compose.runtime.mutableStateListOf(
+            Goal(1, "House deposit", money(60_000.0), money(23_400.0), Series.Teal),
+            Goal(2, "Retirement", money(400_000.0), money(58_200.0), Series.Jade),
+            Goal(3, "Japan trip", money(4_500.0), money(3_150.0), Series.Magenta),
+            Goal(4, "Winter jacket", money(240.0), money(180.0), Series.Saffron),
+        )
+
+        return Ledger(institutions, assetClasses, categories, products, snapshots, txs, records, today, goals)
     }
 }

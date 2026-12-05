@@ -203,3 +203,4 @@ private fun DrawScope.roundedBar(color: Color, x: Float, y: Float, w: Float, h: 
     else RoundRect(x, y, x + w, y + h, bottomLeftCornerRadius = c, bottomRightCornerRadius = c)
     drawPath(Path().apply { addRoundRect(rr) }, color)
 }
+

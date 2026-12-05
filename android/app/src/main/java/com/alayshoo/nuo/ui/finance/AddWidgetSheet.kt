@@ -67,6 +67,7 @@ private enum class Choice(val title: String, val blurb: String) {
     Stacked("Stacked bars", "How a total splits up over time"),
     Ring("Ring", "How a total splits up today"),
     Rows("List", "Transactions worth a look"),
+    Goal("Goal", "How close you are to something you're saving for"),
 }
 
 /** At most this many series in one chart, so it stays readable. */
@@ -150,6 +151,7 @@ private fun SheetContent(ledger: Ledger, onAdd: (WidgetKind) -> Unit) {
                         Breakdown.entries.map { b -> b.label to { onAdd(if (step == Choice.Ring) WidgetKind.Ring(b) else WidgetKind.Stacked(b)) } },
                     )
                     Choice.Rows -> OptionList(TxList.entries.map { l -> l.label to { onAdd(WidgetKind.Rows(l)) } })
+                    Choice.Goal -> OptionList(ledger.goals.map { g -> g.name to { onAdd(WidgetKind.Goal(g.id)) } })
                 }
             }
         }
@@ -254,6 +256,11 @@ private fun Preview(c: Choice) {
                     }
                 }
             }
+        }
+        Choice.Goal -> Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Text("65%", style = SheetTitle, color = colors.onSurface)
+            Spacer(Modifier.weight(1f))
+            Vial(0.65, Series.Magenta.color, Modifier.size(52.dp))
         }
         Choice.Rows -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             listOf(54, 40, 62).forEach { w ->

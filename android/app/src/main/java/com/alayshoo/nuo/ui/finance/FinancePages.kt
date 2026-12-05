@@ -60,6 +60,7 @@ import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.percent
 import com.alayshoo.nuo.finance.shortDate
+import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
 import com.alayshoo.nuo.ui.shell.FinancePage
@@ -76,14 +77,20 @@ private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy
 @Composable
 fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
+    var creating by rememberSaveable { mutableStateOf(false) }
     Box(modifier.fillMaxSize()) {
         when (page) {
             FinancePage.Holdings -> HoldingsPage(ledger)
             FinancePage.Transactions -> TransactionsPage(ledger)
+            FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
             FinancePage.Setup -> SetupPage(ledger)
         }
-        NuoTopBar(title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back")
+        NuoTopBar(
+            title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
+            actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
+        )
+        if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
     }
 }
 
