@@ -178,10 +178,9 @@ async fn everything_else_needs_the_device_token() {
         h.call("GET", "/v1/status", Some("nope"), None).await.0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        h.call("GET", "/v1/kdf", None, None).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    // The KDF parameters are open: a phone needs them to pair. The salt
+    // isn't secret.
+    assert_eq!(h.call("GET", "/v1/kdf", None, None).await.0, StatusCode::OK);
     let unlock = json!({"passphrase": PASSPHRASE});
     assert_eq!(
         h.call("POST", "/v1/unlock", None, Some(unlock)).await.0,
@@ -322,92 +321,20 @@ async fn unlock_takes_exactly_one_secret() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-#[tokio::test]
-async fn imports_a_strata_backup() {
-    let h = harness(true);
-    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
-    let body = || json!({"backup": backup, "passphrase": "correct horse ünïcode"});
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::LOCKED, Some("locked"))
-    );
-
-    h.authed(
-        "POST",
-        "/v1/unlock",
-        Some(json!({"passphrase": PASSPHRASE})),
+/// What `nuo-server import-strata` does, against the test's vaults.
+fn import_fixture(h: &Harness, replace: bool) {
+    use nuo_server::finance::strata;
+    let json = strata::decrypt(
+        include_bytes!("fixtures/strata-backup.bin"),
+        "correct horse ünïcode",
     )
-    .await;
-    let (status, b) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "nope"})),
-        )
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
-    );
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{b}");
-    assert_eq!(b["transactions"], 5);
-    assert_eq!(
-        b["recolored"][0],
-        json!({"table": "asset_classes", "name": "Cash", "from": "sky", "to": "teal"})
-    );
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::CONFLICT, Some("finance_not_empty"))
-    );
-    let mut again = body();
-    again["replace"] = true.into();
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(again))
-        .await;
-    assert_eq!(
-        (status, b["replaced"].as_bool()),
-        (StatusCode::OK, Some(true))
-    );
-
-    let (status, b) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": STANDARD.encode(b"hello"), "passphrase": "x"})),
-        )
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("not_a_strata_backup"))
-    );
-
-    // The data survives a lock and unlock.
-    h.authed("POST", "/v1/lock", None).await;
-    h.authed(
-        "POST",
-        "/v1/unlock",
-        Some(json!({"passphrase": PASSPHRASE})),
-    )
-    .await;
-    let n: i64 = h
-        .vaults
-        .with_conn(nuo_server::vault::Domain::Finance, |c| {
-            c.query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
+    .unwrap();
+    let (created_at, ledger) = strata::parse(&json).unwrap();
+    h.vaults
+        .with_conn_try(nuo_server::vault::Domain::Finance, |c| {
+            strata::write(c, &ledger, created_at, replace)
         })
         .unwrap();
-    assert_eq!(n, 5);
 }
 
 #[tokio::test]
@@ -426,15 +353,12 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     assert_eq!(b["transactions"], json!([]));
     assert_eq!(b["goals"], json!([]));
 
-    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
+    import_fixture(&h, false);
+    // Importing is the server's job (the CLI), not the API's.
     let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode"})),
-        )
+        .authed("POST", "/v1/finance/import/strata", Some(json!({})))
         .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, l) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(status, StatusCode::OK, "{l}");
@@ -540,14 +464,7 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     );
 
     // A Strata re-import replaces the ledger but keeps goals.
-    let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode", "replace": true})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    import_fixture(&h, true);
     let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
@@ -1060,4 +977,170 @@ async fn the_phone_sets_the_key_and_models() {
     assert_eq!(st["agent"], Value::Null);
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// The phone sets the server up: it chooses the passphrase and derives the
+/// master key itself, and only the key and the parameters reach the server.
+#[tokio::test]
+async fn the_phone_sets_up_the_server_and_is_paired() {
+    let h = harness(false);
+    let (status, b) = h.call("GET", "/v1/kdf", None, None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(json!({"master_key": STANDARD.encode([7u8; 32])})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+
+    let kdf = serde_json::to_value(KdfParams::generate()).unwrap();
+    let key = STANDARD.encode([7u8; 32]);
+    let mut weak = kdf.clone();
+    weak["m_cost"] = 1024.into();
+    let mut short_salt = kdf.clone();
+    short_salt["salt"] = STANDARD.encode([1u8; 8]).into();
+    for (body, code) in [
+        (json!({"kdf": weak, "master_key": key}), "invalid_kdf"),
+        (json!({"kdf": short_salt, "master_key": key}), "invalid_kdf"),
+        (
+            json!({"kdf": kdf, "master_key": STANDARD.encode([7u8; 16])}),
+            "bad_request",
+        ),
+        (
+            json!({"kdf": kdf, "passphrase": "four random words here"}),
+            "bad_request",
+        ),
+    ] {
+        let (status, b) = h.call("POST", "/v1/setup", None, Some(body.clone())).await;
+        assert_eq!(b["error"], code, "{body} -> {status} {b}");
+    }
+    assert!(!h.vaults.is_initialized());
+
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(json!({"kdf": kdf, "master_key": key})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let token = b["device_token"].as_str().unwrap().to_owned();
+    // Pairing the phone revoked whatever was paired before.
+    assert_eq!(
+        h.authed("GET", "/v1/status", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            "/v1/unlock",
+            Some(&token),
+            Some(json!({"master_key": key})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, st) = h.call("GET", "/v1/status", Some(&token), None).await;
+    assert_eq!(st["initialized"], true);
+    assert!(
+        st["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "unlocked")
+    );
+    // The parameters are kept for later derivations, and setup is once only.
+    assert_eq!(h.call("GET", "/v1/kdf", None, None).await.1, kdf);
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(json!({"kdf": kdf, "master_key": key})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("already_initialized"))
+    );
+}
+
+/// A new phone pairs with the master key; wrong keys slow down guessing.
+#[tokio::test]
+async fn a_phone_pairs_with_the_master_key() {
+    let h = harness(true);
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    let pair = |key: String| json!({"master_key": key});
+
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode([9u8; 32]))),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+    // Even the right key waits out the delay a wrong one set.
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode(*master))),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("too_many_attempts")),
+        "{b}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    // Pairing works while the vaults are unlocked too, and unlocks nothing.
+    h.unlock().await;
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode(*master))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let token = b["device_token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        h.authed("GET", "/v1/status", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("GET", "/v1/status", Some(&token), None).await.0,
+        StatusCode::OK
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(json!({"master_key": "short"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

@@ -29,7 +29,6 @@ use crate::{
     finance::{
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         ledger::{self, Ledger},
-        strata::{self, ImportError, ImportSummary},
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
@@ -46,6 +45,8 @@ pub struct AppState {
     pub vaults: Arc<Vaults>,
     pub auth: DeviceAuth,
     agents: Arc<Agents>,
+    /// Pairing attempts, one at a time, with a wait after wrong keys.
+    pairing: Arc<tokio::sync::Mutex<PairingBackoff>>,
     /// Conversations with a turn in flight.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
 }
@@ -71,6 +72,7 @@ impl AppState {
                 current: Default::default(),
                 changing: Default::default(),
             }),
+            pairing: Arc::default(),
             chat_busy: Arc::default(),
         }
     }
@@ -99,8 +101,6 @@ impl AppState {
     }
 }
 
-/// Backups are JSON; even years of transactions stay far below this.
-const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// Chat carries one message (at most MAX_MESSAGE_CHARS); the history is
 /// the server's.
 const CHAT_BODY_LIMIT: usize = 1024 * 1024;
@@ -108,13 +108,8 @@ const CHAT_BODY_LIMIT: usize = 1024 * 1024;
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/v1/status", get(status))
-        .route("/v1/kdf", get(kdf))
         .route("/v1/unlock", post(unlock))
         .route("/v1/lock", post(lock))
-        .route(
-            "/v1/finance/import/strata",
-            post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
-        )
         .route("/v1/settings", get(get_settings).patch(update_settings))
         .route("/v1/finance/ledger", get(get_ledger))
         .route("/v1/finance/goals", get(list_goals).post(create_goal))
@@ -139,10 +134,14 @@ pub fn router(state: AppState) -> Router {
             require_device,
         ));
 
-    Router::new()
+    // Without the device token: what a phone needs before it has one.
+    let open = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .merge(protected)
-        .with_state(state)
+        .route("/v1/kdf", get(kdf))
+        .route("/v1/setup", post(setup))
+        .route("/v1/pair", post(pair));
+
+    Router::new().merge(open).merge(protected).with_state(state)
 }
 
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -159,7 +158,7 @@ async fn require_device(State(state): State<AppState>, req: Request, next: Next)
 
 #[derive(Serialize)]
 struct Status {
-    /// False until `nuo-server init` has run.
+    /// False until the server is set up (from the app, `/v1/setup`).
     initialized: bool,
     vaults: Vec<VaultStatus>,
     /// Null when chat is off: locked, or no API key or chat model set
@@ -198,6 +197,129 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupBody {
+    /// The Argon2id parameters the phone derived the master key with.
+    kdf: KdfParams,
+    /// The 32-byte master key, base64.
+    master_key: SecretString,
+}
+
+#[derive(Serialize)]
+struct Paired {
+    /// Shown once: the phone keeps it; the server keeps only its hash.
+    device_token: String,
+}
+
+/// First-time setup from the phone, which chose the passphrase and derived
+/// the master key itself: the passphrase never leaves it. Open only until
+/// the server is set up (`already_initialized` after). Creates the vaults,
+/// leaves them locked, and pairs the phone.
+async fn setup(
+    State(state): State<AppState>,
+    body: Result<Json<SetupBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Paired>), ApiError> {
+    if state.vaults.is_initialized() {
+        return Err(VaultError::AlreadyInitialized.into());
+    }
+    let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
+    body.kdf
+        .check_chosen()
+        .map_err(|what| ApiError::InvalidKdf(what.into()))?;
+    let key = master_key(&body.master_key)?;
+    let vaults = state.vaults.clone();
+    tokio::task::spawn_blocking(move || vaults.init_with_master_key(&key, body.kdf))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    let token = state.auth.pair().map_err(|e| {
+        tracing::error!(error = %e, "pairing after setup");
+        ApiError::Internal
+    })?;
+    tracing::info!("set up from the phone, and paired it");
+    Ok((
+        StatusCode::CREATED,
+        Json(Paired {
+            device_token: token.to_string(),
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairBody {
+    /// The 32-byte master key, base64.
+    master_key: SecretString,
+}
+
+/// Pair a phone that proves it knows the passphrase, by the master key
+/// derived from it (`/v1/kdf` has the parameters). Revokes the previously
+/// paired device. Attempts are taken one at a time, and each wrong key
+/// doubles the wait before the next (1 s up to 60 s).
+async fn pair(
+    State(state): State<AppState>,
+    body: Result<Json<PairBody>, JsonRejection>,
+) -> Result<Json<Paired>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
+    let key = master_key(&body.master_key)?;
+    let mut backoff = state.pairing.lock().await;
+    let now = std::time::Instant::now();
+    if let Some(next) = backoff.next_attempt
+        && now < next
+    {
+        return Err(ApiError::TooManyAttempts((next - now).as_secs() + 1));
+    }
+    let vaults = state.vaults.clone();
+    let checked = tokio::task::spawn_blocking(move || vaults.verify(Secret::MasterKey(&key)))
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    match checked {
+        Ok(()) => *backoff = PairingBackoff::default(),
+        Err(e) => {
+            if matches!(e, VaultError::WrongKey) {
+                backoff.wait = (backoff.wait * 2).clamp(PAIR_FIRST_WAIT, PAIR_MAX_WAIT);
+                backoff.next_attempt = Some(std::time::Instant::now() + backoff.wait);
+                tracing::warn!(
+                    wait_secs = backoff.wait.as_secs(),
+                    "pairing with a wrong key"
+                );
+            }
+            return Err(e.into());
+        }
+    }
+    let token = state.auth.pair().map_err(|e| {
+        tracing::error!(error = %e, "pairing");
+        ApiError::Internal
+    })?;
+    tracing::info!("phone paired; the previous device is revoked");
+    Ok(Json(Paired {
+        device_token: token.to_string(),
+    }))
+}
+
+const PAIR_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const PAIR_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Default)]
+struct PairingBackoff {
+    wait: std::time::Duration,
+    next_attempt: Option<std::time::Instant>,
+}
+
+/// A base64 master key, exactly 32 bytes.
+fn master_key(b64: &SecretString) -> Result<Zeroizing<[u8; KEY_LEN]>, ApiError> {
+    let bytes = Zeroizing::new(
+        STANDARD
+            .decode(b64.expose_secret().as_bytes())
+            .map_err(|_| ApiError::BadRequest)?,
+    );
+    let key: [u8; KEY_LEN] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| ApiError::BadRequest)?;
+    Ok(Zeroizing::new(key))
+}
+
 /// Salt and Argon2 parameters, so the phone can derive the master key itself.
 async fn kdf(State(state): State<AppState>) -> Result<Json<KdfParams>, ApiError> {
     Ok(Json(state.vaults.kdf_params()?))
@@ -223,18 +345,7 @@ async fn unlock(
     }
     let secret = match (body.passphrase, body.master_key) {
         (Some(p), None) => Owned::Passphrase(p),
-        (None, Some(k)) => {
-            let bytes = Zeroizing::new(
-                STANDARD
-                    .decode(k.expose_secret().as_bytes())
-                    .map_err(|_| ApiError::BadRequest)?,
-            );
-            let key: [u8; KEY_LEN] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| ApiError::BadRequest)?;
-            Owned::MasterKey(Zeroizing::new(key))
-        }
+        (None, Some(k)) => Owned::MasterKey(master_key(&k)?),
         _ => return Err(ApiError::BadRequest),
     };
     let vaults = state.vaults.clone();
@@ -286,50 +397,6 @@ async fn update_settings(
     .await?;
     state.refresh_agent().await;
     Ok(Json(s.view()))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportBody {
-    /// The Strata backup file, base64.
-    backup: String,
-    passphrase: SecretString,
-    /// Replace the finance ledger if it already has data.
-    #[serde(default)]
-    replace: bool,
-}
-
-async fn import_strata(
-    State(state): State<AppState>,
-    Json(body): Json<ImportBody>,
-) -> Result<Json<ImportSummary>, ApiError> {
-    // Fail fast, before spending a second on key derivation.
-    if state.vaults.state(Domain::Finance) != VaultState::Unlocked {
-        return Err(ApiError::Vault(VaultError::Locked));
-    }
-    let file = STANDARD
-        .decode(body.backup.as_bytes())
-        .map_err(|_| ApiError::Import(ImportError::NotABackup))?;
-    let vaults = state.vaults.clone();
-    let summary = tokio::task::spawn_blocking(move || {
-        // The slow part (310 000 PBKDF2 rounds) and the parse run before the
-        // finance vault is taken, so other work in it isn't held up.
-        let json = strata::decrypt(&file, body.passphrase.expose_secret())?;
-        let (created_at, ledger) = strata::parse(&json)?;
-        vaults.with_conn_try(Domain::Finance, |conn| {
-            strata::write(conn, &ledger, created_at, body.replace)
-        })
-    })
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .map_err(ApiError::Import)?;
-    tracing::info!(
-        products = summary.products,
-        transactions = summary.transactions,
-        replaced = summary.replaced,
-        "imported Strata backup"
-    );
-    Ok(Json(summary))
 }
 
 #[derive(Deserialize)]
@@ -667,7 +734,6 @@ pub enum ApiError {
     Unauthorized,
     BadRequest,
     Vault(VaultError),
-    Import(ImportError),
     AgentUnavailable,
     Agent(AgentError),
     ConversationNotFound,
@@ -676,6 +742,9 @@ pub enum ApiError {
     GoalNotFound,
     InvalidGoal(String),
     InvalidSettings(String),
+    InvalidKdf(String),
+    /// Seconds until the next attempt.
+    TooManyAttempts(u64),
     Internal,
 }
 
@@ -734,29 +803,19 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             ApiError::Vault(e) => vault_error(e),
-            ApiError::Import(e) => match e {
-                ImportError::NotABackup => (StatusCode::BAD_REQUEST, "not_a_strata_backup"),
-                ImportError::WrongPassphrase => (StatusCode::FORBIDDEN, "wrong_passphrase"),
-                ImportError::UnsupportedVersion(_) => {
-                    detail = Some(e.to_string());
-                    (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "unsupported_backup_version",
-                    )
-                }
-                ImportError::Invalid(what) => {
-                    // Names the row and field, never values: safe to return, not logged.
-                    detail = Some(what.clone());
-                    (StatusCode::UNPROCESSABLE_ENTITY, "invalid_backup")
-                }
-                ImportError::NotEmpty => (StatusCode::CONFLICT, "finance_not_empty"),
-                ImportError::Vault(v) => vault_error(v),
-            },
             ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
             ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::InvalidKdf(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_kdf")
+            }
+            ApiError::TooManyAttempts(secs) => {
+                detail = Some(format!("try again in {secs} s"));
+                (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts")
+            }
             ApiError::InvalidSettings(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings")

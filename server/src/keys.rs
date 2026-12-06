@@ -49,6 +49,12 @@ pub enum KeyError {
     Io(#[from] std::io::Error),
 }
 
+/// Floors and ceilings for parameters the phone chooses (`check_chosen`).
+const MIN_M_COST: u32 = 64 * 1024;
+const MAX_M_COST: u32 = 1024 * 1024;
+const MIN_T_COST: u32 = 3;
+const MAX_T_COST: u32 = 10;
+
 impl KdfParams {
     /// Fresh parameters with a random salt: 256 MiB, 3 passes, about a
     /// second on a laptop and still fine on a phone.
@@ -68,11 +74,36 @@ impl KdfParams {
         }
     }
 
+    /// Parameters the phone chose for a first-time setup: Argon2id, a salt
+    /// of at least 16 bytes, and costs no weaker than a floor (and not so
+    /// high that deriving on the server, for `import-strata`, would fail).
+    pub fn check_chosen(&self) -> Result<(), &'static str> {
+        if self.algorithm != "argon2id" {
+            return Err("algorithm must be argon2id");
+        }
+        match STANDARD.decode(&self.salt) {
+            Ok(salt) if (16..=64).contains(&salt.len()) => {}
+            _ => return Err("salt must be 16 to 64 random bytes, base64"),
+        }
+        if !(MIN_M_COST..=MAX_M_COST).contains(&self.m_cost) {
+            return Err("m_cost must be 65536 to 1048576 KiB (64 MiB to 1 GiB)");
+        }
+        if !(MIN_T_COST..=MAX_T_COST).contains(&self.t_cost) {
+            return Err("t_cost must be 3 to 10");
+        }
+        if !(1..=4).contains(&self.p_cost) {
+            return Err("p_cost must be 1 to 4");
+        }
+        Params::new(self.m_cost, self.t_cost, self.p_cost, Some(KEY_LEN))
+            .map_err(|_| "argon2 rejects these costs")?;
+        Ok(())
+    }
+
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join(FILE)
     }
 
-    /// `None` until `nuo-server init` has run.
+    /// `None` until the server is set up (from the app).
     pub fn load(data_dir: &Path) -> Result<Option<Self>, KeyError> {
         match std::fs::read_to_string(Self::path(data_dir)) {
             Ok(text) => serde_json::from_str(&text)

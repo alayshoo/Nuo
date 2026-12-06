@@ -22,10 +22,10 @@ master key ──HKDF-SHA256 ("nuo/vault/<domain>/v1")──► one SQLCipher ke
 ```
 
 - `kdf.json` sits in the server's data directory: salt and Argon2id costs (256 MiB, 3 passes, 1 lane; about half a second on the laptop). None of it is secret. Test vectors in `server/src/keys.rs` were checked against an independent implementation, so the phone can verify its own derivation against them.
-- **Setup:** `nuo-server init` asks for the passphrase (at least 12 characters; four or five random words recommended) and creates every vault.
-- **Unlock:** `POST /v1/unlock` with the passphrase, or with the master key. Every vault opens at once. From the laptop, `nuo-server unlock`; from the phone, see below.
-- The server keeps the keys **in RAM only**, never on disk or in logs. A reboot, `nuo-server lock` or `POST /v1/lock` drops them; routines then pause until the next unlock.
-- **Recovery is the passphrase.** Forgetting it means the data is gone, by design. Losing the phone costs nothing: unlock from the laptop and pair a new phone.
+- **Setup, from the phone:** the app asks for the passphrase (at least 12 characters; four or five random words recommended), picks a random salt and the Argon2id costs, and derives the master key itself. `POST /v1/setup` sends only the parameters and the key; the server checks the parameters against a floor (Argon2id, a salt of at least 16 bytes, at least 64 MiB and 3 passes), creates every vault, writes `kdf.json`, and pairs the phone. It answers only while the server has never been set up: between installing the server and setting it up from the app, any device on the tailnet could claim it, so set it up right after installing.
+- **Unlock:** `POST /v1/unlock` with the master key (the phone derives it from `/v1/kdf`; the route also takes the passphrase, but the app never sends it). Every vault opens at once.
+- The server keeps the keys **in RAM only**, never on disk or in logs. A reboot or `POST /v1/lock` drops them; routines then pause until the next unlock.
+- **Recovery is the passphrase.** Forgetting it means the data is gone, by design. Losing the phone costs nothing: pair a new one with the passphrase, which cuts the old one off.
 - Implemented: locking a vault closes its SQLCipher connection (with `cipher_memory_security` on, so freed memory is wiped); buffers holding the passphrase or keys are zeroized; the process is marked non-dumpable and the systemd unit sets `LimitCORE=0`.
 - Open: should the server lock itself after N days of no phone contact?
 - Not yet: changing the passphrase (re-key every vault with `PRAGMA rekey` and write a new `kdf.json`).
@@ -60,7 +60,7 @@ The agent's `run_python` tool runs model-written code, so it is treated as untru
 
 Either way, add an application-layer layer of device authentication so a leaked URL is useless.
 
-- Implemented (v0): `nuo-server pair` creates a random 256-bit device token, shows it once and stores only its SHA-256. Pairing again revokes the old token. Every route except `/healthz` requires it. A signed-request scheme with a device key pair in the Android Keystore can replace it later.
+- Implemented (v0): a random 256-bit device token, returned once and stored only as its SHA-256. The phone gets one at setup, or later from `POST /v1/pair` by proving it knows the passphrase: it sends the master key derived from it, which the server checks against a vault without unlocking anything. Pairing revokes the previous token. Pairing attempts are taken one at a time, and each wrong key doubles the wait before the next (1 s, up to 60 s), on top of the Argon2id derivation each guess costs the guesser. Every route except `/healthz`, `/v1/kdf`, `/v1/setup` and `/v1/pair` requires the token. A signed-request scheme with a device key pair in the Android Keystore can replace it later.
 
 ## Notifications
 

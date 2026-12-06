@@ -81,13 +81,13 @@ pub enum VaultError {
     BadKey,
     #[error("vault is locked")]
     Locked,
-    #[error("not set up yet: run `nuo-server init`")]
+    #[error("not set up yet: set it up from the app")]
     NotInitialized,
     #[error("already set up")]
     AlreadyInitialized,
     #[error(
-        "vault files exist but kdf.json does not: an earlier `init` did not finish. \
-         If you have no data yet, delete the vaults directory and run `init` again"
+        "vault files exist but kdf.json does not: an earlier setup did not finish. \
+         If you have no data yet, delete the vaults directory and set up again"
     )]
     IncompleteSetup,
     #[error(
@@ -164,15 +164,27 @@ impl Vaults {
     /// First-time setup: create every vault under keys derived from
     /// `passphrase`, then leave them locked. Blocking.
     pub fn init(&self, passphrase: &[u8], params: KdfParams) -> Result<(), VaultError> {
+        let master = params.master_key(passphrase)?;
+        self.init_with_master_key(&master, params)
+    }
+
+    /// First-time setup with a master key derived elsewhere (the phone),
+    /// from `params`, which are stored for later derivations. Blocking.
+    pub fn init_with_master_key(
+        &self,
+        master: &[u8; KEY_LEN],
+        params: KdfParams,
+    ) -> Result<(), VaultError> {
+        // Two setups at once: one wins, the other sees it initialized.
+        let _one_at_a_time = self.unlocking.lock().unwrap();
         if self.is_initialized() {
             return Err(VaultError::AlreadyInitialized);
         }
         if Domain::ALL.iter().any(|d| self.path(*d).exists()) {
             return Err(VaultError::IncompleteSetup);
         }
-        let master = params.master_key(passphrase)?;
         for domain in Domain::ALL {
-            self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
+            self.unlock(domain, vault_key(master, domain).as_ref(), true)?;
         }
         self.lock_all();
         // Written last (atomically): a setup cut short leaves no kdf.json
@@ -224,6 +236,26 @@ impl Vaults {
         for domain in missing {
             self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
         }
+        Ok(())
+    }
+
+    /// Check a secret against an existing vault without unlocking anything.
+    /// Blocking.
+    pub fn verify(&self, secret: Secret) -> Result<(), VaultError> {
+        let params = self.kdf_params()?;
+        let master = match secret {
+            Secret::Passphrase(p) => params.master_key(p)?,
+            Secret::MasterKey(k) => Zeroizing::new(*k),
+        };
+        let domain = Domain::ALL
+            .into_iter()
+            .find(|d| self.path(*d).exists())
+            .ok_or(VaultError::NotInitialized)?;
+        open_conn(
+            &self.path(domain),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+            vault_key(&master, domain).as_ref(),
+        )?;
         Ok(())
     }
 

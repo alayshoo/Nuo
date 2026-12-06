@@ -26,23 +26,24 @@ cargo test                 # unit + API tests, no network needed
                            # (sandbox tests skip without bubblewrap: apt install bubblewrap)
 cargo clippy --all-targets -- -D warnings
 cp nuo.example.toml nuo.toml   # set bind = "127.0.0.1:8740", data_dir = "./data"
-cargo run -- init          # choose the passphrase; creates the vaults
-cargo run -- pair          # prints a device token
 cargo run -- serve
-NUO_DEVICE_TOKEN=<token> cargo run -- unlock   # in another terminal
 ```
+
+Setting up, pairing and unlocking are done from the app. Without it, a script can do what the app does: derive the master key with Argon2id from parameters it picks, `POST /v1/setup` with `{"kdf": {...}, "master_key": "..."}` to get a device token, then `POST /v1/unlock` with the same key. The API tests (`tests/api.rs`) show each call.
 
 The first build compiles SQLCipher and OpenSSL from source (needs a C compiler, `make` and `perl`), so it takes a few minutes.
 
 ## API (v1, so far)
 
-All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors are `{"error": "<code>"}`.
+All calls except those marked "no token" need `Authorization: Bearer <device token>`. Errors are `{"error": "<code>"}`.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| GET | `/healthz` | | `ok` |
+| GET | `/healthz` | | `ok` (no token) |
 | GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`) for `finance`, `health`, `chat` and `settings`, and the agent's `model`, `title_model` and `tools` (null when chat is off: locked, or no API key or chat model set) |
-| GET | `/v1/kdf` | | the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 |
+| GET | `/v1/kdf` | | (no token) the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 before setup, which tells the app to offer setup rather than pairing |
+| POST | `/v1/setup` | (no token) `{"kdf": {"algorithm": "argon2id", "salt": "<16 to 64 bytes, base64>", "m_cost": 262144, "t_cost": 3, "p_cost": 1}, "master_key": "<32 bytes, base64>"}` | 201 `{"device_token": "..."}`: the vaults exist (locked) and this phone is paired; `already_initialized` 409, `invalid_kdf` 422 (with `detail`; costs at least 64 MiB and 3 passes), `bad_request` 400 |
+| POST | `/v1/pair` | (no token) `{"master_key": "<32 bytes, base64>"}` | `{"device_token": "..."}`, and the previous device is revoked; `wrong_passphrase` 403, then `too_many_attempts` 429 (with `detail`) until a wait that doubles with each wrong key (1 s to 60 s) has passed; `not_initialized` 409 |
 | POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
 | POST | `/v1/lock` | | 204, every vault locked |
 | GET | `/v1/settings` | | `openrouter_api_key_set` (never the key), `chat_model`, `title_model` (null if unset); `locked` 423 |
@@ -53,14 +54,13 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | PATCH | `/v1/conversations/{id}` | `{"title": "..."}` | 204 |
 | DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
 | GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
-| POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
 | GET | `/v1/finance/ledger` | | the whole ledger in one response (below); `locked` 423 |
 | GET | `/v1/finance/goals` | | every goal, oldest first; `locked` 423 |
 | POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 with a `detail` for any bad body (a value out of range, a name with control characters, an amount sent as a number instead of a string, an unknown colour or field), `locked` 423 |
 | PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series`, and nothing else (not `id` or `created_at`) | the goal as changed; `goal_not_found` 404, `invalid_goal` 422, `locked` 423 |
 | DELETE | `/v1/finance/goals/{id}` | | 204; `goal_not_found` 404, `locked` 423 |
 
-The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
+The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 
 ## Finance ledger
 
@@ -72,13 +72,13 @@ Amounts are exact decimals stored as text, dates `YYYY-MM-DD`, enums lowercase.
 
 ## Importing from Strata
 
-Export a backup in Strata (Setup, encrypted backup) and copy the file to the server. With the server running and unlocked:
+Export a backup in Strata (Setup, encrypted backup) and copy the file to the server, readable by the server's user. Once Nuo is set up (from the app), as that user:
 
 ```sh
-NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin    # asks for the backup passphrase
+nuo-server import-strata strata-backup.bin    # asks for the Nuo passphrase, then the backup's
 ```
 
-The server decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
+Importing is the server's job only: the API has no import route, and the app has no screen for it. The command opens the vaults itself with the Nuo passphrase, so it needs no device token and works whether or not the server is running (SQLite's locking keeps the two apart; a running server sees the data at once). It decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
 
 ## Agent and Python
 
