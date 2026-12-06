@@ -155,9 +155,21 @@ fn name(raw: &str) -> Result<String, GoalError> {
     Ok(n.to_string())
 }
 
+/// A plain decimal, exactly: digits with an optional sign and point, no
+/// exponents, separators or spaces, and few enough digits that nothing is
+/// rounded away.
 fn decimal(raw: &str) -> Option<Decimal> {
-    // Plain decimals only: no exponents, no surrounding space.
-    if raw.is_empty() || raw.len() > 40 || raw.contains(['e', 'E', ' ']) {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    if int.is_empty()
+        || !int.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (digits.contains('.') && frac.is_empty())
+    {
+        return None;
+    }
+    let significant = int.trim_start_matches('0').len() + frac.trim_end_matches('0').len();
+    if significant > 28 {
         return None;
     }
     Decimal::from_str(raw).ok()
@@ -248,6 +260,18 @@ mod tests {
     }
 
     #[test]
+    fn plain_decimals_are_kept_exactly() {
+        assert_eq!(target("0.10").unwrap(), "0.1");
+        assert_eq!(target("007.50").unwrap(), "7.5");
+        assert_eq!(saved("-0").unwrap(), "0");
+        // 28 significant digits fit; leading and trailing zeros don't count.
+        assert_eq!(
+            target("0001234567890123456789012345678.000").unwrap(),
+            "1234567890123456789012345678"
+        );
+    }
+
+    #[test]
     fn bad_values_are_refused_and_change_nothing() {
         let c = db();
         for (name, target) in [
@@ -256,6 +280,12 @@ mod tests {
             ("x", "-5"),
             ("x", "1e3"),
             ("x", "ten"),
+            ("x", "1_000"),
+            ("x", "+5"),
+            ("x", " 5"),
+            ("x", "5."),
+            ("x", ".5"),
+            ("x", "1.00000000000000000000000000001"),
         ] {
             assert!(
                 matches!(create(&c, new(name, target), 0), Err(GoalError::Invalid(_))),
