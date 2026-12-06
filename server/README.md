@@ -51,6 +51,11 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
 | GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
 | POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
+| GET | `/v1/finance/ledger` | | the whole ledger in one response (below); `locked` 423 |
+| GET | `/v1/finance/goals` | | every goal, oldest first |
+| POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 (with `detail`) |
+| PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series` | the goal as changed; `goal_not_found` 404, `invalid_goal` 422 |
+| DELETE | `/v1/finance/goals/{id}` | | 204; `goal_not_found` 404 |
 
 The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
 
@@ -71,6 +76,8 @@ NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin    # asks fo
 The server decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
 
 ## Agent and Python
+
+`GET /v1/finance/ledger` returns everything the app's `Ledger` holds, read in one go so the parts agree: `institutions`, `asset_classes`, `categories` (a sub-category carries its parent's `series`), `products`, `snapshots` and `transactions` (oldest first), `records` (newest first, with `added`, `edited` and `removed` counts), and `goals`. Fields are named as in the schema (`server/src/finance/schema.rs`), in snake_case. Amounts, values, quantities and rates are exact decimal strings in the product's currency; dates are `YYYY-MM-DD`; timestamps are milliseconds since the epoch; kinds, types and colours are lowercase names. There is no paging: years of transactions are a few MB. Goals live in the finance vault too, but outside the ledger proper: a Strata import, `replace` included, leaves them alone. Their amounts are decimal strings as well (`target` above 0, `saved` 0 or more), stored normalized (`"180.00"` comes back as `"180"`).
 
 `POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds, USD, and tokens (a backstop for providers that don't report cost). The turn runs in its own task, so it still finishes and is saved if the phone disconnects. An answer with no text and no tool calls ends the turn as `empty` and isn't stored. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). Conversations live in the `chat` vault (a vault added after the first release is created at the next unlock). A new conversation is named by a model from its first message (`title_model`), in parallel with the first turn; if that call fails, the title is the message's first line. Each turn is saved in one transaction with the user's message, or not at all if it fails, so the phone can just resend. The model gets the stored history every turn. One turn at a time per conversation (`conversation_busy` otherwise). Files a turn writes are stored, returned inline, and fetchable later; the newest version of each is in `/work/data` for later turns' scripts.
 

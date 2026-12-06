@@ -1,0 +1,337 @@
+//! The whole ledger at once, as the app holds it (`Ledger.kt`).
+//!
+//! Field names follow the schema; amounts, values and quantities stay exact
+//! decimal strings, dates `YYYY-MM-DD`, timestamps milliseconds since the
+//! epoch. Years of transactions are a few MB of JSON, so there is no paging
+//! and no sync of changes yet.
+
+use std::collections::HashMap;
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+use super::{
+    goals::{self, Goal},
+    model::RecordRevert,
+};
+
+#[derive(Debug, Serialize)]
+pub struct Ledger {
+    pub institutions: Vec<Institution>,
+    pub asset_classes: Vec<AssetClass>,
+    pub categories: Vec<Category>,
+    pub products: Vec<Product>,
+    pub snapshots: Vec<Snapshot>,
+    pub transactions: Vec<Transaction>,
+    pub records: Vec<Record>,
+    pub goals: Vec<Goal>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Institution {
+    pub id: i64,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetClass {
+    pub id: i64,
+    pub name: String,
+    pub series: String,
+    pub is_liability: bool,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    /// A sub-category's is its parent's: colours belong to top-level ones.
+    pub series: String,
+    pub parent_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Product {
+    pub id: i64,
+    pub institution_id: i64,
+    pub asset_class_id: i64,
+    pub name: String,
+    pub currency: String,
+    pub identifier: String,
+    pub archived: bool,
+    pub record_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub id: i64,
+    pub product_id: i64,
+    pub date: String,
+    pub value: String,
+    pub quantity: Option<String>,
+    pub unit_price: Option<String>,
+    pub note: String,
+    pub record_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Transaction {
+    pub id: i64,
+    pub product_id: i64,
+    pub date: String,
+    pub amount: String,
+    pub description: String,
+    pub counterparty: String,
+    pub kind: String,
+    pub category_id: Option<i64>,
+    pub transfer_group: Option<String>,
+    pub quantity: Option<String>,
+    pub fx_rate: Option<String>,
+    pub record_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub id: i64,
+    pub at: i64,
+    pub summary: String,
+    pub source: String,
+    pub chat_id: Option<i64>,
+    pub reverted_at: Option<i64>,
+    /// Rows that still carry this record: products, snapshots, transactions.
+    pub added: u64,
+    /// Snapshots it changed, and removed, as kept for reverting.
+    pub edited: u64,
+    pub removed: u64,
+}
+
+/// Read everything. One connection, held for the whole read, so the parts
+/// are consistent with each other.
+pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
+    let institutions = rows(
+        conn,
+        "SELECT id, name, type, notes FROM institutions ORDER BY name, id",
+        |r| {
+            Ok(Institution {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                notes: r.get(3)?,
+            })
+        },
+    )?;
+    let asset_classes = rows(
+        conn,
+        "SELECT id, name, series, is_liability, sort_order FROM asset_classes
+         ORDER BY sort_order, id",
+        |r| {
+            Ok(AssetClass {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                series: r.get(2)?,
+                is_liability: r.get(3)?,
+                sort_order: r.get(4)?,
+            })
+        },
+    )?;
+    let categories = rows(
+        conn,
+        "SELECT c.id, c.name, c.kind, coalesce(c.series, p.series), c.parent_id
+         FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+         ORDER BY c.kind, c.name, c.id",
+        |r| {
+            Ok(Category {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                series: r.get(3)?,
+                parent_id: r.get(4)?,
+            })
+        },
+    )?;
+    let products = rows(
+        conn,
+        "SELECT id, institution_id, asset_class_id, name, currency, identifier, archived, record_id
+         FROM products ORDER BY id",
+        |r| {
+            Ok(Product {
+                id: r.get(0)?,
+                institution_id: r.get(1)?,
+                asset_class_id: r.get(2)?,
+                name: r.get(3)?,
+                currency: r.get(4)?,
+                identifier: r.get(5)?,
+                archived: r.get(6)?,
+                record_id: r.get(7)?,
+            })
+        },
+    )?;
+    let snapshots = rows(
+        conn,
+        "SELECT id, product_id, date, value, quantity, unit_price, note, record_id
+         FROM snapshots ORDER BY date, product_id",
+        |r| {
+            Ok(Snapshot {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                date: r.get(2)?,
+                value: r.get(3)?,
+                quantity: r.get(4)?,
+                unit_price: r.get(5)?,
+                note: r.get(6)?,
+                record_id: r.get(7)?,
+            })
+        },
+    )?;
+    let transactions = rows(
+        conn,
+        "SELECT id, product_id, date, amount, description, counterparty, kind, category_id,
+                transfer_group, quantity, fx_rate, record_id
+         FROM transactions ORDER BY date, id",
+        |r| {
+            Ok(Transaction {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                date: r.get(2)?,
+                amount: r.get(3)?,
+                description: r.get(4)?,
+                counterparty: r.get(5)?,
+                kind: r.get(6)?,
+                category_id: r.get(7)?,
+                transfer_group: r.get(8)?,
+                quantity: r.get(9)?,
+                fx_rate: r.get(10)?,
+                record_id: r.get(11)?,
+            })
+        },
+    )?;
+
+    let mut added: HashMap<i64, u64> = HashMap::new();
+    for id in products
+        .iter()
+        .filter_map(|p| p.record_id)
+        .chain(snapshots.iter().filter_map(|s| s.record_id))
+        .chain(transactions.iter().filter_map(|t| t.record_id))
+    {
+        *added.entry(id).or_default() += 1;
+    }
+    let records = rows(
+        conn,
+        "SELECT id, at, summary, source, chat_id, reverted_at, revert_json
+         FROM records ORDER BY at DESC, id DESC",
+        |r| {
+            let id: i64 = r.get(0)?;
+            let revert: Option<String> = r.get(6)?;
+            let revert: RecordRevert = match revert {
+                Some(json) => serde_json::from_str(&json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        e.into(),
+                    )
+                })?,
+                None => RecordRevert::default(),
+            };
+            Ok(Record {
+                id,
+                at: r.get(1)?,
+                summary: r.get(2)?,
+                source: r.get(3)?,
+                chat_id: r.get(4)?,
+                reverted_at: r.get(5)?,
+                added: added.get(&id).copied().unwrap_or(0),
+                edited: revert.edited_snapshots.len() as u64,
+                removed: revert.deleted_snapshots.len() as u64,
+            })
+        },
+    )?;
+
+    Ok(Ledger {
+        institutions,
+        asset_classes,
+        categories,
+        products,
+        snapshots,
+        transactions,
+        records,
+        goals: goals::list(conn)?,
+    })
+}
+
+fn rows<T>(
+    conn: &Connection,
+    sql: &str,
+    f: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    conn.prepare(sql)?.query_map([], f)?.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::{schema::MIGRATIONS, strata};
+
+    pub(crate) fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        for m in MIGRATIONS {
+            c.execute_batch(m).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn reads_back_an_imported_strata_backup() {
+        let c = db();
+        let json = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/strata-backup.json"
+        ))
+        .unwrap();
+        let (created_at, ledger) = strata::parse(&json).unwrap();
+        strata::write(&c, &ledger, created_at, false).unwrap();
+
+        let l = read(&c).unwrap();
+        assert_eq!(l.institutions.len(), 2);
+        assert_eq!(l.asset_classes.len(), 4);
+        assert_eq!(l.products.len(), 3);
+        assert_eq!(l.snapshots.len(), 3);
+        assert_eq!(l.transactions.len(), 5);
+        assert_eq!(l.records.len(), 2);
+        assert!(l.goals.is_empty());
+        // Every record's rows are accounted for.
+        let carried = l.products.iter().filter(|p| p.record_id.is_some()).count()
+            + l.snapshots.iter().filter(|s| s.record_id.is_some()).count()
+            + l.transactions
+                .iter()
+                .filter(|t| t.record_id.is_some())
+                .count();
+        assert_eq!(
+            l.records.iter().map(|r| r.added).sum::<u64>(),
+            carried as u64
+        );
+        // Ordered for the app: snapshots and transactions oldest first.
+        assert!(l.transactions.windows(2).all(|w| w[0].date <= w[1].date));
+    }
+
+    #[test]
+    fn sub_categories_carry_their_parents_colour() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO categories (id, name, kind, series) VALUES (1, 'Food', 'expense', 'saffron');
+             INSERT INTO categories (id, name, kind, parent_id) VALUES (2, 'Groceries', 'expense', 1);",
+        )
+        .unwrap();
+        let l = read(&c).unwrap();
+        let groceries = l.categories.iter().find(|c| c.id == 2).unwrap();
+        assert_eq!(
+            (groceries.series.as_str(), groceries.parent_id),
+            ("saffron", Some(1))
+        );
+    }
+}
