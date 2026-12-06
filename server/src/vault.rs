@@ -91,7 +91,7 @@ pub enum VaultError {
     )]
     IncompleteSetup,
     #[error(
-        "the {domain} vault is at schema version {version} and this binary expects {known}: \
+        "the {domain} vault is at schema version {version}, older than this binary's {known}: \
          restart the server with this version (it migrates at unlock), unlock, then try again"
     )]
     OtherVersion {
@@ -270,7 +270,14 @@ impl Vaults {
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let known = domain.migrations().len();
-        if version as usize != known {
+        if version as usize > known {
+            return Err(VaultError::TooNew {
+                domain: domain.as_str(),
+                version,
+                known,
+            });
+        }
+        if (version as usize) < known {
             return Err(VaultError::OtherVersion {
                 domain: domain.as_str(),
                 version,

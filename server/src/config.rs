@@ -53,6 +53,52 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
+        // Keys an older config may still have: say what to do about them
+        // rather than only "unknown field".
+        if let Ok(raw) = text.parse::<toml::Table>() {
+            let removed: Vec<&str> = [
+                ("openrouter", "api_key_env"),
+                ("agent", "model"),
+                ("agent", "title_model"),
+            ]
+            .into_iter()
+            .filter(|(section, key)| {
+                raw.get(*section)
+                    .and_then(|s| s.as_table())
+                    .is_some_and(|s| s.contains_key(*key))
+            })
+            .map(|(_, key)| key)
+            .collect();
+            if !removed.is_empty() {
+                anyhow::bail!(
+                    "{}: remove {} — the OpenRouter key and the models are now set from the app \
+                     (see the upgrade notes in docs/05-home-server.md)",
+                    path.display(),
+                    removed.join(", ")
+                );
+            }
+        }
         toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_config_says_which_keys_to_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nuo.toml");
+        std::fs::write(
+            &path,
+            "data_dir = \"/x\"\n[openrouter]\napi_key_env = \"K\"\n[agent]\nmodel = \"a/b\"\n",
+        )
+        .unwrap();
+        let err = Config::load(&path).unwrap_err().to_string();
+        assert!(err.contains("remove api_key_env, model"), "{err}");
+
+        std::fs::write(&path, "data_dir = \"/x\"\n[agent]\nmax_rounds = 3\n").unwrap();
+        assert_eq!(Config::load(&path).unwrap().agent.max_rounds, 3);
     }
 }

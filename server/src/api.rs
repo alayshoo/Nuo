@@ -365,13 +365,17 @@ async fn unlock(
     };
     let _one = state.agents.changing.lock().await;
     let vaults = state.vaults.clone();
-    tokio::task::spawn_blocking(move || match &secret {
+    let unlocked = tokio::task::spawn_blocking(move || match &secret {
         Owned::Passphrase(p) => vaults.unlock_all(Secret::Passphrase(p.expose_secret().as_bytes())),
         Owned::MasterKey(k) => vaults.unlock_all(Secret::MasterKey(k)),
     })
     .await
-    .map_err(|_| ApiError::Internal)??;
+    .map_err(|_| ApiError::Internal)?;
+    // Even after a failure: an unlock can fail late (creating a vault this
+    // version added) with the others already open, and the agent should
+    // match what is open.
     state.rebuild_agent().await;
+    unlocked?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -569,16 +573,17 @@ async fn chat(
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
-    if Domain::ALL
-        .into_iter()
-        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-    {
-        return Err(ApiError::Vault(VaultError::Locked));
-    }
-    // Waits out an unlock or settings change in progress, so a chat just
-    // after unlocking finds the agent built.
+    // Waits out an unlock, lock or settings change in progress, so the
+    // vaults' state and the agent are read together: a chat just after
+    // unlocking finds the agent built, and one during a lock says locked.
     let agent = {
         let _settled = state.agents.changing.lock().await;
+        if Domain::ALL
+            .into_iter()
+            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+        {
+            return Err(ApiError::Vault(VaultError::Locked));
+        }
         state.agent()
     }
     .ok_or(ApiError::AgentUnavailable)?;
