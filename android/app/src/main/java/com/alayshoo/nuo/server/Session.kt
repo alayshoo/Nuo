@@ -389,7 +389,8 @@ class Session(
         if (busy) return
         busy = true
         error = null
-        current = scope.launch {
+        // Started only once recorded: on Main.immediate a quick action would otherwise finish before [current] is set.
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val me = coroutineContext[kotlinx.coroutines.Job]
             try {
                 action()
@@ -418,6 +419,8 @@ class Session(
                 }
             }
         }
+        current = job
+        job.start()
     }
 
     /** The action [run] is running, so a lock or sign-out can cancel it. */
