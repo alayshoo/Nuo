@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -55,10 +56,14 @@ private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Modifier, initial: SettingsRoute = SettingsRoute.Root) {
     var route by rememberSaveable { mutableStateOf(initial) }
     LaunchedEffect(Unit) {
+        session.clearError()
         session.loadSettings()
         session.loadModels()
     }
-    val back = { if (route == SettingsRoute.Root) onBack() else route = SettingsRoute.Root }
+    val back = {
+        session.clearError()
+        if (route == SettingsRoute.Root) onBack() else route = SettingsRoute.Root
+    }
     BackHandler(onBack = back)
     AnimatedContent(
         route,
@@ -72,7 +77,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
     ) { r ->
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             when (r) {
-                SettingsRoute.Root -> SettingsRoot(session, onOpen = { route = it })
+                SettingsRoute.Root -> SettingsRoot(session, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, forTitles = false, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleModel -> ModelPicker(session, forTitles = true, onDone = { route = SettingsRoute.Root })
@@ -96,7 +101,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
     val settings = session.settings
     val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
     fun nameOf(id: String) = models.firstOrNull { it.id == id }?.name ?: id
-    var key by rememberSaveable { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
 
     Page {
         item { Section("Chat") }
@@ -106,7 +111,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 Line(
                     "Chat model",
                     when {
-                        settings == null -> "Checking…"
+                        settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
                         chat == null -> "Not chosen yet"
                         else -> nameOf(chat)
                     },
@@ -117,7 +122,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 Line(
                     "Title model",
                     when {
-                        settings == null -> "Checking…"
+                        settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
                         title == null -> "Same as the chat model"
                         else -> nameOf(title)
                     },
@@ -131,7 +136,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text(
                         when {
-                            settings == null -> "Checking what the server has…"
+                            settings == null -> session.settingsError ?: "Checking what the server has…"
                             settings.apiKeySet -> "An OpenRouter key is set. Paste a new one to replace it."
                             else -> "No OpenRouter key yet. Chat needs one, and a chat model."
                         },
@@ -144,11 +149,15 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                         secret = true, background = colors.surfaceContainer,
                     )
                     Spacer(Modifier.height(12.dp))
-                    NuoButton(
-                        if (session.busy && key.isNotBlank()) "Saving…" else "Save key",
-                        onClick = { session.saveSettings(mapOf("openrouter_api_key" to key.trim())) { key = "" } },
-                        enabled = key.isNotBlank() && !session.busy,
-                    )
+                    if (settings == null && session.settingsError != null) {
+                        NuoButton("Try again", onClick = { session.loadSettings() })
+                    } else {
+                        NuoButton(
+                            if (session.busy && key.isNotBlank()) "Saving…" else "Save key",
+                            onClick = { session.saveSettings(mapOf("openrouter_api_key" to key.trim())) { key = "" } },
+                            enabled = key.isNotBlank() && !session.busy,
+                        )
+                    }
                     session.error?.let {
                         Spacer(Modifier.height(10.dp))
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)

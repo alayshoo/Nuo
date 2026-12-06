@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.server
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KdfTest {
@@ -24,5 +26,13 @@ class KdfTest {
     fun addressesGetASchemeAndLoseTheirSlash() {
         assertEquals("http://nuo-home:8740", ServerApi.normalize(" nuo-home:8740/ "))
         assertEquals("https://nuo.example.ts.net", ServerApi.normalize("https://nuo.example.ts.net"))
+    }
+
+    @Test
+    fun privateAddresses() {
+        for (a in listOf("nuo-home:8740", "http://nuo-home.tail1234.ts.net:8740", "100.101.102.103:8740", "192.168.1.20", "10.0.0.5:8740", "localhost:8740", "https://nuo.example.com", "[fd7a:115c:a1e0::1]:8740"))
+            assertTrue(a, ServerApi.isPrivate(a))
+        for (a in listOf("nuo.example.com:8740", "http://8.8.8.8", "100.200.1.1", "172.40.0.1"))
+            assertFalse(a, ServerApi.isPrivate(a))
     }
 }

@@ -81,4 +81,60 @@ class ServerEndToEnd {
         api.lock()
         assertEquals("locked", api.status().vaults["finance"])
     }
+
+    /**
+     * The app's state machine on top: pair (or set up), open, lock the server
+     * from the app, unlock again with the stored key, then get signed out when
+     * another phone pairs. Ends with the server locked, as it started.
+     */
+    @Test
+    fun sessionPairsLocksAndSignsOut() = runBlocking {
+        assumeTrue("NUO_E2E_URL not set", url != null)
+        val passphrase = "four random words here"
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val store = MemoryCredentialStore()
+        val session = Session(store, JvmArgon2, scope)
+        suspend fun settle() {
+            kotlinx.coroutines.delay(50)
+            kotlinx.coroutines.withTimeout(60_000) { while (session.busy) kotlinx.coroutines.delay(20) }
+        }
+        session.start()
+        session.connect(url!!)
+        settle()
+        assertEquals(null, session.error)
+        when (session.phase) {
+            is Phase.Setup -> session.setup(passphrase)
+            is Phase.Pair -> session.pair(passphrase)
+            else -> error("unexpected ${session.phase}")
+        }
+        settle()
+        assertEquals(session.error, Phase.Ready, session.phase)
+        assertTrue(session.finance is FinanceState.Loaded)
+        assertTrue(store.hasCredentials)
+
+        session.lockServer()
+        assertEquals(Phase.Locked, session.phase)
+        assertEquals(FinanceState.Loading, session.finance)
+        settle()
+        assertEquals(null, session.error)
+        assertEquals("locked", ServerApi(url, store.read().token).status().vaults["finance"])
+
+        // Unlocking from the stored credentials opens the server again (423, then unlock, then the ledger).
+        session.unlock()
+        settle()
+        assertEquals(session.error, Phase.Ready, session.phase)
+        assertTrue(session.finance.toString().take(200), session.finance is FinanceState.Loaded)
+
+        // Another phone pairs: this one is signed out at its next call.
+        kotlinx.coroutines.delay(1_500)
+        val other = ServerApi(url)
+        other.token = other.pair(other.kdf()!!.masterKey(passphrase, JvmArgon2))
+        session.refresh()
+        settle()
+        kotlinx.coroutines.delay(500)
+        assertTrue(session.phase.toString(), session.phase is Phase.Pair)
+        assertTrue(!store.hasCredentials)
+        other.lock()
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
 }

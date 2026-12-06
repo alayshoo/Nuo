@@ -69,6 +69,9 @@ class Session(
         private set
     var settings: ServerSettings? by mutableStateOf(null)
         private set
+    /** Why the settings couldn't be loaded, if they couldn't. */
+    var settingsError: String? by mutableStateOf(null)
+        private set
     var models: ModelsState by mutableStateOf(ModelsState.Loading)
         internal set
 
@@ -80,6 +83,12 @@ class Session(
     private var api: ServerApi? = null
     /** Held only while the app is unlocked, to unlock the server again after it restarts. */
     private var masterKey: ByteArray? = null
+    /**
+     * Goes up whenever the app locks, signs out or forgets the server. Work
+     * started before checks it before writing anything back, so a load still
+     * in flight can't refill a locked app or unlock the server again.
+     */
+    private var generation = 0
 
     /** Picks up where the phone left off. */
     fun start() {
@@ -112,11 +121,20 @@ class Session(
     /** Sets the server up with a new passphrase, pairs this phone, and opens the app. */
     fun setup(passphrase: String) = run {
         require(passphrase.length >= MinPassphrase)
+        // Check the phone can keep the credentials before the server hands any out.
+        withContext(Dispatchers.IO) { store.prepare() }
         val api = ServerApi(address)
         val params = KdfParams.fresh()
         val key = withContext(Dispatchers.Default) { params.masterKey(passphrase, argon2) }
         val token = api.setup(params, key)
-        keep(Credentials(token, key))
+        try {
+            keep(Credentials(token, key))
+        } catch (e: Exception) {
+            // The server is set up now, so this screen can't be used again: pairing gets a new token.
+            key.fill(0)
+            phase = Phase.Pair(address, "The server is set up, but this phone couldn't keep its key. Enter the passphrase to pair it.")
+            throw e
+        }
         open(token, key)
     }
 
@@ -129,19 +147,25 @@ class Session(
             phase = Phase.Setup(address)
             return@run
         }
+        withContext(Dispatchers.IO) { store.prepare() }
         val key = withContext(Dispatchers.Default) { params.masterKey(passphrase, argon2) }
         val token = api.pair(key)
-        keep(Credentials(token, key))
+        try {
+            keep(Credentials(token, key))
+        } catch (e: Exception) {
+            key.fill(0)
+            throw e
+        }
         open(token, key)
     }
 
     /** Opens the stored credentials with a fingerprint, face or the screen lock. */
     fun unlock() = run {
         val credentials = try {
-            store.read()
+            withContext(Dispatchers.IO) { store.read() }
         } catch (e: NeedsAuthentication) {
             if (!authenticate("Unlock Nuo")) return@run
-            store.read()
+            withContext(Dispatchers.IO) { store.read() }
         }
         open(credentials.token, credentials.masterKey)
     }
@@ -159,31 +183,71 @@ class Session(
         scope.launch { loadFinance() }
     }
 
-    /** Locks every vault on the server and the app with them; a fingerprint opens both again. */
-    fun lockServer() = run {
-        if (!demoMode) api?.lock()
-        masterKey?.fill(0)
-        masterKey = null
-        finance = FinanceState.Loading
-        settings = null
+    /** Locks the app, not the server: the master key leaves memory until a fingerprint brings it back. */
+    fun lockApp() {
+        if (phase != Phase.Ready || demoMode) return
+        closeLocally()
         phase = Phase.Locked
+        promptOnLocked = true
+    }
+
+    /**
+     * Locks every vault on the server and the app with them; a fingerprint opens
+     * both again. The app locks first, so it is locked even if the server can't
+     * be reached.
+     */
+    fun lockServer() {
+        val api = api
+        closeLocally()
+        phase = Phase.Locked
+        if (demoMode || api == null) return
+        run {
+            try {
+                api.lock()
+            } catch (e: Exception) {
+                throw IllegalStateException("Locked on this phone, but the server couldn't be reached to lock it there.")
+            }
+        }
     }
 
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
         store.clearCredentials()
         store.address = null
-        masterKey?.fill(0)
-        masterKey = null
+        closeLocally()
         api = null
-        settings = null
-        finance = FinanceState.Loading
         error = null
         phase = Phase.Connect("")
     }
 
-    fun loadSettings() = run {
-        settings = if (demoMode) settings ?: ServerSettings(false, null, null) else server { it.settings() }
+    /** Drops the master key and everything loaded with it. */
+    private fun closeLocally() {
+        generation++
+        masterKey?.fill(0)
+        masterKey = null
+        finance = FinanceState.Loading
+        settings = null
+        settingsError = null
+        busy = false
+    }
+
+    /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
+    fun loadSettings() {
+        if (demoMode) {
+            settings = settings ?: ServerSettings(false, null, null)
+            return
+        }
+        val gen = generation
+        settingsError = null
+        scope.launch {
+            try {
+                val s = server { it.settings() }
+                if (gen == generation) settings = s
+            } catch (e: SignedOut) {
+            } catch (e: Exception) {
+                if (gen == generation) settingsError = describe(e)
+            }
+        }
     }
 
     /** Saves the fields given; a null value clears that field. Calls [onDone] once saved. */
@@ -236,11 +300,11 @@ class Session(
 
     private suspend fun keep(credentials: Credentials) {
         try {
-            store.write(credentials)
+            withContext(Dispatchers.IO) { store.write(credentials) }
         } catch (e: NeedsAuthentication) {
             // Writing under the Keystore key needs a recent authentication too.
-            if (!authenticate("Keep Nuo paired")) throw Cancelled()
-            store.write(credentials)
+            if (!authenticate("Keep Nuo paired")) throw NotKept()
+            withContext(Dispatchers.IO) { store.write(credentials) }
         }
     }
 
@@ -252,15 +316,19 @@ class Session(
     }
 
     private suspend fun loadFinance() {
+        val gen = generation
         // A refresh keeps showing the old ledger while the new one comes.
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
-        finance = try {
-            FinanceState.Loaded(server { it.ledger() }).also { loadedAt = System.currentTimeMillis() }
+        val loaded = try {
+            FinanceState.Loaded(server { it.ledger() })
         } catch (e: SignedOut) {
             return
         } catch (e: Exception) {
             FinanceState.Failed(describe(e))
         }
+        if (gen != generation) return
+        finance = loaded
+        if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()
     }
 
     /**
@@ -270,14 +338,17 @@ class Session(
      */
     private suspend fun <T> server(call: suspend (ServerApi) -> T): T {
         val api = api ?: throw IllegalStateException("not paired")
+        val gen = generation
         return try {
             call(api)
         } catch (e: ServerError) {
+            val key = masterKey
             when {
-                e.code == "locked" && masterKey != null -> { api.unlock(masterKey!!); call(api) }
-                e.code == "unauthorized" -> {
+                // Only if nothing locked the app meanwhile: a lock must not be undone by a load that was already on its way.
+                e.code == "locked" && key != null && gen == generation -> { api.unlock(key); call(api) }
+                e.code == "unauthorized" && gen == generation -> {
                     store.clearCredentials()
-                    masterKey = null
+                    closeLocally()
                     phase = Phase.Pair(address, "Another phone was paired with this server, so this one was signed out. Enter the passphrase to pair it again.")
                     throw SignedOut()
                 }
@@ -296,6 +367,8 @@ class Session(
                 action()
                 retryAt = null
             } catch (e: Cancelled) {
+            } catch (e: NotKept) {
+                error = "Nuo needs your fingerprint or screen lock to keep its key on this phone. Try again."
             } catch (e: SignedOut) {
             } catch (e: KeyInvalidated) {
                 store.clearCredentials()
@@ -313,6 +386,7 @@ class Session(
     }
 
     private class Cancelled : Exception()
+    private class NotKept : Exception()
     private class SignedOut : Exception()
 
     companion object {
@@ -329,6 +403,8 @@ class Session(
         /** What went wrong, in words for the user. */
         fun describe(e: Throwable): String = when (e) {
             is Unreachable -> "Couldn't reach the server. Check the address, and that Tailscale is on."
+            is BadAddress -> "That doesn't look like an address. Try something like nuo-home:8740."
+            is NeedsAuthentication -> "Couldn't open Nuo's key. Try again."
             is ModelsUnavailable -> "Couldn't reach OpenRouter for its list of models."
             is NoScreenLock -> "Set a screen lock on this phone first: Nuo keeps its key behind it."
             is ServerError -> when (e.code) {

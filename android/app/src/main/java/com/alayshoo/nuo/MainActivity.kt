@@ -22,13 +22,40 @@ import com.alayshoo.nuo.server.authenticate
 import com.alayshoo.nuo.ui.connect.ConnectFlow
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 /** Holds the session across rotations, so a turn of the phone doesn't ask for a fingerprint again. */
 class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
-    val session = Session(KeystoreCredentialStore(app), scope = viewModelScope).apply { start() }
+    /** The activity in front, if any. A prompt waits for one, so it never starts on a stopped or destroyed activity. */
+    val resumed = MutableStateFlow<FragmentActivity?>(null)
+
+    val session = Session(KeystoreCredentialStore(app), scope = viewModelScope).apply {
+        authenticate = { title ->
+            var answer: Boolean? = null
+            while (answer == null) {
+                val activity = resumed.filterNotNull().first()
+                // Between onSaveInstanceState and onPause a prompt would be dropped: wait for the next resume.
+                if (activity.supportFragmentManager.isStateSaved) {
+                    resumed.first { it !== activity }
+                    continue
+                }
+                answer = activity.authenticate(title)
+            }
+            answer
+        }
+        start()
+    }
+
+    /** When the app went to the background, to lock it again after a while away. */
+    var stoppedAt = 0L
 }
 
 /** A FragmentActivity, since the fingerprint prompt is a fragment. */
+/** How long the app can sit in the background before it asks for a fingerprint again. */
+private const val RelockAfterMs = 5 * 60_000L
+
 class MainActivity : FragmentActivity() {
     private val model: SessionModel by viewModels()
 
@@ -44,8 +71,6 @@ class MainActivity : FragmentActivity() {
         )
 
         val session = model.session
-        // The prompt belongs to whichever activity is showing.
-        session.authenticate = { title -> authenticate(title) }
 
         setContent {
             NuoTheme {
@@ -54,10 +79,29 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Away for a while: the master key leaves memory, and a fingerprint opens the app again.
+        val stoppedAt = model.stoppedAt
+        if (stoppedAt != 0L && System.currentTimeMillis() - stoppedAt > RelockAfterMs) model.session.lockApp()
+        model.stoppedAt = 0L
+    }
+
     override fun onResume() {
         super.onResume()
+        model.resumed.value = this
         // Back after a while, the ledger may have changed on the server.
         model.session.refreshIfStale()
+    }
+
+    override fun onPause() {
+        if (model.resumed.value === this) model.resumed.value = null
+        super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.stoppedAt = System.currentTimeMillis()
     }
 
     /**

@@ -30,6 +30,9 @@ class ServerError(val status: Int, val code: String, val detail: String?) : Exce
 /** The server couldn't be reached at all: wrong address, Tailscale off, or the server down. */
 class Unreachable(cause: Throwable) : Exception(cause.message, cause)
 
+/** What was typed isn't an address at all. */
+class BadAddress : Exception("not an address")
+
 /** Each vault's state, and whether the server has been set up. */
 data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?) {
     val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
@@ -126,7 +129,7 @@ class ServerApi(address: String, var token: String? = null) {
                     .method(method, body?.toString()?.toRequestBody(JsonType) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
                     .build()
             } catch (e: IllegalArgumentException) {
-                throw Unreachable(e)
+                throw BadAddress()
             }
             try {
                 client.newCall(req).execute().use { res ->
@@ -148,6 +151,28 @@ class ServerApi(address: String, var token: String? = null) {
         fun normalize(address: String): String {
             val a = address.trim().trimEnd('/')
             return if ("://" in a) a else "http://$a"
+        }
+
+        /**
+         * Whether [address] stays inside the tailnet or the local network: a
+         * MagicDNS name (no dot, or under ts.net), a Tailscale (100.64.0.0/10) or
+         * private IP, or localhost. Anything else over plain HTTP would send the
+         * master key across the internet unencrypted.
+         */
+        fun isPrivate(address: String): Boolean {
+            val url = normalize(address)
+            if (url.startsWith("https://")) return true
+            val host = url.substringAfter("://").substringBefore('/').let {
+                if (it.startsWith("[")) it.substringAfter('[').substringBefore(']') else it.substringBefore(':')
+            }.lowercase()
+            if (host.isEmpty()) return true
+            if (host == "localhost" || host == "::1" || '.' !in host && ':' !in host) return true
+            if (host.endsWith(".ts.net") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) return true
+            if (':' in host) return host.startsWith("fd") || host.startsWith("fe80")
+            val parts = host.split('.').map { it.toIntOrNull() ?: return false }
+            if (parts.size != 4) return false
+            val (a, b) = parts
+            return a == 10 || a == 127 || (a == 100 && b in 64..127) || (a == 172 && b in 16..31) || (a == 192 && b == 168)
         }
 
         fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)

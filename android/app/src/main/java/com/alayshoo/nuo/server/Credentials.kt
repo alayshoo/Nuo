@@ -43,6 +43,8 @@ interface CredentialStore {
     fun read(): Credentials
     /** @throws NeedsAuthentication, NoScreenLock */
     fun write(credentials: Credentials)
+    /** Makes sure credentials can be kept, before the server is asked for any. @throws NoScreenLock */
+    fun prepare()
     fun clearCredentials()
 }
 
@@ -94,6 +96,10 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
             plain.fill(0)
         }
         prefs.edit().putString("credentials", Base64.getEncoder().encodeToString(blob)).apply()
+    }
+
+    override fun prepare() {
+        existingKey() ?: newKey()
     }
 
     override fun clearCredentials() {
@@ -148,7 +154,9 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
 /** Keeps everything in memory: for screenshots and tests, where there is no Keystore. */
 class MemoryCredentialStore(override var address: String? = null, private var stored: Credentials? = null) : CredentialStore {
     override val hasCredentials get() = stored != null
-    override fun read() = stored ?: throw KeyInvalidated()
-    override fun write(credentials: Credentials) { stored = credentials }
+    // Copies both ways, like the real store: the session zeroes its key when it locks.
+    override fun read() = stored?.let { Credentials(it.token, it.masterKey.copyOf()) } ?: throw KeyInvalidated()
+    override fun write(credentials: Credentials) { stored = Credentials(credentials.token, credentials.masterKey.copyOf()) }
+    override fun prepare() {}
     override fun clearCredentials() { stored = null }
 }

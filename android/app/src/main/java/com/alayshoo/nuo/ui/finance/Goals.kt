@@ -211,6 +211,7 @@ private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
     val amount = price.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
     val ready = name.isNotBlank() && amount != null
     val session = LocalSession.current
+    androidx.compose.runtime.LaunchedEffect(Unit) { session.clearError() }
 
     Column(
         Modifier

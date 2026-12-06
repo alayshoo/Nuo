@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,6 +101,7 @@ fun ConnectFlow(session: Session, app: @Composable () -> Unit) {
 fun AddressScreen(initial: String, busy: Boolean, error: String?, onContinue: (String) -> Unit) {
     var address by rememberSaveable { mutableStateOf(initial) }
     val ready = address.isNotBlank() && !busy
+    val public = address.isNotBlank() && !com.alayshoo.nuo.server.ServerApi.isPrivate(address)
     ConnectPage(
         title = "Connect to your server",
         body = "Nuo keeps your money, health and chats on your own server, and this phone talks to it over your tailnet. Make sure Tailscale is on, then enter the server's address.",
@@ -115,14 +117,22 @@ fun AddressScreen(initial: String, busy: Boolean, error: String?, onContinue: (S
             actions = KeyboardActions(onGo = { if (ready) onContinue(address) }),
             enabled = !busy,
         )
+        if (public) {
+            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            Text(
+                "This address isn't on your tailnet. Over plain http, your passphrase's key would cross the internet unencrypted. Use the server's Tailscale name, or https.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+            )
+        }
     }
 }
 
 /** A server that has never been set up: choose the passphrase that unlocks it. */
 @Composable
 fun SetupScreen(address: String, busy: Boolean, error: String?, onSetup: (String) -> Unit, onBack: () -> Unit) {
-    var passphrase by rememberSaveable { mutableStateOf("") }
-    var again by rememberSaveable { mutableStateOf("") }
+    // Plain remember: a passphrase never goes into saved instance state.
+    var passphrase by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
     val long = passphrase.length >= Session.MinPassphrase
     val same = again.isNotEmpty() && again == passphrase
     BackHandler(enabled = !busy, onBack = onBack)
@@ -151,7 +161,7 @@ fun SetupScreen(address: String, busy: Boolean, error: String?, onSetup: (String
 /** A server that is set up already: its passphrase pairs this phone. */
 @Composable
 fun PairScreen(address: String, note: String?, busy: Boolean, error: String?, retryAt: Long?, onPair: (String) -> Unit, onBack: () -> Unit) {
-    var passphrase by rememberSaveable { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
     // After too many wrong tries the server waits a little; the button counts it down.
     var now by androidx.compose.runtime.remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(retryAt) {

@@ -246,6 +246,7 @@ class Shots {
             show("connect_${theme}_address_error") {
                 AddressScreen(address, busy = false, error = "Couldn't reach the server. Check the address, and that Tailscale is on.", onContinue = {})
             }
+            show("connect_${theme}_address_public") { AddressScreen("nuo.example.com:8740", busy = false, error = null, onContinue = {}) }
             show("connect_${theme}_setup") { SetupScreen(address, busy = false, error = null, onSetup = {}, onBack = {}) }
             fields()[0].performTextInput("maple orbit tundra cobalt")
             fields()[1].performTextInput("maple orbit tundra cobalt")

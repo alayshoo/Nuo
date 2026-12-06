@@ -94,6 +94,7 @@ jobs:
           printf 'bind = "127.0.0.1:8741"\ndata_dir = "%s"\n[python]\nenabled = false\n' "$RUNNER_TEMP/nuo" > "$RUNNER_TEMP/nuo.toml"
           NUO_CONFIG="$RUNNER_TEMP/nuo.toml" nohup target/release/nuo-server serve > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8741/healthz && break; sleep 1; done
+          curl -sf http://127.0.0.1:8741/healthz || { cat "$RUNNER_TEMP/server.log"; exit 1; }
 
       - name: Set up, pair, settings and goals
         run: ./gradlew :app:testDebugUnitTest --tests 'com.alayshoo.nuo.server.ServerEndToEnd'
