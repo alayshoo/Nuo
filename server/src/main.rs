@@ -1,17 +1,18 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand};
 use nuo_server::{
-    agent::{Agent, python_tool::RunPython, tools::Registry},
-    api::{self, AppState},
+    agent::{Agent, AgentConfig, python_tool::RunPython, tools::Registry},
+    api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
     config::Config,
-    gateway::Gateway,
+    gateway::{Gateway, RetryPolicy},
     hardening,
     keys::KdfParams,
     python::Sandbox,
+    settings::Settings,
     vault::Vaults,
 };
 use tracing_subscriber::EnvFilter;
@@ -212,16 +213,9 @@ impl Client {
 }
 
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
-    let gateway = match Gateway::from_config(&config.openrouter) {
-        Ok(g) => Some(Arc::new(g)),
-        Err(e) => {
-            tracing::warn!("LLM gateway disabled: {e}");
-            None
-        }
-    };
-    let agent = build_agent(&config, gateway.clone()).await;
+    let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
-    let app = api::router(AppState::new(vaults.clone(), auth, gateway, agent));
+    let app = api::router(AppState::new(vaults.clone(), auth, build));
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -236,14 +230,10 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent, with every tool that can run here. Missing pieces turn
-/// features off with a warning rather than stopping the server.
-async fn build_agent(config: &Config, gateway: Option<Arc<Gateway>>) -> Option<Arc<Agent>> {
-    let Some(model) = config.agent.model.clone() else {
-        tracing::warn!("chat disabled: no [agent] model in the config");
-        return None;
-    };
-    let gateway = gateway?;
+/// How to build the agent once the phone has set an API key and a chat
+/// model. The tools are checked once, here: a missing piece turns its tool
+/// off with a warning rather than stopping the server.
+async fn agent_builder(config: &Config) -> AgentBuilder {
     let mut tools = Registry::new();
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
@@ -252,13 +242,35 @@ async fn build_agent(config: &Config, gateway: Option<Arc<Gateway>>) -> Option<A
             Err(e) => tracing::warn!("run_python disabled: {e}"),
         },
     }
-    tracing::info!(model = %model, tools = ?tools.names(), "agent ready");
-    Some(Arc::new(Agent::new(
-        gateway,
-        model,
-        tools,
-        config.agent.clone(),
-    )))
+    let openrouter = config.openrouter.clone();
+    let agent_config = config.agent.clone();
+    Arc::new(move |settings: &Settings| {
+        let key = settings.openrouter_api_key.clone()?;
+        let model = settings.chat_model.clone()?;
+        let gateway = match Gateway::new(
+            &openrouter.base_url,
+            key,
+            Duration::from_secs(openrouter.timeout_secs),
+        ) {
+            Ok(g) => g.with_retry(RetryPolicy {
+                max_retries: openrouter.max_retries,
+                ..RetryPolicy::default()
+            }),
+            Err(e) => {
+                tracing::error!(error = %e, "LLM gateway could not start");
+                return None;
+            }
+        };
+        Some(Arc::new(Agent::new(
+            Arc::new(gateway),
+            model,
+            tools.clone(),
+            AgentConfig {
+                title_model: settings.title_model.clone(),
+                ..agent_config.clone()
+            },
+        )))
+    })
 }
 
 async fn shutdown_signal() {

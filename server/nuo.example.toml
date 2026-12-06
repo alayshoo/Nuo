@@ -8,20 +8,15 @@ bind = "100.64.0.1:8740"
 data_dir = "/var/lib/nuo"
 
 [openrouter]
-# The key itself is read from this environment variable, never from this file.
-api_key_env = "OPENROUTER_API_KEY"
+# The API key is set from the app and kept in the encrypted settings vault,
+# never in this file or the environment.
 # base_url = "https://openrouter.ai/api/v1"
 # timeout_secs = 120
 # Retries for temporary failures (network, 429, 5xx, no ZDR endpoint), with backoff.
 # max_retries = 5
 
 [agent]
-# OpenRouter model id for chat. Chat is off until this is set. Pick one with
-# zero-data-retention endpoints, or every call fails (by design).
-# model = "provider/model-name"
-# Names new conversations from their first message, in parallel with the
-# first turn. Defaults to model; a small, cheap one is plenty.
-# title_model = "provider/small-model"
+# The chat and title models are set from the app (/v1/settings).
 # Limits per chat turn: model calls, wall-clock seconds, cost in USD.
 # max_rounds = 10
 # max_turn_secs = 300

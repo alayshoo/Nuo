@@ -45,10 +45,9 @@ impl ChatModel for Gateway {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AgentConfig {
-    /// OpenRouter model id. Chat is off until set.
-    pub model: Option<String>,
-    /// Model that names new conversations; defaults to `model`. A small,
-    /// cheap one is plenty.
+    /// Model that names new conversations; the chat model if None. Set
+    /// from the phone's settings, not the config file.
+    #[serde(skip)]
     pub title_model: Option<String>,
     /// Model calls per turn.
     pub max_rounds: u32,
@@ -68,7 +67,6 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            model: None,
             title_model: None,
             max_rounds: 10,
             max_turn_secs: 300,
@@ -176,6 +174,11 @@ impl Agent {
 
     pub fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    /// The model that names conversations.
+    pub fn title_model_id(&self) -> &str {
+        self.cfg.title_model.as_deref().unwrap_or(&self.model_id)
     }
 
     pub fn tool_names(&self) -> Vec<&'static str> {

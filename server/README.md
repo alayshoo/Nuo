@@ -9,14 +9,15 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 | `api` | HTTP routes (axum). Everything but `/healthz` needs the device token |
 | `auth` | Device pairing: one random token per phone, only its SHA-256 stored |
 | `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
-| `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
+| `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`, `settings`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
 | `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |
 | `agent` | The agent loop (model, tool calls, results, until an answer or a limit), the tool trait and registry (`tools.rs`), the system prompt and `run_python` |
 | `chat` | Conversations in the chat vault: turns, messages, traces, files |
+| `settings` | What the phone sets, in the settings vault: the OpenRouter API key and the chat and title models |
 | `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
-| `finance` | Finance vault schema (`schema.rs`), its value types, and the Strata-V2 backup import (`strata.rs`) |
+| `finance` | Finance vault schema (`schema.rs`), its value types, the ledger read (`ledger.rs`), goals (`goals.rs`), and the Strata-V2 backup import (`strata.rs`) |
 
 ## Develop
 
@@ -40,10 +41,12 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | Method | Path | Body | Result |
 |---|---|---|---|
 | GET | `/healthz` | | `ok` |
-| GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`), whether the LLM gateway has a key, and the agent's model and tools (null when chat is off) |
+| GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`) for `finance`, `health`, `chat` and `settings`, and the agent's `model`, `title_model` and `tools` (null when chat is off: locked, or no API key or chat model set) |
 | GET | `/v1/kdf` | | the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 |
 | POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
 | POST | `/v1/lock` | | 204, every vault locked |
+| GET | `/v1/settings` | | `openrouter_api_key_set` (never the key), `chat_model`, `title_model` (null if unset); `locked` 423 |
+| PATCH | `/v1/settings` | any of `openrouter_api_key`, `chat_model`, `title_model`; a field left out stays, `null` clears it | the settings as now stored, as GET returns them; `invalid_settings` 422 (with `detail`, never quoting the key), `locked` 423 |
 | POST | `/v1/chat` | `{"message": "...", "conversation_id": 1}` (omit the id to start a conversation) | one agent turn, stored: `conversation_id`, `turn_id`, `reply`, `stop` (`done`, `empty`, `max_rounds`, `budget`, `timeout`), `messages` (what the turn added), `trace` (each tool call), `usage` (calls, tokens, cost), `files` (id, name, media type, size, base64); `agent_unavailable` 503, `locked` 423, `conversation_not_found` 404, `conversation_busy` 409, `llm_error` 502 |
 | GET | `/v1/conversations` | | every conversation, most recent first: id, title, timestamps, turn count, total cost |
 | GET | `/v1/conversations/{id}` | | the conversation: messages (with their turn), turns (model, stop, usage, trace), files (metadata) |
@@ -78,6 +81,8 @@ NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin    # asks fo
 The server decrypts and checks the whole file before writing anything, then writes it in one transaction, keeping Strata's ids. Strata's `sky` becomes `teal`; `graphite` takes the next hue not yet used in its group (the summary lists every colour it changed). Chats aren't in Strata backups, so records lose their chat link. If the finance vault already has data the import stops; `--replace` overwrites it, and is safe to repeat.
 
 ## Agent and Python
+
+The phone sets the OpenRouter API key and the models (`/v1/settings`); the config file sets neither. They're stored in the `settings` vault, encrypted like everything else, and the server builds the agent from them at unlock and again after every change. At lock the agent is dropped, so the key is in memory only while the vaults are open. Chat answers `agent_unavailable` until a key and a chat model are set. The title model defaults to the chat model. Turn limits stay in `nuo.toml` (`[agent]`). The settings vault is created at the next unlock on an existing install.
 
 `POST /v1/chat` runs one turn: the server adds its own system prompt (clients can't send `system` messages), then loops model call → tool calls → results until the model answers. Limits per turn come from `[agent]`: rounds, seconds, USD, and tokens (a backstop for providers that don't report cost). The turn runs in its own task, so it still finishes and is saved if the phone disconnects. An answer with no text and no tool calls ends the turn as `empty` and isn't stored. When one is hit the turn still ends with a valid history (every tool call gets a result, possibly "not run"). Conversations live in the `chat` vault (a vault added after the first release is created at the next unlock). A new conversation is named by a model from its first message (`title_model`), in parallel with the first turn; if that call fails, the title is the message's first line. Each turn is saved in one transaction with the user's message, or not at all if it fails, so the phone can just resend. The model gets the stored history every turn. One turn at a time per conversation (`conversation_busy` otherwise). Files a turn writes are stored, returned inline, and fetchable later; the newest version of each is in `/work/data` for later turns' scripts.
 

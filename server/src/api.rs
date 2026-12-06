@@ -31,36 +31,71 @@ use crate::{
         ledger::{self, Ledger},
         strata::{self, ImportError, ImportSummary},
     },
-    gateway::{Gateway, GatewayError, Message},
+    gateway::{GatewayError, Message},
     keys::KdfParams,
+    settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
+
+/// Builds the agent from the phone's settings: None until they hold an API
+/// key and a chat model.
+pub type AgentBuilder = Arc<dyn Fn(&Settings) -> Option<Arc<Agent>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct AppState {
     pub vaults: Arc<Vaults>,
     pub auth: DeviceAuth,
-    pub gateway: Option<Arc<Gateway>>,
-    /// None when no model is configured or there is no gateway.
-    pub agent: Option<Arc<Agent>>,
+    agents: Arc<Agents>,
     /// Conversations with a turn in flight.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
 }
 
+/// The agent of the moment. Built at unlock and after every settings
+/// change, dropped at lock, so the API key is in memory only while the
+/// vaults are open. A turn keeps the agent it started with.
+struct Agents {
+    build: AgentBuilder,
+    current: std::sync::RwLock<Option<Arc<Agent>>>,
+    /// One rebuild (or clear) at a time, so a slow one can't put back an
+    /// agent a later lock removed.
+    changing: tokio::sync::Mutex<()>,
+}
+
 impl AppState {
-    pub fn new(
-        vaults: Arc<Vaults>,
-        auth: DeviceAuth,
-        gateway: Option<Arc<Gateway>>,
-        agent: Option<Arc<Agent>>,
-    ) -> Self {
+    pub fn new(vaults: Arc<Vaults>, auth: DeviceAuth, build: AgentBuilder) -> Self {
         Self {
             vaults,
             auth,
-            gateway,
-            agent,
+            agents: Arc::new(Agents {
+                build,
+                current: Default::default(),
+                changing: Default::default(),
+            }),
             chat_busy: Arc::default(),
         }
+    }
+
+    pub fn agent(&self) -> Option<Arc<Agent>> {
+        self.agents.current.read().unwrap().clone()
+    }
+
+    /// Build the agent again from the stored settings (none if the
+    /// settings vault isn't open).
+    async fn refresh_agent(&self) {
+        let _one = self.agents.changing.lock().await;
+        let vaults = self.vaults.clone();
+        let stored =
+            tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Settings, settings::load))
+                .await;
+        let agent = match stored {
+            Ok(Ok(s)) => (self.agents.build)(&s),
+            _ => None,
+        };
+        match &agent {
+            Some(a) => tracing::info!(model = a.model_id(), tools = ?a.tool_names(), "agent ready"),
+            None => tracing::info!("chat off: no API key or chat model set"),
+        }
+        *self.agents.current.write().unwrap() = agent;
     }
 }
 
@@ -80,6 +115,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/finance/import/strata",
             post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
         )
+        .route("/v1/settings", get(get_settings).patch(update_settings))
         .route("/v1/finance/ledger", get(get_ledger))
         .route("/v1/finance/goals", get(list_goals).post(create_goal))
         .route(
@@ -126,14 +162,15 @@ struct Status {
     /// False until `nuo-server init` has run.
     initialized: bool,
     vaults: Vec<VaultStatus>,
-    gateway_configured: bool,
-    /// Null when chat is off (no model configured or no gateway).
+    /// Null when chat is off: locked, or no API key or chat model set
+    /// (`/v1/settings`).
     agent: Option<AgentStatus>,
 }
 
 #[derive(Serialize)]
 struct AgentStatus {
     model: String,
+    title_model: String,
     tools: Vec<&'static str>,
 }
 
@@ -153,9 +190,9 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
                 state: state.vaults.state(domain),
             })
             .collect(),
-        gateway_configured: state.gateway.is_some(),
-        agent: state.agent.as_ref().map(|a| AgentStatus {
+        agent: state.agent().map(|a| AgentStatus {
             model: a.model_id().into(),
+            title_model: a.title_model_id().into(),
             tools: a.tool_names(),
         }),
     })
@@ -207,17 +244,48 @@ async fn unlock(
     })
     .await
     .map_err(|_| ApiError::Internal)??;
+    state.refresh_agent().await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Lock every vault: keys leave memory until the next unlock.
+/// Lock every vault: keys leave memory until the next unlock, and so does
+/// the agent with the API key.
 async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    let _one = state.agents.changing.lock().await;
+    *state.agents.current.write().unwrap() = None;
     // Blocking: waits for work in progress in each vault to finish.
     let vaults = state.vaults.clone();
     tokio::task::spawn_blocking(move || vaults.lock_all())
         .await
         .map_err(|_| ApiError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the phone has set; whether there is an API key, never the key.
+async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsView>, ApiError> {
+    let s = vault_db(&state, Domain::Settings, |c| Ok(settings::load(c)?)).await?;
+    Ok(Json(s.view()))
+}
+
+/// Change settings: a field left out stays, `null` clears it. The agent is
+/// rebuilt with the result.
+async fn update_settings(
+    State(state): State<AppState>,
+    body: Result<Json<SettingsChange>, JsonRejection>,
+) -> Result<Json<SettingsView>, ApiError> {
+    // The rejection text could quote the body, and so the key: not returned.
+    let Json(change) =
+        body.map_err(|_| ApiError::InvalidSettings("not a settings object".into()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let s = vault_db(&state, Domain::Settings, move |c| {
+        settings::apply(c, change, now).map_err(|e| match e {
+            SettingsError::Invalid(what) => ApiError::InvalidSettings(what.into()),
+            SettingsError::Db(e) => e.into(),
+        })
+    })
+    .await?;
+    state.refresh_agent().await;
+    Ok(Json(s.view()))
 }
 
 #[derive(Deserialize)]
@@ -411,7 +479,6 @@ async fn chat(
     State(state): State<AppState>,
     Json(body): Json<ChatBody>,
 ) -> Result<Json<ChatResponse>, ApiError> {
-    let agent = state.agent.clone().ok_or(ApiError::AgentUnavailable)?;
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
@@ -421,6 +488,7 @@ async fn chat(
     {
         return Err(ApiError::Vault(VaultError::Locked));
     }
+    let agent = state.agent().ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
     if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(ApiError::BadRequest);
@@ -607,6 +675,7 @@ pub enum ApiError {
     FileNotFound,
     GoalNotFound,
     InvalidGoal(String),
+    InvalidSettings(String),
     Internal,
 }
 
@@ -688,6 +757,10 @@ impl IntoResponse for ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::InvalidSettings(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings")
+            }
             ApiError::InvalidGoal(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_goal")

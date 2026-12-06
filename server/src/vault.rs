@@ -29,16 +29,24 @@ pub enum Domain {
     Health,
     /// Conversations with the agent.
     Chat,
+    /// What the phone sets: the OpenRouter API key, the models.
+    Settings,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 3] = [Domain::Finance, Domain::Health, Domain::Chat];
+    pub const ALL: [Domain; 4] = [
+        Domain::Finance,
+        Domain::Health,
+        Domain::Chat,
+        Domain::Settings,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Domain::Finance => "finance",
             Domain::Health => "health",
             Domain::Chat => "chat",
+            Domain::Settings => "settings",
         }
     }
 
@@ -47,6 +55,7 @@ impl Domain {
             Domain::Finance => crate::finance::schema::MIGRATIONS,
             Domain::Health => HEALTH_MIGRATIONS,
             Domain::Chat => crate::chat::MIGRATIONS,
+            Domain::Settings => crate::settings::MIGRATIONS,
         }
     }
 }

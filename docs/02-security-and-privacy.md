@@ -52,7 +52,7 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 
 ## Agent code execution
 
-The agent's `run_python` tool runs model-written code, so it is treated as untrusted. Each run is a fresh bubblewrap sandbox with no network, none of the server's files (data directory, vault files, device token), none of its environment (the OpenRouter key), a read-only `/usr`, and limits on time, memory and file size. It sees only the files the turn gave it, in a RAM-backed scratch directory deleted after the run. Only the libraries in `server/python/requirements.txt` can be imported. Details in doc 04.
+The agent's `run_python` tool runs model-written code, so it is treated as untrusted. Each run is a fresh bubblewrap sandbox with no network, none of the server's files (data directory, vault files, device token), none of its environment or memory (the OpenRouter key), a read-only `/usr`, and limits on time, memory and file size. It sees only the files the turn gave it, in a RAM-backed scratch directory deleted after the run. Only the libraries in `server/python/requirements.txt` can be imported. Details in doc 04.
 
 ## In-flight encryption
 

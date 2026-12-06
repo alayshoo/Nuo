@@ -11,4 +11,5 @@ pub mod gateway;
 pub mod hardening;
 pub mod keys;
 pub mod python;
+pub mod settings;
 pub mod vault;

@@ -29,8 +29,6 @@ pub struct Config {
 #[serde(deny_unknown_fields, default)]
 pub struct OpenRouterConfig {
     pub base_url: String,
-    /// Name of the environment variable that holds the API key.
-    pub api_key_env: String,
     pub timeout_secs: u64,
     /// Retries for temporary failures, after the first attempt.
     pub max_retries: u32,
@@ -40,7 +38,6 @@ impl Default for OpenRouterConfig {
     fn default() -> Self {
         Self {
             base_url: "https://openrouter.ai/api/v1".into(),
-            api_key_env: "OPENROUTER_API_KEY".into(),
             timeout_secs: 120,
             max_retries: 5,
         }

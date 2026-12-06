@@ -16,11 +16,12 @@ use nuo_server::{
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
-    api::{AppState, router},
+    api::{AgentBuilder, AppState, router},
     auth::DeviceAuth,
     gateway::{ChatRequest, ChatResponse, GatewayError},
     keys::KdfParams,
     python::{PythonConfig, Sandbox},
+    settings::Settings,
     vault::Vaults,
 };
 use serde_json::{Value, json};
@@ -40,7 +41,14 @@ fn harness(init: bool) -> Harness {
     harness_with(init, None)
 }
 
+/// The test agent ignores the phone's settings; the settings test builds
+/// one that doesn't, with [`harness_built`].
 fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
+    let agent = agent.map(Arc::new);
+    harness_built(init, Arc::new(move |_: &Settings| agent.clone()))
+}
+
+fn harness_built(init: bool, build: AgentBuilder) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let auth = DeviceAuth::new(dir.path());
     let token = auth.pair().unwrap().to_string();
@@ -50,7 +58,7 @@ fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
             .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
             .unwrap();
     }
-    let state = AppState::new(vaults.clone(), auth, None, agent.map(Arc::new));
+    let state = AppState::new(vaults.clone(), auth, build);
     Harness {
         app: router(state),
         vaults,
@@ -201,8 +209,8 @@ async fn before_setup_nothing_unlocks() {
     let h = harness(false);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], false);
-    assert_eq!(s["gateway_configured"], false);
-    assert_eq!(h.states().await, ["absent", "absent", "absent"]);
+    assert_eq!(s["agent"], Value::Null);
+    assert_eq!(h.states().await, ["absent"; 4]);
     let (status, b) = h
         .authed(
             "POST",
@@ -226,7 +234,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
     let h = harness(true);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], true);
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 
     let (status, b) = h
         .authed(
@@ -239,7 +247,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         (status, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 
     let (status, _) = h
         .authed(
@@ -249,13 +257,13 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked"; 4]);
 
     assert_eq!(
         h.authed("POST", "/v1/lock", None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 }
 
 #[tokio::test]
@@ -276,7 +284,7 @@ async fn the_phone_can_unlock_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked"; 4]);
 
     h.authed("POST", "/v1/lock", None).await;
     let (status, b) = h
@@ -636,7 +644,9 @@ fn say(text: &str) -> Value {
 
 #[tokio::test]
 async fn chat_needs_an_agent_and_unlocked_vaults() {
+    // Unlocked, but no agent (no API key or model set): unavailable.
     let h = harness(true);
+    h.unlock().await;
     let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "agent_unavailable");
@@ -652,12 +662,18 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (status, _) = h.authed("GET", "/v1/conversations", None).await;
     assert_eq!(status, StatusCode::LOCKED);
 
+    // Locked, the agent (and its API key) isn't in memory; unlocking
+    // builds it.
+    let (_, status_body) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(status_body["agent"], Value::Null);
+    h.unlock().await;
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "tools": []})
+        json!({"model": "test/model", "title_model": "test/model", "tools": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
+    assert_eq!(status_body["vaults"][3]["domain"], "settings");
 }
 
 #[tokio::test]
@@ -933,4 +949,115 @@ async fn a_turn_survives_the_client_disconnecting() {
         .authed("GET", &format!("/v1/conversations/{id}"), None)
         .await;
     assert_eq!(conv["messages"][1]["content"], "slow answer");
+}
+
+/// The phone sets the API key and the models; the agent follows them.
+#[tokio::test]
+async fn the_phone_sets_the_key_and_models() {
+    const KEY: &str = "sk-or-v1-0123456789abcdef";
+    let model = scripted(vec![answer("hello")]);
+    let built = model.clone();
+    let h = harness_built(
+        true,
+        Arc::new(move |s: &Settings| {
+            // As the server does: nothing without a key and a chat model.
+            s.openrouter_api_key.as_ref()?;
+            Some(Arc::new(Agent::new(
+                built.clone(),
+                s.chat_model.clone()?,
+                Registry::new(),
+                AgentConfig {
+                    title_model: s.title_model.clone(),
+                    ..AgentConfig::default()
+                },
+            )))
+        }),
+    );
+    let (status, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+
+    h.unlock().await;
+    let (status, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        b,
+        json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null})
+    );
+    let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, b) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(
+        b,
+        json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small"})
+    );
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["model"], "provider/big");
+    assert_eq!(st["agent"]["title_model"], "provider/small");
+    let (status, b) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(model.seen.lock().unwrap()[0].model, "provider/big");
+    assert_eq!(
+        model.titles_asked.lock().unwrap()[0].model,
+        "provider/small"
+    );
+
+    // Refused changes change nothing, and never quote the key back.
+    for bad in [
+        json!({"openrouter_api_key": "sk-or bad key with spaces", "chat_model": "other/model"}),
+        json!({"openrouter_api_key": 12345}),
+        json!({"chat_model": "has spaces"}),
+        json!({"model": "provider/x"}),
+    ] {
+        let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_settings")),
+            "{bad} -> {b}"
+        );
+        assert!(
+            !b.to_string().contains("bad key") && !b.to_string().contains("12345"),
+            "{b}"
+        );
+    }
+    let (_, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(b["chat_model"], "provider/big");
+    assert!(!b.to_string().contains(KEY));
+
+    // The settings survive a lock; the agent doesn't, until the next unlock.
+    h.authed("POST", "/v1/lock", None).await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"], Value::Null);
+    h.unlock().await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["model"], "provider/big");
+
+    // Clearing the key turns chat off; clearing the title model falls back
+    // to the chat model.
+    let (_, b) = h
+        .authed("PATCH", "/v1/settings", Some(json!({"title_model": null})))
+        .await;
+    assert_eq!(b["title_model"], Value::Null);
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["title_model"], "provider/big");
+    h.authed(
+        "PATCH",
+        "/v1/settings",
+        Some(json!({"openrouter_api_key": null})),
+    )
+    .await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"], Value::Null);
+    let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }

@@ -37,11 +37,7 @@ impl Agent {
     pub async fn title(&self, first_message: &str) -> Option<Title> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
         let request = ChatRequest {
-            model: self
-                .cfg
-                .title_model
-                .clone()
-                .unwrap_or_else(|| self.model_id.clone()),
+            model: self.title_model_id().to_string(),
             messages: vec![Message::system(TITLE_INSTRUCTIONS), Message::user(input)],
             tools: vec![],
             max_tokens: Some(MAX_TOKENS),

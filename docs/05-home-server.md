@@ -83,11 +83,9 @@ sudo useradd --system --home /var/lib/nuo --shell /usr/sbin/nologin nuo
 sudo install -d -o nuo -g nuo -m 0700 /var/lib/nuo
 sudo install -d -m 0755 /etc/nuo
 sudo install -m 0644 nuo.example.toml /etc/nuo/nuo.toml   # then set bind to the tailnet IP
-sudo install -m 0600 /dev/null /etc/nuo/env
-echo 'OPENROUTER_API_KEY=sk-or-...' | sudo tee /etc/nuo/env >/dev/null
 ```
 
-In `/etc/nuo/nuo.toml`, set `[agent] model` to turn chat on.
+The OpenRouter API key and the models are set from the app (Settings), not on the server: they're stored in the encrypted `settings` vault. Chat stays off until the app has set a key and a chat model.
 
 For the agent's Python tool, install bubblewrap and the venv with the approved libraries (`server/python/requirements.txt`):
 
@@ -126,7 +124,6 @@ Wants=network-online.target tailscaled.service
 User=nuo
 Group=nuo
 Environment=NUO_CONFIG=/etc/nuo/nuo.toml
-EnvironmentFile=/etc/nuo/env
 ExecStart=/usr/local/bin/nuo-server serve
 # The tailnet IP may not be up yet at boot; retry until bind succeeds.
 Restart=on-failure
