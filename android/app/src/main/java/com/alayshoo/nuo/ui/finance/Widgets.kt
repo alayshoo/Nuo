@@ -92,7 +92,10 @@ enum class TxList(val label: String) {
 /** A widget on the grid: [w] by [h] cells of the four-column grid. */
 data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
 
-/** What the Finance tab starts with, until the user arranges their own. */
+/**
+ * What the Finance tab starts with, until the user arranges their own: only
+ * what any ledger has, so nothing points at an account or goal that isn't there.
+ */
 val DefaultWidgets = listOf(
     Widget("alloc", WidgetKind.Ring(Breakdown.AssetClass), 2, 2),
     Widget("rate", WidgetKind.Stat(Metric.SavingsRate), 2, 1),
@@ -100,20 +103,31 @@ val DefaultWidgets = listOf(
     Widget("flows", WidgetKind.Bars(listOf(Metric.Income, Metric.Spending)), 4, 2),
     Widget("cats", WidgetKind.Stacked(Breakdown.SpendingCategory), 4, 2),
     Widget("largest", WidgetKind.Rows(TxList.Largest), 2, 2),
-    Widget("cash", WidgetKind.Stat(Metric.AssetClassValue(1)), 1, 1),
-    Widget("crypto", WidgetKind.Stat(Metric.AssetClassValue(4)), 1, 1),
-    Widget("etfs", WidgetKind.Stat(Metric.AssetClassValue(2)), 2, 1),
+    Widget("latest", WidgetKind.Rows(TxList.Latest), 2, 2),
     Widget("classes", WidgetKind.Stacked(Breakdown.AssetClass), 4, 2),
-    Widget("house", WidgetKind.Goal(1), 2, 2),
-    Widget("trip", WidgetKind.Goal(3), 2, 1),
-    Widget("jacket", WidgetKind.Goal(4), 1, 1),
-    Widget("retire", WidgetKind.Goal(2), 1, 1),
 )
+
+/** Whether everything this widget shows is in the ledger: an asset class, institution, category or goal can be gone. */
+fun Ledger.has(kind: WidgetKind): Boolean {
+    fun has(m: Metric): Boolean = when (m) {
+        is Metric.AssetClassValue -> assetClasses.any { it.id == m.id }
+        is Metric.InstitutionValue -> institutions.any { it.id == m.id }
+        is Metric.CategorySpending -> category(m.id) != null
+        else -> true
+    }
+    return when (kind) {
+        is WidgetKind.Stat -> has(kind.metric)
+        is WidgetKind.Line -> kind.metrics.all(::has)
+        is WidgetKind.Bars -> kind.metrics.all(::has)
+        is WidgetKind.Goal -> goal(kind.id) != null
+        else -> true
+    }
+}
 
 fun Ledger.label(metric: Metric): String = when (metric) {
     Metric.NetWorth -> "Net worth"
-    is Metric.AssetClassValue -> assetClasses.first { it.id == metric.id }.name
-    is Metric.InstitutionValue -> institutions.first { it.id == metric.id }.name
+    is Metric.AssetClassValue -> assetClasses.firstOrNull { it.id == metric.id }?.name ?: "Asset class"
+    is Metric.InstitutionValue -> institutions.firstOrNull { it.id == metric.id }?.name ?: "Institution"
     Metric.Income -> "Income"
     Metric.Spending -> "Spending"
     Metric.Saved -> "Saved"
@@ -122,7 +136,7 @@ fun Ledger.label(metric: Metric): String = when (metric) {
 }
 
 internal fun Ledger.seriesOf(metric: Metric, index: Int): Series = when (metric) {
-    is Metric.AssetClassValue -> assetClasses.first { it.id == metric.id }.series
+    is Metric.AssetClassValue -> assetClasses.firstOrNull { it.id == metric.id }?.series ?: Series.Teal
     is Metric.CategorySpending -> topCategory(metric.id)?.series ?: Series.Teal
     Metric.Income -> Series.Teal
     Metric.Spending -> Series.Saffron

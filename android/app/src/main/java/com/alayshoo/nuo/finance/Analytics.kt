@@ -113,9 +113,17 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val products = ledger.products.associateBy { it.id }
     private val classes = ledger.assetClasses.associateBy { it.id }
 
-    /** Snapshot dates in range; every product is recorded on each. */
-    private val byDate: Map<LocalDate, List<Snapshot>> =
-        ledger.snapshots.groupBy { it.date }.toSortedMap()
+    /**
+     * Every product's value on each snapshot date: recorded values are anchors,
+     * so a product not recorded on a date still holds its latest value from before.
+     */
+    private val byDate: Map<LocalDate, List<Snapshot>> = run {
+        val latest = LinkedHashMap<Long, Snapshot>()
+        ledger.snapshots.groupBy { it.date }.toSortedMap().mapValuesTo(sortedMapOf()) { (_, recorded) ->
+            recorded.forEach { latest[it.productId] = it }
+            latest.values.toList()
+        }
+    }
 
     private val dates: List<LocalDate> = byDate.keys.toList().let { all ->
         // Keep the last date before the range too, so a line starts at the range's left edge.
@@ -167,7 +175,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     /** Bucket starts covering the range. */
     val buckets: List<LocalDate> by lazy {
         val b = period.bucket
-        val first = flowFrom ?: b.start(ledger.transactions.minOf { it.date })
+        val first = flowFrom ?: b.start(ledger.transactions.minOfOrNull { it.date } ?: today)
         generateSequence(first) { b.next(it) }.takeWhile { !it.isAfter(until) }.toList()
     }
 
@@ -214,13 +222,13 @@ class Analytics(val ledger: Ledger, val period: Period) {
     /** How the whole splits up today (balances) or over the range (flows), largest first. */
     fun slices(breakdown: Breakdown): List<Slice> = when (breakdown) {
         Breakdown.AssetClass -> {
-            val last = byDate.values.last()
+            val last = byDate.values.lastOrNull().orEmpty()
             ledger.assetClasses.filter { !it.isLiability }.sortedBy { it.sortOrder }.map { c ->
                 Slice("class-${c.id}", c.name, c.series, last.filter { products[it.productId]?.assetClassId == c.id }.sumOf { it.value.toDouble() })
             }.filter { it.value > 0 }
         }
         Breakdown.Institution -> {
-            val last = byDate.values.last()
+            val last = byDate.values.lastOrNull().orEmpty()
             ledger.institutions.mapIndexed { i, inst ->
                 Slice("inst-${inst.id}", inst.name, Series.entries.getOrNull(i), last.filter { products[it.productId]?.institutionId == inst.id }.sumOf(::signed))
             }.filter { it.value > 0 }.sortedByDescending { it.value }

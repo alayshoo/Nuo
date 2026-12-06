@@ -26,11 +26,11 @@ val WidgetKind.defaultSize: Pair<Int, Int>
  * Keeps the user's arrangement between launches, as one line per widget:
  * `id|w|h|kind`. Unreadable lines are skipped rather than failing the page.
  */
-class WidgetStore(context: Context) {
+class WidgetStore(context: Context, private val defaults: List<Widget> = DefaultWidgets) {
     private val prefs = context.getSharedPreferences("finance", Context.MODE_PRIVATE)
 
     fun load(): List<Widget> =
-        prefs.getString(KEY, null)?.lines()?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() } ?: DefaultWidgets
+        prefs.getString(KEY, null)?.lines()?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() } ?: defaults
 
     fun save(widgets: List<Widget>) {
         prefs.edit().putString(KEY, widgets.joinToString("\n", transform = ::encode)).apply()

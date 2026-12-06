@@ -65,9 +65,9 @@ fun IconBadge(icon: Int, size: Dp = 36.dp) {
 @Composable
 fun MetricBadge(ledger: Ledger, metric: Metric) {
     when (metric) {
-        is Metric.AssetClassValue -> HueBadge(ledger.assetClasses.first { it.id == metric.id }.series.color)
+        is Metric.AssetClassValue -> HueBadge((ledger.assetClasses.firstOrNull { it.id == metric.id }?.series ?: com.alayshoo.nuo.ui.theme.Series.Teal).color)
         is Metric.CategorySpending -> HueBadge(ledger.topCategory(metric.id)?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant)
-        is Metric.InstitutionValue -> Monogram(ledger.institutions.first { it.id == metric.id }.name)
+        is Metric.InstitutionValue -> Monogram(ledger.institutions.firstOrNull { it.id == metric.id }?.name ?: "?")
         Metric.NetWorth -> IconBadge(R.drawable.ic_holdings)
         Metric.Income -> IconBadge(R.drawable.ic_arrow_down)
         Metric.Spending -> IconBadge(R.drawable.ic_arrow_up)

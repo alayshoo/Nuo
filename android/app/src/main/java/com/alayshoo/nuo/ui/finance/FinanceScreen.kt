@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.finance.Analytics
-import com.alayshoo.nuo.finance.DemoLedger
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.money
@@ -87,7 +86,7 @@ private val NetWorthStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWei
 fun FinanceScreen(
     modifier: Modifier = Modifier,
     onOpenMenu: () -> Unit = {},
-    ledger: Ledger = DemoLedger.ledger,
+    ledger: Ledger,
     widgets: List<Widget> = DefaultWidgets,
     onWidgets: (List<Widget>) -> Unit = {},
     editing: Boolean = false,

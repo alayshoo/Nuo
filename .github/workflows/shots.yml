@@ -42,7 +42,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Render
-        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*'
+        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*' --tests 'com.alayshoo.nuo.server.*'
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -53,3 +53,90 @@ jobs:
             android/app/build/reports/tests/
           if-no-files-found: warn
           retention-days: 14
+
+  # The app's server client against a real nuo-server built from this commit:
+  # setup, pairing, unlocking, settings and goals on a fresh server, then the
+  # ledger once the Strata test backup is imported.
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Check out
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.2"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Start a fresh server
+        working-directory: server
+        run: |
+          cargo build --release --locked
+          mkdir -p -m 700 "$RUNNER_TEMP/nuo"
+          printf 'bind = "127.0.0.1:8741"\ndata_dir = "%s"\n[python]\nenabled = false\n' "$RUNNER_TEMP/nuo" > "$RUNNER_TEMP/nuo.toml"
+          NUO_CONFIG="$RUNNER_TEMP/nuo.toml" nohup target/release/nuo-server serve > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8741/healthz && break; sleep 1; done
+          curl -sf http://127.0.0.1:8741/healthz || { cat "$RUNNER_TEMP/server.log"; exit 1; }
+
+      - name: Set up, pair, settings and goals
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.alayshoo.nuo.server.ServerEndToEnd'
+        env:
+          NUO_E2E_URL: http://127.0.0.1:8741
+
+      - name: Import the Strata test backup
+        working-directory: server
+        run: |
+          python3 - <<'PY'
+          import os, pty
+          pid, fd = pty.fork()
+          if pid == 0:
+              os.environ["NUO_CONFIG"] = os.environ["RUNNER_TEMP"] + "/nuo.toml"
+              os.execv("target/release/nuo-server", ["nuo-server", "import-strata", "tests/fixtures/strata-backup.bin"])
+          out = b""
+          def until(s):
+              global out
+              while s not in out:
+                  out += os.read(fd, 1024)
+          until(b"Nuo passphrase:"); os.write(fd, b"four random words here\n")
+          until(b"Strata backup passphrase:"); os.write(fd, "correct horse \u00fcn\u00efcode\n".encode())
+          while True:
+              try:
+                  d = os.read(fd, 1024)
+              except OSError:
+                  break
+              if not d:
+                  break
+              out += d
+          _, status = os.waitpid(pid, 0)
+          print(out.decode(errors="replace"))
+          raise SystemExit(os.waitstatus_to_exitcode(status))
+          PY
+
+      - name: Read the imported ledger
+        run: ./gradlew :app:testDebugUnitTest --rerun --tests 'com.alayshoo.nuo.server.ServerEndToEnd'
+        env:
+          NUO_E2E_URL: http://127.0.0.1:8741
+          NUO_E2E_IMPORTED: "1"
+
+      - name: Server log
+        if: always()
+        run: cat "$RUNNER_TEMP/server.log" || true

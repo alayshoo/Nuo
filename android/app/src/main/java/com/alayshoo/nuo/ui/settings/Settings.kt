@@ -1,0 +1,208 @@
+package com.alayshoo.nuo.ui.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.R
+import com.alayshoo.nuo.server.ModelsState
+import com.alayshoo.nuo.server.Provider
+import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.ui.components.NuoButton
+import com.alayshoo.nuo.ui.components.NuoField
+import com.alayshoo.nuo.ui.components.NuoTopBar
+import com.alayshoo.nuo.ui.finance.Card
+import com.alayshoo.nuo.ui.finance.IconBadge
+import com.alayshoo.nuo.ui.finance.Intro
+import com.alayshoo.nuo.ui.finance.Line
+import com.alayshoo.nuo.ui.finance.Page
+import com.alayshoo.nuo.ui.finance.Section
+
+/** Where Settings is: its first page, or one of the pages it opens. */
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel }
+
+private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+/**
+ * Settings, from the chat menu: the models and key chat uses, and the server
+ * with its lock and pairing. Each opens a page of its own; back walks out.
+ */
+@Composable
+fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Modifier, initial: SettingsRoute = SettingsRoute.Root) {
+    var route by rememberSaveable { mutableStateOf(initial) }
+    LaunchedEffect(Unit) {
+        session.clearError()
+        session.loadSettings()
+        session.loadModels()
+    }
+    val back = {
+        session.clearError()
+        if (route == SettingsRoute.Root) onBack() else route = SettingsRoute.Root
+    }
+    BackHandler(onBack = back)
+    AnimatedContent(
+        route,
+        modifier.fillMaxSize(),
+        transitionSpec = {
+            val forward = targetState != SettingsRoute.Root
+            (fadeIn(tween(260)) + slideInHorizontally(tween(450, easing = Easing)) { (if (forward) it else -it) / 12 }) togetherWith
+                fadeOut(tween(120))
+        },
+        label = "settings",
+    ) { r ->
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            when (r) {
+                SettingsRoute.Root -> SettingsRoot(session, onOpen = { session.clearError(); route = it })
+                SettingsRoute.Server -> ServerPage(session)
+                SettingsRoute.ChatModel -> ModelPicker(session, forTitles = false, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.TitleModel -> ModelPicker(session, forTitles = true, onDone = { route = SettingsRoute.Root })
+            }
+            NuoTopBar(
+                title = when (r) {
+                    SettingsRoute.Root -> "Settings"
+                    SettingsRoute.Server -> "Server"
+                    SettingsRoute.ChatModel -> "Chat model"
+                    SettingsRoute.TitleModel -> "Title model"
+                },
+                onOpenMenu = back, icon = R.drawable.ic_back, iconDescription = "Back",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val settings = session.settings
+    val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
+    fun nameOf(id: String) = models.firstOrNull { it.id == id }?.name ?: id
+    var key by remember { mutableStateOf("") }
+
+    Page {
+        item { Section("Chat") }
+        item {
+            Card {
+                val chat = settings?.chatModel
+                Line(
+                    "Chat model",
+                    when {
+                        settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
+                        chat == null -> "Not chosen yet"
+                        else -> nameOf(chat)
+                    },
+                    leading = { ProviderBadge(chat?.let { Provider.of(it) }) },
+                    onClick = { onOpen(SettingsRoute.ChatModel) },
+                )
+                val title = settings?.titleModel
+                Line(
+                    "Title model",
+                    when {
+                        settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
+                        title == null -> "Same as the chat model"
+                        else -> nameOf(title)
+                    },
+                    leading = { ProviderBadge((title ?: chat)?.let { Provider.of(it) }) },
+                    onClick = { onOpen(SettingsRoute.TitleModel) },
+                )
+            }
+        }
+        item {
+            Card {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        when {
+                            settings == null -> session.settingsError ?: "Checking what the server has…"
+                            settings.apiKeySet -> "An OpenRouter key is set. Paste a new one to replace it."
+                            else -> "No OpenRouter key yet. Chat needs one, and a chat model."
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    NuoField(
+                        key, { key = it }, if (settings?.apiKeySet == true) "Replace the OpenRouter key" else "OpenRouter key",
+                        keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        secret = true, background = colors.surfaceContainer,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (settings == null && session.settingsError != null) {
+                        NuoButton("Try again", onClick = { session.loadSettings() })
+                    } else {
+                        NuoButton(
+                            if (session.busy && key.isNotBlank()) "Saving…" else "Save key",
+                            onClick = { session.saveSettings(mapOf("openrouter_api_key" to key.trim())) { key = "" } },
+                            enabled = key.isNotBlank() && !session.busy,
+                        )
+                    }
+                    session.error?.let {
+                        Spacer(Modifier.height(10.dp))
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                    }
+                }
+            }
+        }
+
+        item { Section("Server") }
+        item {
+            Card {
+                Line(
+                    "Server", session.address.removePrefix("http://").removePrefix("https://"),
+                    leading = { IconBadge(R.drawable.ic_server) }, onClick = { onOpen(SettingsRoute.Server) },
+                )
+            }
+        }
+    }
+}
+
+/** The server itself: where it is, locking it, and forgetting it. */
+@Composable
+private fun ServerPage(session: Session) {
+    var forgetting by rememberSaveable { mutableStateOf(false) }
+    Page {
+        item { Intro("Your data lives on this server, in vaults only your passphrase opens.") }
+        item {
+            Card {
+                Line("Address", session.address.removePrefix("http://").removePrefix("https://"), leading = { IconBadge(R.drawable.ic_server) })
+                Line(
+                    "Lock now", "Locks every vault on the server. Your fingerprint opens them again.",
+                    leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() },
+                )
+            }
+        }
+        item { Section("This phone") }
+        item {
+            Card {
+                Line(
+                    if (forgetting) "Tap again to forget" else "Forget this server",
+                    "Signs this phone out. Pair it again with the passphrase.",
+                    leading = null,
+                    onClick = { if (forgetting) session.forget() else forgetting = true },
+                )
+            }
+        }
+    }
+}

@@ -74,9 +74,17 @@ import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.chat.DemoHistory
-import com.alayshoo.nuo.finance.DemoLedger
+import com.alayshoo.nuo.finance.Ledger
+import com.alayshoo.nuo.server.FinanceState
+import com.alayshoo.nuo.server.LocalSession
+import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.ui.finance.FinanceStatus
+import com.alayshoo.nuo.ui.settings.SettingsScreen
 import com.alayshoo.nuo.ui.finance.FinanceScreen
 import com.alayshoo.nuo.ui.finance.WidgetStore
+import com.alayshoo.nuo.ui.finance.Widget
+import com.alayshoo.nuo.ui.finance.DefaultWidgets
+import com.alayshoo.nuo.ui.finance.has
 import com.alayshoo.nuo.ui.finance.FinancePageScreen
 import androidx.compose.ui.platform.LocalContext
 import com.alayshoo.nuo.ui.theme.NuoPalette
@@ -125,15 +133,28 @@ private val MenuGap = 10.dp
  */
 @Composable
 fun NuoShell(
+    session: Session,
     modifier: Modifier = Modifier,
     initial: Destination = Destination.Home,
     initialMenuOpen: Boolean = false,
+    /** The dashboard before the user arranges their own. */
+    defaultWidgets: List<Widget> = DefaultWidgets,
 ) {
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets) }
+}
+
+@Composable
+private fun Shell(session: Session, modifier: Modifier, initial: Destination, initialMenuOpen: Boolean, defaultWidgets: List<Widget>) {
     var current by rememberSaveable { mutableStateOf(initial) }
+    // The ledger once the server has sent it; until then the Finance tab says where things are.
+    val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var selectedChat by rememberSaveable { mutableIntStateOf(DemoHistory.CURRENT) }
     val context = LocalContext.current
-    val widgetStore = remember { WidgetStore(context) }
-    var widgets by remember { mutableStateOf(widgetStore.load()) }
+    val widgetStore = remember { WidgetStore(context, defaultWidgets) }
+    var arranged by remember { mutableStateOf(widgetStore.load()) }
+    // Widgets whose account, category or goal is gone from the ledger stay saved but aren't shown.
+    val widgets = remember(arranged, ledger) { ledger?.let { l -> arranged.filter { l.has(it.kind) } } ?: arranged }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
     var financePage by rememberSaveable { mutableStateOf<FinancePage?>(null) }
     var openWidget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -271,25 +292,31 @@ fun NuoShell(
                             // closing widget lands in its own card; pages and widgets open fresh each time.
                             saved.SaveableStateProvider(v.key) {
                                 CompositionLocalProvider(LocalSharedTransition provides this@SharedTransitionLayout, LocalViewAnimation provides this) {
-                                    when (v) {
-                                        FinanceView.Home -> FinanceScreen(
+                                    when {
+                                        ledger == null || ledger.products.isEmpty() && v !is FinanceView.Page -> FinanceStatus(
+                                            session.finance,
+                                            onOpenMenu = { setMenu(true) },
+                                            onRetry = session::refresh,
+                                        )
+                                        v == FinanceView.Home -> FinanceScreen(
+                                            ledger = ledger,
                                             onOpenMenu = { setMenu(true) },
                                             widgets = widgets,
-                                            onWidgets = { widgets = it; widgetStore.save(it) },
+                                            onWidgets = { shown -> arranged = shown + arranged.filter { it !in widgets && shown.none { s -> s.id == it.id } }; widgetStore.save(arranged) },
                                             editing = editingWidgets,
                                             onEditing = { editingWidgets = it },
                                             period = financePeriod,
                                             onPeriod = { financePeriod = it },
                                             onOpen = { openCount++; openWidget = it.id },
                                         )
-                                        is FinanceView.Page -> FinancePageScreen(v.page, DemoLedger.ledger, onBack = { financePage = null })
-                                        is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
+                                        v is FinanceView.Page -> FinancePageScreen(v.page, ledger, onBack = { financePage = null })
+                                        v is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
                                           WidgetDetail(
                                             widget = w,
-                                            ledger = DemoLedger.ledger,
+                                            ledger = ledger,
                                             initialPeriod = financePeriod,
                                             onBack = { openWidget = null },
-                                            onChange = { changed -> widgets = widgets.map { if (it.id == changed.id) changed else it }.also(widgetStore::save) },
+                                            onChange = { changed -> arranged = arranged.map { if (it.id == changed.id) changed else it }.also(widgetStore::save) },
                                             modifier = Modifier
                                                 .expands(expandKey(w), RoundedCornerShape(SheetCorner))
                                                 .background(MaterialTheme.colorScheme.surface),
@@ -300,6 +327,14 @@ fun NuoShell(
                             }
                         }
                     }
+                }
+                // Settings cover the whole sheet, from the chat menu.
+                androidx.compose.animation.AnimatedVisibility(
+                    settingsOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    SettingsScreen(session, onBack = { settingsOpen = false })
                 }
                 if (menuOpen) {
                     // Tapping or dragging the sheet beside the menu closes it.
@@ -323,7 +358,8 @@ fun NuoShell(
                     .then(dragModifier)
                 if (current == Destination.Finance) {
                     FinanceDrawer(
-                        records = DemoLedger.ledger.records,
+                        records = ledger?.records.orEmpty(),
+                        ledger = ledger,
                         current = financePage,
                         onPage = { openCount++; financePage = it; openWidget = null; editingWidgets = false; setMenu(false) },
                         modifier = drawerModifier,
@@ -334,7 +370,7 @@ fun NuoShell(
                         selected = selectedChat,
                         onSelect = { selectedChat = it; setMenu(false) },
                         onNewChat = { setMenu(false) },
-                        onSettings = {},
+                        onSettings = { settingsOpen = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 }

@@ -529,7 +529,7 @@ internal fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit, hint: String) {
+internal fun SearchField(query: String, onQuery: (String) -> Unit, hint: String) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     BasicTextField(

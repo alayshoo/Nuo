@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.finance.Record
 import com.alayshoo.nuo.finance.Analytics
-import com.alayshoo.nuo.finance.DemoLedger
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.moneyShort
@@ -70,11 +69,12 @@ fun FinanceDrawer(
     current: FinancePage?,
     onPage: (FinancePage) -> Unit,
     modifier: Modifier = Modifier,
-    ledger: Ledger = DemoLedger.ledger,
+    ledger: Ledger?,
 ) {
     val colors = MaterialTheme.colorScheme
-    val glance = remember(ledger) { Analytics(ledger, Period.All) }
-    val thisMonth = remember(ledger) { ledger.transactions.count { it.date.withDayOfMonth(1) == ledger.today.withDayOfMonth(1) } }
+    // Until the ledger arrives the rows have no figures.
+    val glance = remember(ledger) { ledger?.let { Analytics(it, Period.All) } }
+    val thisMonth = remember(ledger) { ledger?.let { l -> l.transactions.count { it.date.withDayOfMonth(1) == l.today.withDayOfMonth(1) } } }
     Column(
         modifier
             .clip(DrawerShape)
@@ -83,9 +83,9 @@ fun FinanceDrawer(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
-                FinancePage.Holdings to moneyShort(glance.netWorthNow),
-                FinancePage.Transactions to "$thisMonth this month",
-                FinancePage.Goals to "${ledger.goals.size} goals",
+                FinancePage.Holdings to glance?.let { moneyShort(it.netWorthNow) }.orEmpty(),
+                FinancePage.Transactions to thisMonth?.let { "$it this month" }.orEmpty(),
+                FinancePage.Goals to ledger?.goals?.size?.let { "$it goal${if (it == 1) "" else "s"}" }.orEmpty(),
                 FinancePage.Records to "${records.count { !it.reverted }} changes",
             ).forEach { (page, figure) ->
                 val on = current == page
