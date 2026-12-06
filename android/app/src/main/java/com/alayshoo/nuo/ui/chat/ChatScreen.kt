@@ -87,10 +87,11 @@ fun ChatScreen(
     onOpenSettings: () -> Unit = {},
     ballSeed: Long? = null,
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val turns = turns(chats.exchanges, chats.pendingHere)
+    val exchanges = chats.exchanges
+    val pendingHere = chats.pendingHere
+    val turns = remember(exchanges, pendingHere) { turns(exchanges, pendingHere) }
 
     val list = rememberLazyListState()
     val lastTurn = turns.lastOrNull()
@@ -110,7 +111,7 @@ fun ChatScreen(
     }
 
     fun send(text: String) {
-        if (chats.send(text)) draft = ""
+        if (chats.send(text)) chats.draft = ""
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
@@ -120,7 +121,7 @@ fun ChatScreen(
             chats.openError != null -> Notice(NuoMood.Idle, "Couldn't open this conversation", chats.openError, ballSeed, "Try again") {
                 chats.openId?.let { chats.open(it) }
             }
-            turns.isEmpty() -> Welcome(ballSeed, onAsk = ::send)
+            turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
             else -> LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize().testTag("conversation"),
@@ -142,7 +143,7 @@ fun ChatScreen(
                         is Turn.Failed -> FailedMessage(
                             turn,
                             onRetry = chats::retry,
-                            onEdit = { chats.discard()?.let { draft = it } },
+                            onEdit = chats::discard,
                             onSettings = onOpenSettings,
                         )
                     }
@@ -161,10 +162,10 @@ fun ChatScreen(
                 .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin),
         ) {
             Composer(
-                text = draft,
-                onText = { draft = it },
+                text = chats.draft,
+                onText = { chats.draft = it },
                 // One message at a time: while Nuo answers, what is typed waits in the box.
-                onSend = { send(draft) },
+                onSend = { send(chats.draft) },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
             )
         }
@@ -198,7 +199,7 @@ private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit) {
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(colors.surfaceContainer)
-                        .clickable { onAsk(s) }
+                        .clickable(role = Role.Button) { onAsk(s) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
@@ -259,7 +260,7 @@ private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clip(CircleShape)
             .background(if (primary) colors.primary else colors.surfaceContainer)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
 }
@@ -324,11 +325,7 @@ private fun FileView(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
     val colors = MaterialTheme.colorScheme
     if (file.isImage) {
         val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.id) {
-            value = bytes(file)?.let { b ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                }
-            }
+            value = bytes(file)?.let { b -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decode(b)?.asImageBitmap() } }
         }
         val img = image
         if (img != null) {
@@ -490,4 +487,14 @@ private fun summary(turn: Turn.Nuo): String {
     return listOfNotNull(if (reasoned) "Thought it through" else null, toolText)
         .joinToString(", ")
         .replaceFirstChar { it.uppercase() }
+}
+
+/** An image, scaled down on the way in so a large chart can't run the phone out of memory. */
+private fun decode(bytes: ByteArray, max: Int = 2048): android.graphics.Bitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > max || bounds.outHeight / sample > max) sample *= 2
+    return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
 }

@@ -106,6 +106,8 @@ fun ChatDrawer(
     onRename: (Long, String) -> Unit,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** A rename or delete that didn't work. */
+    notice: String? = null,
     /** Today, for grouping; a fixed day in screenshots. */
     today: LocalDate = LocalDate.now(),
 ) {
@@ -134,6 +136,16 @@ fun ChatDrawer(
                 state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
                 state is ChatListState.Loaded && shown.isEmpty() -> "No chats match"
                 else -> null
+            }
+            if (notice != null) {
+                item(key = "notice") {
+                    Text(
+                        notice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
             }
             if (empty != null) {
                 item {
@@ -285,6 +297,7 @@ private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRen
                 .background(if (selected || menu) colors.secondaryContainer else colors.surface)
                 .combinedClickable(
                     onClick = onClick,
+                    onLongClickLabel = "Rename or delete",
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         confirming = false
@@ -331,6 +344,12 @@ private fun RenameRow(title: String, onDone: (String?) -> Unit) {
     var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(title, androidx.compose.ui.text.TextRange(0, title.length))) }
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    fun finish() {
+        if (done) return
+        done = true
+        onDone(text.text.trim().ifEmpty { null })
+    }
     LaunchedEffect(Unit) { focus.requestFocus() }
     BasicTextField(
         value = text,
@@ -339,12 +358,12 @@ private fun RenameRow(title: String, onDone: (String?) -> Unit) {
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.onSurface),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-        keyboardActions = KeyboardActions(onDone = { onDone(text.text.trim().ifEmpty { null }) }),
+        keyboardActions = KeyboardActions(onDone = { finish() }),
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focus)
             .onFocusChanged {
-                if (focused && !it.isFocused) onDone(text.text.trim().ifEmpty { null })
+                if (focused && !it.isFocused) finish()
                 focused = it.isFocused
             },
         decorationBox = { field ->

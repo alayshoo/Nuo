@@ -85,11 +85,17 @@ class Shots {
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
+        // Work waiting on a delay (a chat reply on its way) runs on the looper's clock, which moves separately.
+        if (looperTime) org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
     }
+
+    /** Whether [advance] moves the looper's clock too; on for the chat tests, whose replies take a while. */
+    private var looperTime = false
 
     /** The menu opening over the chat, fully open, and searching, in both themes. */
     @Test
     fun menu() {
+        looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
@@ -127,6 +133,7 @@ class Shots {
             advance(800)
             save("menu_${theme}_rename")
             compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Electricity bill jump")).performTextReplacement("Power bill jump")
+            advance(300)
             compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Power bill jump")).let {
                 it.performImeAction()
             }
@@ -140,6 +147,7 @@ class Shots {
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */
     @Test
     fun chat() {
+        looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
@@ -171,7 +179,6 @@ class Shots {
             save("chat_${theme}_working")
             advance(3_000)
             save("chat_${theme}_answered")
-            // The steps behind the first answer, opened.
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             compose.onNodeWithContentDescription("New chat").performClick()
@@ -182,6 +189,7 @@ class Shots {
     /** Chat without a model set up: the message stays, with the way to Settings; and a suggestion sent from a new chat. */
     @Test
     fun chatStates() {
+        looperTime = true
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = false) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), initial = Destination.Nuo) } }
         advance(2_000)

@@ -444,7 +444,7 @@ class Session(
 
     private class Cancelled : Exception()
     private class NotKept : Exception()
-    private class SignedOut : Exception()
+    internal class SignedOut : Exception()
 
     companion object {
         const val MinPassphrase = 12

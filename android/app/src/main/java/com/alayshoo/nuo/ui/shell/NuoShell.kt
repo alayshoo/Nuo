@@ -172,6 +172,8 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     fun setMenu(open: Boolean, velocity: Float = 0f) {
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
+        // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
+        if (open && !menuOpen && current != Destination.Finance) { session.chats.refreshList(); session.chats.clearNotice() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -376,6 +378,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         onSettings = { settingsOpen = true; setMenu(false) },
                         onRename = chats::rename,
                         onDelete = chats::delete,
+                        notice = chats.notice,
                         modifier = drawerModifier,
                     )
                 }
