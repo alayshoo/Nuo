@@ -109,6 +109,8 @@ data class Transaction(
     val categoryId: Long? = null,
     /** Shared by the legs of one transfer or trade. */
     val transferGroup: String? = null,
+    /** Units bought (positive) or sold (negative), for a trade in a holding. */
+    val quantity: BigDecimal? = null,
 )
 
 /** One change the model made to the ledger, kept so it can be reviewed and reverted. */
@@ -156,6 +158,12 @@ data class Ledger(
     val goals: List<Goal> = emptyList(),
 ) {
     private val categoryById = categories.associateBy { it.id }
+
+    /** Values every product on any day; built once per ledger, on first use, and shared by every range. */
+    val valuator: Valuator by lazy {
+        val owed = assetClasses.filter { it.isLiability }.map { it.id }.toSet()
+        Valuator(products, snapshots, transactions, products.filter { it.assetClassId in owed }.map { it.id }.toSet())
+    }
 
     fun category(id: Long?): Category? = id?.let { categoryById[it] }
 

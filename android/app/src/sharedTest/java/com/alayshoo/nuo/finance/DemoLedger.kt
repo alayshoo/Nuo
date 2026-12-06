@@ -89,7 +89,8 @@ object DemoLedger {
             values[5] = (values[5] * exp(drift[5] + vol[5] * gauss() / sqrt(0.5))).coerceAtLeast(400.0)
             values[6] = values[6] * exp(drift[6] + vol[6] * gauss() / sqrt(0.5)) + if (week % 4 == 0) 150 else 0
             values[7] = (values[7] + gauss() * 260).coerceIn(120.0, 2_100.0)
-            for (p in 1..7) snapshots += Snapshot(p.toLong(), date, money(values[p]))
+            // The current account's balances come from its transactions, below.
+            for (p in 2..7) snapshots += Snapshot(p.toLong(), date, money(values[p]))
             date = date.plusWeeks(1)
             week++
         }
@@ -129,6 +130,25 @@ object DemoLedger {
             tx(on(28), 1.0 + rnd.nextInt(12), "Interest", null, TxKind.Interest, product = 2)
             if (month.monthValue % 3 == 0) tx(on(15), 12.0 + rnd.nextInt(40), "VWCE distribution", null, TxKind.Dividend, product = 3)
             month = month.plusMonths(1)
+        }
+
+        // The current account's statements agree with its transactions, as a real bank's do: each
+        // week's balance is what came in and went out, and what is left over each month moves to savings.
+        run {
+            var balance = 7_200.0
+            val current = txs.filter { it.productId == 1L }.sortedBy { it.date }
+            var i = 0
+            var day = start
+            while (!day.isAfter(today)) {
+                while (i < current.size && !current[i].date.isAfter(day)) { balance += current[i].amount.toDouble(); i++ }
+                if (day.dayOfMonth == 26 && balance > 7_000) {
+                    val out = kotlin.math.floor((balance - 6_500) / 100) * 100
+                    txs += Transaction(txId++, 1, day, money(-out), "To savings", TxKind.Transfer)
+                    balance -= out
+                }
+                if (day.dayOfWeek == start.dayOfWeek) snapshots += Snapshot(1, day, money(balance))
+                day = day.plusDays(1)
+            }
         }
 
         val records = listOf(

@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -92,6 +93,9 @@ enum class TxList(val label: String) {
 /** A widget on the grid: [w] by [h] cells of the four-column grid. */
 data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
 
+/** The net worth card at the top of Finance, which opens like a widget but is not one of them. */
+val NetWorthWidget = Widget("#net-worth", WidgetKind.Stat(Metric.NetWorth), 4, 2)
+
 /**
  * What the Finance tab starts with, until the user arranges their own: only
  * what any ledger has, so nothing points at an account or goal that isn't there.
@@ -157,6 +161,11 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
     val colors = MaterialTheme.colorScheme
     val guide = colors.onSurfaceVariant.copy(alpha = 0.25f)
     val small = widget.w == 1
+    val goal = widget.kind as? WidgetKind.Goal
+    if (goal != null && small && widget.h == 1) {
+        GoalCell(goal, ledger, modifier)
+        return
+    }
     Column(modifier.fillMaxSize().padding(if (small) 12.dp else 16.dp)) {
         when (val kind = widget.kind) {
             is WidgetKind.Stat -> {
@@ -175,16 +184,22 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     )
                 } else Title(ledger.label(metric))
                 val value = data.value(metric)
-                val line = data.series(metric).map { it.value }
+                val points = data.series(metric)
+                val line = points.map { it.value }
+                val dotted = listOf(points.map { it.capped })
+                val noIncome = metric == Metric.SavingsRate && data.total(Metric.Income) <= 0
+                val capped = metric == Metric.SavingsRate && data.rate.capped && !noIncome
                 val trend = metric !is Metric.Flow && !pinned
                 val figure = @Composable {
                     Text(
                         when {
+                            noIncome -> "—"
                             metric is Metric.Ratio -> percent(value)
                             small -> moneyShort(value)
                             else -> money(value)
                         },
                         style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
+                        modifier = if (capped) Modifier.dottedUnderline(colors.onSurfaceVariant) else Modifier,
                     )
                 }
                 if (widget.h == 1 && widget.w >= 2 && trend) {
@@ -192,18 +207,20 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         figure()
                         Spacer(Modifier.width(12.dp))
-                        LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp))
+                        LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.weight(1f).height(28.dp), dotted = dotted)
                     }
                 } else figure()
                 // A one-cell card has no room beside its title, so it says so under its figure.
                 if (pinned && small && widget.h == 1) Caption("Last month")
                 if (widget.h >= 2 && widget.w >= 2 && trend) {
                     Spacer(Modifier.height(6.dp))
-                    LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f))
+                    LineChart(listOf(line), listOf(ledger.seriesOf(metric, 0).color), Modifier.fillMaxWidth().weight(1f), dotted = dotted)
                 } else if (widget.h >= 2) {
                     Spacer(Modifier.weight(1f))
                     Caption(
-                        if (metric == Metric.SavingsRate) (if (pinned) "Last month: " else "") + "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
+                        if (noIncome) (if (pinned) "Last month · " else "") + "no income came in"
+                        else if (capped) (if (pinned) "Last month · " else "") + "capped, only ${money(data.total(Metric.Income))} came in"
+                        else if (metric == Metric.SavingsRate) (if (pinned) "Last month: " else "") + "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
                         else if (pinned) "Last month"
                         else "Over the selected range",
                     )
@@ -211,13 +228,14 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
             }
             is WidgetKind.Line -> {
                 Title(sentence(kind.metrics.map { ledger.label(it) }))
-                val lines = kind.metrics.map { m -> data.series(m).map { it.value } }
+                val points = kind.metrics.map { m -> data.series(m) }
+                val lines = points.map { p -> p.map { it.value } }
                 if (kind.metrics.size > 1) {
                     Spacer(Modifier.height(6.dp))
                     Legend(kind.metrics.mapIndexed { i, m -> ledger.label(m) to ledger.seriesOf(m, i).color }, wrap = true)
                 }
                 Spacer(Modifier.height(8.dp))
-                LineChart(lines, kind.metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, Modifier.fillMaxWidth().weight(1f), guide)
+                LineChart(lines, kind.metrics.mapIndexed { i, m -> ledger.seriesOf(m, i).color }, Modifier.fillMaxWidth().weight(1f), guide, dotted = points.map { p -> p.map { it.capped } })
             }
             is WidgetKind.Bars -> {
                 Row(verticalAlignment = Alignment.Top) {
@@ -380,4 +398,31 @@ fun Ledger.title(kind: WidgetKind): String = when (kind) {
     is WidgetKind.Ring -> kind.breakdown.label
     is WidgetKind.Rows -> kind.list.label
     is WidgetKind.Goal -> goal(kind.id)?.name ?: "Goal"
+}
+
+/** A dotted line under a figure that is held at a floor rather than its true value. */
+fun Modifier.dottedUnderline(color: androidx.compose.ui.graphics.Color) = drawBehind {
+    val dot = 1.5.dp.toPx()
+    val y = size.height - dot
+    var x = dot
+    while (x < size.width) {
+        drawCircle(color, dot / 2 + 0.5f, androidx.compose.ui.geometry.Offset(x, y))
+        x += dot * 3
+    }
+}
+
+/** A one-cell goal: the card itself is the vial, filling to the goal's progress behind its name and figure. */
+@Composable
+private fun GoalCell(kind: WidgetKind.Goal, ledger: com.alayshoo.nuo.finance.Ledger, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val goal = ledger.goal(kind.id)
+    val progress = goal?.progress ?: 0.0
+    Box(modifier.fillMaxSize()) {
+        Vial(progress, goal?.series?.color ?: colors.onSurfaceVariant, Modifier.matchParentSize(), whole = true)
+        Column(Modifier.fillMaxSize().padding(12.dp)) {
+            Title(goal?.name ?: "Goal")
+            Spacer(Modifier.weight(1f))
+            Text(percent(progress), style = FigureSmall, color = colors.onSurface, maxLines = 1)
+        }
+    }
 }

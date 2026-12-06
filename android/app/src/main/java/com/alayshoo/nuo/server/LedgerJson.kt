@@ -54,6 +54,7 @@ object LedgerJson {
                     it.long("id"), it.long("product_id"), LocalDate.parse(it.str("date")), BigDecimal(it.str("amount")),
                     it.str("description"), enumOf(it.str("kind"), TxKind.Expense), it.strOrNull("counterparty").orEmpty(),
                     it.longOrNull("category_id"), it.strOrNull("transfer_group"),
+                    quantity = it.strOrNull("quantity")?.let(::BigDecimal),
                 )
             },
             records = list("records").map {

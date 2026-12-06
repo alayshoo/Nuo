@@ -3,6 +3,7 @@ package com.alayshoo.nuo.finance
 import com.alayshoo.nuo.ui.theme.Series
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.time.temporal.IsoFields
 import java.time.temporal.TemporalAdjusters
 
@@ -63,8 +64,28 @@ enum class Bucket {
     }
 }
 
-/** A value on a date. */
-data class Point(val date: LocalDate, val value: Double)
+/** A value on a date. [capped] marks one held at a floor rather than its true value, drawn dotted. */
+data class Point(val date: LocalDate, val value: Double, val capped: Boolean = false)
+
+/** A savings rate, and whether it is held at the floor. */
+data class Rate(val value: Double, val capped: Boolean)
+
+/**
+ * Saved over income. On very little income (under [LowIncome]) a small
+ * overspend reads as thousands of percent lost, so the rate stops at −100%
+ * and says it was capped.
+ */
+fun savingsRate(income: Double, saved: Double): Rate {
+    val raw = when {
+        income > 0 -> saved / income
+        saved < 0 -> Double.NEGATIVE_INFINITY
+        else -> 0.0
+    }
+    return if (income < LowIncome && raw < -1.0) Rate(-1.0, true) else Rate(raw, false)
+}
+
+/** Income under this makes a savings rate meaningless. */
+const val LowIncome = 100.0
 
 /** One part of a whole: an asset class, an institution, a category. */
 data class Slice(val key: String, val label: String, val series: Series?, val value: Double)
@@ -113,30 +134,34 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val products = ledger.products.associateBy { it.id }
     private val classes = ledger.assetClasses.associateBy { it.id }
 
+    private val valuator get() = ledger.valuator
+
     /**
-     * Every product's value on each snapshot date: recorded values are anchors,
-     * so a product not recorded on a date still holds its latest value from before.
+     * The days balances are drawn at: every day of the range, or every week once
+     * it runs past 400 days, from the first day anything is on record. Values
+     * between recorded balances come from the transactions, as in Strata, so the
+     * line follows the money rather than jumping from one statement to the next.
      */
-    private val byDate: Map<LocalDate, List<Snapshot>> = run {
-        val latest = LinkedHashMap<Long, Snapshot>()
-        ledger.snapshots.groupBy { it.date }.toSortedMap().mapValuesTo(sortedMapOf()) { (_, recorded) ->
-            recorded.forEach { latest[it.productId] = it }
-            latest.values.toList()
+    val days: List<LocalDate> by lazy {
+        val earliest = valuator.earliest ?: return@lazy emptyList()
+        val start = maxOf(from ?: earliest, earliest)
+        if (start.isAfter(until)) return@lazy emptyList()
+        if (ChronoUnit.DAYS.between(start, until) <= DailyUpTo) {
+            generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(until) }.toList()
+        } else {
+            val weeks = generateSequence(until) { it.minusWeeks(1) }.takeWhile { !it.isBefore(start) }.toList().reversed()
+            if (weeks.first() == start) weeks else listOf(start) + weeks
         }
     }
 
-    private val dates: List<LocalDate> = byDate.keys.toList().let { all ->
-        // Keep the last date before the range too, so a line starts at the range's left edge.
-        val inRange = all.filter { (from == null || !it.isBefore(from)) && !it.isAfter(until) }
-        val before = all.lastOrNull { from != null && it.isBefore(from) }
-        listOfNotNull(before) + inRange
-    }
+    /** Every product's value on each of [days]. */
+    private val values: List<Map<Long, Double>> by lazy { days.map(valuator::valuesAt) }
 
-    private fun signed(s: Snapshot): Double {
-        val v = s.value.toDouble()
-        val liability = classes[products[s.productId]?.assetClassId]?.isLiability == true
-        return if (liability) -v else v
-    }
+    /** Every product's value at the end of the range. */
+    private val latest: Map<Long, Double> by lazy { valuator.valuesAt(until) }
+
+    private fun signed(productId: Long, value: Double): Double =
+        if (classes[products[productId]?.assetClassId]?.isLiability == true) -value else value
 
     private fun Metric.Balance.includes(p: Product): Boolean = when (this) {
         Metric.NetWorth -> true
@@ -144,9 +169,14 @@ class Analytics(val ledger: Ledger, val period: Period) {
         is Metric.InstitutionValue -> p.institutionId == id
     }
 
-    /** A balance metric at every snapshot date in range. */
-    fun balance(metric: Metric.Balance): List<Point> = dates.map { d ->
-        Point(d, byDate.getValue(d).filter { products[it.productId]?.let { p -> metric.includes(p) } == true }.sumOf(::signed))
+    private fun Map<Long, Double>.total(metric: Metric.Balance): Double =
+        entries.sumOf { (id, v) -> if (products[id]?.let { with(metric) { includes(it) } } == true) signed(id, v) else 0.0 }
+
+    private val balances = HashMap<Metric.Balance, List<Point>>()
+
+    /** A balance metric on each of [days]. */
+    fun balance(metric: Metric.Balance): List<Point> = balances.getOrPut(metric) {
+        days.mapIndexed { i, d -> Point(d, values[i].total(metric)) }
     }
 
     val netWorth: List<Point> by lazy { balance(Metric.NetWorth) }
@@ -198,7 +228,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
             val saved = flow(Metric.Saved)
             // A bucket whose income has not arrived yet (the month just begun) has no rate; it is left off the end.
             val last = income.indexOfLast { it.value > 0 }
-            (0..last).map { i -> Point(income[i].date, if (income[i].value > 0) saved[i].value / income[i].value else 0.0) }
+            (0..last).map { i -> savingsRate(income[i].value, saved[i].value).let { r -> Point(income[i].date, r.value, r.capped) } }
         }
     }
 
@@ -213,24 +243,22 @@ class Analytics(val ledger: Ledger, val period: Period) {
     fun latest(n: Int): List<Transaction> =
         ledger.transactions.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sortedByDescending { it.date }.take(n)
 
-    /** Share of income kept over the range. */
-    val savingsRate: Double
-        get() = total(Metric.Income).let { income -> if (income <= 0) 0.0 else total(Metric.Saved) / income }
+    /** Share of income kept over the range, capped at −100% on very little income. */
+    val rate: Rate get() = savingsRate(total(Metric.Income), total(Metric.Saved))
+    val savingsRate: Double get() = rate.value
 
     // Breakdowns.
 
     /** How the whole splits up today (balances) or over the range (flows), largest first. */
     fun slices(breakdown: Breakdown): List<Slice> = when (breakdown) {
         Breakdown.AssetClass -> {
-            val last = byDate.values.lastOrNull().orEmpty()
             ledger.assetClasses.filter { !it.isLiability }.sortedBy { it.sortOrder }.map { c ->
-                Slice("class-${c.id}", c.name, c.series, last.filter { products[it.productId]?.assetClassId == c.id }.sumOf { it.value.toDouble() })
+                Slice("class-${c.id}", c.name, c.series, latest.entries.sumOf { (id, v) -> if (products[id]?.assetClassId == c.id) v else 0.0 })
             }.filter { it.value > 0 }
         }
         Breakdown.Institution -> {
-            val last = byDate.values.lastOrNull().orEmpty()
             ledger.institutions.mapIndexed { i, inst ->
-                Slice("inst-${inst.id}", inst.name, Series.entries.getOrNull(i), last.filter { products[it.productId]?.institutionId == inst.id }.sumOf(::signed))
+                Slice("inst-${inst.id}", inst.name, Series.entries.getOrNull(i), latest.total(Metric.InstitutionValue(inst.id)))
             }.filter { it.value > 0 }.sortedByDescending { it.value }
         }
         Breakdown.SpendingCategory -> categorySlices(TxKind.Expense)
@@ -247,14 +275,14 @@ class Analytics(val ledger: Ledger, val period: Period) {
     fun stack(breakdown: Breakdown): Stack = when (breakdown) {
         Breakdown.AssetClass, Breakdown.Institution -> {
             val keys = slices(breakdown)
-            val ends = buckets.map { b -> dates.lastOrNull { it.isBefore(period.bucket.next(b)) } }
+            // Each bucket's balances as they stood on its last day.
+            val ends = buckets.map { b -> valuator.valuesAt(minOf(period.bucket.next(b).minusDays(1), until)) }
             Stack(
                 buckets,
                 keys.map { s ->
                     val metric = if (breakdown == Breakdown.AssetClass) Metric.AssetClassValue(s.key.removePrefix("class-").toLong())
                     else Metric.InstitutionValue(s.key.removePrefix("inst-").toLong())
-                    val series = balance(metric).associate { it.date to it.value }
-                    Stack.Layer(s.key, s.label, s.series, ends.map { d -> d?.let { series[it] } ?: 0.0 })
+                    Stack.Layer(s.key, s.label, s.series, ends.map { it.total(metric) })
                 },
             )
         }
@@ -283,9 +311,8 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     /** The products a balance is made of, with today's signed value, largest first. */
     fun holdings(metric: Metric.Balance): List<Pair<Product, Double>> {
-        val last = byDate.values.lastOrNull().orEmpty()
         return ledger.products.filter { metric.includes(it) }
-            .map { p -> p to last.filter { it.productId == p.id }.sumOf(::signed) }
+            .map { p -> p to signed(p.id, latest[p.id] ?: 0.0) }
             .filter { it.second != 0.0 }
             .sortedByDescending { it.second }
     }
@@ -324,4 +351,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
     /** The biggest one-off expenses in range; recurring bills are left out, or rent would fill the list. */
     fun largestExpenses(n: Int): List<Transaction> =
         inRange.filter { it.kind == TxKind.Expense && it.description !in recurring }.sortedBy { it.amount }.take(n)
+
+    private companion object {
+        /** Longest range drawn day by day; longer ones go week by week. */
+        const val DailyUpTo = 400L
+    }
 }
