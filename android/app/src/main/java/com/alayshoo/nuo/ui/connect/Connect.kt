@@ -107,7 +107,8 @@ fun AddressScreen(initial: String, busy: Boolean, error: String?, onContinue: (S
         body = "Nuo keeps your money, health and chats on your own server, and this phone talks to it over your tailnet. Make sure Tailscale is on, then enter the server's address.",
         busy = busy,
         error = error,
-        action = if (busy) "Checking…" else "Continue",
+        // Over the open internet, going on is a choice made with the warning in view.
+        action = if (busy) "Checking…" else if (public) "Continue anyway" else "Continue",
         actionEnabled = ready,
         onAction = { onContinue(address) },
     ) {

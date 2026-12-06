@@ -1,11 +1,8 @@
 package com.alayshoo.nuo.server
 
-import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Build
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -30,22 +27,37 @@ class AuthUnavailable(message: String) : Exception(message)
  * Before Android 11 one prompt can't offer both, so a phone with no strong
  * biometrics gets the screen-lock confirmation instead.
  */
-suspend fun FragmentActivity.authenticate(title: String, subtitle: String? = null): Boolean {
-    if (Build.VERSION.SDK_INT < 30 && BiometricManager.from(this).canAuthenticate(BIOMETRIC_STRONG) != BiometricManager.BIOMETRIC_SUCCESS) {
-        return confirmScreenLock(title, subtitle)
+suspend fun FragmentActivity.authenticate(
+    title: String,
+    subtitle: String? = null,
+    /** Runs the system's confirm-screen-lock intent and answers whether it succeeded. It must outlive the activity (see MainActivity). */
+    confirmScreenLock: suspend (Intent) -> Boolean,
+): Boolean {
+    val screenLock = suspend {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        @Suppress("DEPRECATION")
+        val intent: Intent = keyguard.createConfirmDeviceCredentialIntent(title, subtitle) ?: throw NoScreenLock()
+        confirmScreenLock(intent)
     }
-    return suspendCancellableCoroutine { cont ->
+    if (Build.VERSION.SDK_INT < 30 && BiometricManager.from(this).canAuthenticate(BIOMETRIC_STRONG) != BiometricManager.BIOMETRIC_SUCCESS) {
+        return screenLock()
+    }
+    val answer = suspendCancellableCoroutine<Answer> { cont ->
         val prompt = BiometricPrompt(
             this, ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (cont.isActive) cont.resume(true)
+                    if (cont.isActive) cont.resume(Answer.Yes)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     if (!cont.isActive) return
+                    val old = Build.VERSION.SDK_INT < 30
                     when (errorCode) {
-                        BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_NEGATIVE_BUTTON, BiometricPrompt.ERROR_CANCELED -> cont.resume(false)
+                        // Before Android 11 the prompt has no PIN option: its button, or a locked-out sensor, leads to the screen lock.
+                        BiometricPrompt.ERROR_NEGATIVE_BUTTON -> cont.resume(if (old) Answer.ScreenLock else Answer.No)
+                        BiometricPrompt.ERROR_LOCKOUT, BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> if (old) cont.resume(Answer.ScreenLock) else cont.resumeWithException(AuthUnavailable(errString.toString()))
+                        BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_CANCELED -> cont.resume(Answer.No)
                         else -> cont.resumeWithException(AuthUnavailable(errString.toString()))
                     }
                 }
@@ -58,26 +70,17 @@ suspend fun FragmentActivity.authenticate(title: String, subtitle: String? = nul
             .apply {
                 // Strong biometrics or the screen lock in one prompt from Android 11; before that, biometrics with a cancel button.
                 if (Build.VERSION.SDK_INT >= 30) setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
-                else setAllowedAuthenticators(BIOMETRIC_STRONG).setNegativeButtonText("Cancel")
+                else setAllowedAuthenticators(BIOMETRIC_STRONG).setNegativeButtonText("Use screen lock")
             }
             .build()
         prompt.authenticate(info)
         cont.invokeOnCancellation { prompt.cancelAuthentication() }
     }
-}
-
-/** The system's own "confirm your PIN, pattern or password" screen. */
-private suspend fun FragmentActivity.confirmScreenLock(title: String, subtitle: String?): Boolean {
-    val keyguard = getSystemService(KeyguardManager::class.java)
-    @Suppress("DEPRECATION")
-    val intent: Intent = keyguard.createConfirmDeviceCredentialIntent(title, subtitle) ?: throw NoScreenLock()
-    return suspendCancellableCoroutine { cont ->
-        var launcher: ActivityResultLauncher<Intent>? = null
-        launcher = activityResultRegistry.register("nuo-confirm-screen-lock", ActivityResultContracts.StartActivityForResult()) { result ->
-            launcher?.unregister()
-            if (cont.isActive) cont.resume(result.resultCode == Activity.RESULT_OK)
-        }
-        launcher.launch(intent)
-        cont.invokeOnCancellation { launcher.unregister() }
+    return when (answer) {
+        Answer.Yes -> true
+        Answer.No -> false
+        Answer.ScreenLock -> screenLock()
     }
 }
+
+private enum class Answer { Yes, No, ScreenLock }

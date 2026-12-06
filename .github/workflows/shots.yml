@@ -59,6 +59,7 @@ jobs:
   # ledger once the Strata test backup is imported.
   server:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: android

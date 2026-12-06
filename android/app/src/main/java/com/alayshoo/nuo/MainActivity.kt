@@ -22,7 +22,10 @@ import com.alayshoo.nuo.server.authenticate
 import com.alayshoo.nuo.ui.connect.ConnectFlow
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import android.content.Intent
+import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
@@ -41,11 +44,35 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
                     resumed.first { it !== activity }
                     continue
                 }
-                answer = activity.authenticate(title)
+                answer = activity.authenticate(title, confirmScreenLock = ::confirmScreenLock)
             }
             answer
         }
         start()
+    }
+
+    /**
+     * The system's confirm-screen-lock screen, for phones before Android 11
+     * without a strong fingerprint. Its result can arrive at a new activity
+     * (after a rotation), so the answer waits here rather than in one.
+     */
+    private var screenLock: CompletableDeferred<Boolean>? = null
+    private var pendingIntent: Intent? = null
+
+    private suspend fun confirmScreenLock(intent: Intent): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        screenLock = answer
+        pendingIntent = intent
+        // Launched from the activity in front; if none is, the next one to resume launches it.
+        (resumed.value as? MainActivity)?.launchPendingScreenLock()
+        return try { answer.await() } finally { if (screenLock === answer) { screenLock = null; pendingIntent = null } }
+    }
+
+    /** Takes the intent waiting to be launched, if any. */
+    fun takePendingIntent(): Intent? = pendingIntent.also { pendingIntent = null }
+
+    fun screenLockAnswered(ok: Boolean) {
+        screenLock?.complete(ok)
     }
 
     /** When the app went to the background, to lock it again after a while away. */
@@ -58,6 +85,15 @@ private const val RelockAfterMs = 5 * 60_000L
 
 class MainActivity : FragmentActivity() {
     private val model: SessionModel by viewModels()
+
+    /** Registered at creation, so a result that comes back after a rotation still finds it. */
+    private val screenLock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        model.screenLockAnswered(it.resultCode == RESULT_OK)
+    }
+
+    fun launchPendingScreenLock() {
+        model.takePendingIntent()?.let(screenLock::launch)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -90,6 +126,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         model.resumed.value = this
+        launchPendingScreenLock()
         // Back after a while, the ledger may have changed on the server.
         model.session.refreshIfStale()
     }

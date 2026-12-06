@@ -126,7 +126,17 @@ class Session(
         val api = ServerApi(address)
         val params = KdfParams.fresh()
         val key = withContext(Dispatchers.Default) { params.masterKey(passphrase, argon2) }
-        val token = api.setup(params, key)
+        val token = try {
+            api.setup(params, key)
+        } catch (e: ServerError) {
+            key.fill(0)
+            // Set up already, perhaps by this phone when an answer got lost: pair instead.
+            if (e.code == "already_initialized") {
+                phase = Phase.Pair(address, "This server is set up already. Enter its passphrase to pair this phone.")
+                throw Cancelled()
+            }
+            throw e
+        }
         try {
             keep(Credentials(token, key))
         } catch (e: Exception) {
@@ -212,7 +222,8 @@ class Session(
 
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
-        store.clearCredentials()
+        // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
+        scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
         closeLocally()
         api = null
@@ -223,6 +234,8 @@ class Session(
     /** Drops the master key and everything loaded with it. */
     private fun closeLocally() {
         generation++
+        current?.cancel()
+        current = null
         masterKey?.fill(0)
         masterKey = null
         finance = FinanceState.Loading
@@ -282,7 +295,13 @@ class Session(
         val goal = if (demoMode) {
             val goals = (finance as? FinanceState.Loaded)?.ledger?.goals.orEmpty()
             Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name, target, BigDecimal.ZERO, series)
-        } else server { it.createGoal(name, target, series) }
+        } else try {
+            server { it.createGoal(name, target, series) }
+        } catch (e: Unreachable) {
+            // It may have been made before the answer got lost: show what the server has, so a retry doesn't make it twice.
+            refresh()
+            throw e
+        }
         updateLedger { it.copy(goals = it.goals + goal) }
         onDone()
     }
@@ -294,7 +313,11 @@ class Session(
 
     // Internals.
 
+    /** Goes up with every change made here, so a refresh fetched before one can't undo it. */
+    private var edits = 0
+
     private fun updateLedger(change: (Ledger) -> Ledger) {
+        edits++
         (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger)) }
     }
 
@@ -312,11 +335,13 @@ class Session(
         api = ServerApi(address, token)
         masterKey = key
         phase = Phase.Ready
-        loadFinance()
+        // In the background: the app is open already, and actions shouldn't wait on a ledger of a few MB.
+        scope.launch { loadFinance() }
     }
 
     private suspend fun loadFinance() {
         val gen = generation
+        val editsBefore = edits
         // A refresh keeps showing the old ledger while the new one comes.
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
         val loaded = try {
@@ -327,6 +352,8 @@ class Session(
             FinanceState.Failed(describe(e))
         }
         if (gen != generation) return
+        // Fetched before a change made here: it would undo it, so fetch again.
+        if (edits != editsBefore) return loadFinance()
         finance = loaded
         if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()
     }
@@ -347,7 +374,7 @@ class Session(
                 // Only if nothing locked the app meanwhile: a lock must not be undone by a load that was already on its way.
                 e.code == "locked" && key != null && gen == generation -> { api.unlock(key); call(api) }
                 e.code == "unauthorized" && gen == generation -> {
-                    store.clearCredentials()
+                    withContext(Dispatchers.IO) { store.clearCredentials() }
                     closeLocally()
                     phase = Phase.Pair(address, "Another phone was paired with this server, so this one was signed out. Enter the passphrase to pair it again.")
                     throw SignedOut()
@@ -360,18 +387,22 @@ class Session(
     /** Runs an action on the main scope, with [busy] on while it runs and any failure in [error]. */
     private fun run(action: suspend () -> Unit) {
         if (busy) return
-        scope.launch {
-            busy = true
-            error = null
+        busy = true
+        error = null
+        current = scope.launch {
+            val me = coroutineContext[kotlinx.coroutines.Job]
             try {
                 action()
                 retryAt = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Cancelled by a lock or sign-out: whatever it was doing no longer matters.
+                throw e
             } catch (e: Cancelled) {
             } catch (e: NotKept) {
                 error = "Nuo needs your fingerprint or screen lock to keep its key on this phone. Try again."
             } catch (e: SignedOut) {
             } catch (e: KeyInvalidated) {
-                store.clearCredentials()
+                withContext(Dispatchers.IO) { store.clearCredentials() }
                 phase = Phase.Pair(address, "Your fingerprints, face or screen lock changed, so Nuo needs the passphrase again.")
             } catch (e: Exception) {
                 if (e is ServerError && e.code == "too_many_attempts") {
@@ -380,10 +411,17 @@ class Session(
                 }
                 error = describe(e)
             } finally {
-                busy = false
+                // A newer action may have started since this one was cancelled: only clear what is still ours.
+                if (current === me) {
+                    busy = false
+                    current = null
+                }
             }
         }
     }
+
+    /** The action [run] is running, so a lock or sign-out can cancel it. */
+    private var current: kotlinx.coroutines.Job? = null
 
     private class Cancelled : Exception()
     private class NotKept : Exception()

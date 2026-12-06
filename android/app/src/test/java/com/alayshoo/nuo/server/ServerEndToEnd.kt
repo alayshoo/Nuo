@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.server
 
 import com.alayshoo.nuo.ui.theme.Series
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -91,12 +92,18 @@ class ServerEndToEnd {
     fun sessionPairsLocksAndSignsOut() = runBlocking {
         assumeTrue("NUO_E2E_URL not set", url != null)
         val passphrase = "four random words here"
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        // One thread, like the main thread the app runs the session on.
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + one)
         val store = MemoryCredentialStore()
         val session = Session(store, JvmArgon2, scope)
         suspend fun settle() {
             kotlinx.coroutines.delay(50)
             kotlinx.coroutines.withTimeout(60_000) { while (session.busy) kotlinx.coroutines.delay(20) }
+        }
+        // The first ledger load runs in the background once the app is open.
+        suspend fun ledger() {
+            kotlinx.coroutines.withTimeout(60_000) { while (session.finance == FinanceState.Loading) kotlinx.coroutines.delay(20) }
         }
         session.start()
         session.connect(url!!)
@@ -109,7 +116,8 @@ class ServerEndToEnd {
         }
         settle()
         assertEquals(session.error, Phase.Ready, session.phase)
-        assertTrue(session.finance is FinanceState.Loaded)
+        ledger()
+        assertTrue(session.finance.toString().take(200), session.finance is FinanceState.Loaded)
         assertTrue(store.hasCredentials)
 
         session.lockServer()
@@ -123,6 +131,7 @@ class ServerEndToEnd {
         session.unlock()
         settle()
         assertEquals(session.error, Phase.Ready, session.phase)
+        ledger()
         assertTrue(session.finance.toString().take(200), session.finance is FinanceState.Loaded)
 
         // Another phone pairs: this one is signed out at its next call.
@@ -136,5 +145,6 @@ class ServerEndToEnd {
         assertTrue(!store.hasCredentials)
         other.lock()
         scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        one.close()
     }
 }
