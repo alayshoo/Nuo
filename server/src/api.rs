@@ -1,14 +1,15 @@
 //! HTTP API. Everything except `/healthz` needs the paired device's token.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
 
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, Path, Request, State,
+        ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State,
         rejection::{JsonRejection, PathRejection},
     },
     http::{StatusCode, header},
@@ -45,8 +46,9 @@ pub struct AppState {
     pub vaults: Arc<Vaults>,
     pub auth: DeviceAuth,
     agents: Arc<Agents>,
-    /// Pairing attempts, one at a time, with a wait after wrong keys.
-    pairing: Arc<tokio::sync::Mutex<PairingBackoff>>,
+    /// Pairing attempts, one at a time, with a wait after wrong keys, per
+    /// caller address (None when the server isn't told it, as in tests).
+    pairing: Arc<tokio::sync::Mutex<HashMap<Option<IpAddr>, PairingBackoff>>>,
     /// Conversations with a turn in flight.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
 }
@@ -255,15 +257,21 @@ struct PairBody {
 /// Pair a phone that proves it knows the passphrase, by the master key
 /// derived from it (`/v1/kdf` has the parameters). Revokes the previously
 /// paired device. Attempts are taken one at a time, and each wrong key
-/// doubles the wait before the next (1 s up to 60 s).
+/// doubles the wait before the next from the same address (1 s up to
+/// 60 s): one device sending wrong keys can't keep another from pairing.
 async fn pair(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Result<Json<PairBody>, JsonRejection>,
 ) -> Result<Json<Paired>, ApiError> {
     let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
     let key = master_key(&body.master_key)?;
-    let mut backoff = state.pairing.lock().await;
+    let peer = peer.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let mut peers = state.pairing.lock().await;
     let now = std::time::Instant::now();
+    // Forget addresses whose wait is long over, so the map stays small.
+    peers.retain(|_, b| b.next_attempt.is_some_and(|t| now < t + PAIR_MAX_WAIT));
+    let backoff = peers.entry(peer).or_default();
     if let Some(next) = backoff.next_attempt
         && now < next
     {
@@ -274,12 +282,15 @@ async fn pair(
         .await
         .map_err(|_| ApiError::Internal)?;
     match checked {
-        Ok(()) => *backoff = PairingBackoff::default(),
+        Ok(()) => {
+            peers.remove(&peer);
+        }
         Err(e) => {
             if matches!(e, VaultError::WrongKey) {
                 backoff.wait = (backoff.wait * 2).clamp(PAIR_FIRST_WAIT, PAIR_MAX_WAIT);
                 backoff.next_attempt = Some(std::time::Instant::now() + backoff.wait);
                 tracing::warn!(
+                    peer = ?peer,
                     wait_secs = backoff.wait.as_secs(),
                     "pairing with a wrong key"
                 );
@@ -385,8 +396,10 @@ async fn update_settings(
     body: Result<Json<SettingsChange>, JsonRejection>,
 ) -> Result<Json<SettingsView>, ApiError> {
     // The rejection text could quote the body, and so the key: not returned.
-    let Json(change) =
-        body.map_err(|_| ApiError::InvalidSettings("not a settings object".into()))?;
+    let Json(change) = body.map_err(|e| match e {
+        JsonRejection::MissingJsonContentType(_) => ApiError::BadRequest,
+        _ => ApiError::InvalidSettings("not a settings object".into()),
+    })?;
     let now = chrono::Utc::now().timestamp_millis();
     let s = vault_db(&state, Domain::Settings, move |c| {
         settings::apply(c, change, now).map_err(|e| match e {

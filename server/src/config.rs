@@ -1,5 +1,6 @@
 //! Server configuration, read from a TOML file. Holds no secrets: the
-//! OpenRouter key comes from the environment and vault keys from the phone.
+//! OpenRouter key and the models are set from the phone (`settings`), and
+//! vault keys come from the phone too.
 
 use std::{net::SocketAddr, path::Path, path::PathBuf};
 

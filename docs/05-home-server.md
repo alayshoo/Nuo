@@ -178,6 +178,7 @@ It asks for the Nuo passphrase (it opens the finance vault itself) and the backu
 
 ## Operational notes
 
+- **Upgrading from a build where the server held the API key:** remove `api_key_env` and `[agent] model`/`title_model` from `/etc/nuo/nuo.toml` (the server refuses to start with them), delete `/etc/nuo/env` and the unit's `EnvironmentFile=` line, run `sudo systemctl daemon-reload && sudo systemctl restart nuo`, then set the key and models from the app.
 - **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until you unlock again from the phone. Set Windows Update active hours so restarts happen at a predictable time.
 - **Traffic is plain HTTP inside WireGuard.** Tailscale encrypts it end to end (D7), and the device token is checked on top. TLS via `tailscale serve` or `tailscale cert` can be added later without changing the server.
 - **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys.

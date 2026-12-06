@@ -75,7 +75,25 @@ impl Harness {
         token: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.call_from(None, method, uri, token, body).await
+    }
+
+    /// A call from a given address, as the server sees callers when it
+    /// runs (`into_make_service_with_connect_info`).
+    async fn call_from(
+        &self,
+        from: Option<[u8; 4]>,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut req = Request::builder().method(method).uri(uri);
+        if let Some(ip) = from {
+            req = req.extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                ip, 40000,
+            ))));
+        }
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
@@ -1143,4 +1161,33 @@ async fn a_phone_pairs_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Each address waits out its own wrong keys: a device guessing can't keep
+/// the phone from pairing.
+#[tokio::test]
+async fn wrong_keys_from_one_address_dont_hold_up_another() {
+    let h = harness(true);
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    let guesser = Some([100, 64, 0, 9]);
+    let phone = Some([100, 64, 0, 2]);
+    let wrong = json!({"master_key": STANDARD.encode([9u8; 32])});
+    let right = json!({"master_key": STANDARD.encode(*master)});
+    let (status, _) = h
+        .call_from(guesser, "POST", "/v1/pair", None, Some(wrong))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = h
+        .call_from(guesser, "POST", "/v1/pair", None, Some(right.clone()))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, b) = h
+        .call_from(phone, "POST", "/v1/pair", None, Some(right))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
 }

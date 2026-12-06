@@ -239,6 +239,20 @@ impl Vaults {
         Ok(())
     }
 
+    /// Unlock one existing vault, leaving the others as they are: for
+    /// one-off work beside a running server. Blocking.
+    pub fn unlock_one(&self, domain: Domain, secret: Secret) -> Result<(), VaultError> {
+        let params = self.kdf_params()?;
+        let master = match secret {
+            Secret::Passphrase(p) => params.master_key(p)?,
+            Secret::MasterKey(k) => Zeroizing::new(*k),
+        };
+        if !self.path(domain).exists() {
+            return Err(VaultError::NotFound);
+        }
+        self.unlock(domain, vault_key(&master, domain).as_ref(), false)
+    }
+
     /// Check a secret against an existing vault without unlocking anything.
     /// Blocking.
     pub fn verify(&self, secret: Secret) -> Result<(), VaultError> {
@@ -358,6 +372,9 @@ fn open_conn(path: &Path, flags: OpenFlags, key: &[u8]) -> Result<Connection, Va
     conn.execute_batch(&key_pragma(key))?;
     // Ask SQLCipher to wipe the memory it frees, key material included.
     conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
+    // Another process (`import-strata` beside the server) may hold the
+    // write lock for a moment: wait for it rather than fail.
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
     // The first read is where a wrong key shows up.
     match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {

@@ -70,8 +70,9 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Decrypt a Strata backup and write it into the finance vault, opened
-/// here with the Nuo passphrase. SQLite's locking keeps this safe while the
-/// server has the same vault open; the server sees the data at once.
+/// here with the Nuo passphrase; no other vault is touched. SQLite's
+/// locking keeps this safe while the server has the same vault open (each
+/// side waits for the other's writes), and the server sees the data at once.
 fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyhow::Result<()> {
     let backup = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let vaults = Vaults::new(&config.data_dir);
@@ -82,9 +83,19 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
             config.data_dir.display()
         );
     }
+    // As another user, the vault's journal files would end up owned by
+    // that user, and the server couldn't write its own vault.
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&config.data_dir)?);
+    // SAFETY: geteuid has no preconditions.
+    if owner != unsafe { libc::geteuid() } {
+        anyhow::bail!(
+            "run this as the user that owns {} (the server's), e.g. `sudo -u nuo nuo-server import-strata ...`",
+            config.data_dir.display()
+        );
+    }
     let passphrase = Zeroizing::new(rpassword::prompt_password("Nuo passphrase: ")?);
     vaults
-        .unlock_all(Secret::Passphrase(passphrase.as_bytes()))
+        .unlock_one(Domain::Finance, Secret::Passphrase(passphrase.as_bytes()))
         .map_err(|e| match e {
             VaultError::WrongKey => anyhow::anyhow!("the Nuo passphrase is wrong"),
             e => e.into(),
@@ -120,9 +131,13 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(addr = %config.bind, "listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // Callers' addresses: pairing waits are kept per address.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     vaults.lock_all();
     tracing::info!("stopped; all vaults locked");
