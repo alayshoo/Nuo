@@ -57,13 +57,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.percent
 import com.alayshoo.nuo.ui.theme.Poppins
 import com.alayshoo.nuo.ui.theme.Series
-import java.math.BigDecimal
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.min
@@ -211,6 +210,7 @@ private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
     var series by rememberSaveable { mutableStateOf(unused) }
     val amount = price.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
     val ready = name.isNotBlank() && amount != null
+    val session = LocalSession.current
 
     Column(
         Modifier
@@ -250,8 +250,12 @@ private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
             }
         }
         Spacer(Modifier.height(24.dp))
+        session.error?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+            Spacer(Modifier.height(10.dp))
+        }
         Text(
-            "Create",
+            if (session.busy) "Creating…" else "Create",
             style = MaterialTheme.typography.labelLarge,
             color = if (ready) colors.onPrimary else colors.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -259,12 +263,12 @@ private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
                 .fillMaxWidth()
                 .clip(CircleShape)
                 .background(if (ready) colors.primary else colors.surfaceContainer)
-                .clickable(enabled = ready) {
-                    // For now goals live in memory: the demo ledger holds them as state.
-                    val goals = ledger.goals as? MutableList<Goal> ?: return@clickable
-                    goals += Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name.trim(), amount!!, BigDecimal.ZERO, series)
-                    name = ""; price = ""
-                    onDone()
+                .clickable(enabled = ready && !session.busy) {
+                    // Saved on the server; the sheet closes once it has the goal back.
+                    session.createGoal(name.trim(), amount!!, series) {
+                        name = ""; price = ""
+                        onDone()
+                    }
                 }
                 .padding(vertical = 15.dp),
         )

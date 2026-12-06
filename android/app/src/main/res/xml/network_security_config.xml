@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app talks only to the user's own Nuo server, over their tailnet. Tailscale
+  encrypts that traffic end to end (WireGuard), so plain HTTP is allowed: the
+  server's address is whatever the user types, and Android can't scope this to
+  the tailnet's 100.64.0.0/10 range. The device token is checked on top.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

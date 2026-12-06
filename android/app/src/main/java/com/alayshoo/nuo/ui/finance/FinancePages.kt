@@ -75,7 +75,7 @@ private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy
 
 /** One of the Finance pages behind the menu, with a back arrow in place of the burger. */
 @Composable
-fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier, onServer: () -> Unit = {}) {
     BackHandler(onBack = onBack)
     var creating by rememberSaveable { mutableStateOf(false) }
     Box(modifier.fillMaxSize()) {
@@ -84,7 +84,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
             FinancePage.Transactions -> TransactionsPage(ledger)
             FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
-            FinancePage.Setup -> SetupPage(ledger)
+            FinancePage.Setup -> SetupPage(ledger, onServer)
         }
         NuoTopBar(
             title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
@@ -421,10 +421,20 @@ private fun Tag(text: String) {
 
 /** The structure the ledger lives in: institutions, asset classes and categories. Only you change it. */
 @Composable
-private fun SetupPage(ledger: Ledger) {
+private fun SetupPage(ledger: Ledger, onServer: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Page {
         item { Intro("The structure your finances live in. Nuo files things into it but never changes it; only you do.") }
+
+        // Where it all lives: the server, its lock and the chat models.
+        item {
+            Card {
+                Line(
+                    "Server", com.alayshoo.nuo.server.LocalSession.current.address.removePrefix("http://").removePrefix("https://"),
+                    leading = { IconBadge(R.drawable.ic_server) }, onClick = onServer,
+                )
+            }
+        }
 
         item { SetupHeader("Institutions", "Add institution") }
         item {

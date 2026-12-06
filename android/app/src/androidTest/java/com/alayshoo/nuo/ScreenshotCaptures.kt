@@ -75,7 +75,7 @@ class ScreenshotCaptures {
     fun themes() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell() } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             compose.mainClock.advanceTimeBy(1_000)
@@ -99,7 +99,7 @@ class ScreenshotCaptures {
         // Edge to edge like the real app, so the sheet has a status bar to clear.
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = com.alayshoo.nuo.ui.shell.Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), initial = com.alayshoo.nuo.ui.shell.Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             compose.mainClock.advanceTimeBy(9_000)
@@ -128,7 +128,7 @@ class ScreenshotCaptures {
      */
     @Test
     fun switchingTabs() {
-        compose.setContent { NuoTheme { NuoShell() } }
+        compose.setContent { NuoTheme { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
         compose.onNodeWithContentDescription("Health").performClick()

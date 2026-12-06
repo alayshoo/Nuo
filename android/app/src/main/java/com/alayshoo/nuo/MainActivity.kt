@@ -6,17 +6,31 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.view.animation.PathInterpolator
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.splashscreen.SplashScreenViewProvider
+import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.alayshoo.nuo.server.KeystoreCredentialStore
+import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.server.authenticate
+import com.alayshoo.nuo.ui.connect.ConnectFlow
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
 
-class MainActivity : ComponentActivity() {
+/** Holds the session across rotations, so a turn of the phone doesn't ask for a fingerprint again. */
+class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
+    val session = Session(KeystoreCredentialStore(app), scope = viewModelScope).apply { start() }
+}
+
+/** A FragmentActivity, since the fingerprint prompt is a fragment. */
+class MainActivity : FragmentActivity() {
+    private val model: SessionModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -29,11 +43,21 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
 
+        val session = model.session
+        // The prompt belongs to whichever activity is showing.
+        session.authenticate = { title -> authenticate(title) }
+
         setContent {
             NuoTheme {
-                NuoShell()
+                ConnectFlow(session) { NuoShell(session) }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back after a while, the ledger may have changed on the server.
+        model.session.refreshIfStale()
     }
 
     /**

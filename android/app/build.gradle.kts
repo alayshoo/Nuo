@@ -60,6 +60,12 @@ android {
         compose = true
     }
 
+    // The demo ledger, for screenshots on the JVM and on a device; the app itself only shows the server's data.
+    sourceSets {
+        getByName("test").kotlin.directories.add("src/sharedTest/java")
+        getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
+    }
+
 }
 
 kotlin {
@@ -75,6 +81,12 @@ dependencies {
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
+    // Talking to the Nuo server: JSON trees, the passphrase's Argon2id, the Keystore behind a biometric.
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    implementation(libs.argon2kt)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.fragment)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 
@@ -83,6 +95,8 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.robolectric)
+    // Argon2id on the JVM, to check the phone's derivation against the server's known answer.
+    testImplementation(libs.bouncycastle)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)

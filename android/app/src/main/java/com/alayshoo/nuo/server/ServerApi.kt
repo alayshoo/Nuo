@@ -1,0 +1,169 @@
+package com.alayshoo.nuo.server
+
+import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.Ledger
+import com.alayshoo.nuo.ui.theme.Series
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.math.BigDecimal
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Base64
+
+/** The server answered with an error: its HTTP status, its `error` code and any `detail`. */
+class ServerError(val status: Int, val code: String, val detail: String?) : Exception("$status $code${detail?.let { ": $it" } ?: ""}")
+
+/** The server couldn't be reached at all: wrong address, Tailscale off, or the server down. */
+class Unreachable(cause: Throwable) : Exception(cause.message, cause)
+
+/** Each vault's state, and whether the server has been set up. */
+data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?) {
+    val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
+}
+
+/** What the server keeps for chat. The OpenRouter key itself never comes back, only whether it is set. */
+data class ServerSettings(val apiKeySet: Boolean, val chatModel: String?, val titleModel: String?)
+
+/**
+ * The Nuo server's HTTP API (server/README.md). Plain HTTP over the tailnet,
+ * JSON in and out; every call runs off the main thread. [token] is the device
+ * token, sent on every call that needs one.
+ */
+class ServerApi(address: String, var token: String? = null) {
+    val base: String = normalize(address)
+
+    suspend fun healthy(): Boolean = request("GET", "/healthz", auth = false).let { true }
+
+    /** The Argon2id parameters, or null if the server has never been set up. */
+    suspend fun kdf(): KdfParams? = try {
+        KdfParams.fromJson(request("GET", "/v1/kdf", auth = false).jsonObject)
+    } catch (e: ServerError) {
+        if (e.code == "not_initialized") null else throw e
+    }
+
+    /** Sets the server up with this key, and pairs this phone: returns the device token. */
+    suspend fun setup(params: KdfParams, masterKey: ByteArray): String =
+        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", b64(masterKey)) }, auth = false)
+            .jsonObject.str("device_token")
+
+    /** Pairs this phone by proving it knows the passphrase; the phone paired before is signed out. */
+    suspend fun pair(masterKey: ByteArray): String =
+        request("POST", "/v1/pair", buildJsonObject { put("master_key", b64(masterKey)) }, auth = false).jsonObject.str("device_token")
+
+    suspend fun unlock(masterKey: ByteArray) {
+        request("POST", "/v1/unlock", buildJsonObject { put("master_key", b64(masterKey)) })
+    }
+
+    suspend fun lock() {
+        request("POST", "/v1/lock")
+    }
+
+    suspend fun status(): ServerStatus {
+        val o = request("GET", "/v1/status").jsonObject
+        return ServerStatus(
+            initialized = o.bool("initialized"),
+            vaults = o["vaults"]!!.jsonArray.associate { it.jsonObject.str("domain") to it.jsonObject.str("state") },
+            chatModel = (o["agent"] as? JsonObject)?.strOrNull("model"),
+        )
+    }
+
+    suspend fun settings(): ServerSettings = parseSettings(request("GET", "/v1/settings").jsonObject)
+
+    /** Changes only the fields given; a null value clears that field. */
+    suspend fun updateSettings(changes: Map<String, String?>): ServerSettings =
+        parseSettings(request("PATCH", "/v1/settings", JsonObject(changes.mapValues { (_, v) -> v?.let(::JsonPrimitive) ?: JsonNull })).jsonObject)
+
+    suspend fun ledger(): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject)
+
+    suspend fun createGoal(name: String, target: BigDecimal, series: Series): Goal =
+        LedgerJson.goal(
+            request(
+                "POST", "/v1/finance/goals",
+                buildJsonObject { put("name", name); put("target", target.toPlainString()); put("series", series.name.lowercase()) },
+            ).jsonObject,
+        )
+
+    suspend fun updateGoal(id: Long, name: String? = null, target: BigDecimal? = null, saved: BigDecimal? = null, series: Series? = null): Goal =
+        LedgerJson.goal(
+            request(
+                "PATCH", "/v1/finance/goals/$id",
+                buildJsonObject {
+                    name?.let { put("name", it) }
+                    target?.let { put("target", it.toPlainString()) }
+                    saved?.let { put("saved", it.toPlainString()) }
+                    series?.let { put("series", it.name.lowercase()) }
+                },
+            ).jsonObject,
+        )
+
+    suspend fun deleteGoal(id: Long) {
+        request("DELETE", "/v1/finance/goals/$id")
+    }
+
+    private fun parseSettings(o: JsonObject) = ServerSettings(o.bool("openrouter_api_key_set"), o.strOrNull("chat_model"), o.strOrNull("title_model"))
+
+    private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true): JsonElement =
+        withContext(Dispatchers.IO) {
+            val req = try {
+                Request.Builder()
+                    .url(base + path)
+                    .header("Accept", "application/json")
+                    .apply { if (auth) token?.let { header("Authorization", "Bearer $it") } }
+                    .method(method, body?.toString()?.toRequestBody(JsonType) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
+                    .build()
+            } catch (e: IllegalArgumentException) {
+                throw Unreachable(e)
+            }
+            try {
+                client.newCall(req).execute().use { res ->
+                    val text = res.body.string()
+                    if (!res.isSuccessful) {
+                        val err = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                        throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))
+                    }
+                    val json = res.header("Content-Type")?.startsWith("application/json") == true
+                    if (text.isBlank() || !json) JsonPrimitive(text) else Json.parseToJsonElement(text)
+                }
+            } catch (e: IOException) {
+                throw Unreachable(e)
+            }
+        }
+
+    companion object {
+        /** `nuo-home:8740` → `http://nuo-home:8740`; no trailing slash. */
+        fun normalize(address: String): String {
+            val a = address.trim().trimEnd('/')
+            return if ("://" in a) a else "http://$a"
+        }
+
+        fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+        private val JsonType = "application/json".toMediaType()
+
+        // Unlocking runs Argon2 on the server only for a passphrase; a master key is quick. The ledger can be a few MB.
+        private val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+}
+
+internal fun JsonObject.str(key: String): String = this[key]!!.jsonPrimitive.content
+internal fun JsonObject.strOrNull(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+internal fun JsonObject.bool(key: String): Boolean = this[key]!!.jsonPrimitive.content.toBoolean()
+internal fun JsonObject.long(key: String): Long = this[key]!!.jsonPrimitive.content.toLong()
+internal fun JsonObject.longOrNull(key: String): Long? = strOrNull(key)?.toLong()

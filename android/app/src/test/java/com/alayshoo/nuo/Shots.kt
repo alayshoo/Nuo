@@ -25,6 +25,15 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.alayshoo.nuo.server.FinanceState
+import com.alayshoo.nuo.ui.connect.AddressScreen
+import com.alayshoo.nuo.ui.connect.LockedScreen
+import com.alayshoo.nuo.ui.connect.PairScreen
+import com.alayshoo.nuo.ui.connect.SetupScreen
+import com.alayshoo.nuo.ui.finance.FinanceStatus
+import com.alayshoo.nuo.ui.settings.ServerSettingsScreen
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
@@ -50,6 +59,9 @@ class Shots {
 
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots").apply { mkdirs() }
 
+    /** A session already open on the demo ledger, with no server behind it. */
+    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+
     private fun save(name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -70,7 +82,7 @@ class Shots {
     fun menu() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(9_000)
@@ -95,7 +107,7 @@ class Shots {
     fun chat() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(9_000)
@@ -125,7 +137,7 @@ class Shots {
     fun finance() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(3_000)
@@ -160,7 +172,7 @@ class Shots {
     @Test
     fun arrange() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
         advance(2_000)
@@ -207,11 +219,72 @@ class Shots {
         save("arrange_light_done")
     }
 
+    /** Every screen before the app (address, setup, pairing, unlocking), the Finance tab's states, and the server's settings. */
+    @Test
+    fun connect() {
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        var screen by mutableStateOf<@androidx.compose.runtime.Composable () -> Unit>({})
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                androidx.compose.foundation.layout.Box(
+                    androidx.compose.ui.Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.surface),
+                ) { screen() }
+            }
+        }
+        fun show(name: String, content: @androidx.compose.runtime.Composable () -> Unit) {
+            screen = content
+            advance(1_500)
+            save(name)
+        }
+        val address = "http://nuo-home:8740"
+        val fields = { compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()) }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            show("connect_${theme}_address") { AddressScreen("", busy = false, error = null, onContinue = {}) }
+            show("connect_${theme}_address_error") {
+                AddressScreen(address, busy = false, error = "Couldn't reach the server. Check the address, and that Tailscale is on.", onContinue = {})
+            }
+            show("connect_${theme}_setup") { SetupScreen(address, busy = false, error = null, onSetup = {}, onBack = {}) }
+            fields()[0].performTextInput("maple orbit tundra cobalt")
+            fields()[1].performTextInput("maple orbit tundra cobalt")
+            advance(600)
+            save("connect_${theme}_setup_filled")
+            show("connect_${theme}_setup_busy") { SetupScreen(address, busy = true, error = null, onSetup = {}, onBack = {}) }
+            show("connect_${theme}_pair") { PairScreen(address, note = null, busy = false, error = null, retryAt = null, onPair = {}, onBack = {}) }
+            show("connect_${theme}_pair_wrong") {
+                PairScreen(address, note = null, busy = false, error = "That passphrase doesn't match this server.", retryAt = System.currentTimeMillis() + 4_000, onPair = {}, onBack = {})
+            }
+            show("connect_${theme}_pair_note") {
+                PairScreen(
+                    address, note = "Your fingerprints, face or screen lock changed, so Nuo needs the passphrase again.",
+                    busy = false, error = null, retryAt = null, onPair = {}, onBack = {},
+                )
+            }
+            show("connect_${theme}_locked") { LockedScreen(busy = false, error = null, onUnlock = {}) }
+            show("finance_${theme}_loading") { FinanceStatus(FinanceState.Loading, onOpenMenu = {}, onRetry = {}) }
+            show("finance_${theme}_failed") {
+                FinanceStatus(FinanceState.Failed("Couldn't reach the server. Check the address, and that Tailscale is on."), onOpenMenu = {}, onRetry = {})
+            }
+            val empty = com.alayshoo.nuo.finance.DemoLedger.ledger.let { it.copy(institutions = emptyList(), products = emptyList(), snapshots = emptyList(), transactions = emptyList(), records = emptyList(), goals = emptyList()) }
+            show("finance_${theme}_empty") { FinanceStatus(FinanceState.Loaded(empty), onOpenMenu = {}, onRetry = {}) }
+            val session = demo()
+            show("settings_${theme}") { ServerSettingsScreen(session, onBack = {}) }
+            fields()[0].performTextInput("sk-or-v1-0000")
+            fields()[1].performTextInput("provider/chat-model")
+            advance(600)
+            save("settings_${theme}_editing")
+            compose.onNodeWithText("Save").performClick()
+            advance(1_500)
+            save("settings_${theme}_saved")
+        }
+    }
+
     /** Goals: the vials swaying over a few seconds, then making a new goal. */
     @Test
     fun goals() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -234,7 +307,6 @@ class Shots {
         compose.onNodeWithText("Create").performClick()
         advance(2_500)
         save("goals_new_added")
-        (com.alayshoo.nuo.finance.DemoLedger.ledger.goals as MutableList).removeAll { it.name == "New bike" }
     }
 
     /** The Finance menu and each page behind it, in both themes. */
@@ -242,7 +314,7 @@ class Shots {
     fun pages() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -276,7 +348,7 @@ class Shots {
     @Test
     fun pageMotion() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -299,7 +371,7 @@ class Shots {
     fun details() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
@@ -334,7 +406,7 @@ class Shots {
     @Test
     fun detailMotion() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithTag("widget-spent").performClick()
         var t = 0L
@@ -354,7 +426,7 @@ class Shots {
     @Test
     fun detailTouch() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(initial = Destination.Finance) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
 
         // Income and spending: a finger on a bar, then slid along.
