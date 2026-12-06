@@ -20,8 +20,6 @@ use std::time::{Duration, Instant};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
-use crate::config::OpenRouterConfig;
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Message {
     pub role: String,
@@ -159,8 +157,6 @@ pub struct Usage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
-    #[error("OpenRouter API key not set (env {0})")]
-    NoApiKey(String),
     #[error("request failed: {0}")]
     Transport(#[from] reqwest::Error),
     #[error("OpenRouter returned {status}: {message}")]
@@ -173,7 +169,6 @@ impl GatewayError {
     /// Whether trying the same request again could succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
-            GatewayError::NoApiKey(_) => false,
             // Only when the request never reached the provider. After a
             // timeout or a dropped response it may have been processed and
             // billed, and a retry's cost would not reach the turn's budget.
@@ -246,22 +241,6 @@ impl Gateway {
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
         self
-    }
-
-    pub fn from_config(cfg: &OpenRouterConfig) -> Result<Self, GatewayError> {
-        let key = std::env::var(&cfg.api_key_env)
-            .ok()
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| GatewayError::NoApiKey(cfg.api_key_env.clone()))?;
-        Ok(Self::new(
-            &cfg.base_url,
-            SecretString::from(key),
-            Duration::from_secs(cfg.timeout_secs),
-        )?
-        .with_retry(RetryPolicy {
-            max_retries: cfg.max_retries,
-            ..RetryPolicy::default()
-        }))
     }
 
     /// Send a chat request, retrying temporary failures (see module docs).

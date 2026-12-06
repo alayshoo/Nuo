@@ -583,7 +583,10 @@ pub fn write(
     backup_created_at: i64,
     replace: bool,
 ) -> Result<ImportSummary, ImportError> {
-    let tx = conn.unchecked_transaction()?;
+    // Immediate: take the write lock before the first read, so a write by
+    // the running server can't slip in between and fail this one (in WAL
+    // mode a read transaction that later writes gets BUSY at once).
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
     let mut has_data = false;
     for table in LEDGER_TABLES {

@@ -29,16 +29,24 @@ pub enum Domain {
     Health,
     /// Conversations with the agent.
     Chat,
+    /// What the phone sets: the OpenRouter API key, the models.
+    Settings,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 3] = [Domain::Finance, Domain::Health, Domain::Chat];
+    pub const ALL: [Domain; 4] = [
+        Domain::Finance,
+        Domain::Health,
+        Domain::Chat,
+        Domain::Settings,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Domain::Finance => "finance",
             Domain::Health => "health",
             Domain::Chat => "chat",
+            Domain::Settings => "settings",
         }
     }
 
@@ -47,6 +55,7 @@ impl Domain {
             Domain::Finance => crate::finance::schema::MIGRATIONS,
             Domain::Health => HEALTH_MIGRATIONS,
             Domain::Chat => crate::chat::MIGRATIONS,
+            Domain::Settings => crate::settings::MIGRATIONS,
         }
     }
 }
@@ -72,15 +81,24 @@ pub enum VaultError {
     BadKey,
     #[error("vault is locked")]
     Locked,
-    #[error("not set up yet: run `nuo-server init`")]
+    #[error("not set up yet: set it up from the app")]
     NotInitialized,
     #[error("already set up")]
     AlreadyInitialized,
     #[error(
-        "vault files exist but kdf.json does not: an earlier `init` did not finish. \
-         If you have no data yet, delete the vaults directory and run `init` again"
+        "vault files exist but kdf.json does not: an earlier setup did not finish. \
+         If you have no data yet, delete the vaults directory and set up again"
     )]
     IncompleteSetup,
+    #[error(
+        "the {domain} vault is at schema version {version}, older than this binary's {known}: \
+         restart the server with this version (it migrates at unlock), unlock, then try again"
+    )]
+    OtherVersion {
+        domain: &'static str,
+        version: i64,
+        known: usize,
+    },
     #[error(
         "the {domain} vault is at schema version {version}, newer than this \
          nuo-server knows ({known}): upgrade nuo-server"
@@ -155,15 +173,27 @@ impl Vaults {
     /// First-time setup: create every vault under keys derived from
     /// `passphrase`, then leave them locked. Blocking.
     pub fn init(&self, passphrase: &[u8], params: KdfParams) -> Result<(), VaultError> {
+        let master = params.master_key(passphrase)?;
+        self.init_with_master_key(&master, params)
+    }
+
+    /// First-time setup with a master key derived elsewhere (the phone),
+    /// from `params`, which are stored for later derivations. Blocking.
+    pub fn init_with_master_key(
+        &self,
+        master: &[u8; KEY_LEN],
+        params: KdfParams,
+    ) -> Result<(), VaultError> {
+        // Two setups at once: one wins, the other sees it initialized.
+        let _one_at_a_time = self.unlocking.lock().unwrap();
         if self.is_initialized() {
             return Err(VaultError::AlreadyInitialized);
         }
         if Domain::ALL.iter().any(|d| self.path(*d).exists()) {
             return Err(VaultError::IncompleteSetup);
         }
-        let master = params.master_key(passphrase)?;
         for domain in Domain::ALL {
-            self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
+            self.unlock(domain, vault_key(master, domain).as_ref(), true)?;
         }
         self.lock_all();
         // Written last (atomically): a setup cut short leaves no kdf.json
@@ -215,6 +245,69 @@ impl Vaults {
         for domain in missing {
             self.unlock(domain, vault_key(&master, domain).as_ref(), true)?;
         }
+        Ok(())
+    }
+
+    /// Open one existing vault beside a running server, for one-off work
+    /// (`import-strata`), leaving the others closed. Unlike `unlock` it
+    /// changes nothing about the file: no migrations (the vault must
+    /// already be at this binary's schema version), no journal mode or
+    /// permission changes. Blocking.
+    pub fn open_beside_server(&self, domain: Domain, secret: Secret) -> Result<(), VaultError> {
+        let params = self.kdf_params()?;
+        let master = match secret {
+            Secret::Passphrase(p) => params.master_key(p)?,
+            Secret::MasterKey(k) => Zeroizing::new(*k),
+        };
+        let path = self.path(domain);
+        if !path.exists() {
+            return Err(VaultError::NotFound);
+        }
+        let conn = open_conn(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            vault_key(&master, domain).as_ref(),
+        )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let known = domain.migrations().len();
+        if version as usize > known {
+            return Err(VaultError::TooNew {
+                domain: domain.as_str(),
+                version,
+                known,
+            });
+        }
+        if (version as usize) < known {
+            return Err(VaultError::OtherVersion {
+                domain: domain.as_str(),
+                version,
+                known,
+            });
+        }
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        let slot = &self.open[&domain];
+        *slot.conn.lock().unwrap() = Some(conn);
+        slot.unlocked.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Check a secret against an existing vault without unlocking anything.
+    /// Blocking.
+    pub fn verify(&self, secret: Secret) -> Result<(), VaultError> {
+        let params = self.kdf_params()?;
+        let master = match secret {
+            Secret::Passphrase(p) => params.master_key(p)?,
+            Secret::MasterKey(k) => Zeroizing::new(*k),
+        };
+        let domain = Domain::ALL
+            .into_iter()
+            .find(|d| self.path(*d).exists())
+            .ok_or(VaultError::NotInitialized)?;
+        open_conn(
+            &self.path(domain),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+            vault_key(&master, domain).as_ref(),
+        )?;
         Ok(())
     }
 
@@ -317,6 +410,9 @@ fn open_conn(path: &Path, flags: OpenFlags, key: &[u8]) -> Result<Connection, Va
     conn.execute_batch(&key_pragma(key))?;
     // Ask SQLCipher to wipe the memory it frees, key material included.
     conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
+    // Another process (`import-strata` beside the server) may hold the
+    // write lock for a moment: wait for it rather than fail.
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
     // The first read is where a wrong key shows up.
     match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
@@ -445,6 +541,36 @@ mod tests {
 
     fn key(b: u8) -> [u8; KEY_LEN] {
         [b; KEY_LEN]
+    }
+
+    /// `import-strata` opens the finance vault beside a running server: it
+    /// must not migrate it, so a schema version other than this binary's
+    /// is refused, and a wrong passphrase is the usual error.
+    #[test]
+    fn opening_beside_the_server_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.init(b"pass phrase", KdfParams::with_costs(64, 1, 1))
+            .unwrap();
+        assert!(matches!(
+            v.open_beside_server(Domain::Finance, Secret::Passphrase(b"wrong")),
+            Err(VaultError::WrongKey)
+        ));
+        v.open_beside_server(Domain::Finance, Secret::Passphrase(b"pass phrase"))
+            .unwrap();
+        assert_eq!(v.state(Domain::Finance), VaultState::Unlocked);
+        assert_eq!(v.state(Domain::Chat), VaultState::Locked);
+        // As if an older server had left the vault one migration behind.
+        v.with_conn(Domain::Finance, |c| {
+            let n = Domain::Finance.migrations().len() - 1;
+            c.execute_batch(&format!("PRAGMA user_version = {n}"))
+        })
+        .unwrap();
+        v.lock_all();
+        assert!(matches!(
+            v.open_beside_server(Domain::Finance, Secret::Passphrase(b"pass phrase")),
+            Err(VaultError::OtherVersion { .. })
+        ));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Application-layer device authentication (doc 02): even on the tailnet,
 //! every API call needs the token of the one paired phone.
 //!
-//! `nuo-server pair` creates a random token, shows it once, and stores only
-//! its SHA-256 hash. Pairing again replaces the hash, which revokes the old
-//! token. The hash is read on each request so pairing needs no restart.
+//! Setup and pairing (`/v1/setup`, `/v1/pair`) create a random token,
+//! return it once, and store only its SHA-256 hash. Pairing again replaces
+//! the hash, which revokes the old token. The hash is read on each request
+//! so pairing needs no restart.
 
 use std::path::{Path, PathBuf};
 

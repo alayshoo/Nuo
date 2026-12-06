@@ -16,11 +16,12 @@ use nuo_server::{
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
-    api::{AppState, router},
+    api::{AgentBuilder, AppState, router},
     auth::DeviceAuth,
     gateway::{ChatRequest, ChatResponse, GatewayError},
     keys::KdfParams,
     python::{PythonConfig, Sandbox},
+    settings::Settings,
     vault::Vaults,
 };
 use serde_json::{Value, json};
@@ -40,7 +41,14 @@ fn harness(init: bool) -> Harness {
     harness_with(init, None)
 }
 
+/// The test agent ignores the phone's settings; the settings test builds
+/// one that doesn't, with [`harness_built`].
 fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
+    let agent = agent.map(Arc::new);
+    harness_built(init, Arc::new(move |_: &Settings| agent.clone()))
+}
+
+fn harness_built(init: bool, build: AgentBuilder) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let auth = DeviceAuth::new(dir.path());
     let token = auth.pair().unwrap().to_string();
@@ -50,7 +58,7 @@ fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
             .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
             .unwrap();
     }
-    let state = AppState::new(vaults.clone(), auth, None, agent.map(Arc::new));
+    let state = AppState::new(vaults.clone(), auth, build);
     Harness {
         app: router(state),
         vaults,
@@ -67,7 +75,25 @@ impl Harness {
         token: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.call_from(None, method, uri, token, body).await
+    }
+
+    /// A call from a given address, as the server sees callers when it
+    /// runs (`into_make_service_with_connect_info`).
+    async fn call_from(
+        &self,
+        from: Option<[u8; 4]>,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut req = Request::builder().method(method).uri(uri);
+        if let Some(ip) = from {
+            req = req.extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                ip, 40000,
+            ))));
+        }
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
@@ -170,10 +196,9 @@ async fn everything_else_needs_the_device_token() {
         h.call("GET", "/v1/status", Some("nope"), None).await.0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        h.call("GET", "/v1/kdf", None, None).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    // The KDF parameters are open: a phone needs them to pair. The salt
+    // isn't secret.
+    assert_eq!(h.call("GET", "/v1/kdf", None, None).await.0, StatusCode::OK);
     let unlock = json!({"passphrase": PASSPHRASE});
     assert_eq!(
         h.call("POST", "/v1/unlock", None, Some(unlock)).await.0,
@@ -201,8 +226,8 @@ async fn before_setup_nothing_unlocks() {
     let h = harness(false);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], false);
-    assert_eq!(s["gateway_configured"], false);
-    assert_eq!(h.states().await, ["absent", "absent", "absent"]);
+    assert_eq!(s["agent"], Value::Null);
+    assert_eq!(h.states().await, ["absent"; 4]);
     let (status, b) = h
         .authed(
             "POST",
@@ -226,7 +251,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
     let h = harness(true);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], true);
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 
     let (status, b) = h
         .authed(
@@ -239,7 +264,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         (status, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 
     let (status, _) = h
         .authed(
@@ -249,13 +274,13 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked"; 4]);
 
     assert_eq!(
         h.authed("POST", "/v1/lock", None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(h.states().await, ["locked", "locked", "locked"]);
+    assert_eq!(h.states().await, ["locked"; 4]);
 }
 
 #[tokio::test]
@@ -276,7 +301,7 @@ async fn the_phone_can_unlock_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked", "unlocked", "unlocked"]);
+    assert_eq!(h.states().await, ["unlocked"; 4]);
 
     h.authed("POST", "/v1/lock", None).await;
     let (status, b) = h
@@ -314,92 +339,20 @@ async fn unlock_takes_exactly_one_secret() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-#[tokio::test]
-async fn imports_a_strata_backup() {
-    let h = harness(true);
-    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
-    let body = || json!({"backup": backup, "passphrase": "correct horse ünïcode"});
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::LOCKED, Some("locked"))
-    );
-
-    h.authed(
-        "POST",
-        "/v1/unlock",
-        Some(json!({"passphrase": PASSPHRASE})),
+/// What `nuo-server import-strata` does, against the test's vaults.
+fn import_fixture(h: &Harness, replace: bool) {
+    use nuo_server::finance::strata;
+    let json = strata::decrypt(
+        include_bytes!("fixtures/strata-backup.bin"),
+        "correct horse ünïcode",
     )
-    .await;
-    let (status, b) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "nope"})),
-        )
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
-    );
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{b}");
-    assert_eq!(b["transactions"], 5);
-    assert_eq!(
-        b["recolored"][0],
-        json!({"table": "asset_classes", "name": "Cash", "from": "sky", "to": "teal"})
-    );
-
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(body()))
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::CONFLICT, Some("finance_not_empty"))
-    );
-    let mut again = body();
-    again["replace"] = true.into();
-    let (status, b) = h
-        .authed("POST", "/v1/finance/import/strata", Some(again))
-        .await;
-    assert_eq!(
-        (status, b["replaced"].as_bool()),
-        (StatusCode::OK, Some(true))
-    );
-
-    let (status, b) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": STANDARD.encode(b"hello"), "passphrase": "x"})),
-        )
-        .await;
-    assert_eq!(
-        (status, b["error"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("not_a_strata_backup"))
-    );
-
-    // The data survives a lock and unlock.
-    h.authed("POST", "/v1/lock", None).await;
-    h.authed(
-        "POST",
-        "/v1/unlock",
-        Some(json!({"passphrase": PASSPHRASE})),
-    )
-    .await;
-    let n: i64 = h
-        .vaults
-        .with_conn(nuo_server::vault::Domain::Finance, |c| {
-            c.query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
+    .unwrap();
+    let (created_at, ledger) = strata::parse(&json).unwrap();
+    h.vaults
+        .with_conn_try(nuo_server::vault::Domain::Finance, |c| {
+            strata::write(c, &ledger, created_at, replace)
         })
         .unwrap();
-    assert_eq!(n, 5);
 }
 
 #[tokio::test]
@@ -418,15 +371,12 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     assert_eq!(b["transactions"], json!([]));
     assert_eq!(b["goals"], json!([]));
 
-    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
+    import_fixture(&h, false);
+    // Importing is the server's job (the CLI), not the API's.
     let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode"})),
-        )
+        .authed("POST", "/v1/finance/import/strata", Some(json!({})))
         .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, l) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(status, StatusCode::OK, "{l}");
@@ -532,14 +482,7 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     );
 
     // A Strata re-import replaces the ledger but keeps goals.
-    let (status, _) = h
-        .authed(
-            "POST",
-            "/v1/finance/import/strata",
-            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode", "replace": true})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    import_fixture(&h, true);
     let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
@@ -636,7 +579,9 @@ fn say(text: &str) -> Value {
 
 #[tokio::test]
 async fn chat_needs_an_agent_and_unlocked_vaults() {
+    // Unlocked, but no agent (no API key or model set): unavailable.
     let h = harness(true);
+    h.unlock().await;
     let (status, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "agent_unavailable");
@@ -652,12 +597,18 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (status, _) = h.authed("GET", "/v1/conversations", None).await;
     assert_eq!(status, StatusCode::LOCKED);
 
+    // Locked, the agent (and its API key) isn't in memory; unlocking
+    // builds it.
+    let (_, status_body) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(status_body["agent"], Value::Null);
+    h.unlock().await;
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "tools": []})
+        json!({"model": "test/model", "title_model": "test/model", "tools": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
+    assert_eq!(status_body["vaults"][3]["domain"], "settings");
 }
 
 #[tokio::test]
@@ -933,4 +884,310 @@ async fn a_turn_survives_the_client_disconnecting() {
         .authed("GET", &format!("/v1/conversations/{id}"), None)
         .await;
     assert_eq!(conv["messages"][1]["content"], "slow answer");
+}
+
+/// The phone sets the API key and the models; the agent follows them.
+#[tokio::test]
+async fn the_phone_sets_the_key_and_models() {
+    const KEY: &str = "sk-or-v1-0123456789abcdef";
+    let model = scripted(vec![answer("hello")]);
+    let built = model.clone();
+    let h = harness_built(
+        true,
+        Arc::new(move |s: &Settings| {
+            // As the server does: nothing without a key and a chat model.
+            s.openrouter_api_key.as_ref()?;
+            Some(Arc::new(Agent::new(
+                built.clone(),
+                s.chat_model.clone()?,
+                Registry::new(),
+                AgentConfig {
+                    title_model: s.title_model.clone(),
+                    ..AgentConfig::default()
+                },
+            )))
+        }),
+    );
+    let (status, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+
+    h.unlock().await;
+    let (status, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        b,
+        json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null})
+    );
+    let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, b) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(
+        b,
+        json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small"})
+    );
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["model"], "provider/big");
+    assert_eq!(st["agent"]["title_model"], "provider/small");
+    let (status, b) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(model.seen.lock().unwrap()[0].model, "provider/big");
+    assert_eq!(
+        model.titles_asked.lock().unwrap()[0].model,
+        "provider/small"
+    );
+
+    // Refused changes change nothing, and never quote the key back.
+    for bad in [
+        json!({"openrouter_api_key": "sk-or bad key with spaces", "chat_model": "other/model"}),
+        json!({"openrouter_api_key": 12345}),
+        json!({"chat_model": "has spaces"}),
+        json!({"model": "provider/x"}),
+    ] {
+        let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_settings")),
+            "{bad} -> {b}"
+        );
+        assert!(
+            !b.to_string().contains("bad key") && !b.to_string().contains("12345"),
+            "{b}"
+        );
+    }
+    let (_, b) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(b["chat_model"], "provider/big");
+    assert!(!b.to_string().contains(KEY));
+
+    // The settings survive a lock; the agent doesn't, until the next unlock.
+    h.authed("POST", "/v1/lock", None).await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"], Value::Null);
+    h.unlock().await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["model"], "provider/big");
+
+    // Clearing the key turns chat off; clearing the title model falls back
+    // to the chat model.
+    let (_, b) = h
+        .authed("PATCH", "/v1/settings", Some(json!({"title_model": null})))
+        .await;
+    assert_eq!(b["title_model"], Value::Null);
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"]["title_model"], "provider/big");
+    h.authed(
+        "PATCH",
+        "/v1/settings",
+        Some(json!({"openrouter_api_key": null})),
+    )
+    .await;
+    let (_, st) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(st["agent"], Value::Null);
+    let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// The phone sets the server up: it chooses the passphrase and derives the
+/// master key itself, and only the key and the parameters reach the server.
+#[tokio::test]
+async fn the_phone_sets_up_the_server_and_is_paired() {
+    let h = harness(false);
+    let (status, b) = h.call("GET", "/v1/kdf", None, None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(json!({"master_key": STANDARD.encode([7u8; 32])})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_initialized"))
+    );
+
+    let kdf = serde_json::to_value(KdfParams::generate()).unwrap();
+    let key = STANDARD.encode([7u8; 32]);
+    let mut weak = kdf.clone();
+    weak["m_cost"] = 1024.into();
+    let mut short_salt = kdf.clone();
+    short_salt["salt"] = STANDARD.encode([1u8; 8]).into();
+    for (body, code) in [
+        (json!({"kdf": weak, "master_key": key}), "invalid_kdf"),
+        (json!({"kdf": short_salt, "master_key": key}), "invalid_kdf"),
+        (
+            json!({"kdf": kdf, "master_key": STANDARD.encode([7u8; 16])}),
+            "bad_request",
+        ),
+        (
+            json!({"kdf": kdf, "passphrase": "four random words here"}),
+            "bad_request",
+        ),
+    ] {
+        let (status, b) = h.call("POST", "/v1/setup", None, Some(body.clone())).await;
+        assert_eq!(b["error"], code, "{body} -> {status} {b}");
+    }
+    assert!(!h.vaults.is_initialized());
+
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(json!({"kdf": kdf, "master_key": key})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let token = b["device_token"].as_str().unwrap().to_owned();
+    // Pairing the phone revoked whatever was paired before.
+    assert_eq!(
+        h.authed("GET", "/v1/status", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            "/v1/unlock",
+            Some(&token),
+            Some(json!({"master_key": key})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, st) = h.call("GET", "/v1/status", Some(&token), None).await;
+    assert_eq!(st["initialized"], true);
+    assert!(
+        st["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "unlocked")
+    );
+    // The parameters are kept for later derivations, and setup is once only.
+    assert_eq!(h.call("GET", "/v1/kdf", None, None).await.1, kdf);
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(json!({"kdf": kdf, "master_key": key})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("already_initialized"))
+    );
+}
+
+/// A new phone pairs with the master key; wrong keys slow down guessing.
+#[tokio::test]
+async fn a_phone_pairs_with_the_master_key() {
+    let h = harness(true);
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    let pair = |key: String| json!({"master_key": key});
+
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode([9u8; 32]))),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
+    );
+    // Even the right key waits out the delay a wrong one set.
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode(*master))),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("too_many_attempts")),
+        "{b}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    // Pairing works while the vaults are unlocked too, and unlocks nothing.
+    h.unlock().await;
+    let (status, b) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(pair(STANDARD.encode(*master))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let token = b["device_token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        h.authed("GET", "/v1/status", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("GET", "/v1/status", Some(&token), None).await.0,
+        StatusCode::OK
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            "/v1/pair",
+            None,
+            Some(json!({"master_key": "short"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Each address waits out its own wrong keys: a device guessing can't keep
+/// the phone from pairing.
+#[tokio::test]
+async fn wrong_keys_from_one_address_dont_hold_up_another() {
+    let h = harness(true);
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    let guesser = Some([100, 64, 0, 9]);
+    let phone = Some([100, 64, 0, 2]);
+    let wrong = json!({"master_key": STANDARD.encode([9u8; 32])});
+    let right = json!({"master_key": STANDARD.encode(*master)});
+    let (status, _) = h
+        .call_from(guesser, "POST", "/v1/pair", None, Some(wrong))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = h
+        .call_from(guesser, "POST", "/v1/pair", None, Some(right.clone()))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, b) = h
+        .call_from(phone, "POST", "/v1/pair", None, Some(right))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
 }

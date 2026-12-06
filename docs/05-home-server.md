@@ -83,11 +83,9 @@ sudo useradd --system --home /var/lib/nuo --shell /usr/sbin/nologin nuo
 sudo install -d -o nuo -g nuo -m 0700 /var/lib/nuo
 sudo install -d -m 0755 /etc/nuo
 sudo install -m 0644 nuo.example.toml /etc/nuo/nuo.toml   # then set bind to the tailnet IP
-sudo install -m 0600 /dev/null /etc/nuo/env
-echo 'OPENROUTER_API_KEY=sk-or-...' | sudo tee /etc/nuo/env >/dev/null
 ```
 
-In `/etc/nuo/nuo.toml`, set `[agent] model` to turn chat on.
+The OpenRouter API key and the models are set from the app (Settings), not on the server: they're stored in the encrypted `settings` vault. Chat stays off until the app has set a key and a chat model.
 
 For the agent's Python tool, install bubblewrap and the venv with the approved libraries (`server/python/requirements.txt`):
 
@@ -104,15 +102,7 @@ echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/6
 sudo sysctl --system
 ```
 
-### 6. Choose the passphrase
-
-```sh
-sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server init
-```
-
-This passphrase unlocks everything and is the only way back into the data, so pick four or five random words and keep a copy somewhere safe (doc 02).
-
-### 7. systemd unit
+### 6. systemd unit
 
 `/etc/systemd/system/nuo.service`:
 
@@ -126,7 +116,6 @@ Wants=network-online.target tailscaled.service
 User=nuo
 Group=nuo
 Environment=NUO_CONFIG=/etc/nuo/nuo.toml
-EnvironmentFile=/etc/nuo/env
 ExecStart=/usr/local/bin/nuo-server serve
 # The tailnet IP may not be up yet at boot; retry until bind succeeds.
 Restart=on-failure
@@ -163,38 +152,34 @@ sudo systemctl enable --now nuo
 journalctl -u nuo -f
 ```
 
-### 8. Pair the phone and unlock
+### 7. Set up from the app, right away
 
-```sh
-sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server pair
-```
+In the app, enter the server's address (`http://nuo-home:8740`) and choose the passphrase. The app derives the master key, sets up the vaults (`POST /v1/setup`) and is paired in one step. Do this as soon as the service runs: until then, any device on your tailnet could claim the server.
 
-The token is shown once. Until the app has a pairing screen, test from the phone or another tailnet device:
+The passphrase unlocks everything and is the only way back into the data, so pick four or five random words and keep a copy somewhere safe (doc 02). A new phone pairs with the same passphrase, which cuts the old one off.
+
+To check the server from another tailnet device:
 
 ```sh
 curl http://nuo-home:8740/healthz
-curl -H "Authorization: Bearer <token>" http://nuo-home:8740/v1/status
 ```
 
-Unlock from the laptop (the phone will do this with a biometric prompt once the app supports it):
+### 8. Import from Strata
+
+Export an encrypted backup from Strata's Setup screen and copy it to the laptop where the `nuo` user can read it. Then, with the server set up (running or not):
 
 ```sh
-NUO_DEVICE_TOKEN=<token> NUO_CONFIG=/etc/nuo/nuo.toml nuo-server unlock
+sudo install -o nuo -m 0600 strata-backup.bin /var/lib/nuo/
+sudo -u nuo NUO_CONFIG=/etc/nuo/nuo.toml nuo-server import-strata /var/lib/nuo/strata-backup.bin
+sudo rm /var/lib/nuo/strata-backup.bin
 ```
 
-### 9. Import from Strata
-
-Export an encrypted backup from Strata's Setup screen and copy it to the laptop. Once unlocked:
-
-```sh
-NUO_DEVICE_TOKEN=<token> nuo-server import-strata strata-backup.bin
-```
-
-It asks for the backup passphrase; the running server does the decryption and import. Details in `server/README.md`.
+It asks for the Nuo passphrase (it opens the finance vault itself) and the backup's passphrase. Details in `server/README.md`.
 
 ## Operational notes
 
-- **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until you unlock again (phone or `nuo-server unlock`). Set Windows Update active hours so restarts happen at a predictable time.
+- **Upgrading from a build where the server held the API key:** remove `api_key_env` and `[agent] model`/`title_model` from `/etc/nuo/nuo.toml` (the server refuses to start with them), delete `/etc/nuo/env` and the unit's `EnvironmentFile=` line, run `sudo systemctl daemon-reload && sudo systemctl restart nuo`, then set the key and models from the app.
+- **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until you unlock again from the phone. Set Windows Update active hours so restarts happen at a predictable time.
 - **Traffic is plain HTTP inside WireGuard.** Tailscale encrypts it end to end (D7), and the device token is checked on top. TLS via `tailscale serve` or `tailscale cert` can be added later without changing the server.
 - **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys.
 - **Moving to Hetzner later:** same binary, same unit file, same Tailscale setup; copy `/var/lib/nuo`.

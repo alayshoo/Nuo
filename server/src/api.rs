@@ -1,14 +1,15 @@
 //! HTTP API. Everything except `/healthz` needs the paired device's token.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
 
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, Path, Request, State,
+        ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State,
         rejection::{JsonRejection, PathRejection},
     },
     http::{StatusCode, header},
@@ -29,43 +30,81 @@ use crate::{
     finance::{
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         ledger::{self, Ledger},
-        strata::{self, ImportError, ImportSummary},
     },
-    gateway::{Gateway, GatewayError, Message},
+    gateway::{GatewayError, Message},
     keys::KdfParams,
+    settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
+
+/// Builds the agent from the phone's settings: None until they hold an API
+/// key and a chat model.
+pub type AgentBuilder = Arc<dyn Fn(&Settings) -> Option<Arc<Agent>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct AppState {
     pub vaults: Arc<Vaults>,
     pub auth: DeviceAuth,
-    pub gateway: Option<Arc<Gateway>>,
-    /// None when no model is configured or there is no gateway.
-    pub agent: Option<Arc<Agent>>,
+    agents: Arc<Agents>,
+    /// Pairing attempts, one at a time, with a wait after wrong keys, per
+    /// caller address (None when the server isn't told it, as in tests).
+    pairing: Arc<tokio::sync::Mutex<HashMap<Option<IpAddr>, PairingBackoff>>>,
     /// Conversations with a turn in flight.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
 }
 
+/// The agent of the moment. Built at unlock and after every settings
+/// change, dropped at lock, so the API key is in memory only while the
+/// vaults are open. A turn keeps the agent it started with.
+struct Agents {
+    build: AgentBuilder,
+    current: std::sync::RwLock<Option<Arc<Agent>>>,
+    /// Held across every unlock, lock, rebuild and clear, so they happen
+    /// one at a time and in order: a slow rebuild can't put back an agent
+    /// a later lock removed, a lock can't run while an unlock is still
+    /// opening vaults, and chat (which takes it briefly) never sees vaults
+    /// that are open while their agent is still being built.
+    changing: tokio::sync::Mutex<()>,
+}
+
 impl AppState {
-    pub fn new(
-        vaults: Arc<Vaults>,
-        auth: DeviceAuth,
-        gateway: Option<Arc<Gateway>>,
-        agent: Option<Arc<Agent>>,
-    ) -> Self {
+    pub fn new(vaults: Arc<Vaults>, auth: DeviceAuth, build: AgentBuilder) -> Self {
         Self {
             vaults,
             auth,
-            gateway,
-            agent,
+            agents: Arc::new(Agents {
+                build,
+                current: Default::default(),
+                changing: Default::default(),
+            }),
+            pairing: Arc::default(),
             chat_busy: Arc::default(),
         }
     }
+
+    pub fn agent(&self) -> Option<Arc<Agent>> {
+        self.agents.current.read().unwrap().clone()
+    }
+
+    /// Build the agent again from the stored settings (none if the
+    /// settings vault isn't open). The caller holds `agents.changing`.
+    async fn rebuild_agent(&self) {
+        let vaults = self.vaults.clone();
+        let stored =
+            tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Settings, settings::load))
+                .await;
+        let agent = match stored {
+            Ok(Ok(s)) => (self.agents.build)(&s),
+            _ => None,
+        };
+        match &agent {
+            Some(a) => tracing::info!(model = a.model_id(), tools = ?a.tool_names(), "agent ready"),
+            None => tracing::info!("chat off: no API key or chat model set"),
+        }
+        *self.agents.current.write().unwrap() = agent;
+    }
 }
 
-/// Backups are JSON; even years of transactions stay far below this.
-const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// Chat carries one message (at most MAX_MESSAGE_CHARS); the history is
 /// the server's.
 const CHAT_BODY_LIMIT: usize = 1024 * 1024;
@@ -73,13 +112,9 @@ const CHAT_BODY_LIMIT: usize = 1024 * 1024;
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/v1/status", get(status))
-        .route("/v1/kdf", get(kdf))
         .route("/v1/unlock", post(unlock))
         .route("/v1/lock", post(lock))
-        .route(
-            "/v1/finance/import/strata",
-            post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
-        )
+        .route("/v1/settings", get(get_settings).patch(update_settings))
         .route("/v1/finance/ledger", get(get_ledger))
         .route("/v1/finance/goals", get(list_goals).post(create_goal))
         .route(
@@ -103,10 +138,14 @@ pub fn router(state: AppState) -> Router {
             require_device,
         ));
 
-    Router::new()
+    // Without the device token: what a phone needs before it has one.
+    let open = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .merge(protected)
-        .with_state(state)
+        .route("/v1/kdf", get(kdf))
+        .route("/v1/setup", post(setup))
+        .route("/v1/pair", post(pair));
+
+    Router::new().merge(open).merge(protected).with_state(state)
 }
 
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -123,17 +162,18 @@ async fn require_device(State(state): State<AppState>, req: Request, next: Next)
 
 #[derive(Serialize)]
 struct Status {
-    /// False until `nuo-server init` has run.
+    /// False until the server is set up (from the app, `/v1/setup`).
     initialized: bool,
     vaults: Vec<VaultStatus>,
-    gateway_configured: bool,
-    /// Null when chat is off (no model configured or no gateway).
+    /// Null when chat is off: locked, or no API key or chat model set
+    /// (`/v1/settings`).
     agent: Option<AgentStatus>,
 }
 
 #[derive(Serialize)]
 struct AgentStatus {
     model: String,
+    title_model: String,
     tools: Vec<&'static str>,
 }
 
@@ -153,12 +193,146 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
                 state: state.vaults.state(domain),
             })
             .collect(),
-        gateway_configured: state.gateway.is_some(),
-        agent: state.agent.as_ref().map(|a| AgentStatus {
+        agent: state.agent().map(|a| AgentStatus {
             model: a.model_id().into(),
+            title_model: a.title_model_id().into(),
             tools: a.tool_names(),
         }),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupBody {
+    /// The Argon2id parameters the phone derived the master key with.
+    kdf: KdfParams,
+    /// The 32-byte master key, base64.
+    master_key: SecretString,
+}
+
+#[derive(Serialize)]
+struct Paired {
+    /// Shown once: the phone keeps it; the server keeps only its hash.
+    device_token: String,
+}
+
+/// First-time setup from the phone, which chose the passphrase and derived
+/// the master key itself: the passphrase never leaves it. Open only until
+/// the server is set up (`already_initialized` after). Creates the vaults,
+/// leaves them locked, and pairs the phone.
+async fn setup(
+    State(state): State<AppState>,
+    body: Result<Json<SetupBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Paired>), ApiError> {
+    if state.vaults.is_initialized() {
+        return Err(VaultError::AlreadyInitialized.into());
+    }
+    let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
+    body.kdf
+        .check_chosen()
+        .map_err(|what| ApiError::InvalidKdf(what.into()))?;
+    let key = master_key(&body.master_key)?;
+    let vaults = state.vaults.clone();
+    tokio::task::spawn_blocking(move || vaults.init_with_master_key(&key, body.kdf))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    let token = state.auth.pair().map_err(|e| {
+        tracing::error!(error = %e, "pairing after setup");
+        ApiError::Internal
+    })?;
+    tracing::info!("set up from the phone, and paired it");
+    Ok((
+        StatusCode::CREATED,
+        Json(Paired {
+            device_token: token.to_string(),
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairBody {
+    /// The 32-byte master key, base64.
+    master_key: SecretString,
+}
+
+/// Pair a phone that proves it knows the passphrase, by the master key
+/// derived from it (`/v1/kdf` has the parameters). Revokes the previously
+/// paired device. Attempts are taken one at a time, and each wrong key
+/// doubles the wait before the next from the same address (1 s up to
+/// 60 s): one device sending wrong keys can't keep another from pairing.
+async fn pair(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Result<Json<PairBody>, JsonRejection>,
+) -> Result<Json<Paired>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
+    let key = master_key(&body.master_key)?;
+    let peer = peer.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let mut peers = state.pairing.lock().await;
+    let now = std::time::Instant::now();
+    // Forget an address an hour after its last wrong key, so the map stays
+    // small; until then its wait keeps growing, up to the maximum.
+    peers.retain(|_, b| b.next_attempt.is_some_and(|t| now < t + PAIR_FORGET_AFTER));
+    let backoff = peers.entry(peer).or_default();
+    if let Some(next) = backoff.next_attempt
+        && now < next
+    {
+        return Err(ApiError::TooManyAttempts((next - now).as_secs() + 1));
+    }
+    let vaults = state.vaults.clone();
+    let checked = tokio::task::spawn_blocking(move || vaults.verify(Secret::MasterKey(&key)))
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    match checked {
+        Ok(()) => {
+            peers.remove(&peer);
+        }
+        Err(e) => {
+            if matches!(e, VaultError::WrongKey) {
+                backoff.wait = (backoff.wait * 2).clamp(PAIR_FIRST_WAIT, PAIR_MAX_WAIT);
+                backoff.next_attempt = Some(std::time::Instant::now() + backoff.wait);
+                tracing::warn!(
+                    peer = ?peer,
+                    wait_secs = backoff.wait.as_secs(),
+                    "pairing with a wrong key"
+                );
+            }
+            return Err(e.into());
+        }
+    }
+    let token = state.auth.pair().map_err(|e| {
+        tracing::error!(error = %e, "pairing");
+        ApiError::Internal
+    })?;
+    tracing::info!("phone paired; the previous device is revoked");
+    Ok(Json(Paired {
+        device_token: token.to_string(),
+    }))
+}
+
+const PAIR_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const PAIR_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const PAIR_FORGET_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+
+#[derive(Default)]
+struct PairingBackoff {
+    wait: std::time::Duration,
+    next_attempt: Option<std::time::Instant>,
+}
+
+/// A base64 master key, exactly 32 bytes.
+fn master_key(b64: &SecretString) -> Result<Zeroizing<[u8; KEY_LEN]>, ApiError> {
+    let bytes = Zeroizing::new(
+        STANDARD
+            .decode(b64.expose_secret().as_bytes())
+            .map_err(|_| ApiError::BadRequest)?,
+    );
+    let key: [u8; KEY_LEN] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| ApiError::BadRequest)?;
+    Ok(Zeroizing::new(key))
 }
 
 /// Salt and Argon2 parameters, so the phone can derive the master key itself.
@@ -186,32 +360,30 @@ async fn unlock(
     }
     let secret = match (body.passphrase, body.master_key) {
         (Some(p), None) => Owned::Passphrase(p),
-        (None, Some(k)) => {
-            let bytes = Zeroizing::new(
-                STANDARD
-                    .decode(k.expose_secret().as_bytes())
-                    .map_err(|_| ApiError::BadRequest)?,
-            );
-            let key: [u8; KEY_LEN] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| ApiError::BadRequest)?;
-            Owned::MasterKey(Zeroizing::new(key))
-        }
+        (None, Some(k)) => Owned::MasterKey(master_key(&k)?),
         _ => return Err(ApiError::BadRequest),
     };
+    let _one = state.agents.changing.lock().await;
     let vaults = state.vaults.clone();
-    tokio::task::spawn_blocking(move || match &secret {
+    let unlocked = tokio::task::spawn_blocking(move || match &secret {
         Owned::Passphrase(p) => vaults.unlock_all(Secret::Passphrase(p.expose_secret().as_bytes())),
         Owned::MasterKey(k) => vaults.unlock_all(Secret::MasterKey(k)),
     })
     .await
-    .map_err(|_| ApiError::Internal)??;
+    .map_err(|_| ApiError::Internal)?;
+    // Even after a failure: an unlock can fail late (creating a vault this
+    // version added) with the others already open, and the agent should
+    // match what is open.
+    state.rebuild_agent().await;
+    unlocked?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Lock every vault: keys leave memory until the next unlock.
+/// Lock every vault: keys leave memory until the next unlock, and so does
+/// the agent with the API key.
 async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    let _one = state.agents.changing.lock().await;
+    *state.agents.current.write().unwrap() = None;
     // Blocking: waits for work in progress in each vault to finish.
     let vaults = state.vaults.clone();
     tokio::task::spawn_blocking(move || vaults.lock_all())
@@ -220,48 +392,35 @@ async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportBody {
-    /// The Strata backup file, base64.
-    backup: String,
-    passphrase: SecretString,
-    /// Replace the finance ledger if it already has data.
-    #[serde(default)]
-    replace: bool,
+/// What the phone has set; whether there is an API key, never the key.
+async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsView>, ApiError> {
+    let s = vault_db(&state, Domain::Settings, |c| Ok(settings::load(c)?)).await?;
+    Ok(Json(s.view()))
 }
 
-async fn import_strata(
+/// Change settings: a field left out stays, `null` clears it. The agent is
+/// rebuilt with the result.
+async fn update_settings(
     State(state): State<AppState>,
-    Json(body): Json<ImportBody>,
-) -> Result<Json<ImportSummary>, ApiError> {
-    // Fail fast, before spending a second on key derivation.
-    if state.vaults.state(Domain::Finance) != VaultState::Unlocked {
-        return Err(ApiError::Vault(VaultError::Locked));
-    }
-    let file = STANDARD
-        .decode(body.backup.as_bytes())
-        .map_err(|_| ApiError::Import(ImportError::NotABackup))?;
-    let vaults = state.vaults.clone();
-    let summary = tokio::task::spawn_blocking(move || {
-        // The slow part (310 000 PBKDF2 rounds) and the parse run before the
-        // finance vault is taken, so other work in it isn't held up.
-        let json = strata::decrypt(&file, body.passphrase.expose_secret())?;
-        let (created_at, ledger) = strata::parse(&json)?;
-        vaults.with_conn_try(Domain::Finance, |conn| {
-            strata::write(conn, &ledger, created_at, body.replace)
+    body: Result<Json<SettingsChange>, JsonRejection>,
+) -> Result<Json<SettingsView>, ApiError> {
+    // The rejection text could quote the body, and so the key: not returned.
+    let Json(change) = body.map_err(|e| match e {
+        JsonRejection::MissingJsonContentType(_) => ApiError::BadRequest,
+        _ => ApiError::InvalidSettings("not a settings object".into()),
+    })?;
+    let now = chrono::Utc::now().timestamp_millis();
+    // Written and rebuilt in order with other changes and locks.
+    let _one = state.agents.changing.lock().await;
+    let s = vault_db(&state, Domain::Settings, move |c| {
+        settings::apply(c, change, now).map_err(|e| match e {
+            SettingsError::Invalid(what) => ApiError::InvalidSettings(what.into()),
+            SettingsError::Db(e) => e.into(),
         })
     })
-    .await
-    .map_err(|_| ApiError::Internal)?
-    .map_err(ApiError::Import)?;
-    tracing::info!(
-        products = summary.products,
-        transactions = summary.transactions,
-        replaced = summary.replaced,
-        "imported Strata backup"
-    );
-    Ok(Json(summary))
+    .await?;
+    state.rebuild_agent().await;
+    Ok(Json(s.view()))
 }
 
 #[derive(Deserialize)]
@@ -411,16 +570,23 @@ async fn chat(
     State(state): State<AppState>,
     Json(body): Json<ChatBody>,
 ) -> Result<Json<ChatResponse>, ApiError> {
-    let agent = state.agent.clone().ok_or(ApiError::AgentUnavailable)?;
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
-    if Domain::ALL
-        .into_iter()
-        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-    {
-        return Err(ApiError::Vault(VaultError::Locked));
+    // Waits out an unlock, lock or settings change in progress, so the
+    // vaults' state and the agent are read together: a chat just after
+    // unlocking finds the agent built, and one during a lock says locked.
+    let agent = {
+        let _settled = state.agents.changing.lock().await;
+        if Domain::ALL
+            .into_iter()
+            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+        {
+            return Err(ApiError::Vault(VaultError::Locked));
+        }
+        state.agent()
     }
+    .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
     if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(ApiError::BadRequest);
@@ -599,7 +765,6 @@ pub enum ApiError {
     Unauthorized,
     BadRequest,
     Vault(VaultError),
-    Import(ImportError),
     AgentUnavailable,
     Agent(AgentError),
     ConversationNotFound,
@@ -607,6 +772,10 @@ pub enum ApiError {
     FileNotFound,
     GoalNotFound,
     InvalidGoal(String),
+    InvalidSettings(String),
+    InvalidKdf(String),
+    /// Seconds until the next attempt.
+    TooManyAttempts(u64),
     Internal,
 }
 
@@ -651,7 +820,10 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
         }
         VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
         VaultError::Locked => (StatusCode::LOCKED, "locked"),
-        VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {
+        VaultError::Db(_)
+        | VaultError::Io(_)
+        | VaultError::Kdf(_)
+        | VaultError::OtherVersion { .. } => {
             tracing::error!(error = %e, "vault error");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
@@ -665,29 +837,23 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             ApiError::Vault(e) => vault_error(e),
-            ApiError::Import(e) => match e {
-                ImportError::NotABackup => (StatusCode::BAD_REQUEST, "not_a_strata_backup"),
-                ImportError::WrongPassphrase => (StatusCode::FORBIDDEN, "wrong_passphrase"),
-                ImportError::UnsupportedVersion(_) => {
-                    detail = Some(e.to_string());
-                    (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "unsupported_backup_version",
-                    )
-                }
-                ImportError::Invalid(what) => {
-                    // Names the row and field, never values: safe to return, not logged.
-                    detail = Some(what.clone());
-                    (StatusCode::UNPROCESSABLE_ENTITY, "invalid_backup")
-                }
-                ImportError::NotEmpty => (StatusCode::CONFLICT, "finance_not_empty"),
-                ImportError::Vault(v) => vault_error(v),
-            },
             ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
             ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::InvalidKdf(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_kdf")
+            }
+            ApiError::TooManyAttempts(secs) => {
+                detail = Some(format!("try again in {secs} s"));
+                (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts")
+            }
+            ApiError::InvalidSettings(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings")
+            }
             ApiError::InvalidGoal(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_goal")

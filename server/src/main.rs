@@ -1,18 +1,18 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand};
 use nuo_server::{
-    agent::{Agent, python_tool::RunPython, tools::Registry},
-    api::{self, AppState},
+    agent::{Agent, AgentConfig, python_tool::RunPython, tools::Registry},
+    api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
     config::Config,
-    gateway::Gateway,
+    finance::strata::{self, ImportError},
+    gateway::{Gateway, RetryPolicy},
     hardening,
-    keys::KdfParams,
     python::Sandbox,
-    vault::Vaults,
+    settings::Settings,
+    vault::{Domain, Secret, VaultError, Vaults},
 };
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -29,35 +29,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the API server.
+    /// Run the API server. Setting up, pairing, unlocking and settings are
+    /// all done from the app.
     Serve,
-    /// First-time setup: choose the passphrase and create the vaults.
-    Init,
-    /// Unlock every vault on the running server with the passphrase.
-    /// Reads the device token from NUO_DEVICE_TOKEN or asks for it.
-    Unlock {
-        /// Server URL. Defaults to http://<bind from the config>.
-        #[arg(long)]
-        url: Option<String>,
-    },
-    /// Lock every vault on the running server.
-    Lock {
-        /// Server URL. Defaults to http://<bind from the config>.
-        #[arg(long)]
-        url: Option<String>,
-    },
-    /// Pair a phone: print a new device token and revoke the previous one.
-    Pair,
-    /// Send a Strata-V2 backup to the running server, which decrypts it and
-    /// loads it into the finance vault. The finance vault must be unlocked.
-    /// Reads the device token from NUO_DEVICE_TOKEN or asks for it, and
-    /// always asks for the backup passphrase.
+    /// Load a Strata-V2 backup into the finance vault. Run it as the
+    /// server's user, with the server set up (from the app); it may be
+    /// running. Asks for the Nuo passphrase, which opens the vault here
+    /// directly, and the backup's passphrase.
     ImportStrata {
         /// The backup file exported from Strata's Setup screen.
         file: PathBuf,
-        /// Server URL. Defaults to http://<bind from the config>.
-        #[arg(long)]
-        url: Option<String>,
         /// Replace finance data already in the vault.
         #[arg(long)]
         replace: bool,
@@ -78,172 +59,95 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| default_level.into()))
         .init();
     let config = Config::load(&cli.config)?;
-    let auth = DeviceAuth::new(&config.data_dir);
 
     match cli.command {
-        Command::Pair => {
-            let token = auth.pair()?;
-            println!(
-                "Device token (shown once; enter it in the Nuo app):\n\n{}\n",
-                *token
-            );
-            println!("Any previously paired device can no longer connect.");
-            Ok(())
+        Command::Serve => {
+            let auth = DeviceAuth::new(&config.data_dir);
+            serve(config, auth).await
         }
-        Command::Serve => serve(config, auth).await,
-        Command::Init => init(&config),
-        Command::Unlock { url } => {
-            let client = Client::new(url, &config)?;
-            let passphrase = Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
-            client
-                .post(
-                    "/v1/unlock",
-                    serde_json::json!({ "passphrase": passphrase.as_str() }),
-                )
-                .await?;
-            println!("Unlocked.");
-            Ok(())
-        }
-        Command::Lock { url } => {
-            Client::new(url, &config)?
-                .post("/v1/lock", serde_json::json!({}))
-                .await?;
-            println!("Locked.");
-            Ok(())
-        }
-        Command::ImportStrata { file, url, replace } => {
-            let backup =
-                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            let client = Client::new(url, &config)?;
-            let passphrase =
-                Zeroizing::new(rpassword::prompt_password("Strata backup passphrase: ")?);
-            let summary = client
-                .post(
-                    "/v1/finance/import/strata",
-                    serde_json::json!({
-                        "backup": STANDARD.encode(&backup),
-                        "passphrase": passphrase.as_str(),
-                        "replace": replace,
-                    }),
-                )
-                .await?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-            Ok(())
-        }
+        Command::ImportStrata { file, replace } => import_strata(&config, &file, replace),
     }
 }
 
-const MIN_PASSPHRASE_CHARS: usize = 12;
-
-fn init(config: &Config) -> anyhow::Result<()> {
+/// Decrypt a Strata backup and write it into the finance vault, opened
+/// here with the Nuo passphrase; no other vault is touched. SQLite's
+/// locking keeps this safe while the server has the same vault open (each
+/// side waits for the other's writes), and the server sees the data at once.
+fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyhow::Result<()> {
+    let backup = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let vaults = Vaults::new(&config.data_dir);
-    if vaults.is_initialized() {
-        anyhow::bail!("already set up ({})", config.data_dir.display());
+    if !vaults.is_initialized() {
+        anyhow::bail!(
+            "Nuo isn't set up in {} yet: set it up from the app first \
+             (or run this as the server's user, with its config)",
+            config.data_dir.display()
+        );
     }
-    println!("Choose the passphrase that unlocks Nuo. Four or five random words is a good shape.");
-    println!("It is the only way into your data: there is no reset.\n");
-    let passphrase = Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
-    if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
-        anyhow::bail!("use at least {MIN_PASSPHRASE_CHARS} characters");
+    // As another user, the vault's journal files would end up owned by
+    // that user, and the server couldn't write its own vault.
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&config.data_dir)?);
+    // SAFETY: geteuid has no preconditions.
+    if owner != unsafe { libc::geteuid() } {
+        anyhow::bail!(
+            "run this as the user that owns {} (the server's), e.g. `sudo -u nuo nuo-server import-strata ...`",
+            config.data_dir.display()
+        );
     }
-    let again = Zeroizing::new(rpassword::prompt_password("Again: ")?);
-    if *passphrase != *again {
-        anyhow::bail!("the two passphrases differ");
-    }
-    vaults.init(passphrase.as_bytes(), KdfParams::generate())?;
-    println!("Vaults created and locked. Start the server, then `nuo-server unlock`.");
+    let passphrase = Zeroizing::new(rpassword::prompt_password("Nuo passphrase: ")?);
+    vaults
+        .open_beside_server(Domain::Finance, Secret::Passphrase(passphrase.as_bytes()))
+        .map_err(|e| match e {
+            VaultError::WrongKey => anyhow::anyhow!("the Nuo passphrase is wrong"),
+            e => e.into(),
+        })?;
+    let strata_passphrase =
+        Zeroizing::new(rpassword::prompt_password("Strata backup passphrase: ")?);
+    let result = (|| {
+        let json = strata::decrypt(&backup, &strata_passphrase)?;
+        let (created_at, ledger) = strata::parse(&json)?;
+        vaults.with_conn_try(Domain::Finance, |conn| {
+            strata::write(conn, &ledger, created_at, replace)
+        })
+    })();
+    vaults.lock_all();
+    let summary = result.map_err(|e| match e {
+        ImportError::NotEmpty => anyhow::anyhow!(
+            "the finance vault already has data; run again with --replace to overwrite it"
+        ),
+        ImportError::WrongPassphrase => anyhow::anyhow!("the Strata backup passphrase is wrong"),
+        ImportError::NotABackup => anyhow::anyhow!("that file is not a Strata backup"),
+        e => e.into(),
+    })?;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
 }
 
-/// Talks to the running server as the paired device.
-struct Client {
-    http: reqwest::Client,
-    url: String,
-    token: Zeroizing<String>,
-}
-
-impl Client {
-    fn new(url: Option<String>, config: &Config) -> anyhow::Result<Self> {
-        let url = url.unwrap_or_else(|| format!("http://{}", config.bind));
-        let token = match std::env::var("NUO_DEVICE_TOKEN") {
-            Ok(t) if !t.is_empty() => Zeroizing::new(t),
-            _ => Zeroizing::new(rpassword::prompt_password("Device token: ")?),
-        };
-        Ok(Self {
-            http: reqwest::Client::new(),
-            url: url.trim_end_matches('/').into(),
-            token,
-        })
-    }
-
-    async fn post(&self, path: &str, body: serde_json::Value) -> anyhow::Result<serde_json::Value> {
-        let body = Zeroizing::new(body.to_string());
-        let resp = self
-            .http
-            .post(format!("{}{path}", self.url))
-            .bearer_auth(self.token.as_str())
-            .header("content-type", "application/json")
-            .body(body.as_str().to_owned())
-            .timeout(std::time::Duration::from_secs(300))
-            .send()
-            .await
-            .with_context(|| format!("connecting to {}", self.url))?;
-        let status = resp.status();
-        let json: serde_json::Value = resp.json().await.unwrap_or_default();
-        if status.is_success() {
-            return Ok(json);
-        }
-        let hint = match json["error"].as_str().unwrap_or("") {
-            "locked" => "unlock first: `nuo-server unlock`",
-            "not_initialized" => "set up first: `nuo-server init`",
-            "finance_not_empty" => {
-                "the finance vault already has data; run again with --replace to overwrite it"
-            }
-            "wrong_passphrase" => "the passphrase is wrong",
-            "not_a_strata_backup" => "that file is not a Strata backup",
-            "unauthorized" => "the device token is wrong; `nuo-server pair` makes a new one",
-            _ => "",
-        };
-        if hint.is_empty() {
-            anyhow::bail!("{status}: {json}");
-        }
-        anyhow::bail!("{status}: {json}\n{hint}")
-    }
-}
-
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
-    let gateway = match Gateway::from_config(&config.openrouter) {
-        Ok(g) => Some(Arc::new(g)),
-        Err(e) => {
-            tracing::warn!("LLM gateway disabled: {e}");
-            None
-        }
-    };
-    let agent = build_agent(&config, gateway.clone()).await;
+    let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
-    let app = api::router(AppState::new(vaults.clone(), auth, gateway, agent));
+    let app = api::router(AppState::new(vaults.clone(), auth, build));
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(addr = %config.bind, "listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // Callers' addresses: pairing waits are kept per address.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     vaults.lock_all();
     tracing::info!("stopped; all vaults locked");
     Ok(())
 }
 
-/// The agent, with every tool that can run here. Missing pieces turn
-/// features off with a warning rather than stopping the server.
-async fn build_agent(config: &Config, gateway: Option<Arc<Gateway>>) -> Option<Arc<Agent>> {
-    let Some(model) = config.agent.model.clone() else {
-        tracing::warn!("chat disabled: no [agent] model in the config");
-        return None;
-    };
-    let gateway = gateway?;
+/// How to build the agent once the phone has set an API key and a chat
+/// model. The tools are checked once, here: a missing piece turns its tool
+/// off with a warning rather than stopping the server.
+async fn agent_builder(config: &Config) -> AgentBuilder {
     let mut tools = Registry::new();
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
@@ -252,13 +156,35 @@ async fn build_agent(config: &Config, gateway: Option<Arc<Gateway>>) -> Option<A
             Err(e) => tracing::warn!("run_python disabled: {e}"),
         },
     }
-    tracing::info!(model = %model, tools = ?tools.names(), "agent ready");
-    Some(Arc::new(Agent::new(
-        gateway,
-        model,
-        tools,
-        config.agent.clone(),
-    )))
+    let openrouter = config.openrouter.clone();
+    let agent_config = config.agent.clone();
+    Arc::new(move |settings: &Settings| {
+        let key = settings.openrouter_api_key.clone()?;
+        let model = settings.chat_model.clone()?;
+        let gateway = match Gateway::new(
+            &openrouter.base_url,
+            key,
+            Duration::from_secs(openrouter.timeout_secs),
+        ) {
+            Ok(g) => g.with_retry(RetryPolicy {
+                max_retries: openrouter.max_retries,
+                ..RetryPolicy::default()
+            }),
+            Err(e) => {
+                tracing::error!(error = %e, "LLM gateway could not start");
+                return None;
+            }
+        };
+        Some(Arc::new(Agent::new(
+            Arc::new(gateway),
+            model,
+            tools.clone(),
+            AgentConfig {
+                title_model: settings.title_model.clone(),
+                ..agent_config.clone()
+            },
+        )))
+    })
 }
 
 async fn shutdown_signal() {
