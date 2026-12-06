@@ -85,7 +85,7 @@ fun savingsRate(income: Double, saved: Double): Rate {
 }
 
 /** Income under this makes a savings rate meaningless. */
-const val LowIncome = 100.0
+const val LowIncome = 150.0
 
 /** One part of a whole: an asset class, an institution, a category. */
 data class Slice(val key: String, val label: String, val series: Series?, val value: Double)
