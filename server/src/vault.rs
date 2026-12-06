@@ -91,6 +91,15 @@ pub enum VaultError {
     )]
     IncompleteSetup,
     #[error(
+        "the {domain} vault is at schema version {version} and this binary expects {known}: \
+         restart the server with this version (it migrates at unlock), unlock, then try again"
+    )]
+    OtherVersion {
+        domain: &'static str,
+        version: i64,
+        known: usize,
+    },
+    #[error(
         "the {domain} vault is at schema version {version}, newer than this \
          nuo-server knows ({known}): upgrade nuo-server"
     )]
@@ -239,18 +248,40 @@ impl Vaults {
         Ok(())
     }
 
-    /// Unlock one existing vault, leaving the others as they are: for
-    /// one-off work beside a running server. Blocking.
-    pub fn unlock_one(&self, domain: Domain, secret: Secret) -> Result<(), VaultError> {
+    /// Open one existing vault beside a running server, for one-off work
+    /// (`import-strata`), leaving the others closed. Unlike `unlock` it
+    /// changes nothing about the file: no migrations (the vault must
+    /// already be at this binary's schema version), no journal mode or
+    /// permission changes. Blocking.
+    pub fn open_beside_server(&self, domain: Domain, secret: Secret) -> Result<(), VaultError> {
         let params = self.kdf_params()?;
         let master = match secret {
             Secret::Passphrase(p) => params.master_key(p)?,
             Secret::MasterKey(k) => Zeroizing::new(*k),
         };
-        if !self.path(domain).exists() {
+        let path = self.path(domain);
+        if !path.exists() {
             return Err(VaultError::NotFound);
         }
-        self.unlock(domain, vault_key(&master, domain).as_ref(), false)
+        let conn = open_conn(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            vault_key(&master, domain).as_ref(),
+        )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let known = domain.migrations().len();
+        if version as usize != known {
+            return Err(VaultError::OtherVersion {
+                domain: domain.as_str(),
+                version,
+                known,
+            });
+        }
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        let slot = &self.open[&domain];
+        *slot.conn.lock().unwrap() = Some(conn);
+        slot.unlocked.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Check a secret against an existing vault without unlocking anything.
@@ -503,6 +534,36 @@ mod tests {
 
     fn key(b: u8) -> [u8; KEY_LEN] {
         [b; KEY_LEN]
+    }
+
+    /// `import-strata` opens the finance vault beside a running server: it
+    /// must not migrate it, so a schema version other than this binary's
+    /// is refused, and a wrong passphrase is the usual error.
+    #[test]
+    fn opening_beside_the_server_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.init(b"pass phrase", KdfParams::with_costs(64, 1, 1))
+            .unwrap();
+        assert!(matches!(
+            v.open_beside_server(Domain::Finance, Secret::Passphrase(b"wrong")),
+            Err(VaultError::WrongKey)
+        ));
+        v.open_beside_server(Domain::Finance, Secret::Passphrase(b"pass phrase"))
+            .unwrap();
+        assert_eq!(v.state(Domain::Finance), VaultState::Unlocked);
+        assert_eq!(v.state(Domain::Chat), VaultState::Locked);
+        // As if an older server had left the vault one migration behind.
+        v.with_conn(Domain::Finance, |c| {
+            let n = Domain::Finance.migrations().len() - 1;
+            c.execute_batch(&format!("PRAGMA user_version = {n}"))
+        })
+        .unwrap();
+        v.lock_all();
+        assert!(matches!(
+            v.open_beside_server(Domain::Finance, Secret::Passphrase(b"pass phrase")),
+            Err(VaultError::OtherVersion { .. })
+        ));
     }
 
     #[test]

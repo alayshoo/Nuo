@@ -59,8 +59,11 @@ pub struct AppState {
 struct Agents {
     build: AgentBuilder,
     current: std::sync::RwLock<Option<Arc<Agent>>>,
-    /// One rebuild (or clear) at a time, so a slow one can't put back an
-    /// agent a later lock removed.
+    /// Held across every unlock, lock, rebuild and clear, so they happen
+    /// one at a time and in order: a slow rebuild can't put back an agent
+    /// a later lock removed, a lock can't run while an unlock is still
+    /// opening vaults, and chat (which takes it briefly) never sees vaults
+    /// that are open while their agent is still being built.
     changing: tokio::sync::Mutex<()>,
 }
 
@@ -84,9 +87,8 @@ impl AppState {
     }
 
     /// Build the agent again from the stored settings (none if the
-    /// settings vault isn't open).
-    async fn refresh_agent(&self) {
-        let _one = self.agents.changing.lock().await;
+    /// settings vault isn't open). The caller holds `agents.changing`.
+    async fn rebuild_agent(&self) {
         let vaults = self.vaults.clone();
         let stored =
             tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Settings, settings::load))
@@ -269,8 +271,9 @@ async fn pair(
     let peer = peer.map(|Extension(ConnectInfo(addr))| addr.ip());
     let mut peers = state.pairing.lock().await;
     let now = std::time::Instant::now();
-    // Forget addresses whose wait is long over, so the map stays small.
-    peers.retain(|_, b| b.next_attempt.is_some_and(|t| now < t + PAIR_MAX_WAIT));
+    // Forget an address an hour after its last wrong key, so the map stays
+    // small; until then its wait keeps growing, up to the maximum.
+    peers.retain(|_, b| b.next_attempt.is_some_and(|t| now < t + PAIR_FORGET_AFTER));
     let backoff = peers.entry(peer).or_default();
     if let Some(next) = backoff.next_attempt
         && now < next
@@ -310,6 +313,7 @@ async fn pair(
 
 const PAIR_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const PAIR_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const PAIR_FORGET_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
 
 #[derive(Default)]
 struct PairingBackoff {
@@ -359,6 +363,7 @@ async fn unlock(
         (None, Some(k)) => Owned::MasterKey(master_key(&k)?),
         _ => return Err(ApiError::BadRequest),
     };
+    let _one = state.agents.changing.lock().await;
     let vaults = state.vaults.clone();
     tokio::task::spawn_blocking(move || match &secret {
         Owned::Passphrase(p) => vaults.unlock_all(Secret::Passphrase(p.expose_secret().as_bytes())),
@@ -366,7 +371,7 @@ async fn unlock(
     })
     .await
     .map_err(|_| ApiError::Internal)??;
-    state.refresh_agent().await;
+    state.rebuild_agent().await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -401,6 +406,8 @@ async fn update_settings(
         _ => ApiError::InvalidSettings("not a settings object".into()),
     })?;
     let now = chrono::Utc::now().timestamp_millis();
+    // Written and rebuilt in order with other changes and locks.
+    let _one = state.agents.changing.lock().await;
     let s = vault_db(&state, Domain::Settings, move |c| {
         settings::apply(c, change, now).map_err(|e| match e {
             SettingsError::Invalid(what) => ApiError::InvalidSettings(what.into()),
@@ -408,7 +415,7 @@ async fn update_settings(
         })
     })
     .await?;
-    state.refresh_agent().await;
+    state.rebuild_agent().await;
     Ok(Json(s.view()))
 }
 
@@ -568,7 +575,13 @@ async fn chat(
     {
         return Err(ApiError::Vault(VaultError::Locked));
     }
-    let agent = state.agent().ok_or(ApiError::AgentUnavailable)?;
+    // Waits out an unlock or settings change in progress, so a chat just
+    // after unlocking finds the agent built.
+    let agent = {
+        let _settled = state.agents.changing.lock().await;
+        state.agent()
+    }
+    .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
     if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(ApiError::BadRequest);
@@ -802,7 +815,10 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
         }
         VaultError::BadKey => (StatusCode::BAD_REQUEST, "bad_key"),
         VaultError::Locked => (StatusCode::LOCKED, "locked"),
-        VaultError::Db(_) | VaultError::Io(_) | VaultError::Kdf(_) => {
+        VaultError::Db(_)
+        | VaultError::Io(_)
+        | VaultError::Kdf(_)
+        | VaultError::OtherVersion { .. } => {
             tracing::error!(error = %e, "vault error");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }

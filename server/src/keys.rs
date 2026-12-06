@@ -51,7 +51,7 @@ pub enum KeyError {
 
 /// Floors and ceilings for parameters the phone chooses (`check_chosen`).
 const MIN_M_COST: u32 = 64 * 1024;
-const MAX_M_COST: u32 = 1024 * 1024;
+const MAX_M_COST: u32 = 512 * 1024;
 const MIN_T_COST: u32 = 3;
 const MAX_T_COST: u32 = 10;
 
@@ -86,7 +86,7 @@ impl KdfParams {
             _ => return Err("salt must be 16 to 64 random bytes, base64"),
         }
         if !(MIN_M_COST..=MAX_M_COST).contains(&self.m_cost) {
-            return Err("m_cost must be 65536 to 1048576 KiB (64 MiB to 1 GiB)");
+            return Err("m_cost must be 65536 to 524288 KiB (64 to 512 MiB)");
         }
         if !(MIN_T_COST..=MAX_T_COST).contains(&self.t_cost) {
             return Err("t_cost must be 3 to 10");

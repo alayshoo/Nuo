@@ -95,7 +95,7 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
     }
     let passphrase = Zeroizing::new(rpassword::prompt_password("Nuo passphrase: ")?);
     vaults
-        .unlock_one(Domain::Finance, Secret::Passphrase(passphrase.as_bytes()))
+        .open_beside_server(Domain::Finance, Secret::Passphrase(passphrase.as_bytes()))
         .map_err(|e| match e {
             VaultError::WrongKey => anyhow::anyhow!("the Nuo passphrase is wrong"),
             e => e.into(),
