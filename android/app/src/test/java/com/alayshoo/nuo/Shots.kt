@@ -62,7 +62,10 @@ class Shots {
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots").apply { mkdirs() }
 
     /** A session already open on the demo ledger, with no server behind it. */
-    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = com.alayshoo.nuo.server.DemoChats())
+    /** The demo's chats: replies wait on [com.alayshoo.nuo.server.DemoChats.hold] while one is set. */
+    private val demoChats = com.alayshoo.nuo.server.DemoChats()
+
+    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = demoChats)
 
     /** Opens the demo's worked conversation from the menu. */
     private fun openConversation() {
@@ -172,11 +175,13 @@ class Shots {
             )
             advance(800)
             save("chat_${theme}_typing_long")
+            demoChats.hold = kotlinx.coroutines.CompletableDeferred()
             compose.onNodeWithTag("composer").performTextReplacement("What's my savings rate this year?")
             advance(500)
             compose.onNodeWithContentDescription("Send").performClick()
             advance(1_200)
             save("chat_${theme}_working")
+            demoChats.hold?.complete(Unit)
             advance(3_000)
             save("chat_${theme}_answered")
             compose.onNodeWithContentDescription("Menu").performClick()

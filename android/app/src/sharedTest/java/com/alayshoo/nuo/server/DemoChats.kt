@@ -9,6 +9,12 @@ import kotlinx.serialization.json.buildJsonObject
  * list of others by title, and replies that take a moment, as the server's do.
  */
 class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
+    /**
+     * When set, a reply waits for this instead of the delay: screenshot tests
+     * open it when they want the answer in, whatever the clocks are doing.
+     */
+    var hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     private val now = System.currentTimeMillis()
     private fun daysAgo(d: Int, hours: Int = 0) = now - d * 86_400_000L - hours * 3_600_000L
 
@@ -91,7 +97,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     override suspend fun conversation(id: Long) = conversations[id] ?: throw ServerError(404, "conversation_not_found", null)
 
     override suspend fun chat(conversationId: Long?, message: String): ChatReply {
-        delay(replyDelayMs)
+        hold?.await() ?: delay(replyDelayMs)
         val id = conversationId ?: (summaries.maxOf { it.id } + 1)
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
