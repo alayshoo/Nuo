@@ -332,7 +332,11 @@ internal fun sentence(labels: List<String>): String = labels.mapIndexed { i, l -
 private fun Title(text: String, modifier: Modifier = Modifier, lines: Int = 1) {
     Text(
         text, modifier = modifier,
-        style = MaterialTheme.typography.labelLarge,
+        // On two lines, a word too long for one breaks where a hyphen can go, not mid-syllable.
+        style = if (lines > 1) MaterialTheme.typography.labelLarge.copy(
+            lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph,
+            hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+        ) else MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSecondaryContainer,
         maxLines = lines, overflow = TextOverflow.Ellipsis,
     )
