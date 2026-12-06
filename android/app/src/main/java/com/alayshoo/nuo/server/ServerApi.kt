@@ -117,9 +117,49 @@ class ServerApi(address: String, var token: String? = null) {
         request("DELETE", "/v1/finance/goals/$id")
     }
 
+    // Chat.
+
+    suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(request("GET", "/v1/conversations"))
+
+    suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
+
+    /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
+    suspend fun chat(conversationId: Long?, message: String): ChatReply {
+        val body = buildJsonObject {
+            put("message", message)
+            conversationId?.let { put("conversation_id", it) }
+        }
+        return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message)
+    }
+
+    suspend fun renameConversation(id: Long, title: String) {
+        request("PATCH", "/v1/conversations/$id", buildJsonObject { put("title", title) })
+    }
+
+    suspend fun deleteConversation(id: Long) {
+        request("DELETE", "/v1/conversations/$id")
+    }
+
+    /** A file's bytes, such as a chart from an earlier turn. */
+    suspend fun file(conversationId: Long, fileId: Long): ByteArray = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
+            .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
+        try {
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
+                    throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))
+                }
+                res.body.bytes()
+            }
+        } catch (e: IOException) {
+            throw Unreachable(e)
+        }
+    }
+
     private fun parseSettings(o: JsonObject) = ServerSettings(o.bool("openrouter_api_key_set"), o.strOrNull("chat_model"), o.strOrNull("title_model"))
 
-    private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true): JsonElement =
+    private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =
         withContext(Dispatchers.IO) {
             val req = try {
                 Request.Builder()
@@ -132,7 +172,7 @@ class ServerApi(address: String, var token: String? = null) {
                 throw BadAddress()
             }
             try {
-                client.newCall(req).execute().use { res ->
+                (if (slow) slowClient else client).newCall(req).execute().use { res ->
                     val text = res.body.string()
                     if (!res.isSuccessful) {
                         val err = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
@@ -184,6 +224,9 @@ class ServerApi(address: String, var token: String? = null) {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
+
+        /** For a chat turn, which the server lets run for five minutes. */
+        private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).build()
     }
 }
 

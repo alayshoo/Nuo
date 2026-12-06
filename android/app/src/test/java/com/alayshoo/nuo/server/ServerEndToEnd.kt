@@ -2,6 +2,7 @@ package com.alayshoo.nuo.server
 
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -146,5 +147,92 @@ class ServerEndToEnd {
         other.lock()
         scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
         one.close()
+    }
+
+    /**
+     * Chat through the server, with NUO_E2E_FAKE_LLM=1: the server's OpenRouter
+     * address points at a stand-in that answers, calls a tool when asked to
+     * ("use a tool") and names conversations. Starts, continues, reads back,
+     * renames and deletes a conversation, through the session's [Chats] too.
+     */
+    @Test
+    fun chatsThroughTheServer() = runBlocking {
+        assumeTrue("NUO_E2E_URL not set", url != null)
+        assumeTrue("NUO_E2E_FAKE_LLM not set", System.getenv("NUO_E2E_FAKE_LLM") == "1")
+        val api = ServerApi(url!!)
+        val passphrase = "four random words here"
+        var params = api.kdf()
+        val key: ByteArray
+        if (params == null) {
+            params = KdfParams(ByteArray(16) { it.toByte() }, mCost = 65_536, tCost = 3, pCost = 1)
+            key = params.masterKey(passphrase, JvmArgon2)
+            api.token = api.setup(params, key)
+        } else {
+            key = params.masterKey(passphrase, JvmArgon2)
+            api.token = api.pair(key)
+        }
+        api.unlock(key)
+        api.updateSettings(mapOf("chat_model" to null, "openrouter_api_key" to null))
+        val notSetUp = try { api.chat(null, "Hello"); null } catch (e: ServerError) { e.code }
+        assertEquals("agent_unavailable", notSetUp)
+        api.updateSettings(mapOf("chat_model" to "test/model", "openrouter_api_key" to "sk-or-test"))
+
+        val first = api.chat(null, "Hello there")
+        assertEquals("You said: Hello there. **Done.**", first.exchange.reply)
+        assertEquals(Stop.Done, first.exchange.stop)
+        val id = first.conversationId
+        assertTrue(api.conversations().any { it.id == id && it.title == "Test title" })
+
+        // A tool call: python is off on this server, so it fails, and the model answers after.
+        val second = api.chat(id, "Please use a tool")
+        assertEquals(1, second.exchange.tools.size)
+        assertEquals("run_python", second.exchange.tools[0].tool)
+        assertEquals(listOf("Let me check."), second.exchange.thoughts)
+        assertEquals("print(1+1)", second.exchange.tools[0].argumentsText())
+        assertTrue(second.exchange.reply!!.startsWith("You said: Please use a tool"))
+
+        // Read back, it's the same.
+        val c = api.conversation(id)
+        assertEquals("Test title", c.title)
+        assertEquals(listOf("Hello there", "Please use a tool"), c.exchanges.map { it.message })
+        assertEquals(second.exchange.reply, c.exchanges[1].reply)
+        assertEquals(second.exchange.thoughts, c.exchanges[1].thoughts)
+        assertEquals(second.exchange.tools.map { it.tool to it.ok }, c.exchanges[1].tools.map { it.tool to it.ok })
+        assertEquals(second.exchange.tools[0].result, c.exchanges[1].tools[0].result)
+
+        api.renameConversation(id, "Renamed")
+        assertEquals("Renamed", api.conversation(id).title)
+
+        // The same through Chats, on one thread like the app's main thread.
+        val thread = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val scope = kotlinx.coroutines.CoroutineScope(thread.asCoroutineDispatcher() + kotlinx.coroutines.SupervisorJob())
+        val chats = Chats(object : ChatBackend {
+            override suspend fun conversations() = api.conversations()
+            override suspend fun conversation(id: Long) = api.conversation(id)
+            override suspend fun chat(conversationId: Long?, message: String) = api.chat(conversationId, message)
+            override suspend fun rename(id: Long, title: String) = api.renameConversation(id, title)
+            override suspend fun delete(id: Long) = api.deleteConversation(id)
+            override suspend fun file(conversationId: Long, fileId: Long) = api.file(conversationId, fileId)
+        }, scope)
+        suspend fun until(what: String, check: () -> Boolean) {
+            repeat(100) { if (kotlinx.coroutines.withContext(scope.coroutineContext) { check() }) return; kotlinx.coroutines.delay(50) }
+            throw AssertionError("timed out waiting for $what")
+        }
+        kotlinx.coroutines.withContext(scope.coroutineContext) { chats.refreshList(); chats.newChat(); chats.send("Start fresh") }
+        until("the answer") { chats.pending == null && chats.exchanges.size == 1 }
+        val fresh = kotlinx.coroutines.withContext(scope.coroutineContext) { chats.openId }!!
+        assertNotEquals(id, fresh)
+        until("the title") { chats.title == "Test title" }
+        kotlinx.coroutines.withContext(scope.coroutineContext) { chats.open(id) }
+        until("the old conversation") { !chats.opening && chats.exchanges.size == 2 }
+        kotlinx.coroutines.withContext(scope.coroutineContext) { chats.delete(fresh) }
+        until("the deletion") { (chats.list as? ChatListState.Loaded)?.chats?.none { it.id == fresh } == true }
+
+        api.deleteConversation(id)
+        val gone = try { api.conversation(id); null } catch (e: ServerError) { e.code }
+        assertEquals("conversation_not_found", gone)
+        scope.cancel()
+        thread.shutdown()
+        api.lock()
     }
 }

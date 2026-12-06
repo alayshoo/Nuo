@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -61,7 +62,15 @@ class Shots {
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots").apply { mkdirs() }
 
     /** A session already open on the demo ledger, with no server behind it. */
-    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = com.alayshoo.nuo.server.DemoChats())
+
+    /** Opens the demo's worked conversation from the menu. */
+    private fun openConversation() {
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Groceries and eating out")[0].performClick()
+        advance(3_000)
+    }
 
     private fun save(name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
@@ -99,7 +108,32 @@ class Shots {
             advance(1_000)
             save("menu_${theme}_search")
             compose.onAllNodesWithText("Holiday savings plan")[0].performClick()
-            advance(1_000)
+            advance(2_000)
+            save("menu_${theme}_opened")
+            // Held, a chat offers to rename or delete it.
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            compose.onAllNodesWithText("Electricity bill jump")[0].performTouchInput { longClick() }
+            advance(800)
+            save("menu_${theme}_held")
+            compose.onNodeWithText("Delete").performClick()
+            advance(500)
+            save("menu_${theme}_delete")
+            compose.onNodeWithText("Keep it").performClick()
+            advance(500)
+            compose.onAllNodesWithText("Electricity bill jump")[0].performTouchInput { longClick() }
+            advance(800)
+            compose.onNodeWithText("Rename").performClick()
+            advance(800)
+            save("menu_${theme}_rename")
+            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Electricity bill jump")).performTextReplacement("Power bill jump")
+            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Power bill jump")).let {
+                it.performImeAction()
+            }
+            advance(1_500)
+            save("menu_${theme}_renamed")
+            compose.onNodeWithContentDescription("New chat").performClick()
+            advance(1_500)
         }
     }
 
@@ -111,7 +145,9 @@ class Shots {
         compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
-            advance(9_000)
+            advance(2_000)
+            save("chat_${theme}_new")
+            openConversation()
             save("chat_${theme}_table")
             compose.onNodeWithTag("table").performTouchInput { swipeLeft(startX = right * 0.9f, endX = left, durationMillis = 400) }
             advance(1_500)
@@ -128,9 +164,33 @@ class Shots {
             )
             advance(800)
             save("chat_${theme}_typing_long")
-            compose.onNodeWithTag("composer").performTextReplacement("")
-            advance(800)
+            compose.onNodeWithTag("composer").performTextReplacement("What's my savings rate this year?")
+            advance(500)
+            compose.onNodeWithContentDescription("Send").performClick()
+            advance(1_200)
+            save("chat_${theme}_working")
+            advance(3_000)
+            save("chat_${theme}_answered")
+            // The steps behind the first answer, opened.
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("New chat").performClick()
+            advance(1_500)
         }
+    }
+
+    /** Chat without a model set up: the message stays, with the way to Settings; and a suggestion sent from a new chat. */
+    @Test
+    fun chatStates() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), initial = Destination.Nuo) } }
+        advance(2_000)
+        compose.onNodeWithText("Where did my money go last month?").performClick()
+        advance(1_500)
+        save("chat_light_not_set_up")
+        compose.onNodeWithText("Edit message").performClick()
+        advance(1_000)
+        save("chat_light_edit_failed")
     }
 
     /** The Finance tab: top, scrolled through the grid, another range, and its menu. */

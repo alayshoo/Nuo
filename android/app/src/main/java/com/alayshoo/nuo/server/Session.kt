@@ -242,6 +242,7 @@ class Session(
         settings = null
         settingsError = null
         busy = false
+        chats.reset()
     }
 
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
@@ -337,6 +338,7 @@ class Session(
         phase = Phase.Ready
         // In the background: the app is open already, and actions shouldn't wait on a ledger of a few MB.
         scope.launch { loadFinance() }
+        chats.refreshList()
     }
 
     private suspend fun loadFinance() {
@@ -423,6 +425,20 @@ class Session(
         job.start()
     }
 
+    /** Conversations with Nuo, through this session's server. */
+    var chats: Chats = Chats(
+        object : ChatBackend {
+            override suspend fun conversations() = server { it.conversations() }
+            override suspend fun conversation(id: Long) = server { it.conversation(id) }
+            override suspend fun chat(conversationId: Long?, message: String) = server { it.chat(conversationId, message) }
+            override suspend fun rename(id: Long, title: String) = server { it.renameConversation(id, title) }
+            override suspend fun delete(id: Long) = server { it.deleteConversation(id) }
+            override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }
+        },
+        scope,
+    )
+        private set
+
     /** The action [run] is running, so a lock or sign-out can cancel it. */
     private var current: kotlinx.coroutines.Job? = null
 
@@ -434,11 +450,28 @@ class Session(
         const val MinPassphrase = 12
 
         /** A session that is already open on [ledger], with no server behind it: for screenshots and previews. */
-        fun demo(ledger: Ledger, models: List<AiModel> = emptyList()): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
+        fun demo(ledger: Ledger, models: List<AiModel> = emptyList(), chats: ChatBackend? = null): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
             phase = Phase.Ready
             finance = FinanceState.Loaded(ledger)
             this.models = ModelsState.Loaded(models)
             demoMode = true
+            if (chats != null) {
+                this.chats = Chats(chats, scope)
+                this.chats.refreshList()
+            } else {
+                this.chats = Chats(NoChats, scope)
+                this.chats.refreshList()
+            }
+        }
+
+        /** A demo with no conversations, where sending says chat isn't set up. */
+        private object NoChats : ChatBackend {
+            override suspend fun conversations() = emptyList<ConversationSummary>()
+            override suspend fun conversation(id: Long): Conversation = throw ServerError(404, "conversation_not_found", null)
+            override suspend fun chat(conversationId: Long?, message: String): ChatReply = throw ServerError(503, "agent_unavailable", null)
+            override suspend fun rename(id: Long, title: String) {}
+            override suspend fun delete(id: Long) {}
+            override suspend fun file(conversationId: Long, fileId: Long): ByteArray = throw ServerError(404, "file_not_found", null)
         }
 
         /** What went wrong, in words for the user. */
