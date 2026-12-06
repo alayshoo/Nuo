@@ -9,11 +9,9 @@ use std::time::Duration;
 use super::Agent;
 use crate::gateway::{ChatRequest, Message, Usage};
 
-/// The system prompt of every title request.
-pub const TITLE_INSTRUCTIONS: &str = "You name conversations. Reply with a short title, \
-at most six words, for a conversation that starts with the user's message. Use the \
-message's language. Reply with the title only: no quotes, no trailing punctuation, \
-no explanation.";
+/// The system prompt of every title request (`prompts/titlePrompt.md`,
+/// compiled in).
+pub const TITLE_INSTRUCTIONS: &str = include_str!("prompts/titlePrompt.md");
 
 /// Only the start of a long first message is needed to name it.
 const MAX_INPUT_CHARS: usize = 2000;

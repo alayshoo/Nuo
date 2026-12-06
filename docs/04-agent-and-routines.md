@@ -16,7 +16,7 @@ Per chat turn: build context (system prompt, short domain brief, recent conversa
 - `run_python` (below). No data tools yet: the finance and health tools are still to be designed, not ported from Strata.
 - Conversations are stored in the `chat` vault: messages, each turn's trace and usage, and files. A turn is saved together with the user's message or not at all. A turn that fails stores nothing, so what it spent before failing is only logged, not counted in the conversation's cost. If a stored history calls a tool the server no longer offers (the sandbox failed its startup check), its tool exchanges are sent to the model as plain text. Routes to list, read, rename and delete conversations and fetch files (`server/README.md`).
 - Not yet: streaming, trimming or summarising long histories (every turn currently sends the whole conversation).
-- **Titles:** when a conversation starts, a second model call (the title model set from the app, by default the chat model) names it from the first message, at the same time as the first turn, so it adds no wait. Its cost counts in that turn's usage. If it fails, the title is the message's first line. The user can rename it.
+- **Titles:** when a conversation starts, a second model call (the title model set from the app, by default the chat model, with the prompt in `server/src/agent/prompts/titlePrompt.md`) names it from the first message, at the same time as the first turn, so it adds no wait. Its cost counts in that turn's usage. If it fails, the title is the message's first line. The user can rename it.
 
 ## Python sandbox (`run_python`)
 
