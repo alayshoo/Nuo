@@ -26,9 +26,20 @@ import java.time.temporal.ChronoUnit
  * days counts once, in the account it left, until the last leg lands; each
  * product's own value stays what its statement says.
  *
- * Values are in each product's own currency.
+ * Values are in each product's own currency. A liability's value is what is
+ * owed, as its snapshots record it, so its transactions (signed from the
+ * account's side: a purchase negative, a repayment positive) count against it.
  */
-class Valuator(products: List<Product>, snapshots: List<Snapshot>, flows: List<Transaction>) {
+class Valuator(
+    products: List<Product>,
+    snapshots: List<Snapshot>,
+    flows: List<Transaction>,
+    /** Products whose value is an amount owed. */
+    private val liabilities: Set<Long> = emptySet(),
+) {
+    /** A flow's effect on its product's value: on a liability, money in pays it down. */
+    private fun Transaction.effect(): BigDecimal = if (productId in liabilities) amount.negate() else amount
+
     private val products = products.associateBy { it.id }
     private val history: Map<Long, List<Snapshot>> =
         snapshots.filter { it.productId in this.products }.groupBy { it.productId }.mapValues { (_, l) -> l.sortedBy { it.date } }
@@ -61,7 +72,7 @@ class Valuator(products: List<Product>, snapshots: List<Snapshot>, flows: List<T
             val cumA = ArrayList<BigDecimal>(sorted.size)
             val cumU = ArrayList<BigDecimal>(sorted.size)
             for (f in sorted) {
-                amount += f.amount
+                amount += f.effect()
                 units += f.quantity ?: BigDecimal.ZERO
                 cumA += amount
                 cumU += units
@@ -99,7 +110,7 @@ class Valuator(products: List<Product>, snapshots: List<Snapshot>, flows: List<T
         // Only legs that offset each other are one transfer; a wrong link or a bad leg is left alone.
         val gross = legs.maxOf { it.amount.abs() }
         if (legs.fold(BigDecimal.ZERO) { a, l -> a + l.amount }.abs() > gross.multiply(TransitTolerance)) return emptyList()
-        return legs.filter { it.date < end && it.amount.signum() != 0 }.map { TransitLeg(it.productId, it.date, end, it.amount) }
+        return legs.filter { it.date < end && it.amount.signum() != 0 }.map { TransitLeg(it.productId, it.date, end, it.effect()) }
     }
 
     private val firstSeen: Map<Long, LocalDate> = buildMap {
@@ -186,7 +197,14 @@ class Valuator(products: List<Product>, snapshots: List<Snapshot>, flows: List<T
 
     private fun priceAt(productId: Long, date: LocalDate): BigDecimal? {
         val list = prices[productId]?.takeIf { it.isNotEmpty() } ?: return null
-        return list.lastOrNull { it.first <= date }?.second ?: list.first().second
+        var lo = 0
+        var hi = list.lastIndex
+        var found = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid].first <= date) { found = mid; lo = mid + 1 } else hi = mid - 1
+        }
+        return list[found].second
     }
 
     /** Every product's value on [date], with money between two accounts counted once, where it left, until it lands. */

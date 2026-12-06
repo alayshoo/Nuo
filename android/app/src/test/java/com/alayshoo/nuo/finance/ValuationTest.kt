@@ -72,6 +72,28 @@ class ValuationTest {
         assertEquals(1000.0, v.valuesAt(d("2026-01-07")).values.sum(), 0.001)
     }
 
+    @Test fun cardSpendingRaisesWhatIsOwedAndRepaymentsLowerIt() {
+        val card = product(9, 30)
+        val v = Valuator(
+            listOf(product(1), card),
+            listOf(Snapshot(1, d("2026-03-01"), bd("2000")), Snapshot(9, d("2026-03-01"), bd("500"))),
+            listOf(
+                tx(9, "2026-03-03", "-50", kind = TxKind.Expense),
+                tx(1, "2026-03-05", "-500", group = "r"), tx(9, "2026-03-07", "500", group = "r"),
+            ),
+            liabilities = setOf(9),
+        )
+        v.valueAt(9, d("2026-03-04")).is2("550.00")
+        v.valueAt(9, d("2026-03-08")).is2("50.00")
+        // While the repayment is on its way, it is still in the current account; the card still owes the same.
+        val inTransit = v.valuesAt(d("2026-03-06"))
+        assertEquals(2000.0, inTransit[1]!!, 0.001)
+        assertEquals(550.0, inTransit[9]!!, 0.001)
+        val landed = v.valuesAt(d("2026-03-07"))
+        assertEquals(1500.0, landed[1]!!, 0.001)
+        assertEquals(50.0, landed[9]!!, 0.001)
+    }
+
     private val classes = listOf(AssetClass(10, "Cash", Series.entries.first()), AssetClass(30, "Loans", Series.entries.first(), isLiability = true))
 
     @Test fun netWorthFollowsTransactionsDayByDay() {

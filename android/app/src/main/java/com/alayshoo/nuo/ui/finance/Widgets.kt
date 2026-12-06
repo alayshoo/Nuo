@@ -94,7 +94,7 @@ enum class TxList(val label: String) {
 data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
 
 /** The net worth card at the top of Finance, which opens like a widget but is not one of them. */
-val NetWorthWidget = Widget("net-worth", WidgetKind.Stat(Metric.NetWorth), 4, 2)
+val NetWorthWidget = Widget("#net-worth", WidgetKind.Stat(Metric.NetWorth), 4, 2)
 
 /**
  * What the Finance tab starts with, until the user arranges their own: only
@@ -187,11 +187,13 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                 val points = data.series(metric)
                 val line = points.map { it.value }
                 val dotted = listOf(points.map { it.capped })
-                val capped = metric == Metric.SavingsRate && data.rate.capped
+                val noIncome = metric == Metric.SavingsRate && data.total(Metric.Income) <= 0
+                val capped = metric == Metric.SavingsRate && data.rate.capped && !noIncome
                 val trend = metric !is Metric.Flow && !pinned
                 val figure = @Composable {
                     Text(
                         when {
+                            noIncome -> "—"
                             metric is Metric.Ratio -> percent(value)
                             small -> moneyShort(value)
                             else -> money(value)
@@ -216,7 +218,8 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                 } else if (widget.h >= 2) {
                     Spacer(Modifier.weight(1f))
                     Caption(
-                        if (capped) (if (pinned) "Last month: " else "") + "Capped: only ${money(data.total(Metric.Income))} came in"
+                        if (noIncome) (if (pinned) "Last month · " else "") + "no income came in"
+                        else if (capped) (if (pinned) "Last month · " else "") + "capped, only ${money(data.total(Metric.Income))} came in"
                         else if (metric == Metric.SavingsRate) (if (pinned) "Last month: " else "") + "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
                         else if (pinned) "Last month"
                         else "Over the selected range",

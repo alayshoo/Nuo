@@ -159,6 +159,12 @@ data class Ledger(
 ) {
     private val categoryById = categories.associateBy { it.id }
 
+    /** Values every product on any day; built once per ledger, on first use, and shared by every range. */
+    val valuator: Valuator by lazy {
+        val owed = assetClasses.filter { it.isLiability }.map { it.id }.toSet()
+        Valuator(products, snapshots, transactions, products.filter { it.assetClassId in owed }.map { it.id }.toSet())
+    }
+
     fun category(id: Long?): Category? = id?.let { categoryById[it] }
 
     /** The top-level category a category belongs to (itself, if it is top-level). */

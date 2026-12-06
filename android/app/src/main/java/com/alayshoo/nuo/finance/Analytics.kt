@@ -134,7 +134,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val products = ledger.products.associateBy { it.id }
     private val classes = ledger.assetClasses.associateBy { it.id }
 
-    private val valuator = Valuator(ledger.products, ledger.snapshots, ledger.transactions)
+    private val valuator get() = ledger.valuator
 
     /**
      * The days balances are drawn at: every day of the range, or every week once
@@ -142,10 +142,10 @@ class Analytics(val ledger: Ledger, val period: Period) {
      * between recorded balances come from the transactions, as in Strata, so the
      * line follows the money rather than jumping from one statement to the next.
      */
-    val days: List<LocalDate> = run {
-        val earliest = valuator.earliest ?: return@run emptyList()
+    val days: List<LocalDate> by lazy {
+        val earliest = valuator.earliest ?: return@lazy emptyList()
         val start = maxOf(from ?: earliest, earliest)
-        if (start.isAfter(until)) return@run emptyList()
+        if (start.isAfter(until)) return@lazy emptyList()
         if (ChronoUnit.DAYS.between(start, until) <= DailyUpTo) {
             generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(until) }.toList()
         } else {
@@ -158,7 +158,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val values: List<Map<Long, Double>> by lazy { days.map(valuator::valuesAt) }
 
     /** Every product's value at the end of the range. */
-    private val latest: Map<Long, Double> by lazy { values.lastOrNull() ?: valuator.valuesAt(until) }
+    private val latest: Map<Long, Double> by lazy { valuator.valuesAt(until) }
 
     private fun signed(productId: Long, value: Double): Double =
         if (classes[products[productId]?.assetClassId]?.isLiability == true) -value else value

@@ -45,6 +45,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -119,7 +121,7 @@ fun FinanceScreen(
             val rest by animateFloatAsState(if (editing) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "rest")
             Column(Modifier.zoomed { zoom }) {
                 Column(Modifier.graphicsLayer { alpha = rest }) {
-                    NetWorthCard(data, onOpen = { if (!editing) onOpen(NetWorthWidget) })
+                    NetWorthCard(data, enabled = !editing, onOpen = { onOpen(NetWorthWidget) })
                     Spacer(Modifier.height(14.dp))
                     PeriodToggle(period, onPeriod)
                 }
@@ -197,7 +199,7 @@ private fun Modifier.zoomed(scale: () -> Float) = layout { measurable, constrain
 
 /** The total, how it moved over the range, and its line, on the app's ink. */
 @Composable
-private fun NetWorthCard(data: Analytics, onOpen: () -> Unit) {
+private fun NetWorthCard(data: Analytics, enabled: Boolean, onOpen: () -> Unit) {
     // Nuo's ink in both themes, like Nuo's own colours; text in the light canvas colour.
     val onCard = NuoPalette.Canvas
     val change = data.netWorthChange
@@ -211,12 +213,14 @@ private fun NetWorthCard(data: Analytics, onOpen: () -> Unit) {
             .fillMaxWidth()
             .graphicsLayer { val k = 1f - 0.02f * press; scaleX = k; scaleY = k }
             .testTag("net-worth")
-            .pointerInput(Unit) {
-                detectTapGestures(
+            // While widgets are being arranged the card stays put.
+            .pointerInput(enabled) {
+                if (enabled) detectTapGestures(
                     onPress = { pressed = true; tryAwaitRelease(); pressed = false },
                     onTap = { onOpen() },
                 )
             }
+            .semantics { if (enabled) onClick(label = "Open net worth") { onOpen(); true } }
             .expands(expandKey(NetWorthWidget), shape)
             .clip(shape)
             .background(NuoPalette.Ink)
