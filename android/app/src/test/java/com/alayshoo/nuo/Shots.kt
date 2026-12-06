@@ -31,7 +31,8 @@ import com.alayshoo.nuo.ui.connect.LockedScreen
 import com.alayshoo.nuo.ui.connect.PairScreen
 import com.alayshoo.nuo.ui.connect.SetupScreen
 import com.alayshoo.nuo.ui.finance.FinanceStatus
-import com.alayshoo.nuo.ui.settings.ServerSettingsScreen
+import com.alayshoo.nuo.ui.settings.SettingsRoute
+import com.alayshoo.nuo.ui.settings.SettingsScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import com.alayshoo.nuo.ui.shell.Destination
@@ -268,15 +269,32 @@ class Shots {
             }
             val empty = com.alayshoo.nuo.finance.DemoLedger.ledger.let { it.copy(institutions = emptyList(), products = emptyList(), snapshots = emptyList(), transactions = emptyList(), records = emptyList(), goals = emptyList()) }
             show("finance_${theme}_empty") { FinanceStatus(FinanceState.Loaded(empty), onOpenMenu = {}, onRetry = {}) }
-            val session = demo()
-            show("settings_${theme}") { ServerSettingsScreen(session, onBack = {}) }
+            val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, com.alayshoo.nuo.server.DemoModels.models)
+            session.loadSettings()
+            advance(100)
+            session.saveSettings(mapOf("chat_model" to "anthropic/claude-fable-5.2"))
+            advance(100)
+            show("settings_${theme}") { SettingsScreen(session, onBack = {}) }
             fields()[0].performTextInput("sk-or-v1-0000")
-            fields()[1].performTextInput("provider/chat-model")
             advance(600)
             save("settings_${theme}_editing")
-            compose.onNodeWithText("Save").performClick()
+            compose.onNodeWithText("Save key").performClick()
             advance(1_500)
             save("settings_${theme}_saved")
+            show("settings_${theme}_server") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Server) }
+            show("models_${theme}") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
+            compose.onAllNodesWithText("Google")[0].performClick()
+            advance(800)
+            save("models_${theme}_provider")
+            compose.onAllNodesWithText("Google")[0].performClick()
+            fields()[0].performTextInput("mistral")
+            advance(800)
+            save("models_${theme}_search")
+            show("models_${theme}_titles") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.TitleModel) }
+            session.models = com.alayshoo.nuo.server.ModelsState.Loading
+            show("models_${theme}_loading") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
+            session.models = com.alayshoo.nuo.server.ModelsState.Failed("Couldn't reach OpenRouter for its list of models.")
+            show("models_${theme}_failed") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
         }
     }
 

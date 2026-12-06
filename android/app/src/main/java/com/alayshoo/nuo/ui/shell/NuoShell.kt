@@ -79,7 +79,7 @@ import com.alayshoo.nuo.server.FinanceState
 import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.ui.finance.FinanceStatus
-import com.alayshoo.nuo.ui.settings.ServerSettingsScreen
+import com.alayshoo.nuo.ui.settings.SettingsScreen
 import com.alayshoo.nuo.ui.finance.FinanceScreen
 import com.alayshoo.nuo.ui.finance.WidgetStore
 import com.alayshoo.nuo.ui.finance.Widget
@@ -309,7 +309,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                                             onPeriod = { financePeriod = it },
                                             onOpen = { openCount++; openWidget = it.id },
                                         )
-                                        v is FinanceView.Page -> FinancePageScreen(v.page, ledger, onBack = { financePage = null }, onServer = { settingsOpen = true })
+                                        v is FinanceView.Page -> FinancePageScreen(v.page, ledger, onBack = { financePage = null })
                                         v is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
                                           WidgetDetail(
                                             widget = w,
@@ -328,13 +328,13 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         }
                     }
                 }
-                // The server's settings cover the whole sheet, from either tab's menu.
+                // Settings cover the whole sheet, from the chat menu.
                 androidx.compose.animation.AnimatedVisibility(
                     settingsOpen,
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    ServerSettingsScreen(session, onBack = { settingsOpen = false }, modifier = Modifier.background(MaterialTheme.colorScheme.surface))
+                    SettingsScreen(session, onBack = { settingsOpen = false })
                 }
                 if (menuOpen) {
                     // Tapping or dragging the sheet beside the menu closes it.

@@ -29,6 +29,13 @@ sealed interface Phase {
     data object Ready : Phase
 }
 
+/** OpenRouter's model list, for picking the chat and title models. */
+sealed interface ModelsState {
+    data object Loading : ModelsState
+    data class Loaded(val models: List<AiModel>) : ModelsState
+    data class Failed(val message: String) : ModelsState
+}
+
 /** The Finance tab's data. */
 sealed interface FinanceState {
     data object Loading : FinanceState
@@ -62,6 +69,8 @@ class Session(
         private set
     var settings: ServerSettings? by mutableStateOf(null)
         private set
+    var models: ModelsState by mutableStateOf(ModelsState.Loading)
+        internal set
 
     val address: String get() = store.address.orEmpty()
 
@@ -190,6 +199,19 @@ class Session(
         onDone()
     }
 
+    /** Fetches OpenRouter's model list, once per run of the app unless it failed. */
+    fun loadModels(force: Boolean = false) {
+        if (demoMode || (models is ModelsState.Loaded && !force)) return
+        scope.launch {
+            models = ModelsState.Loading
+            models = try {
+                ModelsState.Loaded(OpenRouter.models())
+            } catch (e: Exception) {
+                ModelsState.Failed(describe(e))
+            }
+        }
+    }
+
     // Goals. Each change goes to the server first; the ledger updates with what it sends back.
 
     fun createGoal(name: String, target: BigDecimal, series: Series, onDone: () -> Unit = {}) = run {
@@ -297,15 +319,17 @@ class Session(
         const val MinPassphrase = 12
 
         /** A session that is already open on [ledger], with no server behind it: for screenshots and previews. */
-        fun demo(ledger: Ledger): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
+        fun demo(ledger: Ledger, models: List<AiModel> = emptyList()): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
             phase = Phase.Ready
             finance = FinanceState.Loaded(ledger)
+            this.models = ModelsState.Loaded(models)
             demoMode = true
         }
 
         /** What went wrong, in words for the user. */
         fun describe(e: Throwable): String = when (e) {
             is Unreachable -> "Couldn't reach the server. Check the address, and that Tailscale is on."
+            is ModelsUnavailable -> "Couldn't reach OpenRouter for its list of models."
             is NoScreenLock -> "Set a screen lock on this phone first: Nuo keeps its key behind it."
             is ServerError -> when (e.code) {
                 "wrong_passphrase" -> "That passphrase doesn't match this server."

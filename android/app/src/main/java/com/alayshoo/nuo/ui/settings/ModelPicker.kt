@@ -1,0 +1,243 @@
+package com.alayshoo.nuo.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.R
+import com.alayshoo.nuo.server.AiModel
+import com.alayshoo.nuo.server.ModelsState
+import com.alayshoo.nuo.server.Provider
+import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.server.contextLabel
+import com.alayshoo.nuo.server.priceLabel
+import com.alayshoo.nuo.ui.components.NuoButton
+import com.alayshoo.nuo.ui.finance.Card
+import com.alayshoo.nuo.ui.finance.Intro
+import com.alayshoo.nuo.ui.finance.Monogram
+import com.alayshoo.nuo.ui.finance.Page
+import com.alayshoo.nuo.ui.finance.SearchField
+import com.alayshoo.nuo.ui.nuo.NuoBall
+import com.alayshoo.nuo.ui.nuo.NuoMood
+
+/**
+ * OpenRouter's models to pick from, by provider with their logos, searchable.
+ * Chat needs a model that can call tools, so only those are offered for it;
+ * titles can come from any model, or the chat model. Tapping one saves it.
+ */
+@Composable
+fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val key = if (forTitles) "title_model" else "chat_model"
+    val current = if (forTitles) session.settings?.titleModel else session.settings?.chatModel
+    var query by rememberSaveable { mutableStateOf("") }
+    var provider by rememberSaveable { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = if (picked != null && session.busy) picked else current
+    fun choose(id: String?) {
+        picked = id ?: ""
+        session.saveSettings(mapOf(key to id), onDone = onDone)
+    }
+
+    when (val state = session.models) {
+        ModelsState.Loading -> Message(NuoMood.Working, "Fetching models", "From OpenRouter.")
+        is ModelsState.Failed -> Message(NuoMood.Idle, "Couldn't get the models", state.message, "Try again") { session.loadModels(force = true) }
+        is ModelsState.Loaded -> {
+            val offered = remember(state, forTitles) { state.models.filter { forTitles || it.tools } }
+            val providers = remember(offered) { offered.map { it.provider }.distinctBy { it.slug }.sortedWith(providerOrder) }
+            val q = query.trim()
+            val shown = offered.filter { m ->
+                (provider == null || m.provider.slug == provider) &&
+                    (q.isEmpty() || listOf(m.name, m.id, m.provider.name).any { it.contains(q, ignoreCase = true) })
+            }
+            val groups = shown.groupBy { it.provider.slug }.toList().sortedWith(compareBy(providerOrder) { it.second.first().provider })
+
+            Page {
+                item {
+                    Intro(
+                        if (forTitles) "Names each new conversation from its first message. A small, quick model is plenty."
+                        else "Answers in chat. Only models that can use tools are here, since Nuo works through them. Prices are per million tokens.",
+                    )
+                }
+                item { SearchField(query, { query = it }, "Search models") }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 0.dp)) {
+                        item { ProviderChip(null, provider == null) { provider = null } }
+                        items(providers.filter { it.logo != null }, key = { it.slug }) { p ->
+                            ProviderChip(p, provider == p.slug) { provider = if (provider == p.slug) null else p.slug }
+                        }
+                    }
+                }
+                session.error?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp)) } }
+                if (forTitles && q.isEmpty() && provider == null) {
+                    item {
+                        Card {
+                            ModelRow(
+                                badge = { ProviderBadge(null) }, title = "Same as the chat model",
+                                subtitle = "One model for everything", checked = selected == null || selected == "",
+                            ) { choose(null) }
+                        }
+                    }
+                }
+                if ('/' in q && offered.none { it.id == q }) {
+                    item {
+                        Card {
+                            ModelRow(badge = { ProviderBadge(Provider.of(q)) }, title = "Use $q", subtitle = "A model ID OpenRouter knows", checked = false) { choose(q) }
+                        }
+                    }
+                }
+                groups.forEach { (_, models) ->
+                    val p = models.first().provider
+                    item(key = "h:${p.slug}") { GroupHeader(p) }
+                    item(key = "g:${p.slug}") {
+                        Card {
+                            models.forEach { m ->
+                                ModelRow(
+                                    badge = null, title = m.name,
+                                    subtitle = listOfNotNull(m.priceLabel(), m.contextLabel()).joinToString(" · "),
+                                    checked = m.id == selected,
+                                ) { choose(m.id) }
+                            }
+                        }
+                    }
+                }
+                if (groups.isEmpty() && '/' !in q) {
+                    item {
+                        Text(
+                            "No models match. Type a full model ID, like provider/model, to use it anyway.",
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Main providers first, in their order; then the rest by name. */
+private val providerOrder: Comparator<Provider> = compareBy<Provider>(
+    { Provider.Main.indexOfFirst { m -> m.slug == it.slug }.let { i -> if (i < 0) Int.MAX_VALUE else i } },
+    { it.name.lowercase() },
+)
+
+/** A provider's logo on a neutral circle, or its initial when Nuo has no logo for it. */
+@Composable
+fun ProviderBadge(provider: Provider?, size: Dp = 36.dp) {
+    val colors = MaterialTheme.colorScheme
+    val logo = provider?.logo
+    when {
+        provider == null -> Box(Modifier.size(size).clip(CircleShape).background(colors.surfaceContainer), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_tab_nuo), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(size * 0.5f))
+        }
+        logo != null -> Box(Modifier.size(size).clip(CircleShape).background(colors.surfaceContainer), contentAlignment = Alignment.Center) {
+            Icon(painterResource(logo), provider.name, tint = colors.onSurface, modifier = Modifier.size(size * 0.52f))
+        }
+        else -> Monogram(provider.name, size)
+    }
+}
+
+@Composable
+private fun ProviderChip(provider: Provider?, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val fg = if (selected) colors.onPrimary else colors.onSecondaryContainer
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(if (selected) colors.primary else colors.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(start = if (provider?.logo != null) 12.dp else 16.dp, end = 16.dp)
+            .height(38.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        provider?.logo?.let {
+            Icon(painterResource(it), null, tint = fg, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(provider?.name ?: "All", style = MaterialTheme.typography.labelLarge, color = fg)
+    }
+}
+
+@Composable
+private fun GroupHeader(provider: Provider) {
+    Row(Modifier.padding(start = 4.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        ProviderBadge(provider, 28.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(provider.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun ModelRow(badge: (@Composable () -> Unit)?, title: String, subtitle: String, checked: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (badge != null) {
+            badge()
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier.size(24.dp).clip(CircleShape).background(if (checked) colors.primary else colors.surfaceContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(painterResource(R.drawable.ic_check), "Chosen", tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun Message(mood: NuoMood, title: String, body: String, action: String? = null, onAction: () -> Unit = {}) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp).padding(top = 220.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        NuoBall(mood, size = 52.dp, seed = 5)
+        Spacer(Modifier.height(28.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 340.dp))
+        if (action != null) {
+            Spacer(Modifier.height(28.dp))
+            NuoButton(action, onAction, Modifier.widthIn(max = 240.dp).fillMaxWidth())
+        }
+    }
+}
