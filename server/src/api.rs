@@ -7,7 +7,10 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{
+        DefaultBodyLimit, Path, Request, State,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -332,10 +335,23 @@ async fn list_goals(State(state): State<AppState>) -> Result<Json<Vec<Goal>>, Ap
     finance_db(&state, |c| Ok(Json(goals::list(c)?))).await
 }
 
+/// A goal body axum couldn't read (not JSON, a wrong type such as a number
+/// for an amount, an unknown field or colour) is `invalid_goal` too, in
+/// the API's error shape rather than axum's plain text.
+fn goal_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidGoal(e.body_text()))
+}
+
+fn goal_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::GoalNotFound)
+}
+
 async fn create_goal(
     State(state): State<AppState>,
-    Json(body): Json<NewGoal>,
+    body: Result<Json<NewGoal>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Goal>), ApiError> {
+    let body = goal_body(body)?;
     let now = chrono::Utc::now().timestamp_millis();
     let goal = finance_db(&state, move |c| Ok(goals::create(c, body, now)?)).await?;
     Ok((StatusCode::CREATED, Json(goal)))
@@ -343,9 +359,11 @@ async fn create_goal(
 
 async fn update_goal(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Json(body): Json<GoalChange>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<GoalChange>, JsonRejection>,
 ) -> Result<Json<Goal>, ApiError> {
+    let id = goal_id(id)?;
+    let body = goal_body(body)?;
     finance_db(&state, move |c| Ok(goals::update(c, id, body)?))
         .await?
         .map(Json)
@@ -354,8 +372,9 @@ async fn update_goal(
 
 async fn delete_goal(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    id: Result<Path<i64>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
+    let id = goal_id(id)?;
     match finance_db(&state, move |c| Ok(goals::delete(c, id)?)).await? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::GoalNotFound),
@@ -587,7 +606,7 @@ pub enum ApiError {
     ConversationBusy,
     FileNotFound,
     GoalNotFound,
-    InvalidGoal(&'static str),
+    InvalidGoal(String),
     Internal,
 }
 
@@ -670,7 +689,7 @@ impl IntoResponse for ApiError {
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
             ApiError::InvalidGoal(what) => {
-                detail = Some((*what).to_string());
+                detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_goal")
             }
             ApiError::Agent(AgentError::BadHistory(what)) => {

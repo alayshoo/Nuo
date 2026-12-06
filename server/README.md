@@ -53,8 +53,8 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
 | GET | `/v1/finance/ledger` | | the whole ledger in one response (below); `locked` 423 |
 | GET | `/v1/finance/goals` | | every goal, oldest first; `locked` 423 |
-| POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 (with `detail`), `locked` 423 |
-| PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series` | the goal as changed; `goal_not_found` 404, `invalid_goal` 422, `locked` 423 |
+| POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 with a `detail` for any bad body (a value out of range, a name with control characters, an amount sent as a number instead of a string, an unknown colour or field), `locked` 423 |
+| PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series`, and nothing else (not `id` or `created_at`) | the goal as changed; `goal_not_found` 404, `invalid_goal` 422, `locked` 423 |
 | DELETE | `/v1/finance/goals/{id}` | | 204; `goal_not_found` 404, `locked` 423 |
 
 The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.

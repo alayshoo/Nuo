@@ -10,10 +10,7 @@ use std::collections::HashMap;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{
-    goals::{self, Goal},
-    model::RecordRevert,
-};
+use super::goals::{self, Goal};
 
 #[derive(Debug, Serialize)]
 pub struct Ledger {
@@ -110,9 +107,11 @@ pub struct Record {
     pub removed: u64,
 }
 
-/// Read everything. One connection, held for the whole read, so the parts
-/// are consistent with each other.
+/// Read everything, in one read transaction so the parts agree.
 pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
+    // Rolled back when dropped: it only reads.
+    let tx = conn.unchecked_transaction()?;
+    let conn = &*tx;
     let institutions = rows(
         conn,
         "SELECT id, name, type, notes FROM institutions ORDER BY name, id",
@@ -227,15 +226,15 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
         |r| {
             let id: i64 = r.get(0)?;
             let revert: Option<String> = r.get(6)?;
-            let revert: RecordRevert = match revert {
-                Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        6,
-                        rusqlite::types::Type::Text,
-                        e.into(),
-                    )
-                })?,
-                None => RecordRevert::default(),
+            // Only counts are needed. A row that doesn't parse costs its
+            // counts, not the whole ledger.
+            let revert = match revert.map(|j| serde_json::from_str::<RevertCounts>(&j)) {
+                Some(Ok(c)) => c,
+                Some(Err(e)) => {
+                    tracing::warn!(record = id, error = %e, "record's revert data unreadable");
+                    RevertCounts::default()
+                }
+                None => RevertCounts::default(),
             };
             Ok(Record {
                 id,
@@ -263,6 +262,15 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
     })
 }
 
+/// The shape of `RecordRevert`, counted rather than parsed row by row.
+#[derive(Default, serde::Deserialize)]
+struct RevertCounts {
+    #[serde(default)]
+    edited_snapshots: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    deleted_snapshots: Vec<serde::de::IgnoredAny>,
+}
+
 fn rows<T>(
     conn: &Connection,
     sql: &str,
@@ -274,16 +282,9 @@ fn rows<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finance::{schema::MIGRATIONS, strata};
+    use crate::finance::strata;
 
-    pub(crate) fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("PRAGMA foreign_keys = ON").unwrap();
-        for m in MIGRATIONS {
-            c.execute_batch(m).unwrap();
-        }
-        c
-    }
+    use crate::finance::test_db as db;
 
     #[test]
     fn reads_back_an_imported_strata_backup() {
@@ -317,6 +318,18 @@ mod tests {
         );
         // Ordered for the app: snapshots and transactions oldest first.
         assert!(l.transactions.windows(2).all(|w| w[0].date <= w[1].date));
+    }
+
+    #[test]
+    fn an_unreadable_record_costs_its_counts_not_the_ledger() {
+        let c = db();
+        c.execute(
+            "INSERT INTO records (id, at, summary, revert_json) VALUES (1, 0, 'x', 'not json')",
+            [],
+        )
+        .unwrap();
+        let l = read(&c).unwrap();
+        assert_eq!((l.records[0].edited, l.records[0].removed), (0, 0));
     }
 
     #[test]

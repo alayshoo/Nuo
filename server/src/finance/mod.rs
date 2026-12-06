@@ -8,3 +8,14 @@ pub mod ledger;
 pub mod model;
 pub mod schema;
 pub mod strata;
+
+/// An empty finance database with every migration, for tests.
+#[cfg(test)]
+pub(crate) fn test_db() -> rusqlite::Connection {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    for m in schema::MIGRATIONS {
+        c.execute_batch(m).unwrap();
+    }
+    c
+}

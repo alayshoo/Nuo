@@ -498,25 +498,38 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     let (_, l) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(l["goals"], json!([g]));
 
+    // Every bad body gets the API's error shape, whether the value or the
+    // JSON itself is wrong.
     for bad in [
         json!({"name": "", "target": "10", "series": "jade"}),
         json!({"name": "x", "target": "0", "series": "jade"}),
+        json!({"name": "a\nb", "target": "1", "series": "jade"}),
+        json!({"name": "x", "target": 180, "series": "jade"}),
+        json!({"name": "x", "target": "1", "series": "pink"}),
+        json!({"name": "x", "target": "1"}),
+        json!({"name": "x", "target": "1", "series": "jade", "colour": "red"}),
     ] {
-        let (status, b) = h.authed("POST", "/v1/finance/goals", Some(bad)).await;
+        let (status, b) = h
+            .authed("POST", "/v1/finance/goals", Some(bad.clone()))
+            .await;
         assert_eq!(
             (status, b["error"].as_str()),
             (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_goal")),
-            "{b}"
+            "{bad} -> {b}"
         );
+        assert!(b["detail"].is_string(), "{b}");
     }
-    let (status, _) = h
+    let (status, b) = h
         .authed(
-            "POST",
-            "/v1/finance/goals",
-            Some(json!({"name": "x", "target": "1", "series": "pink"})),
+            "PATCH",
+            "/v1/finance/goals/abc",
+            Some(json!({"saved": "1"})),
         )
         .await;
-    assert!(status.is_client_error());
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("goal_not_found"))
+    );
 
     // A Strata re-import replaces the ledger but keeps goals.
     let (status, _) = h

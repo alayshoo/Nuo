@@ -48,7 +48,7 @@ pub struct GoalChange {
 #[derive(Debug, thiserror::Error)]
 pub enum GoalError {
     #[error("{0}")]
-    Invalid(&'static str),
+    Invalid(String),
     #[error(transparent)]
     Db(#[from] rusqlite::Error),
 }
@@ -150,7 +150,15 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
 fn name(raw: &str) -> Result<String, GoalError> {
     let n = raw.trim();
     if n.is_empty() || n.chars().count() > MAX_NAME_CHARS {
-        return Err(GoalError::Invalid("name must be 1 to 100 characters"));
+        return Err(GoalError::Invalid(format!(
+            "name must be 1 to {MAX_NAME_CHARS} characters"
+        )));
+    }
+    // One line of plain text: no newlines, tabs or other control characters.
+    if n.chars().any(char::is_control) {
+        return Err(GoalError::Invalid(
+            "name must not contain control characters".into(),
+        ));
     }
     Ok(n.to_string())
 }
@@ -178,14 +186,18 @@ fn decimal(raw: &str) -> Option<Decimal> {
 fn target(raw: &str) -> Result<String, GoalError> {
     match decimal(raw) {
         Some(d) if d > Decimal::ZERO => Ok(d.normalize().to_string()),
-        _ => Err(GoalError::Invalid("target must be a decimal above 0")),
+        _ => Err(GoalError::Invalid(
+            "target must be a decimal above 0".into(),
+        )),
     }
 }
 
 fn saved(raw: &str) -> Result<String, GoalError> {
     match decimal(raw) {
         Some(d) if d >= Decimal::ZERO => Ok(d.normalize().to_string()),
-        _ => Err(GoalError::Invalid("saved must be a decimal of 0 or more")),
+        _ => Err(GoalError::Invalid(
+            "saved must be a decimal of 0 or more".into(),
+        )),
     }
 }
 
@@ -194,7 +206,7 @@ fn currency(raw: &str) -> Result<String, GoalError> {
         Ok(raw.to_string())
     } else {
         Err(GoalError::Invalid(
-            "currency must be an ISO 4217 code such as EUR",
+            "currency must be three capital letters, such as EUR".into(),
         ))
     }
 }
@@ -202,15 +214,8 @@ fn currency(raw: &str) -> Result<String, GoalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finance::schema::MIGRATIONS;
 
-    fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        for m in MIGRATIONS {
-            c.execute_batch(m).unwrap();
-        }
-        c
-    }
+    use crate::finance::test_db as db;
 
     fn new(name: &str, target: &str) -> NewGoal {
         NewGoal {
