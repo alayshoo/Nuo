@@ -336,6 +336,8 @@ private fun Title(text: String, modifier: Modifier = Modifier, lines: Int = 1) {
         style = if (lines > 1) MaterialTheme.typography.labelLarge.copy(
             lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph,
             hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+            // A name over two lines reads as one block: tighter than the label's single-line spacing.
+            lineHeight = 17.sp,
         ) else MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSecondaryContainer,
         maxLines = lines, overflow = TextOverflow.Ellipsis,
