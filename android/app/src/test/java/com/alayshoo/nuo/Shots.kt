@@ -421,6 +421,72 @@ class Shots {
         }
     }
 
+    /**
+     * The net worth card at its new resolution, opened like a widget and read
+     * by finger; one-cell goals that are all vial; and a savings rate capped
+     * at −100% because a month brought in almost nothing.
+     */
+    @Test
+    fun netWorthGoalsRate() {
+        var dark by mutableStateOf(false)
+        var ledger by mutableStateOf(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        compose.mainClock.autoAdvance = false
+        val widgets = listOf(
+            com.alayshoo.nuo.ui.finance.Widget("rate", com.alayshoo.nuo.ui.finance.WidgetKind.Stat(com.alayshoo.nuo.finance.Metric.SavingsRate), 2, 2),
+            com.alayshoo.nuo.ui.finance.Widget("jacket", com.alayshoo.nuo.ui.finance.WidgetKind.Goal(4), 1, 1),
+            com.alayshoo.nuo.ui.finance.Widget("retire", com.alayshoo.nuo.ui.finance.WidgetKind.Goal(2), 1, 1),
+            com.alayshoo.nuo.ui.finance.Widget("trip", com.alayshoo.nuo.ui.finance.WidgetKind.Goal(3), 1, 1),
+            com.alayshoo.nuo.ui.finance.Widget("house", com.alayshoo.nuo.ui.finance.WidgetKind.Goal(1), 1, 1),
+            com.alayshoo.nuo.ui.finance.Widget("rate-line", com.alayshoo.nuo.ui.finance.WidgetKind.Line(listOf(com.alayshoo.nuo.finance.Metric.SavingsRate)), 4, 2),
+            com.alayshoo.nuo.ui.finance.Widget("rate-month", com.alayshoo.nuo.ui.finance.WidgetKind.Stat(com.alayshoo.nuo.finance.Metric.SavingsRate, lastMonth = true), 2, 1),
+        )
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                androidx.compose.runtime.key(ledger) { NuoShell(com.alayshoo.nuo.server.Session.demo(ledger), initial = Destination.Finance, defaultWidgets = widgets) }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(2_500)
+            save("networth_${theme}_home")
+            compose.onNodeWithTag("net-worth").performClick()
+            for (at in listOf(96L, 240L)) { advance(if (at == 96L) 96 else 144); save("networth_${theme}_opening_$at") }
+            advance(1_500)
+            save("networth_${theme}_detail")
+            compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.55f, centerY)) }
+            advance(1_000)
+            save("networth_${theme}_hold")
+            compose.onNodeWithTag("chart").performTouchInput { moveTo(Offset(width * 0.15f, centerY)) }
+            advance(500)
+            save("networth_${theme}_slid")
+            compose.onNodeWithTag("chart").performTouchInput { up() }
+            compose.onNodeWithContentDescription("Back").performClick()
+            advance(3_000)
+        }
+        dark = false
+        // November brings in €40 and October €60, against the usual spending.
+        val base = com.alayshoo.nuo.finance.DemoLedger.ledger
+        ledger = base.copy(transactions = base.transactions.map { t ->
+            val m = t.date.withDayOfMonth(1)
+            if (t.kind != com.alayshoo.nuo.finance.TxKind.Income) t
+            else when (m) {
+                java.time.LocalDate.of(2026, 11, 1) -> t.copy(amount = java.math.BigDecimal("20"))
+                java.time.LocalDate.of(2026, 10, 1) -> t.copy(amount = java.math.BigDecimal("30"))
+                else -> t
+            }
+        })
+        advance(2_500)
+        compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
+        advance(2_500)
+        save("rate_capped_home")
+        compose.onNodeWithTag("widget-rate-month").performClick()
+        advance(1_500)
+        save("rate_capped_detail")
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("rate_capped_detail_2")
+    }
+
     /** A widget growing into its page, and shrinking back. */
     @Test
     fun detailMotion() {

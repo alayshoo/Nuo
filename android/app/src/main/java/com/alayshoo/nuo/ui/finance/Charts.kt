@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -49,6 +50,8 @@ fun LineChart(
     fill: Boolean = lines.size == 1,
     /** Where along the chart (0 to 1) a finger rests: a guide drops there and each line marks its nearest point. */
     selected: Float? = null,
+    /** Per line, the points held at a floor rather than their true value: the line runs dotted to and from them. */
+    dotted: List<List<Boolean>> = emptyList(),
 ) {
     Canvas(modifier) {
         val all = lines.flatten()
@@ -76,6 +79,17 @@ fun LineChart(
             val dx = w / (values.size - 1)
             val path = Path()
             values.forEachIndexed { j, v -> if (j == 0) path.moveTo(0f, y(v)) else path.lineTo(j * dx, y(v)) }
+            val marks = dotted.getOrNull(i)
+            // Segments touching a capped point go into their own path, drawn as dots.
+            val solid = if (marks?.any { it } == true) Path() else path
+            val dots = Path()
+            if (solid !== path) {
+                for (j in 1 until values.size) {
+                    val into = if (marks!!.getOrElse(j - 1) { false } || marks.getOrElse(j) { false }) dots else solid
+                    into.moveTo((j - 1) * dx, y(values[j - 1]))
+                    into.lineTo(j * dx, y(values[j]))
+                }
+            }
             if (fill) {
                 val area = Path().apply {
                     addPath(path)
@@ -83,14 +97,21 @@ fun LineChart(
                 }
                 drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = 0.18f), color.copy(alpha = 0f))))
             }
-            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(solid, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (!dots.isEmpty) {
+                drawPath(dots, color, style = Stroke(stroke, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(0f, stroke * 2.2f))))
+            }
+            // A capped point's dot is hollow: it marks where the line stops, not the true value.
+            fun dot(j: Int, at: Offset) =
+                if (marks?.getOrNull(j) == true) drawCircle(color, stroke * 1.6f, at, style = Stroke(stroke))
+                else drawCircle(color, stroke * 2, at)
             if (selected == null) {
-                drawCircle(color, stroke * 2, Offset(w, y(values.last())))
+                dot(values.lastIndex, Offset(w, y(values.last())))
             } else {
                 val j = nearest(selected, values.size)
                 val at = Offset(j * dx, y(values[j]))
                 drawCircle(color.copy(alpha = 0.2f), stroke * 4, at)
-                drawCircle(color, stroke * 2, at)
+                dot(j, at)
             }
         }
     }

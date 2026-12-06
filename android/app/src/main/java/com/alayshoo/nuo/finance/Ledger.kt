@@ -109,6 +109,8 @@ data class Transaction(
     val categoryId: Long? = null,
     /** Shared by the legs of one transfer or trade. */
     val transferGroup: String? = null,
+    /** Units bought (positive) or sold (negative), for a trade in a holding. */
+    val quantity: BigDecimal? = null,
 )
 
 /** One change the model made to the ledger, kept so it can be reviewed and reverted. */

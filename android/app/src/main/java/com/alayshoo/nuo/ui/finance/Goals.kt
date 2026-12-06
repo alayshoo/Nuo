@@ -76,12 +76,17 @@ import kotlin.math.sqrt
  * surface that sways slowly. The sway is a few slow waves at unrelated speeds,
  * so it never quite repeats. Flat colour: the liquid in [color], and the
  * empty part a faint tint of the same hue.
+ *
+ * [whole] makes the whole area the vial, for a card that is all vial: the
+ * liquid rises straight up its full width, and is light enough for text on it.
  */
 @Composable
-fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier) {
+fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier, whole: Boolean = false) {
     // The liquid rises to its level when the vial appears, and moves when the level does.
     val level = remember { Animatable(0f) }
-    LaunchedEffect(progress) { level.animateTo(fillHeight(progress), tween(1600, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(progress, whole) {
+        level.animateTo(if (whole) progress.coerceIn(0.0, 1.0).toFloat() else fillHeight(progress), tween(1600, easing = FastOutSlowInEasing))
+    }
     // Seconds since the vial appeared, read only while drawing, so a frame redraws without recomposing.
     val time = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
@@ -89,32 +94,43 @@ fun Vial(progress: Double, color: Color, modifier: Modifier = Modifier) {
         while (true) withFrameNanos { time.floatValue = (it - start) / 1e9f }
     }
     Canvas(modifier) {
-        val d = min(size.width, size.height)
-        val r = d / 2
-        val c = Offset(size.width / 2, size.height / 2)
         val h = level.value
         val t = time.floatValue
-        val base = c.y + r - h * d
+        // The vessel: a circle, or the whole area.
+        val d = if (whole) size.height else min(size.width, size.height)
+        val left = if (whole) 0f else size.width / 2 - d / 2
+        val right = if (whole) size.width else left + d
+        val top = size.height / 2 - d / 2
+        val bottom = top + d
+        val base = bottom - h * d
         // Calm when nearly empty or full, so a full vial reads as full.
-        val amp = d * 0.055f * sin(PI.toFloat() * h)
+        val amp = d * (if (whole) 0.035f else 0.055f) * sin(PI.toFloat() * h)
         val step = (d / 48f).coerceAtLeast(1f)
-        val wave = Path().apply {
-            val left = c.x - r
+        fun wave(phase: Float) = Path().apply {
             fun y(x: Float): Float {
                 val u = (x - left) / d
-                return base + amp * (0.65f * sin(2f * PI.toFloat() * u / 1.1f + 0.9f * t) + 0.35f * sin(2f * PI.toFloat() * u / 0.47f - 0.53f * t + 1.7f))
+                return base + amp * (0.65f * sin(2f * PI.toFloat() * u / 1.1f + 0.9f * t + phase) + 0.35f * sin(2f * PI.toFloat() * u / 0.47f - 0.53f * t + 1.7f + phase))
             }
             var x = left
             moveTo(x, y(x))
-            while (x < c.x + r) { x = (x + step).coerceAtMost(c.x + r); lineTo(x, y(x)) }
-            lineTo(c.x + r, c.y + r)
-            lineTo(left, c.y + r)
+            while (x < right) { x = (x + step).coerceAtMost(right); lineTo(x, y(x)) }
+            lineTo(right, bottom)
+            lineTo(left, bottom)
             close()
         }
-        val circle = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, r)) }
-        clipPath(circle) {
-            drawCircle(color.copy(alpha = 0.18f), r, c)
-            if (h > 0f) drawPath(wave, color)
+        if (whole) {
+            // Two layers a little out of step give the surface depth; both stay light so the text reads.
+            if (h > 0f) {
+                drawPath(wave(2.4f), color.copy(alpha = 0.16f))
+                drawPath(wave(0f), color.copy(alpha = 0.26f))
+            }
+        } else {
+            val c = Offset(size.width / 2, size.height / 2)
+            val circle = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, d / 2)) }
+            clipPath(circle) {
+                drawCircle(color.copy(alpha = 0.18f), d / 2, c)
+                if (h > 0f) drawPath(wave(0f), color)
+            }
         }
     }
 }

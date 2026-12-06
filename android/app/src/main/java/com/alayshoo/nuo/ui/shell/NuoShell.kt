@@ -11,6 +11,7 @@ import com.alayshoo.nuo.ui.finance.ExpandMs
 import com.alayshoo.nuo.ui.finance.LocalSharedTransition
 import com.alayshoo.nuo.ui.finance.LocalViewAnimation
 import com.alayshoo.nuo.ui.finance.WidgetDetail
+import com.alayshoo.nuo.ui.finance.NetWorthWidget
 import com.alayshoo.nuo.ui.finance.expandKey
 import com.alayshoo.nuo.ui.finance.expands
 import androidx.compose.animation.core.Animatable
@@ -262,7 +263,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                     // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
                     val view: FinanceView = when {
                         financePage != null -> FinanceView.Page(financePage!!, openCount)
-                        openWidget != null && widgets.any { it.id == openWidget } -> FinanceView.Detail(openWidget!!, openCount)
+                        openWidget != null && (widgets + NetWorthWidget).any { it.id == openWidget } -> FinanceView.Detail(openWidget!!, openCount)
                         else -> FinanceView.Home
                     }
                     SharedTransitionLayout {
@@ -310,7 +311,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                                             onOpen = { openCount++; openWidget = it.id },
                                         )
                                         v is FinanceView.Page -> FinancePageScreen(v.page, ledger, onBack = { financePage = null })
-                                        v is FinanceView.Detail -> widgets.firstOrNull { it.id == v.id }?.let { w ->
+                                        v is FinanceView.Detail -> (widgets + NetWorthWidget).firstOrNull { it.id == v.id }?.let { w ->
                                           WidgetDetail(
                                             widget = w,
                                             ledger = ledger,

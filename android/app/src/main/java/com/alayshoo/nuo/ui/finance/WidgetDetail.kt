@@ -64,6 +64,7 @@ import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.monthLabel
 import com.alayshoo.nuo.finance.percent
+import com.alayshoo.nuo.finance.savingsRate
 import com.alayshoo.nuo.finance.shortDate
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.theme.Series
@@ -188,9 +189,14 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
         Metric.Saved, Metric.SavingsRate -> bucketSection(data) { b ->
             val income = data.flow(Metric.Income)[b].value
             val saved = data.flow(Metric.Saved)[b].value
-            // A month whose pay has not come in yet has no rate to speak of.
-            if (income <= 0) "—" to "No income yet"
-            else (if (single == Metric.Saved) money(saved) else percent(saved / income)) to "${money(saved)} kept of ${money(income)}"
+            val rate = savingsRate(income, saved)
+            when {
+                single == Metric.Saved -> money(saved) to (if (income > 0) "${money(saved)} kept of ${money(income)}" else "No income")
+                rate.capped -> percent(rate.value) to "Capped: ${money(-saved)} more out than the ${money(income)} in"
+                // A month whose pay has not come in yet has no rate to speak of.
+                income <= 0 -> "—" to "No income yet"
+                else -> percent(rate.value) to "${money(saved)} kept of ${money(income)}"
+            }
         }
     }
 }
@@ -295,7 +301,11 @@ private fun guideColor() = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha
 private fun Hero(metric: Metric, data: Analytics) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.padding(horizontal = 4.dp)) {
-        Text(figure(metric, data.value(metric)), style = Hero, color = colors.onSurface)
+        val capped = metric == Metric.SavingsRate && data.rate.capped
+        Text(
+            figure(metric, data.value(metric)), style = Hero, color = colors.onSurface,
+            modifier = if (capped) Modifier.dottedUnderline(colors.onSurfaceVariant) else Modifier,
+        )
         Spacer(Modifier.height(4.dp))
         Text(describe(metric, data), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
     }
@@ -311,7 +321,9 @@ private fun describe(metric: Metric, data: Analytics): String = when (metric) {
         "${moneyDelta(change)}${if (start > 0) " · " + percent(change / start) else ""} ${sinceLabel(data.period)}"
     }
     is Metric.Flow -> "In total, ${sinceLabel(data.period)}"
-    Metric.SavingsRate -> "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
+    Metric.SavingsRate ->
+        if (data.rate.capped) "Capped at −100%: only ${money(data.total(Metric.Income))} came in"
+        else "${money(data.total(Metric.Saved))} kept of ${money(data.total(Metric.Income))}"
 }
 
 /** How close to a bar a touch must land to pick it; above that it is empty space. */
@@ -348,6 +360,7 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
                 .scrub(onPick = { picked = it }, hit = along, slide = along),
             guideColor(),
             selected = f,
+            dotted = series.map { s -> s.map { it.capped } },
         )
         if (first.isNotEmpty()) DateAxis(monthLabel(first.first().date), monthLabel(first.last().date))
     }
