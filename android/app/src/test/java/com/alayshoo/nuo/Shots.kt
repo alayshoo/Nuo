@@ -460,6 +460,17 @@ class Shots {
             advance(500)
             save("networth_${theme}_slid")
             compose.onNodeWithTag("chart").performTouchInput { up() }
+            advance(500)
+            // Changing the range must leave the chart readable, and so must coming back.
+            for (range in listOf("3M", "1Y")) {
+                compose.onAllNodesWithText(range).onLast().performClick()
+                advance(1_500)
+                compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.4f, centerY)) }
+                advance(1_000)
+                save("networth_${theme}_${range.lowercase()}_hold")
+                compose.onNodeWithTag("chart").performTouchInput { up() }
+                advance(500)
+            }
             compose.onNodeWithContentDescription("Back").performClick()
             advance(3_000)
         }
