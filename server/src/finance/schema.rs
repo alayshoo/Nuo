@@ -8,6 +8,7 @@
 pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     LEDGER,
+    GOALS,
 ];
 
 const LEDGER: &str = "
@@ -126,6 +127,22 @@ CREATE INDEX transactions_date ON transactions (date);
 CREATE INDEX transactions_category ON transactions (category_id);
 CREATE INDEX transactions_transfer_group ON transactions (transfer_group);
 CREATE INDEX transactions_record ON transactions (record_id);
+";
+
+/// What the user is saving towards: a price and what is put aside so far.
+/// Not part of the ledger proper: a Strata import (replace included) leaves
+/// goals alone.
+const GOALS: &str = "
+CREATE TABLE goals (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    -- Decimals, like every amount; target > 0 and saved >= 0 are checked on write.
+    target TEXT NOT NULL,
+    saved TEXT NOT NULL DEFAULT '0',
+    currency TEXT NOT NULL DEFAULT 'EUR' CHECK (length(currency) = 3 AND currency = upper(currency)),
+    series TEXT NOT NULL CHECK (series IN ('teal','saffron','magenta','violet','jade','cobalt','lime','coral')),
+    created_at INTEGER NOT NULL
+);
 ";
 
 /// Ledger tables in an order that respects foreign keys when inserting

@@ -51,6 +51,11 @@ All calls except `/healthz` need `Authorization: Bearer <device token>`. Errors 
 | DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
 | GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
 | POST | `/v1/finance/import/strata` | `{"backup": "<file, base64>", "passphrase": "...", "replace": false}` | the counts imported and any colours mapped; `locked` 423, `wrong_passphrase` 403, `not_a_strata_backup` 400, `invalid_backup` 422 (with `detail`), `finance_not_empty` 409 |
+| GET | `/v1/finance/ledger` | | the whole ledger in one response (below); `locked` 423 |
+| GET | `/v1/finance/goals` | | every goal, oldest first; `locked` 423 |
+| POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 with a `detail` for any bad body (a value out of range, a name with control characters, an amount sent as a number instead of a string, an unknown colour or field), `locked` 423 |
+| PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series`, and nothing else (not `id` or `created_at`) | the goal as changed; `goal_not_found` 404, `invalid_goal` 422, `locked` 423 |
+| DELETE | `/v1/finance/goals/{id}` | | 204; `goal_not_found` 404, `locked` 423 |
 
 The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the running server as the paired device, reading the token from `NUO_DEVICE_TOKEN` or asking for it. Passphrases are always asked for, never taken as arguments.
 
@@ -59,6 +64,8 @@ The CLI wraps these: `nuo-server unlock`, `lock` and `import-strata` talk to the
 The schema follows the app's model (`android/.../finance/Ledger.kt`), which is Strata's with these changes: sources are **institutions**, spending categories are **categories** with one level of **sub-categories** (a sub-category has no colour of its own and takes its parent's kind; the schema enforces both), imports are **records**, and colours are the app's eight `Series` hues. Fields the app doesn't show yet (snapshot unit price and note, transaction quantity and FX rate) are kept, since valuation needs them.
 
 Amounts are exact decimals stored as text, dates `YYYY-MM-DD`, enums lowercase.
+
+`GET /v1/finance/ledger` returns everything the app's `Ledger` holds, read in one go so the parts agree: `institutions`, `asset_classes`, `categories` (a sub-category carries its parent's `series`), `products`, `snapshots` and `transactions` (oldest first), `records` (newest first, with `added`, `edited` and `removed` counts), and `goals`. Fields are named as in the schema (`server/src/finance/schema.rs`), in snake_case. Amounts, values, quantities and rates are exact decimal strings in the product's currency; dates are `YYYY-MM-DD`; timestamps are milliseconds since the epoch; kinds, types and colours are lowercase names. There is no paging: years of transactions are a few MB. Goals live in the finance vault too, but outside the ledger proper: a Strata import, `replace` included, leaves them alone. Their amounts are decimal strings as well (`target` above 0, `saved` 0 or more; plain digits with an optional point, at most 28 significant digits), stored normalized (`"180.00"` comes back as `"180"`).
 
 ## Importing from Strata
 

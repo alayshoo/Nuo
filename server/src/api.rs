@@ -7,11 +7,14 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{
+        DefaultBodyLimit, Path, Request, State,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use secrecy::{ExposeSecret, SecretString};
@@ -23,7 +26,11 @@ use crate::{
     agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage, tools::Workspace},
     auth::DeviceAuth,
     chat,
-    finance::strata::{self, ImportError, ImportSummary},
+    finance::{
+        goals::{self, Goal, GoalChange, GoalError, NewGoal},
+        ledger::{self, Ledger},
+        strata::{self, ImportError, ImportSummary},
+    },
     gateway::{Gateway, GatewayError, Message},
     keys::KdfParams,
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
@@ -72,6 +79,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/finance/import/strata",
             post(import_strata).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .route("/v1/finance/ledger", get(get_ledger))
+        .route("/v1/finance/goals", get(list_goals).post(create_goal))
+        .route(
+            "/v1/finance/goals/{id}",
+            patch(update_goal).delete(delete_goal),
         )
         .route(
             "/v1/chat",
@@ -291,12 +304,81 @@ async fn chat_db<R: Send + 'static>(
     state: &AppState,
     f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
 ) -> Result<R, ApiError> {
+    vault_db(state, Domain::Chat, move |c| Ok(f(c)?)).await
+}
+
+/// Run blocking work against the finance vault.
+async fn finance_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Finance, f).await
+}
+
+async fn vault_db<R: Send + 'static>(
+    state: &AppState,
+    domain: Domain,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
+) -> Result<R, ApiError> {
     let vaults = state.vaults.clone();
-    Ok(
-        tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Chat, f))
-            .await
-            .map_err(|_| ApiError::Internal)??,
-    )
+    tokio::task::spawn_blocking(move || vaults.with_conn_try(domain, f))
+        .await
+        .map_err(|_| ApiError::Internal)?
+}
+
+/// Everything in the finance ledger, plus goals, in one response.
+async fn get_ledger(State(state): State<AppState>) -> Result<Json<Ledger>, ApiError> {
+    finance_db(&state, |c| Ok(Json(ledger::read(c)?))).await
+}
+
+async fn list_goals(State(state): State<AppState>) -> Result<Json<Vec<Goal>>, ApiError> {
+    finance_db(&state, |c| Ok(Json(goals::list(c)?))).await
+}
+
+/// A goal body axum couldn't read (not JSON, a wrong type such as a number
+/// for an amount, an unknown field or colour) is `invalid_goal` too, in
+/// the API's error shape rather than axum's plain text.
+fn goal_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidGoal(e.body_text()))
+}
+
+fn goal_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::GoalNotFound)
+}
+
+async fn create_goal(
+    State(state): State<AppState>,
+    body: Result<Json<NewGoal>, JsonRejection>,
+) -> Result<(StatusCode, Json<Goal>), ApiError> {
+    let body = goal_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let goal = finance_db(&state, move |c| Ok(goals::create(c, body, now)?)).await?;
+    Ok((StatusCode::CREATED, Json(goal)))
+}
+
+async fn update_goal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<GoalChange>, JsonRejection>,
+) -> Result<Json<Goal>, ApiError> {
+    let id = goal_id(id)?;
+    let body = goal_body(body)?;
+    finance_db(&state, move |c| Ok(goals::update(c, id, body)?))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::GoalNotFound)
+}
+
+async fn delete_goal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = goal_id(id)?;
+    match finance_db(&state, move |c| Ok(goals::delete(c, id)?)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::GoalNotFound),
+    }
 }
 
 /// Marks a conversation as having a turn in flight; one at a time each.
@@ -523,7 +605,24 @@ pub enum ApiError {
     ConversationNotFound,
     ConversationBusy,
     FileNotFound,
+    GoalNotFound,
+    InvalidGoal(String),
     Internal,
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self {
+        ApiError::Vault(VaultError::Db(e))
+    }
+}
+
+impl From<GoalError> for ApiError {
+    fn from(e: GoalError) -> Self {
+        match e {
+            GoalError::Invalid(what) => ApiError::InvalidGoal(what),
+            GoalError::Db(e) => e.into(),
+        }
+    }
 }
 
 impl From<AgentError> for ApiError {
@@ -588,6 +687,11 @@ impl IntoResponse for ApiError {
             ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
+            ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::InvalidGoal(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_goal")
+            }
             ApiError::Agent(AgentError::BadHistory(what)) => {
                 detail = Some((*what).to_string());
                 (StatusCode::BAD_REQUEST, "bad_history")

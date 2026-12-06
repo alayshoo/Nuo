@@ -402,6 +402,164 @@ async fn imports_a_strata_backup() {
     assert_eq!(n, 5);
 }
 
+#[tokio::test]
+async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
+    let h = harness(true);
+    let (status, b) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+    h.unlock().await;
+
+    // An empty vault is an empty ledger, not an error.
+    let (status, b) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["transactions"], json!([]));
+    assert_eq!(b["goals"], json!([]));
+
+    let backup = STANDARD.encode(include_bytes!("fixtures/strata-backup.bin"));
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, l) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    for (key, n) in [
+        ("institutions", 2),
+        ("asset_classes", 4),
+        ("products", 3),
+        ("snapshots", 3),
+        ("transactions", 5),
+        ("records", 2),
+    ] {
+        assert_eq!(l[key].as_array().unwrap().len(), n, "{key}");
+    }
+    // Amounts are exact decimal strings; kinds and colours lowercase names.
+    let tx = &l["transactions"][0];
+    assert!(tx["amount"].is_string(), "{tx}");
+    assert!(tx["date"].as_str().unwrap().len() == 10, "{tx}");
+    assert!(l["asset_classes"][0]["series"].is_string());
+    let product_ids: Vec<_> = l["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].clone())
+        .collect();
+    assert!(
+        l["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| product_ids.contains(&t["product_id"]))
+    );
+
+    // Goals: create, list, change, delete.
+    let (status, g) = h
+        .authed(
+            "POST",
+            "/v1/finance/goals",
+            Some(json!({"name": "Jacket", "target": "180.00", "series": "jade"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{g}");
+    assert_eq!(
+        (
+            &g["name"],
+            &g["target"],
+            &g["saved"],
+            &g["currency"],
+            &g["series"]
+        ),
+        (
+            &json!("Jacket"),
+            &json!("180"),
+            &json!("0"),
+            &json!("EUR"),
+            &json!("jade")
+        )
+    );
+    let id = g["id"].as_i64().unwrap();
+    let (status, g) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/finance/goals/{id}"),
+            Some(json!({"saved": "60"})),
+        )
+        .await;
+    assert_eq!((status, &g["saved"]), (StatusCode::OK, &json!("60")));
+    let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
+    assert_eq!(list, json!([g]));
+    let (_, l) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(l["goals"], json!([g]));
+
+    // Every bad body gets the API's error shape, whether the value or the
+    // JSON itself is wrong.
+    for bad in [
+        json!({"name": "", "target": "10", "series": "jade"}),
+        json!({"name": "x", "target": "0", "series": "jade"}),
+        json!({"name": "a\nb", "target": "1", "series": "jade"}),
+        json!({"name": "x", "target": 180, "series": "jade"}),
+        json!({"name": "x", "target": "1", "series": "pink"}),
+        json!({"name": "x", "target": "1"}),
+        json!({"name": "x", "target": "1", "series": "jade", "colour": "red"}),
+    ] {
+        let (status, b) = h
+            .authed("POST", "/v1/finance/goals", Some(bad.clone()))
+            .await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_goal")),
+            "{bad} -> {b}"
+        );
+        assert!(b["detail"].is_string(), "{b}");
+    }
+    let (status, b) = h
+        .authed(
+            "PATCH",
+            "/v1/finance/goals/abc",
+            Some(json!({"saved": "1"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("goal_not_found"))
+    );
+
+    // A Strata re-import replaces the ledger but keeps goals.
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/finance/import/strata",
+            Some(json!({"backup": backup, "passphrase": "correct horse ünïcode", "replace": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let uri = format!("/v1/finance/goals/{id}");
+    assert_eq!(
+        h.authed("DELETE", &uri, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, b) = h.authed("DELETE", &uri, None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("goal_not_found"))
+    );
+    let (status, b) = h.authed("PATCH", &uri, Some(json!({"saved": "1"}))).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("goal_not_found"))
+    );
+}
+
 /// A model that replies from a script, in order (the last reply repeats),
 /// and records the messages it was sent.
 #[derive(Default)]
