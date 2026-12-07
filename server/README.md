@@ -17,7 +17,7 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 | `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
-| `finance` | Finance vault schema (`schema.rs`), its value types, the ledger read (`ledger.rs`), goals (`goals.rs`), and the Strata-V2 backup import (`strata.rs`) |
+| `finance` | Finance vault schema (`schema.rs`), its value types, the ledger read (`ledger.rs`), goals (`goals.rs`), editing holdings (`holdings.rs`), and the Strata-V2 backup import (`strata.rs`) |
 
 ## Develop
 
@@ -60,6 +60,18 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "saved": "0", "currency": "EUR"}` (`saved` and `currency` optional) | 201 and the goal; `invalid_goal` 422 with a `detail` for any bad body (a value out of range, a name with control characters, an amount sent as a number instead of a string, an unknown colour or field), `locked` 423 |
 | PATCH | `/v1/finance/goals/{id}` | any of `name`, `target`, `saved`, `currency`, `series`, and nothing else (not `id` or `created_at`) | the goal as changed; `goal_not_found` 404, `invalid_goal` 422, `locked` 423 |
 | DELETE | `/v1/finance/goals/{id}` | | 204; `goal_not_found` 404, `locked` 423 |
+| POST | `/v1/finance/asset_classes` | `{"name": "Cash", "series": "teal", "is_liability": false, "sort_order": 0}` (the last two optional; the order defaults to after the last class) | 201 and the class as the ledger has it |
+| PATCH | `/v1/finance/asset_classes/{id}` | any of `name`, `series`, `is_liability`, `sort_order` | the class as changed |
+| DELETE | `/v1/finance/asset_classes/{id}` | | 204; `holding_conflict` 409 while a product is in it |
+| POST | `/v1/finance/institutions` | `{"name": "Millennium", "type": "bank", "notes": ""}` (`notes` optional) | 201 and the institution |
+| PATCH | `/v1/finance/institutions/{id}` | any of `name`, `type`, `notes` | the institution as changed |
+| DELETE | `/v1/finance/institutions/{id}` | | 204; `holding_conflict` 409 while it holds products |
+| POST | `/v1/finance/products` | `{"institution_id": 1, "asset_class_id": 1, "name": "Current account", "currency": "EUR", "identifier": "", "archived": false}` (the last three optional) | 201 and the product |
+| PATCH | `/v1/finance/products/{id}` | any of the fields above | the product as changed |
+| DELETE | `/v1/finance/products/{id}` | | 204; its snapshots and transactions go with it |
+| POST | `/v1/finance/snapshots` | `{"product_id": 1, "date": "2026-11-30", "value": "1250.50", "quantity": "3", "note": ""}` (`quantity` and `note` optional) | 201 and the snapshot; `holding_conflict` 409 if the product has one on that date |
+| PATCH | `/v1/finance/snapshots/{id}` | any of `date`, `value`, `quantity` (`null` clears it), `note` | the snapshot as changed; a stored `unit_price` is cleared when the value or quantity changes |
+| DELETE | `/v1/finance/snapshots/{id}` | | 204 |
 
 The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 
@@ -70,6 +82,8 @@ The schema follows the app's model (`android/.../finance/Ledger.kt`), which is S
 Amounts are exact decimals stored as text, dates `YYYY-MM-DD`, enums lowercase.
 
 `GET /v1/finance/ledger` returns everything the app's `Ledger` holds, read in one go so the parts agree: `institutions`, `asset_classes`, `categories` (a sub-category carries its parent's `series`), `products`, `snapshots` and `transactions` (oldest first), `records` (newest first, with `added`, `edited` and `removed` counts), and `goals`. Fields are named as in the schema (`server/src/finance/schema.rs`), in snake_case. Amounts, values, quantities and rates are exact decimal strings in the product's currency; dates are `YYYY-MM-DD`; timestamps are milliseconds since the epoch; kinds, types and colours are lowercase names. There is no paging: years of transactions are a few MB. Goals live in the finance vault too, but outside the ledger proper: a Strata import, `replace` included, leaves them alone. Their amounts are decimal strings as well (`target` above 0, `saved` 0 or more; plain digits with an optional point, at most 28 significant digits), stored normalized (`"180.00"` comes back as `"180"`).
+
+The holdings edits (asset classes, institutions, products, snapshots) are the user's own: they create no record, and a row a record added keeps its `record_id`. Every one answers `invalid_holding` 422 with a `detail` for a bad body (an unknown field, a name over 100 characters or with control characters, a reference to a row that doesn't exist, a value that isn't a plain decimal, a date that isn't `YYYY-MM-DD`), `holding_conflict` 409 with a `detail` when it clashes with what is there (a name taken, a date taken), `not_found` 404 for an unknown id, and `locked` 423 while the vault is locked. Values may be negative (an overdrawn account); liabilities still store what is owed as a positive value.
 
 ## Importing from Strata
 

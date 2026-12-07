@@ -29,7 +29,11 @@ use crate::{
     chat,
     finance::{
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
-        ledger::{self, Ledger},
+        holdings::{
+            self, AssetClassChange, HoldingError, InstitutionChange, NewAssetClass, NewInstitution,
+            NewProduct, NewSnapshot, ProductChange, SnapshotChange,
+        },
+        ledger::{self, AssetClass, Institution, Ledger, Product, Snapshot},
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
@@ -120,6 +124,26 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/finance/goals/{id}",
             patch(update_goal).delete(delete_goal),
+        )
+        .route("/v1/finance/institutions", post(create_institution))
+        .route(
+            "/v1/finance/institutions/{id}",
+            patch(update_institution).delete(delete_institution),
+        )
+        .route("/v1/finance/asset_classes", post(create_asset_class))
+        .route(
+            "/v1/finance/asset_classes/{id}",
+            patch(update_asset_class).delete(delete_asset_class),
+        )
+        .route("/v1/finance/products", post(create_product))
+        .route(
+            "/v1/finance/products/{id}",
+            patch(update_product).delete(delete_product),
+        )
+        .route("/v1/finance/snapshots", post(create_snapshot))
+        .route(
+            "/v1/finance/snapshots/{id}",
+            patch(update_snapshot).delete(delete_snapshot),
         )
         .route(
             "/v1/chat",
@@ -544,6 +568,147 @@ async fn delete_goal(
     }
 }
 
+/// A holdings body axum couldn't read is `invalid_holding`, like a refused value.
+fn holding_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidHolding(e.body_text()))
+}
+
+fn holding_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::HoldingNotFound)
+}
+
+async fn create_institution(
+    State(state): State<AppState>,
+    body: Result<Json<NewInstitution>, JsonRejection>,
+) -> Result<(StatusCode, Json<Institution>), ApiError> {
+    let body = holding_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let row = finance_db(&state, move |c| {
+        Ok(holdings::create_institution(c, body, now)?)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_institution(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<InstitutionChange>, JsonRejection>,
+) -> Result<Json<Institution>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| {
+            Ok(holdings::update_institution(c, id, body)?)
+        })
+        .await?,
+    ))
+}
+
+async fn delete_institution(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_institution(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_asset_class(
+    State(state): State<AppState>,
+    body: Result<Json<NewAssetClass>, JsonRejection>,
+) -> Result<(StatusCode, Json<AssetClass>), ApiError> {
+    let body = holding_body(body)?;
+    let row = finance_db(&state, move |c| Ok(holdings::create_asset_class(c, body)?)).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_asset_class(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<AssetClassChange>, JsonRejection>,
+) -> Result<Json<AssetClass>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| {
+            Ok(holdings::update_asset_class(c, id, body)?)
+        })
+        .await?,
+    ))
+}
+
+async fn delete_asset_class(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_asset_class(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_product(
+    State(state): State<AppState>,
+    body: Result<Json<NewProduct>, JsonRejection>,
+) -> Result<(StatusCode, Json<Product>), ApiError> {
+    let body = holding_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let row = finance_db(&state, move |c| Ok(holdings::create_product(c, body, now)?)).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<ProductChange>, JsonRejection>,
+) -> Result<Json<Product>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| Ok(holdings::update_product(c, id, body)?)).await?,
+    ))
+}
+
+async fn delete_product(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_product(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_snapshot(
+    State(state): State<AppState>,
+    body: Result<Json<NewSnapshot>, JsonRejection>,
+) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
+    let body = holding_body(body)?;
+    let row = finance_db(&state, move |c| Ok(holdings::create_snapshot(c, body)?)).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_snapshot(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<SnapshotChange>, JsonRejection>,
+) -> Result<Json<Snapshot>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| Ok(holdings::update_snapshot(c, id, body)?)).await?,
+    ))
+}
+
+async fn delete_snapshot(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_snapshot(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Marks a conversation as having a turn in flight; one at a time each.
 struct Busy {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -868,6 +1033,9 @@ pub enum ApiError {
     FileNotFound,
     GoalNotFound,
     InvalidGoal(String),
+    HoldingNotFound,
+    InvalidHolding(String),
+    HoldingConflict(String),
     InvalidSettings(String),
     InvalidKdf(String),
     /// Seconds until the next attempt.
@@ -886,6 +1054,17 @@ impl From<GoalError> for ApiError {
         match e {
             GoalError::Invalid(what) => ApiError::InvalidGoal(what),
             GoalError::Db(e) => e.into(),
+        }
+    }
+}
+
+impl From<HoldingError> for ApiError {
+    fn from(e: HoldingError) -> Self {
+        match e {
+            HoldingError::Invalid(what) => ApiError::InvalidHolding(what),
+            HoldingError::Conflict(what) => ApiError::HoldingConflict(what),
+            HoldingError::NotFound => ApiError::HoldingNotFound,
+            HoldingError::Db(e) => e.into(),
         }
     }
 }
@@ -940,6 +1119,15 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::HoldingNotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ApiError::InvalidHolding(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_holding")
+            }
+            ApiError::HoldingConflict(what) => {
+                detail = Some(what.clone());
+                (StatusCode::CONFLICT, "holding_conflict")
+            }
             ApiError::InvalidKdf(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_kdf")

@@ -4,6 +4,7 @@
 //! imports, and the app's eight-hue chart palette.
 
 pub mod goals;
+pub mod holdings;
 pub mod ledger;
 pub mod model;
 pub mod schema;

@@ -116,6 +116,7 @@ fun Ledger.has(kind: WidgetKind): Boolean {
     fun has(m: Metric): Boolean = when (m) {
         is Metric.AssetClassValue -> assetClasses.any { it.id == m.id }
         is Metric.InstitutionValue -> institutions.any { it.id == m.id }
+        is Metric.ProductValue -> products.any { it.id == m.id }
         is Metric.CategorySpending -> category(m.id) != null
         else -> true
     }
@@ -132,6 +133,7 @@ fun Ledger.label(metric: Metric): String = when (metric) {
     Metric.NetWorth -> "Net worth"
     is Metric.AssetClassValue -> assetClasses.firstOrNull { it.id == metric.id }?.name ?: "Asset class"
     is Metric.InstitutionValue -> institutions.firstOrNull { it.id == metric.id }?.name ?: "Institution"
+    is Metric.ProductValue -> products.firstOrNull { it.id == metric.id }?.name ?: "Product"
     Metric.Income -> "Income"
     Metric.Spending -> "Spending"
     Metric.Saved -> "Saved"

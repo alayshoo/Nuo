@@ -523,6 +523,114 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
     );
 }
 
+#[tokio::test]
+async fn holdings_are_built_and_edited_from_an_empty_vault() {
+    let h = harness(true);
+    h.unlock().await;
+    let post = |uri: &'static str, body: Value| {
+        let h = &h;
+        async move { h.authed("POST", uri, Some(body)).await }
+    };
+
+    let (status, class) = post(
+        "/v1/finance/asset_classes",
+        json!({"name": "Cash", "series": "teal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{class}");
+    let (status, bank) = post(
+        "/v1/finance/institutions",
+        json!({"name": "Millennium", "type": "bank"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{bank}");
+    let (status, product) = post(
+        "/v1/finance/products",
+        json!({"institution_id": bank["id"], "asset_class_id": class["id"], "name": "Current account"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{product}");
+    let (status, snap) = post(
+        "/v1/finance/snapshots",
+        json!({"product_id": product["id"], "date": "2026-11-30", "value": "1250.50"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+
+    // The ledger holds them as they were sent back.
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["institutions"], json!([bank]));
+    assert_eq!(ledger["asset_classes"], json!([class]));
+    assert_eq!(ledger["products"], json!([product]));
+    assert_eq!(ledger["snapshots"], json!([snap]));
+
+    let uri = format!("/v1/finance/snapshots/{}", snap["id"]);
+    let (status, b) = h
+        .authed(
+            "PATCH",
+            &uri,
+            Some(json!({"value": "1300", "quantity": null})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["value"].as_str()),
+        (StatusCode::OK, Some("1300"))
+    );
+
+    // Refusals say what is wrong, in the API's error shape.
+    let (status, b) = post(
+        "/v1/finance/snapshots",
+        json!({"product_id": product["id"], "date": "2026-11-30", "value": "1"}),
+    )
+    .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("holding_conflict"))
+    );
+    let (status, b) = post(
+        "/v1/finance/snapshots",
+        json!({"product_id": product["id"], "date": "yesterday", "value": "1"}),
+    )
+    .await;
+    assert_eq!(
+        (status, b["error"].as_str(), b["detail"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("invalid_holding"),
+            Some("date must be YYYY-MM-DD")
+        )
+    );
+    let (status, b) = post("/v1/finance/products", json!({"name": 3})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_holding"))
+    );
+    let bank_uri = format!("/v1/finance/institutions/{}", bank["id"]);
+    let (status, b) = h.authed("DELETE", &bank_uri, None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("holding_conflict"))
+    );
+
+    // Deleting the product takes its snapshots; then the bank can go.
+    let product_uri = format!("/v1/finance/products/{}", product["id"]);
+    assert_eq!(
+        h.authed("DELETE", &product_uri, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        h.authed("DELETE", &bank_uri, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, b) = h.authed("PATCH", &uri, Some(json!({"value": "1"}))).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["snapshots"], json!([]));
+}
+
 /// A model that replies from a script, in order (the last reply repeats),
 /// and records the messages it was sent.
 #[derive(Default)]

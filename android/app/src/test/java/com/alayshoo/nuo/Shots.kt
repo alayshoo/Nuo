@@ -9,6 +9,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -94,9 +95,11 @@ class Shots {
         "light_chat", "chat_light_steps", "chat_light_working", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
-        "pages_light_menu", "pages_light_holdings", "pages_light_transactions",
+        "pages_light_menu", "pages_light_transactions",
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
         "touch_stacked_picked", "rate_capped_detail",
+        "holdings_overview", "holdings_institution", "holdings_product", "holdings_snapshots",
+        "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
 
@@ -438,6 +441,67 @@ class Shots {
         compose.onNodeWithText("Create").performClick()
         advance(2_500)
         save("goals_new_added")
+    }
+
+    /**
+     * Holdings: the overview, an institution and a product opened up with their
+     * value over time, the product's snapshots, and editing one.
+     */
+    @Test
+    fun holdings() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Holdings")[0].performClick()
+        advance(1_500)
+        save("holdings_overview")
+        compose.onNodeWithText("Trading 212").performClick()
+        advance(1_500)
+        save("holdings_institution")
+        compose.onNodeWithText("Vanguard FTSE All-World").performClick()
+        advance(1_500)
+        save("holdings_product")
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("holdings_snapshots")
+
+        // The latest snapshot, edited.
+        val latest = com.alayshoo.nuo.finance.DemoLedger.ledger.snapshots.filter { it.productId == 3L }.maxBy { it.date }
+        val day = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK).format(latest.date)
+        compose.onNodeWithText(day).performClick()
+        advance(1_500)
+        save("holdings_edit_snapshot")
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText(latest.value.stripTrailingZeros().toPlainString()))
+            .performTextReplacement("15000")
+        compose.onNodeWithText("Save").performClick()
+        advance(1_500)
+        compose.onNodeWithText("€15,000.00").assertExists()
+
+        // A new snapshot starts on today, empty.
+        compose.onNodeWithText("Snapshot").performClick()
+        advance(1_500)
+        save("holdings_new_snapshot")
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_000)
+
+        // The product itself.
+        compose.onNodeWithContentDescription("Edit product").performClick()
+        advance(1_500)
+        save("holdings_edit_product")
+        compose.onNodeWithText("Delete product").performClick()
+        advance(500)
+        compose.onNodeWithText("Delete Vanguard FTSE All-World and its history? Tap again to delete").performClick()
+        advance(2_000)
+        // Gone, and its page with it: back on the institution.
+        compose.onNodeWithTag("institution-3").assertExists()
+        compose.onAllNodesWithText("Vanguard FTSE All-World").assertCountEquals(0)
+
+        // An institution that still holds something can't be deleted.
+        compose.onNodeWithContentDescription("Edit institution").performClick()
+        advance(1_500)
+        save("holdings_edit_institution")
     }
 
     /** The Finance menu and each page behind it, in both themes. */

@@ -75,6 +75,34 @@ class ServerEndToEnd {
         api.deleteGoal(goal.id)
         assertTrue(api.ledger().goals.none { it.id == goal.id })
 
+        // Holdings, as the app edits them: a class, an institution, a product and its snapshots.
+        val cls = api.saveAssetClass(com.alayshoo.nuo.finance.AssetClass(0, "E2E cash", Series.Teal, false))
+        val bank = api.saveInstitution(com.alayshoo.nuo.finance.Institution(0, "E2E bank", com.alayshoo.nuo.finance.InstitutionType.Bank))
+        val acct = api.saveProduct(com.alayshoo.nuo.finance.Product(0, bank.id, cls.id, "E2E account"))
+        val snap = api.saveSnapshot(com.alayshoo.nuo.finance.Snapshot(acct.id, java.time.LocalDate.of(2026, 11, 30), BigDecimal("1250.50"), note = "Statement"))
+        assertEquals(BigDecimal("1250.5"), snap.value)
+        assertEquals("Statement", snap.note)
+        val moved = api.saveSnapshot(snap.copy(value = BigDecimal("1300"), quantity = BigDecimal("2")))
+        assertEquals(snap.id, moved.id)
+        assertEquals(BigDecimal("2"), moved.quantity)
+        assertEquals(null, api.saveSnapshot(moved.copy(quantity = null)).quantity)
+        val renamed = api.saveInstitution(bank.copy(name = "E2E bank renamed", notes = "Salary"))
+        assertEquals("Salary", renamed.notes)
+        assertEquals(true, api.saveProduct(acct.copy(archived = true)).archived)
+        val taken = try { api.saveSnapshot(snap.copy(id = 0)); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_conflict", taken)
+        val held = try { api.deleteHolding("institutions", bank.id); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_conflict", held)
+        val read = api.ledger()
+        assertEquals(BigDecimal("1300"), read.snapshots.single { it.id == snap.id }.value)
+        assertEquals("E2E bank renamed", read.institutions.single { it.id == bank.id }.name)
+        api.deleteHolding("products", acct.id)
+        assertTrue(api.ledger().snapshots.none { it.id == snap.id })
+        api.deleteHolding("institutions", bank.id)
+        api.deleteHolding("asset_classes", cls.id)
+        val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
+        assertEquals("not_found", gone)
+
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
         kotlinx.coroutines.delay(1_500)
         val old = api.token

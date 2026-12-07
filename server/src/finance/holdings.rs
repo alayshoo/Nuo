@@ -1,0 +1,793 @@
+//! Editing what the user holds: institutions, the products at them, and the
+//! snapshots that value those products over time. Rows come back in the
+//! ledger's shape (`ledger.rs`), so the app can put them straight in place.
+//!
+//! These are the user's own edits: they carry no record. A row a record added
+//! keeps its `record_id` when edited.
+
+use chrono::NaiveDate;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Deserializer};
+
+use super::goals::decimal;
+use super::ledger::{AssetClass, Institution, Product, Snapshot};
+use super::model::{InstitutionType, Series};
+
+/// Why an edit was refused; safe to show (names the field, not the value).
+#[derive(Debug, thiserror::Error)]
+pub enum HoldingError {
+    #[error("{0}")]
+    Invalid(String),
+    /// It clashes with what is there: a name or a date already taken, or an
+    /// institution that still holds products.
+    #[error("{0}")]
+    Conflict(String),
+    #[error("not found")]
+    NotFound,
+    #[error(transparent)]
+    Db(#[from] rusqlite::Error),
+}
+
+type Result<T> = std::result::Result<T, HoldingError>;
+
+pub const MAX_NAME_CHARS: usize = 100;
+pub const MAX_TEXT_CHARS: usize = 2000;
+
+/// A field that may be sent as `null` to clear it: absent is `None`, `null`
+/// is `Some(None)`.
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+// Institutions
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewInstitution {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: InstitutionType,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstitutionChange {
+    pub name: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<InstitutionType>,
+    pub notes: Option<String>,
+}
+
+pub fn institution(conn: &Connection, id: i64) -> rusqlite::Result<Option<Institution>> {
+    conn.query_row(
+        "SELECT id, name, type, notes FROM institutions WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Institution {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                notes: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn create_institution(conn: &Connection, new: NewInstitution, now: i64) -> Result<Institution> {
+    let name = name(&new.name)?;
+    let notes = text("notes", new.notes.as_deref().unwrap_or(""))?;
+    conn.execute(
+        "INSERT INTO institutions (name, type, notes, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![name, new.kind.as_str(), notes, now],
+    )
+    .map_err(taken("an institution with that name already exists"))?;
+    Ok(institution(conn, conn.last_insert_rowid())?.expect("just inserted"))
+}
+
+pub fn update_institution(
+    conn: &Connection,
+    id: i64,
+    change: InstitutionChange,
+) -> Result<Institution> {
+    let mut i = institution(conn, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(n) = &change.name {
+        i.name = name(n)?;
+    }
+    if let Some(k) = change.kind {
+        i.kind = k.as_str().to_string();
+    }
+    if let Some(n) = &change.notes {
+        i.notes = text("notes", n)?;
+    }
+    conn.execute(
+        "UPDATE institutions SET name = ?2, type = ?3, notes = ?4 WHERE id = ?1",
+        params![id, i.name, i.kind, i.notes],
+    )
+    .map_err(taken("an institution with that name already exists"))?;
+    Ok(i)
+}
+
+/// Only an institution that holds nothing: its products, and their history,
+/// are never removed along with it.
+pub fn delete_institution(conn: &Connection, id: i64) -> Result<()> {
+    institution(conn, id)?.ok_or(HoldingError::NotFound)?;
+    let held: i64 = conn.query_row(
+        "SELECT count(*) FROM products WHERE institution_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if held > 0 {
+        return Err(HoldingError::Conflict(
+            "it still holds products: move or delete them first".into(),
+        ));
+    }
+    conn.execute("DELETE FROM institutions WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// Asset classes
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAssetClass {
+    pub name: String,
+    pub series: Series,
+    #[serde(default)]
+    pub is_liability: bool,
+    /// Defaults to after the last one.
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetClassChange {
+    pub name: Option<String>,
+    pub series: Option<Series>,
+    pub is_liability: Option<bool>,
+    pub sort_order: Option<i64>,
+}
+
+pub fn asset_class(conn: &Connection, id: i64) -> rusqlite::Result<Option<AssetClass>> {
+    conn.query_row(
+        "SELECT id, name, series, is_liability, sort_order FROM asset_classes WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(AssetClass {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                series: r.get(2)?,
+                is_liability: r.get(3)?,
+                sort_order: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+}
+
+const CLASS_TAKEN: &str = "an asset class with that name already exists";
+
+pub fn create_asset_class(conn: &Connection, new: NewAssetClass) -> Result<AssetClass> {
+    let name = name(&new.name)?;
+    let order = match new.sort_order {
+        Some(o) => o,
+        None => conn.query_row(
+            "SELECT coalesce(max(sort_order) + 1, 0) FROM asset_classes",
+            [],
+            |r| r.get(0),
+        )?,
+    };
+    conn.execute(
+        "INSERT INTO asset_classes (name, series, is_liability, sort_order) VALUES (?1, ?2, ?3, ?4)",
+        params![name, new.series.as_str(), new.is_liability, order],
+    )
+    .map_err(taken(CLASS_TAKEN))?;
+    Ok(asset_class(conn, conn.last_insert_rowid())?.expect("just inserted"))
+}
+
+pub fn update_asset_class(
+    conn: &Connection,
+    id: i64,
+    change: AssetClassChange,
+) -> Result<AssetClass> {
+    let mut a = asset_class(conn, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(n) = &change.name {
+        a.name = name(n)?;
+    }
+    if let Some(s) = change.series {
+        a.series = s.as_str().to_string();
+    }
+    if let Some(l) = change.is_liability {
+        a.is_liability = l;
+    }
+    if let Some(o) = change.sort_order {
+        a.sort_order = o;
+    }
+    conn.execute(
+        "UPDATE asset_classes SET name = ?2, series = ?3, is_liability = ?4, sort_order = ?5
+         WHERE id = ?1",
+        params![id, a.name, a.series, a.is_liability, a.sort_order],
+    )
+    .map_err(taken(CLASS_TAKEN))?;
+    Ok(a)
+}
+
+/// Only a class no product is in.
+pub fn delete_asset_class(conn: &Connection, id: i64) -> Result<()> {
+    asset_class(conn, id)?.ok_or(HoldingError::NotFound)?;
+    let used: i64 = conn.query_row(
+        "SELECT count(*) FROM products WHERE asset_class_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if used > 0 {
+        return Err(HoldingError::Conflict(
+            "products are still in it: move them to another class first".into(),
+        ));
+    }
+    conn.execute("DELETE FROM asset_classes WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// Products
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewProduct {
+    pub institution_id: i64,
+    pub asset_class_id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub identifier: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductChange {
+    pub institution_id: Option<i64>,
+    pub asset_class_id: Option<i64>,
+    pub name: Option<String>,
+    pub currency: Option<String>,
+    pub identifier: Option<String>,
+    pub archived: Option<bool>,
+}
+
+pub fn product(conn: &Connection, id: i64) -> rusqlite::Result<Option<Product>> {
+    conn.query_row(
+        "SELECT id, institution_id, asset_class_id, name, currency, identifier, archived, record_id
+         FROM products WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Product {
+                id: r.get(0)?,
+                institution_id: r.get(1)?,
+                asset_class_id: r.get(2)?,
+                name: r.get(3)?,
+                currency: r.get(4)?,
+                identifier: r.get(5)?,
+                archived: r.get(6)?,
+                record_id: r.get(7)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn create_product(conn: &Connection, new: NewProduct, now: i64) -> Result<Product> {
+    let name = name(&new.name)?;
+    let currency = currency(new.currency.as_deref().unwrap_or("EUR"))?;
+    let identifier = text("identifier", new.identifier.as_deref().unwrap_or(""))?;
+    exists(conn, "institutions", new.institution_id, "institution")?;
+    exists(conn, "asset_classes", new.asset_class_id, "asset class")?;
+    conn.execute(
+        "INSERT INTO products (institution_id, asset_class_id, name, currency, identifier, archived, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            new.institution_id,
+            new.asset_class_id,
+            name,
+            currency,
+            identifier,
+            new.archived.unwrap_or(false),
+            now
+        ],
+    )?;
+    Ok(product(conn, conn.last_insert_rowid())?.expect("just inserted"))
+}
+
+pub fn update_product(conn: &Connection, id: i64, change: ProductChange) -> Result<Product> {
+    let mut p = product(conn, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(i) = change.institution_id {
+        exists(conn, "institutions", i, "institution")?;
+        p.institution_id = i;
+    }
+    if let Some(a) = change.asset_class_id {
+        exists(conn, "asset_classes", a, "asset class")?;
+        p.asset_class_id = a;
+    }
+    if let Some(n) = &change.name {
+        p.name = name(n)?;
+    }
+    if let Some(c) = &change.currency {
+        p.currency = currency(c)?;
+    }
+    if let Some(i) = &change.identifier {
+        p.identifier = text("identifier", i)?;
+    }
+    if let Some(a) = change.archived {
+        p.archived = a;
+    }
+    conn.execute(
+        "UPDATE products SET institution_id = ?2, asset_class_id = ?3, name = ?4, currency = ?5,
+         identifier = ?6, archived = ?7 WHERE id = ?1",
+        params![
+            id,
+            p.institution_id,
+            p.asset_class_id,
+            p.name,
+            p.currency,
+            p.identifier,
+            p.archived
+        ],
+    )?;
+    Ok(p)
+}
+
+/// Removes the product with its snapshots and transactions.
+pub fn delete_product(conn: &Connection, id: i64) -> Result<()> {
+    match conn.execute("DELETE FROM products WHERE id = ?1", [id])? {
+        0 => Err(HoldingError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+// Snapshots
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewSnapshot {
+    pub product_id: i64,
+    pub date: String,
+    pub value: String,
+    #[serde(default)]
+    pub quantity: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotChange {
+    pub date: Option<String>,
+    pub value: Option<String>,
+    /// `null` clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    pub quantity: Option<Option<String>>,
+    pub note: Option<String>,
+}
+
+pub fn snapshot(conn: &Connection, id: i64) -> rusqlite::Result<Option<Snapshot>> {
+    conn.query_row(
+        "SELECT id, product_id, date, value, quantity, unit_price, note, record_id
+         FROM snapshots WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Snapshot {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                date: r.get(2)?,
+                value: r.get(3)?,
+                quantity: r.get(4)?,
+                unit_price: r.get(5)?,
+                note: r.get(6)?,
+                record_id: r.get(7)?,
+            })
+        },
+    )
+    .optional()
+}
+
+const SNAPSHOT_TAKEN: &str = "this product already has a snapshot on that date";
+
+pub fn create_snapshot(conn: &Connection, new: NewSnapshot) -> Result<Snapshot> {
+    exists(conn, "products", new.product_id, "product")?;
+    let date = date(&new.date)?;
+    let value = amount("value", &new.value)?;
+    let quantity = new
+        .quantity
+        .as_deref()
+        .map(|q| amount("quantity", q))
+        .transpose()?;
+    let note = text("note", new.note.as_deref().unwrap_or(""))?;
+    conn.execute(
+        "INSERT INTO snapshots (product_id, date, value, quantity, note) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![new.product_id, date, value, quantity, note],
+    )
+    .map_err(taken(SNAPSHOT_TAKEN))?;
+    Ok(snapshot(conn, conn.last_insert_rowid())?.expect("just inserted"))
+}
+
+/// A unit price that no longer matches the value or quantity is dropped
+/// rather than left wrong.
+pub fn update_snapshot(conn: &Connection, id: i64, change: SnapshotChange) -> Result<Snapshot> {
+    let mut s = snapshot(conn, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(d) = &change.date {
+        s.date = date(d)?;
+    }
+    if let Some(v) = &change.value {
+        let v = amount("value", v)?;
+        if v != s.value {
+            s.unit_price = None;
+        }
+        s.value = v;
+    }
+    if let Some(q) = &change.quantity {
+        let q = q.as_deref().map(|q| amount("quantity", q)).transpose()?;
+        if q != s.quantity {
+            s.unit_price = None;
+        }
+        s.quantity = q;
+    }
+    if let Some(n) = &change.note {
+        s.note = text("note", n)?;
+    }
+    conn.execute(
+        "UPDATE snapshots SET date = ?2, value = ?3, quantity = ?4, unit_price = ?5, note = ?6
+         WHERE id = ?1",
+        params![id, s.date, s.value, s.quantity, s.unit_price, s.note],
+    )
+    .map_err(taken(SNAPSHOT_TAKEN))?;
+    Ok(s)
+}
+
+pub fn delete_snapshot(conn: &Connection, id: i64) -> Result<()> {
+    match conn.execute("DELETE FROM snapshots WHERE id = ?1", [id])? {
+        0 => Err(HoldingError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+// Checks
+
+fn exists(conn: &Connection, table: &str, id: i64, what: &str) -> Result<()> {
+    let found = conn
+        .query_row(
+            &format!("SELECT 1 FROM {table} WHERE id = ?1"),
+            [id],
+            |_| Ok(()),
+        )
+        .optional()?;
+    found.ok_or_else(|| HoldingError::Invalid(format!("there is no such {what}")))
+}
+
+/// A unique constraint broken is a conflict worth explaining; anything else
+/// stays a database error.
+fn taken(what: &'static str) -> impl Fn(rusqlite::Error) -> HoldingError {
+    move |e| match e.sqlite_error_code() {
+        Some(ErrorCode::ConstraintViolation) => HoldingError::Conflict(what.into()),
+        _ => HoldingError::Db(e),
+    }
+}
+
+fn name(raw: &str) -> Result<String> {
+    let n = raw.trim();
+    if n.is_empty() || n.chars().count() > MAX_NAME_CHARS {
+        return Err(HoldingError::Invalid(format!(
+            "name must be 1 to {MAX_NAME_CHARS} characters"
+        )));
+    }
+    if n.chars().any(char::is_control) {
+        return Err(HoldingError::Invalid(
+            "name must not contain control characters".into(),
+        ));
+    }
+    Ok(n.to_string())
+}
+
+/// Free text such as notes: trimmed, any length up to a limit, line breaks allowed.
+fn text(field: &str, raw: &str) -> Result<String> {
+    let t = raw.trim();
+    if t.chars().count() > MAX_TEXT_CHARS {
+        return Err(HoldingError::Invalid(format!(
+            "{field} must be at most {MAX_TEXT_CHARS} characters"
+        )));
+    }
+    if t.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(HoldingError::Invalid(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(t.to_string())
+}
+
+fn currency(raw: &str) -> Result<String> {
+    if raw.len() == 3 && raw.bytes().all(|b| b.is_ascii_uppercase()) {
+        Ok(raw.to_string())
+    } else {
+        Err(HoldingError::Invalid(
+            "currency must be three capital letters, such as EUR".into(),
+        ))
+    }
+}
+
+/// Any plain decimal, negative included (an overdrawn account, a short position).
+fn amount(field: &str, raw: &str) -> Result<String> {
+    decimal(raw)
+        .map(|d: Decimal| d.normalize().to_string())
+        .ok_or_else(|| HoldingError::Invalid(format!("{field} must be a plain decimal")))
+}
+
+fn date(raw: &str) -> Result<String> {
+    match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        Ok(d) if raw.len() == 10 => Ok(d.format("%Y-%m-%d").to_string()),
+        _ => Err(HoldingError::Invalid("date must be YYYY-MM-DD".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::test_db as db;
+
+    fn setup(c: &Connection) -> (Institution, i64) {
+        c.execute(
+            "INSERT INTO asset_classes (name, series) VALUES ('Cash', 'teal')",
+            [],
+        )
+        .unwrap();
+        let bank = create_institution(
+            c,
+            NewInstitution {
+                name: " Millennium ".into(),
+                kind: InstitutionType::Bank,
+                notes: None,
+            },
+            1,
+        )
+        .unwrap();
+        (bank, c.last_insert_rowid())
+    }
+
+    fn new_product(institution_id: i64) -> NewProduct {
+        NewProduct {
+            institution_id,
+            asset_class_id: 1,
+            name: "Current account".into(),
+            currency: None,
+            identifier: Some("PT50 …1234".into()),
+            archived: None,
+        }
+    }
+
+    fn new_snapshot(product_id: i64, date: &str, value: &str) -> NewSnapshot {
+        NewSnapshot {
+            product_id,
+            date: date.into(),
+            value: value.into(),
+            quantity: None,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn institutions_are_added_renamed_and_removed_only_when_empty() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        assert_eq!(
+            (bank.name.as_str(), bank.kind.as_str()),
+            ("Millennium", "bank")
+        );
+        let dup = NewInstitution {
+            name: "Millennium".into(),
+            kind: InstitutionType::Broker,
+            notes: None,
+        };
+        assert!(matches!(
+            create_institution(&c, dup, 2),
+            Err(HoldingError::Conflict(_))
+        ));
+
+        let b = update_institution(
+            &c,
+            bank.id,
+            InstitutionChange {
+                name: Some("Millennium BCP".into()),
+                notes: Some("Salary goes here".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (b.name.as_str(), b.notes.as_str()),
+            ("Millennium BCP", "Salary goes here")
+        );
+
+        let p = create_product(&c, new_product(bank.id), 3).unwrap();
+        assert!(matches!(
+            delete_institution(&c, bank.id),
+            Err(HoldingError::Conflict(_))
+        ));
+        delete_product(&c, p.id).unwrap();
+        delete_institution(&c, bank.id).unwrap();
+        assert!(matches!(
+            delete_institution(&c, bank.id),
+            Err(HoldingError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn asset_classes_go_last_by_default_and_only_when_unused() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let new = |name: &str| NewAssetClass {
+            name: name.into(),
+            series: Series::Coral,
+            is_liability: true,
+            sort_order: None,
+        };
+        let card = create_asset_class(&c, new("Credit card")).unwrap();
+        assert_eq!((card.sort_order, card.is_liability), (1, true));
+        assert!(matches!(
+            create_asset_class(&c, new("Credit card")),
+            Err(HoldingError::Conflict(_))
+        ));
+        let card = update_asset_class(
+            &c,
+            card.id,
+            AssetClassChange {
+                name: Some("Credit".into()),
+                series: Some(Series::Violet),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (card.name.as_str(), card.series.as_str()),
+            ("Credit", "violet")
+        );
+        let mut p = new_product(bank.id);
+        p.asset_class_id = card.id;
+        let p = create_product(&c, p, 1).unwrap();
+        assert!(matches!(
+            delete_asset_class(&c, card.id),
+            Err(HoldingError::Conflict(_))
+        ));
+        delete_product(&c, p.id).unwrap();
+        delete_asset_class(&c, card.id).unwrap();
+    }
+
+    #[test]
+    fn products_are_checked_against_what_they_point_at() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let p = create_product(&c, new_product(bank.id), 1).unwrap();
+        assert_eq!((p.currency.as_str(), p.archived), ("EUR", false));
+        assert!(matches!(
+            create_product(&c, new_product(99), 1),
+            Err(HoldingError::Invalid(_))
+        ));
+        let bad = ProductChange {
+            asset_class_id: Some(42),
+            ..Default::default()
+        };
+        assert!(matches!(
+            update_product(&c, p.id, bad),
+            Err(HoldingError::Invalid(_))
+        ));
+        let p = update_product(
+            &c,
+            p.id,
+            ProductChange {
+                name: Some("Savings".into()),
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((p.name.as_str(), p.archived), ("Savings", true));
+        assert_eq!(product(&c, p.id).unwrap().unwrap().name, "Savings");
+    }
+
+    #[test]
+    fn snapshots_take_one_date_each_and_go_with_their_product() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let p = create_product(&c, new_product(bank.id), 1).unwrap();
+        let s = create_snapshot(&c, new_snapshot(p.id, "2026-11-30", "1250.50")).unwrap();
+        assert_eq!(s.value, "1250.5");
+        assert!(matches!(
+            create_snapshot(&c, new_snapshot(p.id, "2026-11-30", "1")),
+            Err(HoldingError::Conflict(_))
+        ));
+        let s2 = create_snapshot(&c, new_snapshot(p.id, "2026-10-31", "-20")).unwrap();
+        assert!(matches!(
+            update_snapshot(
+                &c,
+                s2.id,
+                SnapshotChange {
+                    date: Some("2026-11-30".into()),
+                    ..Default::default()
+                }
+            ),
+            Err(HoldingError::Conflict(_))
+        ));
+        for bad in ["2026-13-01", "2026-1-1", "30/11/2026"] {
+            assert!(matches!(
+                create_snapshot(&c, new_snapshot(p.id, bad, "1")),
+                Err(HoldingError::Invalid(_))
+            ));
+        }
+        assert!(matches!(
+            create_snapshot(&c, new_snapshot(p.id, "2026-09-30", "1e3")),
+            Err(HoldingError::Invalid(_))
+        ));
+
+        // A quantity is set, then cleared with null.
+        let s = update_snapshot(
+            &c,
+            s.id,
+            SnapshotChange {
+                quantity: Some(Some("3".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(s.quantity.as_deref(), Some("3"));
+        let change: SnapshotChange = serde_json::from_str(r#"{"quantity": null}"#).unwrap();
+        let s = update_snapshot(&c, s.id, change).unwrap();
+        assert_eq!(s.quantity, None);
+        let change: SnapshotChange = serde_json::from_str(r#"{"note": "From the app"}"#).unwrap();
+        assert_eq!(change.quantity, None);
+
+        delete_snapshot(&c, s2.id).unwrap();
+        assert!(matches!(
+            delete_snapshot(&c, s2.id),
+            Err(HoldingError::NotFound)
+        ));
+        delete_product(&c, p.id).unwrap();
+        assert_eq!(snapshot(&c, s.id).unwrap(), None);
+    }
+
+    #[test]
+    fn an_edited_value_drops_a_unit_price_it_no_longer_matches() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let p = create_product(&c, new_product(bank.id), 1).unwrap();
+        let s = create_snapshot(&c, new_snapshot(p.id, "2026-11-30", "100")).unwrap();
+        c.execute(
+            "UPDATE snapshots SET unit_price = '10', quantity = '10' WHERE id = ?1",
+            [s.id],
+        )
+        .unwrap();
+        let same = update_snapshot(
+            &c,
+            s.id,
+            SnapshotChange {
+                value: Some("100.00".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(same.unit_price.as_deref(), Some("10"));
+        let moved = update_snapshot(
+            &c,
+            s.id,
+            SnapshotChange {
+                value: Some("120".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(moved.unit_price, None);
+    }
+}

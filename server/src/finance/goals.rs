@@ -166,7 +166,7 @@ fn name(raw: &str) -> Result<String, GoalError> {
 /// A plain decimal, exactly: digits with an optional sign and point, no
 /// exponents, separators or spaces, and few enough digits that nothing is
 /// rounded away.
-fn decimal(raw: &str) -> Option<Decimal> {
+pub(crate) fn decimal(raw: &str) -> Option<Decimal> {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
     if int.is_empty()

@@ -81,6 +81,7 @@ class WidgetStore(context: Context, private val defaults: List<Widget> = Default
             key == Metric.Saved.key -> Metric.Saved
             key == Metric.SavingsRate.key -> Metric.SavingsRate
             key.startsWith("class-") -> Metric.AssetClassValue(key.removePrefix("class-").toLong())
+            key.startsWith("prod-") -> Metric.ProductValue(key.removePrefix("prod-").toLong())
             key.startsWith("inst-") -> Metric.InstitutionValue(key.removePrefix("inst-").toLong())
             key.startsWith("cat-") -> Metric.CategorySpending(key.removePrefix("cat-").toLong())
             else -> null
