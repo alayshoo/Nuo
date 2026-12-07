@@ -115,18 +115,21 @@ pub fn apply(
     now: i64,
 ) -> Result<Settings, SettingsError> {
     use secrecy::ExposeSecret;
-    if change.chat_model.is_some() && change.chat_reasoning.is_none() {
+    // A model counts as changed only if it differs from the stored one, so
+    // choosing the same model again keeps its level. Titles use the chat
+    // model when no title model is set, so then a new chat model is a new
+    // title model too.
+    let trimmed = |v: &Option<Option<String>>| v.clone().map(|m| m.map(|m| m.trim().to_string()));
+    let (chat_before, title_before) = (get(conn, CHAT_MODEL)?, get(conn, TITLE_MODEL)?);
+    let chat_after = trimmed(&change.chat_model).unwrap_or_else(|| chat_before.clone());
+    let title_after = trimmed(&change.title_model).unwrap_or_else(|| title_before.clone());
+    if chat_after != chat_before && change.chat_reasoning.is_none() {
         change.chat_reasoning = Some(None);
     }
-    // Titles use the chat model when no title model is set, so a new chat
-    // model is then a new title model too.
-    let title_model_after = match &change.title_model {
-        Some(t) => t.clone(),
-        None => get(conn, TITLE_MODEL)?,
-    };
-    let title_model_changes = change.title_model.is_some()
-        || (change.chat_model.is_some() && title_model_after.is_none());
-    if title_model_changes && change.title_reasoning.is_none() {
+    if title_after.as_ref().or(chat_after.as_ref())
+        != title_before.as_ref().or(chat_before.as_ref())
+        && change.title_reasoning.is_none()
+    {
         change.title_reasoning = Some(None);
     }
     let mut writes: Vec<(&str, Option<String>)> = Vec::new();
@@ -313,6 +316,14 @@ mod tests {
         // Changing the level alone keeps the model; changing the model
         // alone resets its level; both together keep the new level.
         let s = apply(&c, change(serde_json::json!({"chat_reasoning": "low"})), 1).unwrap();
+        assert_eq!(s.chat_reasoning.as_deref(), Some("low"));
+        // Choosing the same model again keeps it.
+        let s = apply(
+            &c,
+            change(serde_json::json!({"chat_model": "a/thinker"})),
+            1,
+        )
+        .unwrap();
         assert_eq!(s.chat_reasoning.as_deref(), Some("low"));
         let s = apply(&c, change(serde_json::json!({"chat_model": "b/other"})), 2).unwrap();
         assert_eq!(s.chat_reasoning, None);

@@ -82,9 +82,7 @@ impl Default for AgentConfig {
             max_turn_secs: 300,
             max_cost_usd: 0.50,
             max_turn_tokens: 500_000,
-            // Room for reasoning: for models that take a thinking budget,
-            // OpenRouter makes it a share of this (high is about 80%).
-            max_tokens: 16_000,
+            max_tokens: 4096,
             temperature: None,
             max_tool_result_chars: 20_000,
         }
@@ -189,6 +187,16 @@ impl Agent {
     }
 
     /// The model that names conversations.
+    /// Per call. With a reasoning level set, at least
+    /// [`MAX_TOKENS_REASONING`]: for models that take a thinking budget,
+    /// OpenRouter makes the level a share of this (high is about 80%).
+    fn max_tokens(&self) -> u32 {
+        match self.cfg.chat_reasoning.as_deref() {
+            None | Some("none") => self.cfg.max_tokens,
+            Some(_) => self.cfg.max_tokens.max(MAX_TOKENS_REASONING),
+        }
+    }
+
     pub fn title_model_id(&self) -> &str {
         self.cfg.title_model.as_deref().unwrap_or(&self.model_id)
     }
@@ -228,7 +236,7 @@ impl Agent {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
                 tools: specs.clone(),
-                max_tokens: Some(self.cfg.max_tokens),
+                max_tokens: Some(self.max_tokens()),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
             };
@@ -487,6 +495,9 @@ fn truncate(s: String, max: usize) -> String {
     }
 }
 
+/// The least `max_tokens` a chat call gets with a reasoning level set.
+pub const MAX_TOKENS_REASONING: u32 = 16_000;
+
 #[cfg(test)]
 mod tests {
     use std::{collections::VecDeque, sync::Mutex};
@@ -724,6 +735,7 @@ mod tests {
         let seen = model.seen.lock().unwrap();
         let body = serde_json::to_value(&seen[1]).unwrap();
         assert_eq!(body["reasoning"], json!({"effort": "high"}));
+        assert_eq!(body["max_tokens"], MAX_TOKENS_REASONING);
         // The tool-calling message goes back with its reasoning, as is.
         assert_eq!(body["messages"][2]["reasoning_details"], details);
         // The turn's messages, stored and sent to the app, carry none.
@@ -739,6 +751,7 @@ mod tests {
             .unwrap();
         let body = serde_json::to_value(&model.seen.lock().unwrap()[0]).unwrap();
         assert!(body.get("reasoning").is_none(), "{body}");
+        assert_eq!(body["max_tokens"], 4096);
     }
 
     #[tokio::test]

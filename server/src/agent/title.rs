@@ -37,15 +37,18 @@ impl Agent {
     /// nothing usable (its cost still counts).
     pub async fn title(&self, first_message: &str) -> Option<Title> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
+        let thinking = !matches!(self.cfg.title_reasoning.as_deref(), None | Some("none"));
         let request = ChatRequest {
             model: self.title_model_id().to_string(),
             messages: vec![Message::system(TITLE_INSTRUCTIONS), Message::user(input)],
             tools: vec![],
-            max_tokens: Some(match self.cfg.title_reasoning.as_deref() {
-                None | Some("none") => MAX_TOKENS,
-                Some(_) => MAX_TOKENS_REASONING,
+            max_tokens: Some(if thinking {
+                MAX_TOKENS_REASONING
+            } else {
+                MAX_TOKENS
             }),
-            temperature: Some(0.2),
+            // Some providers refuse a temperature while the model thinks.
+            temperature: (!thinking).then_some(0.2),
             reasoning: Reasoning::effort(self.cfg.title_reasoning.as_deref()),
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
@@ -185,6 +188,7 @@ mod tests {
             let seen = fake.0.lock().unwrap();
             let last = seen.last().unwrap();
             assert_eq!(last.max_tokens, Some(max));
+            assert_eq!(last.temperature.is_none(), level != "none");
             assert_eq!(last.reasoning.as_ref().unwrap().effort, level);
         }
     }
