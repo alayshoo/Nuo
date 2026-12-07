@@ -181,7 +181,7 @@ LEFT JOIN categories pc ON pc.id = c.parent_id;
 CREATE VIEW v_latest_snapshots AS
 SELECT s.product_id, vp.name AS product, vp.institution, vp.asset_class, vp.is_liability,
        vp.currency, vp.archived, s.date, s.value,
-       CASE WHEN vp.is_liability = 0 THEN s.value
+       CASE WHEN vp.is_liability = 0 OR CAST(s.value AS REAL) = 0 THEN s.value
             WHEN substr(s.value, 1, 1) = '-' THEN substr(s.value, 2)
             ELSE '-' || s.value END AS signed_value,
        s.quantity, s.unit_price

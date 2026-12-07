@@ -183,7 +183,7 @@ impl Tool for ProposeChanges {
                 },
                 "file": {
                     "type": "string",
-                    "description": "Instead of changes: the name of a JSON file in /work/data holding the array."
+                    "description": "Instead of changes: the name of a JSON file you wrote to /work/out (it is then in /work/data) holding the array."
                 }
             },
             "required": ["summary"],

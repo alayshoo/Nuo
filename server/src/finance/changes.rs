@@ -458,6 +458,9 @@ fn value(field: &Field, v: &Value, refs: &HashMap<String, Entity>) -> Result<Val
     Ok(match field.kind {
         Kind::Line(max) | Kind::Text(max) => {
             let s = text()?.trim();
+            if field.nullable && s.is_empty() {
+                return Ok(Value::Null);
+            }
             if field.required && s.is_empty() {
                 return Err("can't be empty".into());
             }
@@ -600,10 +603,17 @@ pub fn apply(
 
 /// The record already made from this proposal, if any (an approval whose
 /// answer was lost, tried again).
-pub fn record_of_proposal(conn: &Connection, proposal_id: i64) -> rusqlite::Result<Option<i64>> {
+/// Matched on the conversation and summary too, in case proposal ids ever
+/// start again (a chat vault made anew beside an old finance vault).
+pub fn record_of_proposal(
+    conn: &Connection,
+    proposal_id: i64,
+    chat_id: i64,
+    summary: &str,
+) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT id FROM records WHERE proposal_id = ?1",
-        [proposal_id],
+        "SELECT id FROM records WHERE proposal_id = ?1 AND chat_id = ?2 AND summary = ?3",
+        rusqlite::params![proposal_id, chat_id, summary],
         |r| r.get(0),
     )
     .optional()
@@ -617,9 +627,6 @@ fn run(
     now: i64,
 ) -> Result<Ran, ApplyError> {
     let mut refs: HashMap<String, i64> = HashMap::new();
-    // Rows this batch created: their preview state (timestamps, record id)
-    // differs from the real one, so they aren't checked against it.
-    let mut created: std::collections::HashSet<(Entity, i64)> = Default::default();
     let mut ran = Ran {
         rows: Vec::with_capacity(changes.len()),
         items: Vec::with_capacity(changes.len()),
@@ -679,7 +686,6 @@ fn run(
                 conn.execute(&sql, params_from_iter(vals))
                     .map_err(|e| constraint(e, at))?;
                 let id = conn.last_insert_rowid();
-                created.insert((entity, id));
                 if let Some(r) = &change.reference {
                     refs.insert(r.clone(), id);
                 }
@@ -691,7 +697,6 @@ fn run(
                     .ok_or_else(|| at(format!("there is no {} {id}", entity.as_str())))?;
                 match mode {
                     Mode::Preview => change.before = Some(current.clone()),
-                    Mode::Apply if created.contains(&(entity, id)) => {}
                     Mode::Apply => {
                         if change.before.as_ref() != Some(&current) {
                             return Err(ApplyError::Stale(format!(
@@ -908,6 +913,17 @@ fn still_used(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Op
 
 /// Rules the schema doesn't enforce, checked on the row as it now is.
 fn semantic_check(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Option<String>> {
+    if entity == Entity::Category {
+        let n: i64 = conn.query_row(
+            "SELECT count(*) FROM transactions t JOIN categories c ON c.id = t.category_id
+             WHERE c.id = ?1 AND t.kind != c.kind",
+            [id],
+            |r| r.get(0),
+        )?;
+        return Ok((n > 0).then(|| {
+            format!("{n} transactions of the other kind use category {id}; move them first")
+        }));
+    }
     if entity != Entity::Transaction {
         return Ok(None);
     }
@@ -1208,7 +1224,11 @@ mod tests {
         ]));
         let (batch, _) = preview(&c, "Broker", batch).unwrap();
         let record = apply(&c, 7, Some(3), "Broker", &batch, 1000).unwrap();
-        assert_eq!(record_of_proposal(&c, 7).unwrap(), Some(record));
+        assert_eq!(
+            record_of_proposal(&c, 7, 3, "Broker").unwrap(),
+            Some(record)
+        );
+        assert_eq!(record_of_proposal(&c, 7, 4, "Broker").unwrap(), None);
         assert_eq!(count(&c, "products"), 2);
         let amount: String = c
             .query_row("SELECT amount FROM transactions WHERE id = 10", [], |r| {
@@ -1268,6 +1288,71 @@ mod tests {
             )
             .unwrap();
         assert_eq!(at, 5000);
+    }
+
+    #[test]
+    fn a_reused_id_is_not_mistaken_for_the_row_that_was_proposed() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO goals (id, name, target, series, created_at)
+             VALUES (4, 'Kept', '10', 'lime', 0), (5, 'Old', '10', 'lime', 0)",
+        )
+        .unwrap();
+        let (batch, _) = preview(
+            &c,
+            "x",
+            changes(json!([
+                {"op": "create", "entity": "goal", "fields": {"name": "Trip", "target": "900", "series": "lime"}},
+                {"op": "update", "entity": "goal", "id": 5, "fields": {"saved": "1"}},
+            ])),
+        )
+        .unwrap();
+        // Goal 5 goes away; the new goal will reuse its id.
+        c.execute("DELETE FROM goals WHERE id = 5", []).unwrap();
+        assert!(matches!(
+            apply(&c, 1, None, "x", &batch, 0),
+            Err(ApplyError::Stale(_))
+        ));
+        assert_eq!(count(&c, "goals"), 1);
+    }
+
+    #[test]
+    fn a_category_keeps_the_kind_its_transactions_need() {
+        let c = db();
+        c.execute("UPDATE transactions SET category_id = 2 WHERE id = 10", [])
+            .unwrap();
+        let e = preview(
+            &c,
+            "x",
+            changes(
+                json!([{"op": "update", "entity": "category", "id": 3, "fields": {"kind": "expense"}},
+                           {"op": "update", "entity": "transaction", "id": 10, "fields": {"category": 3}}]),
+            ),
+        );
+        assert!(e.is_ok(), "moving them along with it is fine");
+        // Sub-category 2, used by an expense, can't be made income on its own
+        // (here the schema's trigger already refuses it, as its parent is an expense).
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO categories (id, name, kind, series) VALUES (4, 'Gifts', 'expense', 'coral');
+             UPDATE transactions SET category_id = 4 WHERE id = 10;",
+        )
+        .unwrap();
+        let e = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "update", "entity": "category", "id": 4, "fields": {"kind": "income"}}])),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("other kind use category 4"), "{e}");
+    }
+
+    #[test]
+    fn an_empty_optional_line_is_null() {
+        let c = changes(
+            json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"transfer_group": " "}}]),
+        );
+        assert_eq!(c[0].values["transfer_group"], Value::Null);
     }
 
     #[test]

@@ -145,20 +145,30 @@ fn tool_calls_column(
 /// result of each `propose_changes` call is the proposal's status as it is
 /// now, so the model knows whether the user approved it.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
-    let proposals: std::collections::HashMap<String, String> =
+    // Keyed by turn too: some providers reuse call ids across turns.
+    let proposals: std::collections::HashMap<(i64, String), String> =
         crate::proposals::of_conversation(conn, id)?
             .iter()
-            .map(|p| (p.call_id.clone(), crate::proposals::status_for_model(p)))
+            .map(|p| {
+                (
+                    (p.turn_id, p.call_id.clone()),
+                    crate::proposals::status_for_model(p),
+                )
+            })
             .collect();
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, turn_id FROM messages
          WHERE conversation_id = ?1 ORDER BY id",
     )?;
     stmt.query_map([id], |r| {
         let tool_calls: Option<String> = r.get(2)?;
         let tool_call_id: Option<String> = r.get(3)?;
         let content: Option<String> = r.get(1)?;
-        let content = match tool_call_id.as_ref().and_then(|c| proposals.get(c)) {
+        let turn_id: i64 = r.get(4)?;
+        let content = match tool_call_id
+            .as_ref()
+            .and_then(|c| proposals.get(&(turn_id, c.clone())))
+        {
             Some(status) => Some(status.clone()),
             None => content,
         };
@@ -679,6 +689,35 @@ mod tests {
         assert!(loaded_skills(&c, other).unwrap().is_empty());
         assert!(delete(&c, id).unwrap());
         assert!(loaded_skills(&c, id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_proposals_status_replaces_only_its_own_call_result() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.proposals = vec![crate::proposals::Proposed {
+            call_id: "c1".into(),
+            summary: "s".into(),
+            changes: vec![],
+            view: serde_json::json!({}),
+        }];
+        let id = save_turn(&c, None, "a", None, "m", 0, &t)
+            .unwrap()
+            .conversation_id;
+        // The next turn's call reuses the id "c1", for another tool.
+        save_turn(&c, Some(id), "b", None, "m", 1, &turn("ok", vec![])).unwrap();
+        let h = history(&c, id).unwrap();
+        let results: Vec<_> = h
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.clone().unwrap())
+            .collect();
+        assert!(
+            results[0].contains("\"status\":\"pending\""),
+            "{}",
+            results[0]
+        );
+        assert_eq!(results[1], "{\"stdout\":\"42\"}");
     }
 
     #[test]

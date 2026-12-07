@@ -251,16 +251,7 @@ pub fn write(
         )));
     }
     if pinned {
-        let others: usize = list(conn)?
-            .iter()
-            .filter(|m| m.pinned && Some(m.id) != id)
-            .map(|m| m.text.chars().count())
-            .sum();
-        if others + text.chars().count() > MAX_PINNED_CHARS {
-            return Err(MemoryError::Invalid(format!(
-                "pinned memories are shown in full every time, so together they stay under {MAX_PINNED_CHARS} characters: shorten or unpin one"
-            )));
-        }
+        check_pinned(conn, id.unwrap_or(0), &text)?;
     }
     let id = match current {
         Some(m) => {
@@ -282,6 +273,21 @@ pub fn write(
     let version = add_version(conn, id, false, by, now)?;
     tx.commit()?;
     Ok((get(conn, id)?.expect("just written"), version))
+}
+
+/// Pinned memories go in full into every request, so together they stay short.
+fn check_pinned(conn: &Connection, id: i64, text: &str) -> Result<(), MemoryError> {
+    let others: usize = list(conn)?
+        .iter()
+        .filter(|m| m.pinned && m.id != id)
+        .map(|m| m.text.chars().count())
+        .sum();
+    if others + text.chars().count() > MAX_PINNED_CHARS {
+        return Err(MemoryError::Invalid(format!(
+            "pinned memories are shown in full every time, so together they stay under {MAX_PINNED_CHARS} characters: shorten or unpin one"
+        )));
+    }
+    Ok(())
 }
 
 /// Delete a live memory (it can be restored from its versions). Returns
@@ -313,6 +319,10 @@ pub fn restore(
         .find(|v| v.id == version_id)
         .ok_or(MemoryError::NotFound)?;
     if v.deleted {
+        // Already deleted: nothing to do.
+        if get(conn, id)?.is_some_and(|m| m.deleted_at.is_some()) {
+            return get(conn, id)?.ok_or(MemoryError::NotFound);
+        }
         delete(conn, id, By::user(), now)?;
         return get(conn, id)?.ok_or(MemoryError::NotFound);
     }
@@ -325,6 +335,9 @@ pub fn restore(
         return Err(MemoryError::Invalid(format!(
             "there are already {MAX_MEMORIES} memories"
         )));
+    }
+    if v.pinned {
+        check_pinned(conn, id, &v.text)?;
     }
     conn.execute(
         "UPDATE memories SET text = ?2, summary = ?3, pinned = ?4, updated_at = ?5, deleted_at = NULL
@@ -534,6 +547,25 @@ mod tests {
         write(&c, None, pin(&"a".repeat(1500)), agent(), 0).unwrap();
         let e = write(&c, None, pin(&"b".repeat(600)), agent(), 0).unwrap_err();
         assert!(e.to_string().contains("pinned"), "{e}");
+        // Restoring a pinned version is held to the same limit.
+        let (m, v) = write(&c, None, pin(&"c".repeat(400)), agent(), 0).unwrap();
+        write(
+            &c,
+            Some(m.id),
+            Edit {
+                pinned: Some(false),
+                text: Some("short".into()),
+                ..Edit::default()
+            },
+            agent(),
+            0,
+        )
+        .unwrap();
+        write(&c, None, pin(&"d".repeat(300)), agent(), 0).unwrap();
+        assert!(matches!(
+            restore(&c, m.id, v, 1),
+            Err(MemoryError::Invalid(_))
+        ));
     }
 
     #[test]

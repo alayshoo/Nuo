@@ -920,12 +920,14 @@ async fn approve_proposal(
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<Json<Proposal>, ApiError> {
     let id = proposal_id(id)?;
-    let (proposal, batch) = chat_db(&state, move |c| {
-        Ok(proposals::get(c, id)?.zip(proposals::changes(c, id)?))
+    // Claimed first (`applying`), so a rejection can't land in between.
+    let (claimed, proposal, batch) = chat_db(&state, move |c| {
+        let claimed = proposals::claim(c, id)?;
+        Ok((claimed, proposals::get(c, id)?, proposals::changes(c, id)?))
     })
-    .await?
-    .ok_or(ApiError::ProposalNotFound)?;
-    if proposal.status != "pending" {
+    .await?;
+    let (proposal, batch) = proposal.zip(batch).ok_or(ApiError::ProposalNotFound)?;
+    if !claimed {
         return Err(ApiError::ProposalDecided(proposal.status));
     }
     let now = chrono::Utc::now().timestamp_millis();
@@ -933,7 +935,7 @@ async fn approve_proposal(
     let chat_id = proposal.conversation_id;
     let applied = finance_db(&state, move |c| {
         // Applied already, but the answer (or marking it) was lost.
-        if let Some(record) = changes::record_of_proposal(c, id)? {
+        if let Some(record) = changes::record_of_proposal(c, id, chat_id, &summary)? {
             return Ok(Ok(record));
         }
         match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
@@ -948,7 +950,7 @@ async fn approve_proposal(
         Err(why) => ("failed", Some(why.clone()), None),
     };
     let decided = chat_db(&state, move |c| {
-        proposals::decide(c, id, status, note.as_deref(), record, now)?;
+        proposals::decide(c, id, "applying", status, note.as_deref(), record, now)?;
         proposals::get(c, id)
     })
     .await?
@@ -986,7 +988,7 @@ async fn reject_proposal(
     }
     let now = chrono::Utc::now().timestamp_millis();
     let (decided, proposal) = chat_db(&state, move |c| {
-        let decided = proposals::decide(c, id, "rejected", note.as_deref(), None, now)?;
+        let decided = proposals::decide(c, id, "pending", "rejected", note.as_deref(), None, now)?;
         Ok((decided, proposals::get(c, id)?))
     })
     .await?;

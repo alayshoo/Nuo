@@ -53,8 +53,8 @@ pub struct Rows {
 pub enum QueryError {
     #[error("only reading is allowed: {0}")]
     Refused(String),
-    #[error("the query took longer than {0} s; narrow it or aggregate in SQL")]
-    Timeout(u64),
+    #[error("the query took longer than {0} ms; narrow it or aggregate in SQL")]
+    Timeout(u128),
     #[error("more than {0} rows; narrow the query or aggregate in SQL")]
     TooManyRows(usize),
     #[error("{0}")]
@@ -106,7 +106,7 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
         if let Some(why) = refused.lock().unwrap().take() {
             QueryError::Refused(why)
         } else if timed_out.load(std::sync::atomic::Ordering::Relaxed) {
-            QueryError::Timeout(limits.timeout.as_secs())
+            QueryError::Timeout(limits.timeout.as_millis())
         } else {
             e
         }
@@ -322,7 +322,7 @@ mod tests {
             timeout: Duration::from_millis(200),
             ..Limits::default()
         };
-        assert_eq!(query(&mut c, slow, limits), Err(QueryError::Timeout(0)));
+        assert_eq!(query(&mut c, slow, limits), Err(QueryError::Timeout(200)));
         let small = Limits {
             max_rows: 1,
             ..Limits::default()

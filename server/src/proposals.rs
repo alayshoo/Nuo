@@ -16,7 +16,8 @@ use crate::finance::changes::Change;
 /// Applied by the chat vault (see `chat::MIGRATIONS`).
 pub const MIGRATION: &str = "
 CREATE TABLE proposals (
-    id INTEGER PRIMARY KEY,
+    -- AUTOINCREMENT: a finance record names its proposal, so ids are never reused.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     -- The propose_changes call that made it.
@@ -26,7 +27,7 @@ CREATE TABLE proposals (
     changes TEXT NOT NULL,
     -- JSON: the readable view for the review card.
     view TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending','applied','rejected','failed')),
+    status TEXT NOT NULL CHECK (status IN ('pending','applying','applied','rejected','failed')),
     -- The user's note when rejecting, or why applying failed.
     note TEXT,
     -- The finance record it was applied as.
@@ -54,7 +55,8 @@ pub struct Proposal {
     pub turn_id: i64,
     pub call_id: String,
     pub summary: String,
-    /// `pending`, `applied`, `rejected` or `failed`.
+    /// `pending`, `applying` (approved, being applied), `applied`,
+    /// `rejected` or `failed`.
     pub status: String,
     pub note: Option<String>,
     pub record_id: Option<i64>,
@@ -153,26 +155,40 @@ pub fn of_conversation(conn: &Connection, conversation_id: i64) -> rusqlite::Res
         .collect()
 }
 
-/// Every proposal still waiting, oldest first.
+/// Every proposal not yet settled, oldest first.
 pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<Proposal>> {
-    conn.prepare(&format!("{SELECT} WHERE status = 'pending' ORDER BY id"))?
-        .query_map([], row)?
-        .collect()
+    conn.prepare(&format!(
+        "{SELECT} WHERE status IN ('pending', 'applying') ORDER BY id"
+    ))?
+    .query_map([], row)?
+    .collect()
 }
 
-/// Settle a pending proposal. False if it wasn't pending (or doesn't exist).
+/// Mark a proposal as being applied, so a rejection can't land while it
+/// is. True if it was pending (or a lost earlier approval left it
+/// `applying`): the caller then applies it.
+pub fn claim(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE proposals SET status = 'applying' WHERE id = ?1 AND status IN ('pending', 'applying')",
+        [id],
+    )? == 1)
+}
+
+/// Settle a proposal that is in status `from`. False if it isn't (or
+/// doesn't exist).
 pub fn decide(
     conn: &Connection,
     id: i64,
+    from: &str,
     status: &str,
     note: Option<&str>,
     record_id: Option<i64>,
     now: i64,
 ) -> rusqlite::Result<bool> {
     Ok(conn.execute(
-        "UPDATE proposals SET status = ?2, note = ?3, record_id = ?4, decided_at = ?5
-         WHERE id = ?1 AND status = 'pending'",
-        params![id, status, note, record_id, now],
+        "UPDATE proposals SET status = ?3, note = ?4, record_id = ?5, decided_at = ?6
+         WHERE id = ?1 AND status = ?2",
+        params![id, from, status, note, record_id, now],
     )? == 1)
 }
 
