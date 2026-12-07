@@ -74,7 +74,6 @@ import androidx.compose.ui.unit.offset
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import com.alayshoo.nuo.ui.chat.ChatScreen
-import com.alayshoo.nuo.ui.chat.DemoHistory
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.server.FinanceState
 import com.alayshoo.nuo.server.LocalSession
@@ -150,7 +149,6 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var selectedChat by rememberSaveable { mutableIntStateOf(DemoHistory.CURRENT) }
     val context = LocalContext.current
     val widgetStore = remember { WidgetStore(context, defaultWidgets) }
     var arranged by remember { mutableStateOf(widgetStore.load()) }
@@ -174,6 +172,8 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     fun setMenu(open: Boolean, velocity: Float = 0f) {
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
+        // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
+        if (open && !menuOpen && current != Destination.Finance) { session.chats.refreshList(); session.chats.clearNotice() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -259,7 +259,10 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         layout(placeable.width, placeable.height + inset) { placeable.place(0, inset) }
                     },
             ) {
-                DestinationContent(current, onOpenMenu = { setMenu(true) }) {
+                DestinationContent(
+                    current,
+                    chat = { ChatScreen(session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true }) },
+                ) {
                     // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
                     val view: FinanceView = when {
                         financePage != null -> FinanceView.Page(financePage!!, openCount)
@@ -366,12 +369,16 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         modifier = drawerModifier,
                     )
                 } else {
+                    val chats = session.chats
                     ChatDrawer(
-                        chats = DemoHistory.chats,
-                        selected = selectedChat,
-                        onSelect = { selectedChat = it; setMenu(false) },
-                        onNewChat = { setMenu(false) },
+                        state = chats.list,
+                        selected = chats.openId,
+                        onSelect = { chats.open(it); current = Destination.Nuo; setMenu(false) },
+                        onNewChat = { chats.newChat(); current = Destination.Nuo; setMenu(false) },
                         onSettings = { settingsOpen = true; setMenu(false) },
+                        onRename = chats::rename,
+                        onDelete = chats::delete,
+                        notice = chats.notice,
                         modifier = drawerModifier,
                     )
                 }
@@ -406,7 +413,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit, finance: @Composable () -> Unit) {
+private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -421,7 +428,7 @@ private fun DestinationContent(current: Destination, onOpenMenu: () -> Unit, fin
         label = "destination",
     ) { destination ->
         when (destination) {
-            Destination.Nuo -> ChatScreen(onOpenMenu = onOpenMenu)
+            Destination.Nuo -> chat()
             Destination.Finance -> finance()
             else -> Placeholder(destination)
         }

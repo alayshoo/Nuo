@@ -49,7 +49,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
-import com.alayshoo.nuo.ui.chat.ChatSummary
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.alayshoo.nuo.server.ChatListState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.TextStyle as DateStyle
+import java.util.Locale
 import com.alayshoo.nuo.ui.components.NuoIconButton
 
 // The menu's corners are drawn from its contents rather than the screen's:
@@ -78,22 +93,31 @@ private val GroupLabelStyle = TextStyle(
 
 /**
  * The menu behind the burger: settings, search and a new chat across the
- * top, then past chats grouped by when they happened.
+ * top, then past chats grouped by when they last moved. Holding a chat
+ * offers to rename or delete it.
  */
 @Composable
 fun ChatDrawer(
-    chats: List<ChatSummary>,
-    selected: Int,
-    onSelect: (Int) -> Unit,
+    state: ChatListState,
+    selected: Long?,
+    onSelect: (Long) -> Unit,
     onNewChat: () -> Unit,
     onSettings: () -> Unit,
+    onRename: (Long, String) -> Unit,
+    onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** A rename or delete that didn't work. */
+    notice: String? = null,
+    /** Today, for grouping; a fixed day in screenshots. */
+    today: LocalDate = LocalDate.now(),
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
+    val chats = (state as? ChatListState.Loaded)?.chats.orEmpty()
     val shown = remember(chats, query) {
         if (query.isBlank()) chats else chats.filter { it.title.contains(query.trim(), ignoreCase = true) }
     }
+    var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
 
     Column(
         modifier
@@ -107,17 +131,34 @@ fun ChatDrawer(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = ListInset, end = ListInset, top = 4.dp, bottom = ListInset),
         ) {
-            if (shown.isEmpty()) {
+            val empty = when {
+                state is ChatListState.Failed -> state.message
+                state is ChatListState.Loading -> "Loading chats"
+                state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
+                state is ChatListState.Loaded && shown.isEmpty() -> "No chats match"
+                else -> null
+            }
+            if (notice != null) {
+                item(key = "notice") {
+                    Text(
+                        notice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            }
+            if (empty != null) {
                 item {
                     Text(
-                        "No chats match",
+                        empty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 }
             }
-            shown.groupBy { it.group }.forEach { (group, inGroup) ->
+            shown.groupBy { group(it.updatedAt, today) }.forEach { (group, inGroup) ->
                 item(key = "group-$group") {
                     Text(
                         group,
@@ -127,10 +168,31 @@ fun ChatDrawer(
                     )
                 }
                 items(inGroup, key = { it.id }) { chat ->
-                    ChatRow(chat.title, chat.id == selected, onClick = { onSelect(chat.id) })
+                    if (renaming == chat.id) {
+                        RenameRow(chat.title, onDone = { t -> renaming = null; if (t != null && t != chat.title) onRename(chat.id, t) })
+                    } else {
+                        ChatRow(
+                            chat.title, chat.id == selected,
+                            onClick = { onSelect(chat.id) },
+                            onRename = { renaming = chat.id },
+                            onDelete = { onDelete(chat.id) },
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/** "Today", "Yesterday", "This week", then the month, with its year once it isn't this one. */
+internal fun group(updatedAt: Long, today: LocalDate): String {
+    val day = Instant.ofEpochMilli(updatedAt).atZone(ZoneId.systemDefault()).toLocalDate()
+    return when {
+        !day.isBefore(today) -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        day.isAfter(today.minusDays(7)) -> "This week"
+        day.year == today.year -> day.month.getDisplayName(DateStyle.FULL, Locale.UK)
+        else -> day.month.getDisplayName(DateStyle.FULL, Locale.UK) + " " + day.year
     }
 }
 
@@ -216,27 +278,100 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modi
     )
 }
 
-/** One chat. The open one sits on the same pill as the selected dock item. */
+/**
+ * One chat. The open one sits on the same pill as the selected dock item.
+ * Held, it offers to rename or delete; deleting asks once more.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(RowHeight)
-            .clip(CircleShape)
-            .background(if (selected) colors.secondaryContainer else colors.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (selected) colors.onSurface else colors.onSecondaryContainer,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val haptics = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(RowHeight)
+                .clip(CircleShape)
+                .background(if (selected || menu) colors.secondaryContainer else colors.surface)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClickLabel = "Rename or delete",
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        confirming = false
+                        menu = true
+                    },
+                )
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (selected) colors.onSurface else colors.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = colors.surfaceContainerHigh,
+        ) {
+            if (!confirming) {
+                DropdownMenuItem(text = { Text("Rename", style = MaterialTheme.typography.bodyLarge) }, onClick = { menu = false; onRename() })
+                DropdownMenuItem(text = { Text("Delete", style = MaterialTheme.typography.bodyLarge, color = colors.error) }, onClick = { confirming = true })
+            } else {
+                Text(
+                    "Delete this chat for good?",
+                    style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                DropdownMenuItem(text = { Text("Delete", style = MaterialTheme.typography.bodyLarge, color = colors.error) }, onClick = { menu = false; onDelete() })
+                DropdownMenuItem(text = { Text("Keep it", style = MaterialTheme.typography.bodyLarge) }, onClick = { menu = false })
+            }
+        }
     }
 }
 
+/** A chat's title, editable in place; done on the keyboard's action or when focus leaves. */
+@Composable
+private fun RenameRow(title: String, onDone: (String?) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(title, androidx.compose.ui.text.TextRange(0, title.length))) }
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    fun finish() {
+        if (done) return
+        done = true
+        onDone(text.text.trim().ifEmpty { null })
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    BasicTextField(
+        value = text,
+        onValueChange = { text = it },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.onSurface),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+        keyboardActions = KeyboardActions(onDone = { finish() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focus)
+            .onFocusChanged {
+                if (focused && !it.isFocused) finish()
+                focused = it.isFocused
+            },
+        decorationBox = { field ->
+            Box(
+                Modifier.fillMaxWidth().height(RowHeight).clip(CircleShape).background(colors.surfaceContainer).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { field() }
+        },
+    )
+}

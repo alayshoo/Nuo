@@ -283,7 +283,7 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
             }
             is WidgetKind.Goal -> {
                 val goal = ledger.goal(kind.id)
-                Title(goal?.name ?: "Goal")
+                Title(goal?.name ?: "Goal", lines = if (widget.h >= 2) 2 else 1)
                 val progress = goal?.progress ?: 0.0
                 val color = goal?.series?.color ?: colors.onSurfaceVariant
                 val figure = @Composable {
@@ -329,12 +329,18 @@ internal fun sentence(labels: List<String>): String = labels.mapIndexed { i, l -
 }.joinToString(" and ")
 
 @Composable
-private fun Title(text: String, modifier: Modifier = Modifier) {
+private fun Title(text: String, modifier: Modifier = Modifier, lines: Int = 1) {
     Text(
         text, modifier = modifier,
-        style = MaterialTheme.typography.labelLarge,
+        // On two lines, a word too long for one breaks where a hyphen can go, not mid-syllable.
+        style = if (lines > 1) MaterialTheme.typography.labelLarge.copy(
+            lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph,
+            hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+            // A name over two lines reads as one block: tighter than the label's single-line spacing.
+            lineHeight = 17.sp,
+        ) else MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSecondaryContainer,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        maxLines = lines, overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -420,7 +426,8 @@ private fun GoalCell(kind: WidgetKind.Goal, ledger: com.alayshoo.nuo.finance.Led
     Box(modifier.fillMaxSize()) {
         Vial(progress, goal?.series?.color ?: colors.onSurfaceVariant, Modifier.matchParentSize(), whole = true)
         Column(Modifier.fillMaxSize().padding(12.dp)) {
-            Title(goal?.name ?: "Goal")
+            // The figure sits at the bottom, which leaves room for a name on two lines.
+            Title(goal?.name ?: "Goal", lines = 2)
             Spacer(Modifier.weight(1f))
             Text(percent(progress), style = FigureSmall, color = colors.onSurface, maxLines = 1)
         }

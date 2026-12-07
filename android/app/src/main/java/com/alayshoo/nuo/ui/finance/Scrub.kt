@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,11 +50,25 @@ import kotlin.math.abs
  * finger lets go, back to the whole chart. A mostly vertical move is left
  * to the page, so it still scrolls, and lets go too.
  */
+@Composable
 fun Modifier.scrub(
     onPick: (Int?) -> Unit,
     hit: (Offset, Size) -> Int?,
     slide: (Offset, Size) -> Int,
-): Modifier = pointerInput(Unit) {
+): Modifier {
+    // The gesture outlives recompositions, so it reads the latest callbacks: after the range
+    // changes they write to the new chart's state and measure against its points.
+    val pick by rememberUpdatedState(onPick)
+    val hitNow by rememberUpdatedState(hit)
+    val slideNow by rememberUpdatedState(slide)
+    return pointerInput(Unit) { scrubGestures({ pick(it) }, { o, s -> hitNow(o, s) }, { o, s -> slideNow(o, s) }) }
+}
+
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.scrubGestures(
+    onPick: (Int?) -> Unit,
+    hit: (Offset, Size) -> Int?,
+    slide: (Offset, Size) -> Int,
+) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val box = Size(size.width.toFloat(), size.height.toFloat())

@@ -132,6 +132,8 @@ class ValuationTest {
         assertEquals(Rate(-1.0, true), savingsRate(income = 0.0, saved = -900.0))
         assertEquals(Rate(0.5, false), savingsRate(income = 80.0, saved = 40.0))
         assertEquals(Rate(-3.0, false), savingsRate(income = 1000.0, saved = -3000.0))
+        assertEquals(Rate(-1.0, true), savingsRate(income = 140.0, saved = -900.0))
+        assertEquals(Rate(-6.0, false), savingsRate(income = 150.0, saved = -900.0))
         assertFalse(savingsRate(income = 0.0, saved = 0.0).capped)
     }
 }

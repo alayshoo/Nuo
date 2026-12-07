@@ -1,0 +1,162 @@
+package com.alayshoo.nuo.server
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The chat state's hard cases: answers after a dropped connection, never sending twice, stale fetches. */
+class ChatsTest {
+
+    /** A server in memory. [onChat] decides what a chat call does after the turn is (or isn't) stored. */
+    private class Fake : ChatBackend {
+        val convos = mutableMapOf<Long, Conversation>()
+        val created = mutableMapOf<Long, Long>()
+        var chats = 0
+        var nextTurn = 10L
+        var onChat: suspend (ChatReply) -> ChatReply = { it }
+        var store = true
+        var gate: CompletableDeferred<Unit>? = null
+
+        fun add(id: Long, createdAt: Long, vararg messages: String) {
+            convos[id] = Conversation(id, "Chat $id", messages.map { ex(nextTurn++, it) })
+            created[id] = createdAt
+        }
+
+        override suspend fun conversations() = convos.values.map {
+            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0)
+        }
+        override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
+        override suspend fun chat(conversationId: Long?, message: String): ChatReply {
+            chats++
+            gate?.await()
+            val id = conversationId ?: ((convos.keys.maxOrNull() ?: 0) + 1)
+            val e = ex(nextTurn++, message)
+            if (store) {
+                val c = convos[id]
+                convos[id] = Conversation(id, c?.title ?: message, c?.exchanges.orEmpty() + e)
+                created.putIfAbsent(id, System.currentTimeMillis())
+            }
+            return onChat(ChatReply(id, e))
+        }
+        override suspend fun rename(id: Long, title: String) {}
+        override suspend fun delete(id: Long) { convos.remove(id) }
+        override suspend fun file(conversationId: Long, fileId: Long) = ByteArray(0)
+    }
+
+    companion object {
+        fun ex(turn: Long, message: String) = Exchange(turn, message, emptyList(), emptyList(), "Answer to $message", Stop.Done, emptyList(), 0.0, null)
+    }
+
+    private fun test(block: suspend CoroutineScope.(Fake, Chats) -> Unit) = runBlocking {
+        val fake = Fake()
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(fake, scope)
+        try {
+            block(fake, chats)
+        } finally {
+            chats.reset()
+            scope.coroutineContext[Job]!!.cancel()
+        }
+    }
+
+    private suspend fun settle() = repeat(5) { delay(1) }
+
+    @Test
+    fun aDroppedNewChatIsWatchedForNotSentAgain() = test { fake, chats ->
+        fake.onChat = { throw Unreachable(java.net.SocketException("Connection reset")) }
+        chats.refreshList(); settle()
+        assertTrue(chats.send("Where did my money go?"))
+        settle()
+        assertTrue(chats.pendingHere!!.lost)
+        // Trying again only looks; nothing is sent twice.
+        chats.retry(); settle()
+        assertEquals(1, fake.chats)
+        // The server kept the answer: the watch finds it and shows it.
+        delay(5_300)
+        assertNull(chats.pending)
+        assertEquals(listOf("Where did my money go?"), chats.exchanges.map { it.message })
+        assertEquals(1L, chats.openId)
+        assertEquals(1, fake.chats)
+    }
+
+    @Test
+    fun anOldChatWithTheSameQuestionIsNotTakenForTheAnswer() = test { fake, chats ->
+        fake.add(1, System.currentTimeMillis() - 86_400_000L, "Where did my money go?")
+        fake.store = false
+        fake.onChat = { throw Unreachable(java.net.SocketException("Connection reset")) }
+        // The list isn't loaded yet, as right after unlocking.
+        assertTrue(chats.send("Where did my money go?"))
+        settle()
+        chats.retry(); settle()
+        assertTrue(chats.pending!!.lost)
+        assertNull(chats.openId)
+        assertEquals(emptyList<Exchange>(), chats.exchanges)
+    }
+
+    @Test
+    fun aMessageThatNeverLeftCanBeSentAgainToItsConversation() = test { fake, chats ->
+        fake.add(5, 0, "Hi")
+        chats.open(5); settle()
+        fake.onChat = { throw Unreachable(java.net.ConnectException("refused")) }
+        chats.send("Again?"); settle()
+        val p = chats.pendingHere!!
+        assertFalse(p.lost)
+        fake.onChat = { it }
+        chats.retry(); settle()
+        assertNull(chats.pending)
+        assertEquals(listOf("Hi", "Again?"), chats.exchanges.map { it.message })
+        assertEquals(2, fake.chats)
+    }
+
+    @Test
+    fun deletingAChatDropsWhatWaitedOnIt() = test { fake, chats ->
+        fake.add(3, 0, "Hi")
+        chats.open(3); settle()
+        fake.onChat = { throw ServerError(504, "http_504", null) }
+        chats.send("Still there?"); settle()
+        assertTrue(chats.pending!!.lost)
+        assertFalse(chats.canSend)
+        chats.delete(3); settle()
+        assertNull(chats.pending)
+        assertTrue(chats.canSend)
+    }
+
+    @Test
+    fun anAnswerIsShownOnce() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("How much?"); settle()
+        // Away and back while it's answered: the stored turn and the reply are the same exchange.
+        chats.newChat()
+        chats.open(2)
+        fake.gate!!.complete(Unit)
+        settle()
+        assertEquals(listOf("Hi", "How much?"), chats.exchanges.map { it.message })
+        assertNull(chats.pending)
+    }
+
+    @Test
+    fun aFetchThatLeftBeforeTheAnswerKeepsIt() {
+        val landed = listOf(ex(1, "Hi"), ex(2, "How much?"))
+        assertEquals(listOf(1L, 2L), Chats.merge(listOf(ex(1, "Hi")), landed).map { it.turnId })
+        assertEquals(listOf(1L, 2L), Chats.merge(landed, landed).map { it.turnId })
+    }
+
+    @Test
+    fun aFailedMessageGoesBackToTheTypingBox() = test { fake, chats ->
+        fake.onChat = { throw ServerError(503, "agent_unavailable", null) }
+        chats.draft = "half typed"
+        chats.send("First"); settle()
+        assertTrue(chats.pendingHere!!.needsSetup)
+        chats.discard()
+        assertEquals("First\n\nhalf typed", chats.draft)
+    }
+}

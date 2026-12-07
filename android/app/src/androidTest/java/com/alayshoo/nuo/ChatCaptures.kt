@@ -26,7 +26,12 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.alayshoo.nuo.server.Chats
+import com.alayshoo.nuo.server.DemoChats
 import com.alayshoo.nuo.ui.chat.ChatScreen
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import java.io.File
 import org.junit.Rule
@@ -63,12 +68,18 @@ class ChatCaptures {
         File(outDir, "$name.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun start() {
+    /** The demo conversation open; with [ask], a message on its way that Nuo takes a minute to answer. */
+    private fun start(ask: String? = null) {
         compose.mainClock.autoAdvance = false
         compose.setContent {
+            val scope = rememberCoroutineScope()
+            val chats = remember { Chats(DemoChats(replyDelayMs = 60_000), scope) }
+            LaunchedEffect(Unit) {
+                if (ask == null) chats.open(1) else chats.send(ask)
+            }
             NuoTheme {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                    ChatScreen(ballSeed = 7L)
+                    ChatScreen(chats, ballSeed = 7L)
                 }
             }
         }
@@ -80,16 +91,12 @@ class ChatCaptures {
     @Test
     fun conversation() {
         start()
-        advance(1_000)
-        compose.onRoot().save("chat_reasoning")
         advance(2_000)
-        compose.onRoot().save("chat_using_tool")
-        advance(5_000)
         compose.onRoot().save("chat_answered")
-        compose.onAllNodesWithText("Reasoned, used 2 tools")[0].performClick()
+        compose.onAllNodesWithText("Thought it through, used 1 tool")[0].performClick()
         advance(1_000)
         compose.onRoot().save("chat_steps_open")
-        compose.onAllNodesWithText("Used ledger.search")[0].performClick()
+        compose.onAllNodesWithText("Used Python")[0].performClick()
         advance(1_000)
         compose.onRoot().save("chat_step_open")
     }
@@ -117,7 +124,7 @@ class ChatCaptures {
     /** The ball while working: frames every 40 ms through a couple of hops. */
     @Test
     fun hopping() {
-        start()
+        start(ask = "How much did I spend this month?")
         advance(1_200)
         repeat(36) { i ->
             saveBall("hop_%02d".format(i))
@@ -128,7 +135,7 @@ class ChatCaptures {
     /** The ball idling: one frame every 700 ms for 20 seconds. */
     @Test
     fun idling() {
-        start()
+        start(ask = null)
         advance(8_000)
         repeat(30) { i ->
             saveBall("idle_%02d".format(i))

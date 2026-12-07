@@ -1,133 +1,74 @@
 package com.alayshoo.nuo.ui.chat
 
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.mutableStateListOf
-import kotlinx.coroutines.delay
+import com.alayshoo.nuo.server.ChatFile
+import com.alayshoo.nuo.server.Exchange
+import com.alayshoo.nuo.server.Pending
+import com.alayshoo.nuo.server.Stop
+import com.alayshoo.nuo.server.ToolUse
+import com.alayshoo.nuo.server.argumentsText
 
 /** One thing Nuo did while answering. */
 data class Step(val kind: Kind, val label: String, val detail: String) {
     enum class Kind { Reasoning, Tool }
 }
 
+/** What the chat shows, turn by turn. */
 sealed interface Turn {
-    val id: Int
+    val key: String
 
-    data class User(override val id: Int, val text: String) : Turn
+    data class User(override val key: String, val text: String) : Turn
 
     data class Nuo(
-        override val id: Int,
+        override val key: String,
         val steps: List<Step>,
-        /** Null while Nuo is still working. */
+        /** Null while Nuo is still working, or when it stopped without one. */
         val answer: String?,
-    ) : Turn {
-        val working: Boolean get() = answer == null
+        val working: Boolean = false,
+        val files: List<ChatFile> = emptyList(),
+        /** Why Nuo stopped short, when it did. */
+        val note: String? = null,
+    ) : Turn
+
+    /** A message that didn't go through. */
+    /** A message that didn't go through; [waiting] while it may still be answered, when it can only be checked on. */
+    data class Failed(override val key: String, val message: String, val needsSetup: Boolean, val waiting: Boolean = false) : Turn
+}
+
+/** The conversation's turns, then the message on its way (with Nuo at work) or the one that failed. */
+fun turns(exchanges: List<Exchange>, pending: Pending?): List<Turn> = buildList {
+    exchanges.forEach { e ->
+        add(Turn.User("u${e.turnId}", e.message))
+        add(Turn.Nuo("n${e.turnId}", steps(e), e.reply, files = e.files, note = note(e)))
+    }
+    if (pending != null) {
+        add(Turn.User("pending-user", pending.message))
+        if (pending.error == null) add(Turn.Nuo("pending-nuo", emptyList(), null, working = true))
+        else add(Turn.Failed("pending-failed", pending.error, pending.needsSetup, pending.lost))
     }
 }
 
-/**
- * A scripted conversation for the UI mock-up. There is no agent behind it:
- * the last exchange plays out live (steps arriving, then the answer) so the
- * working and idle states can both be seen. [replay] runs it again.
- */
-@Stable
-class DemoChat {
-    val turns = mutableStateListOf<Turn>()
+private fun steps(e: Exchange): List<Step> =
+    e.thoughts.map { Step(Step.Kind.Reasoning, "Thought", it) } + e.tools.map(::step)
 
-    /** In the real app Nuo generates this from the conversation. */
-    val title = "Spending and sleep"
-    private var nextId = 0
-
-    init {
-        turns += Turn.User(nextId++, "How much did I spend on groceries last month?")
-        turns += Turn.Nuo(
-            nextId++,
-            steps = listOf(
-                Step(
-                    Step.Kind.Reasoning, "Reasoned",
-                    "Groceries for November. Pull that category from the ledger and compare it with October.",
-                ),
-                Step(Step.Kind.Tool, "ledger.search", "category: groceries · Nov 2026 → 23 transactions"),
-                Step(Step.Kind.Tool, "ledger.search", "category: groceries · Oct 2026 → 19 transactions"),
-            ),
-            answer = """
-                You spent **€412.60** on groceries in November, about €38 more than in October.
-
-                Most of the difference came from two bigger shops in the second week:
-
-                - **€86.40** at the market on the 9th
-                - **€71.15** at the supermarket on the 12th
-
-                The rest of the month looks like your usual rhythm.
-            """.trimIndent(),
-        )
+private fun step(t: ToolUse): Step {
+    val args = t.argumentsText()?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }
+    val out = when {
+        !t.ok -> "Failed: ${t.error ?: t.result ?: "no reason given"}"
+        else -> t.result?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }
     }
+    return Step(Step.Kind.Tool, toolName(t.tool), listOfNotNull(args, out?.let { "→ $it" }).joinToString("\n\n"))
+}
 
-    /** Plays the live exchange. Suspends until Nuo has answered. */
-    suspend fun playLive() {
-        turns += Turn.User(nextId++, "And how have I been sleeping this week?")
-        val id = nextId++
-        fun update(steps: List<Step>, answer: String? = null) {
-            val i = turns.indexOfFirst { it.id == id }
-            val turn = Turn.Nuo(id, steps, answer)
-            if (i < 0) turns += turn else turns[i] = turn
-        }
+/** A tool's name as a person reads it. */
+fun toolName(tool: String): String = when (tool) {
+    "run_python" -> "Python"
+    else -> tool.replace('_', ' ')
+}
 
-        delay(500)
-        val reasoning = Step(
-            Step.Kind.Reasoning, "Reasoned",
-            "Sleep sessions from Health Connect for the last seven nights, then the average and anything unusual.",
-        )
-        update(listOf(reasoning.copy(label = "Reasoning")))
-        delay(1_800)
-        val sleep = Step(Step.Kind.Tool, "health.sleep", "last 7 nights → 7 sessions")
-        update(listOf(reasoning, sleep))
-        delay(1_400)
-        val compare = Step(Step.Kind.Tool, "health.sleep", "previous 7 nights → 7 sessions")
-        update(listOf(reasoning, sleep, compare))
-        delay(1_600)
-        update(
-            listOf(reasoning, sleep, compare),
-            answer = """
-                ## Your sleep this week
-
-                Fairly well. You've averaged **7 h 05 min** a night, with Tuesday the outlier at just under six hours.
-
-                ### Night by night
-
-                | Night | Asleep | Woke | Duration | Deep | REM | vs. last week |
-                |-------|-------:|-----:|---------:|-----:|----:|:-------------:|
-                | Mon | 23:10 | 06:40 | 7 h 30 | 1 h 32 | 1 h 48 | +12 min |
-                | Tue | 00:45 | 06:40 | 5 h 55 | 0 h 58 | 1 h 10 | −1 h 21 |
-                | Wed | 23:25 | 06:50 | 7 h 25 | 1 h 25 | 1 h 41 | +4 min |
-                | Thu | 23:40 | 07:00 | 7 h 20 | 1 h 19 | 1 h 39 | −8 min |
-                | Fri | 23:55 | 07:30 | 7 h 35 | 1 h 30 | 1 h 52 | +15 min |
-
-                You've also been falling asleep about *twenty minutes later* than the week before.
-            """.trimIndent(),
-        )
-    }
-
-    /**
-     * Sends a message. There is no agent yet, so Nuo thinks for a moment and
-     * says so, in Markdown like a real answer would be.
-     */
-    suspend fun send(text: String) {
-        turns += Turn.User(nextId++, text.trim())
-        val id = nextId++
-        val thinking = Step(Step.Kind.Reasoning, "Reasoning", "No agent is connected yet; this is the UI mock-up.")
-        turns += Turn.Nuo(id, listOf(thinking), answer = null)
-        delay(2_200)
-        val i = turns.indexOfFirst { it.id == id }
-        turns[i] = Turn.Nuo(
-            id,
-            listOf(thinking.copy(label = "Reasoned")),
-            answer = "I can't answer that yet: I'm still a **mock-up**, with nothing behind me. " +
-                "Soon I'll be able to look into your health and finances to help.",
-        )
-    }
-
-    /** Removes the live exchange so it can play again. */
-    fun resetLive() {
-        while (turns.size > 2) turns.removeAt(turns.lastIndex)
-    }
+private fun note(e: Exchange): String? = when (e.stop) {
+    Stop.Done -> if (e.reply == null) "Nuo didn't answer this time. Try asking again." else null
+    Stop.Empty -> "Nuo didn't answer this time. Try asking again."
+    Stop.MaxRounds -> "Nuo stopped after the most steps it may take for one answer."
+    Stop.Budget -> "Nuo stopped at the most it may spend on one answer."
+    Stop.Timeout -> "Nuo ran out of time for this answer."
 }
