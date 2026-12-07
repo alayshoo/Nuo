@@ -187,7 +187,7 @@ internal fun GoalsPage(ledger: Ledger) {
 
 // Making a goal.
 
-private val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+internal val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
 
 /**
  * A sheet for a new goal: what it is, what it costs, and its colour. It
@@ -293,7 +293,7 @@ private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
 }
 
 @Composable
-private fun Field(value: String, onValue: (String) -> Unit, hint: String, keyboard: KeyboardOptions, prefix: String? = null) {
+internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keyboard: KeyboardOptions, prefix: String? = null) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     BasicTextField(

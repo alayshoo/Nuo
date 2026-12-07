@@ -68,6 +68,10 @@ fun MetricBadge(ledger: Ledger, metric: Metric) {
         is Metric.AssetClassValue -> HueBadge((ledger.assetClasses.firstOrNull { it.id == metric.id }?.series ?: com.alayshoo.nuo.ui.theme.Series.Teal).color)
         is Metric.CategorySpending -> HueBadge(ledger.topCategory(metric.id)?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant)
         is Metric.InstitutionValue -> Monogram(ledger.institutions.firstOrNull { it.id == metric.id }?.name ?: "?")
+        is Metric.ProductValue -> HueBadge(
+            (ledger.products.firstOrNull { it.id == metric.id }?.let { p -> ledger.assetClasses.firstOrNull { it.id == p.assetClassId } }?.series
+                ?: com.alayshoo.nuo.ui.theme.Series.Teal).color,
+        )
         Metric.NetWorth -> IconBadge(R.drawable.ic_holdings)
         Metric.Income -> IconBadge(R.drawable.ic_arrow_down)
         Metric.Spending -> IconBadge(R.drawable.ic_arrow_up)

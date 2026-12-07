@@ -9,6 +9,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -86,17 +87,24 @@ class Shots {
     }
 
     /**
-     * The dark passes run every step, but keep a picture of these screens only:
-     * the rest look the same as in light, and a picture of each is noise.
+     * Every step runs and checks the app, but only these screens are kept as
+     * pictures: one of each main screen, to look over in review. Pass
+     * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
-    private val darkShots = setOf(
-        "dark_chat", "menu_dark_open", "chat_dark_table", "chat_dark_answered",
-        "finance_dark_top", "finance_dark_menu", "connect_dark_address", "settings_dark", "models_dark",
-        "pages_dark_menu", "pages_dark_holdings", "detail_dark_house", "detail_dark_flows", "networth_dark_detail",
+    private val kept = setOf(
+        "light_chat", "chat_light_steps", "chat_light_working", "chat_light_answered", "chat_dark_answered",
+        "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
+        "connect_light_address", "connect_light_pair", "settings_light", "models_light",
+        "pages_light_menu", "pages_light_transactions",
+        "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
+        "touch_stacked_picked", "rate_capped_detail",
+        "holdings_overview", "holdings_institution", "holdings_product", "holdings_snapshots",
+        "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution", "holdings_new_product",
     )
+    private val allShots = System.getProperty("nuo.allShots") == "true"
 
     private fun save(name: String) {
-        if ("dark" in name.split('_') && name !in darkShots) return
+        if (!allShots && name !in kept) return
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -433,6 +441,93 @@ class Shots {
         compose.onNodeWithText("Create").performClick()
         advance(2_500)
         save("goals_new_added")
+    }
+
+    /**
+     * Holdings: the overview, an institution and a product opened up with their
+     * value over time, the product's snapshots, and editing one.
+     */
+    @Test
+    fun holdings() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Holdings")[0].performClick()
+        advance(1_500)
+        save("holdings_overview")
+        compose.onNodeWithText("Trading 212").performClick()
+        advance(1_500)
+        save("holdings_institution")
+        compose.onNodeWithText("Vanguard FTSE All-World").performClick()
+        advance(1_500)
+        save("holdings_product")
+        // The latest snapshot, edited.
+        val latest = com.alayshoo.nuo.finance.DemoLedger.ledger.snapshots.filter { it.productId == 3L }.maxBy { it.date }
+        val day = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK).format(latest.date)
+        compose.onNodeWithText(day).performClick()
+        advance(1_500)
+        save("holdings_edit_snapshot")
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText(latest.value.stripTrailingZeros().toPlainString()))
+            .performTextReplacement("15000")
+        compose.onNodeWithText("Save").performClick()
+        advance(1_500)
+        compose.onNodeWithText("€15,000.00").assertExists()
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("holdings_snapshots")
+        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        advance(2_500)
+
+        // A new snapshot starts on today, empty.
+        compose.onNodeWithText("Snapshot").performClick()
+        advance(1_500)
+        save("holdings_new_snapshot")
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_000)
+
+        // The product itself.
+        compose.onNodeWithContentDescription("Edit product").performClick()
+        advance(1_500)
+        save("holdings_edit_product")
+        // The form scrolls: its delete button sits below the fold.
+        // performScrollTo needs the clock running, so a swipe instead.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 40f, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithText("Delete product").performClick()
+        advance(500)
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 40f, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithText("Delete Vanguard FTSE All-World and its history? Tap again to delete").performClick()
+        advance(2_000)
+        // Gone, and its page with it: back on the institution.
+        compose.onNodeWithTag("institution-3").assertExists()
+        compose.onAllNodesWithText("Vanguard FTSE All-World").assertCountEquals(0)
+
+        // An institution that still holds something can't be deleted.
+        compose.onNodeWithContentDescription("Edit institution").performClick()
+        advance(1_500)
+        save("holdings_edit_institution")
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_000)
+
+        // A new product in a class made on the way: the product form waits underneath, as it was left.
+        compose.onNodeWithText("Product").performClick()
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[0].performTextInput("Euro bonds")
+        compose.onNodeWithText("New class").performClick()
+        advance(1_500)
+        // The class form is drawn over the product form, so its name field comes last.
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).onLast().performTextInput("Bonds")
+        advance(500)
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Euro bonds")).assertExists()
+        save("holdings_new_product")
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        compose.onNodeWithText("Euro bonds").assertExists()
     }
 
     /** The Finance menu and each page behind it, in both themes. */

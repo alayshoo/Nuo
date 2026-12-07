@@ -70,27 +70,31 @@ import java.util.Locale
 
 internal val Hero = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp)
 internal val SectionStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
-private val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
+internal val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
 private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
 
 /** One of the Finance pages behind the menu, with a back arrow in place of the burger. */
 @Composable
 fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    // Holdings goes deeper than one page, and has its own bar and back.
+    if (page == FinancePage.Holdings) return HoldingsScreen(ledger, onBack)
     BackHandler(onBack = onBack)
     var creating by rememberSaveable { mutableStateOf(false) }
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
     Box(modifier.fillMaxSize()) {
         when (page) {
-            FinancePage.Holdings -> HoldingsPage(ledger)
+            FinancePage.Holdings -> {}
             FinancePage.Transactions -> TransactionsPage(ledger)
             FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
-            FinancePage.Setup -> SetupPage(ledger)
+            FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
         }
         NuoTopBar(
             title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
             actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
         )
         if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
+        if (page == FinancePage.Setup) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -157,79 +161,6 @@ internal fun Line(
             Column(horizontalAlignment = Alignment.End) {
                 Text(trailing, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
                 if (trailingSub != null) Text(trailingSub, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-// Holdings.
-
-/**
- * Where everything is: today's total, how it splits across asset classes, and
- * each institution with the products held there.
- */
-@Composable
-private fun HoldingsPage(ledger: Ledger) {
-    val colors = MaterialTheme.colorScheme
-    val latest = remember(ledger) { ledger.snapshots.groupBy { it.productId }.mapValues { (_, s) -> s.maxBy { it.date } } }
-    val classes = ledger.assetClasses.associateBy { it.id }
-    fun signed(productId: Long): Double {
-        val p = ledger.products.first { it.id == productId }
-        val v = latest[productId]?.value?.toDouble() ?: 0.0
-        return if (classes[p.assetClassId]?.isLiability == true) -v else v
-    }
-    val total = ledger.products.sumOf { signed(it.id) }
-    val byClass = ledger.assetClasses.filter { !it.isLiability }.sortedBy { it.sortOrder }
-        .map { c -> c to ledger.products.filter { it.assetClassId == c.id }.sumOf { signed(it.id) } }.filter { it.second > 0 }
-    val assets = byClass.sumOf { it.second }
-
-    Page {
-        item {
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                Text("Net worth today", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-                Text(money(total), style = Hero, color = colors.onSurface)
-                Spacer(Modifier.height(12.dp))
-                // Allocation as one strip, a 2 dp gap between parts.
-                Row(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    byClass.forEach { (c, v) -> Box(Modifier.weight(v.toFloat()).height(14.dp).background(c.series.color)) }
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    byClass.forEach { (c, v) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(c.series.color))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${c.name} ${percent(v / assets)}", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
-                        }
-                    }
-                }
-            }
-        }
-        ledger.institutions.forEach { inst ->
-            val products = ledger.products.filter { it.institutionId == inst.id }
-            item(key = "inst-${inst.id}") {
-                Card {
-                    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Monogram(inst.name, 40.dp)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(inst.name, style = CardTitle, color = colors.onSurface)
-                            Text("${inst.type.label} · ${products.size} product${if (products.size == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
-                        }
-                        Text(money(products.sumOf { signed(it.id) }), style = CardTitle, color = colors.onSurface)
-                    }
-                    products.forEach { p ->
-                        val c = classes.getValue(p.assetClassId)
-                        val s = latest[p.id]
-                        Line(
-                            title = p.name,
-                            subtitle = listOf(c.name, p.identifier).filter { it.isNotBlank() }.joinToString(" · "),
-                            trailing = money(signed(p.id)),
-                            trailingSub = if (c.isLiability) "owed" else s?.let { "on ${shortDate(it.date)}" },
-                            leading = { HueBadge(c.series.color, 32.dp) },
-                        )
-                    }
-                }
             }
         }
     }
@@ -421,22 +352,22 @@ private fun Tag(text: String) {
 
 /** The structure the ledger lives in: institutions, asset classes and categories. Only you change it. */
 @Composable
-private fun SetupPage(ledger: Ledger) {
+private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Page {
         item { Intro("The structure your finances live in. Nuo files things into it but never changes it; only you do.") }
 
-        item { SetupHeader("Institutions", "Add institution") }
+        item { SetupHeader("Institutions", "Add institution") { onForm(Form.Inst(0).code) } }
         item {
             Card {
                 ledger.institutions.forEach { inst ->
                     val n = ledger.products.count { it.institutionId == inst.id }
-                    Line(inst.name, "${inst.type.label} · $n product${if (n == 1) "" else "s"}", leading = { Monogram(inst.name) }, onClick = {})
+                    Line(inst.name, "${inst.type.label} · $n product${if (n == 1) "" else "s"}", leading = { Monogram(inst.name) }, onClick = { onForm(Form.Inst(inst.id).code) })
                 }
             }
         }
 
-        item { SetupHeader("Asset classes", "Add asset class") }
+        item { SetupHeader("Asset classes", "Add asset class") { onForm(Form.Class(0).code) } }
         item {
             Card {
                 ledger.assetClasses.sortedBy { it.sortOrder }.forEach { c ->
@@ -444,7 +375,7 @@ private fun SetupPage(ledger: Ledger) {
                     Line(
                         c.name,
                         listOfNotNull(if (c.isLiability) "Liability, counts against net worth" else null, "$n product${if (n == 1) "" else "s"}").joinToString(" · "),
-                        leading = { HueBadge(c.series.color) }, onClick = {},
+                        leading = { HueBadge(c.series.color) }, onClick = { onForm(Form.Class(c.id).code) },
                     )
                 }
             }
@@ -463,12 +394,12 @@ private fun SetupPage(ledger: Ledger) {
 }
 
 @Composable
-private fun SetupHeader(title: String, action: String) {
+internal fun SetupHeader(title: String, action: String, onClick: () -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Section(title, Modifier.weight(1f).padding(top = 0.dp))
         Row(
-            Modifier.clip(CircleShape).background(colors.surfaceContainer).clickable {}.padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+            Modifier.clip(CircleShape).background(colors.surfaceContainer).clickable(onClickLabel = action, onClick = onClick).padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(R.drawable.ic_plus), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))

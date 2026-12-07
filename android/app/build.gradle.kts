@@ -12,6 +12,8 @@ android {
                 test.maxHeapSize = "3g"
                 // Where the JVM screenshots are written.
                 test.systemProperty("nuo.shots", layout.buildDirectory.dir("shots").get().asFile.absolutePath)
+                // Every screenshot, not only the kept ones: ./gradlew ... -Pnuo.allShots
+                if (project.hasProperty("nuo.allShots")) test.systemProperty("nuo.allShots", "true")
             }
         }
     }
