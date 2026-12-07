@@ -95,25 +95,36 @@ mod tests {
         let mut tools = Registry::new();
         tools.register(Arc::new(Named("run_python")));
         let with = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &tools);
-        assert!(with.contains("Compute every number with run_python"));
+        assert!(with.contains("run_python"));
         assert!(!with.contains("no tools"));
         assert!(!with.contains("{{"), "{with}");
     }
 
-    /// The text the model sees, unchanged by the move to a file.
+    /// The renderer's exact output, on a template of its own so that
+    /// rewording systemPrompt.md never breaks this test.
     #[test]
-    fn renders_as_before() {
+    fn renders_exactly() {
+        let template = "Hello.\n\
+                        Today is {{today}}.\n\
+                        {{#if tool:run_python}}\n\
+                        - Use run_python.\n\
+                        {{/if}}\n\
+                        {{#if tool:other}}\n\
+                        - Use other.\n\
+                        {{/if}}\n\
+                        {{#if no_tools}}\n\
+                        - No tools.\n\
+                        {{/if}}\n\
+                        Bye.\n";
         let mut tools = Registry::new();
         tools.register(Arc::new(Named("run_python")));
         assert_eq!(
-            render(SYSTEM_PROMPT, "Saturday 2026-12-05", &tools),
-            "You are Nuo, a private assistant for one person, helping with their health and finances.\n\
-             Today is Saturday 2026-12-05.\n\
-             \n\
-             - Be direct and brief. Lead with the answer.\n\
-             - Describe patterns and deviations; for persistent or severe health findings, suggest seeing a professional.\n\
-             - State uncertainty and gaps in the data plainly. Never invent data you have not been given.\n\
-             - Compute every number with run_python, never in your head, and say what you computed.\n"
+            render(template, "Saturday 2026-12-05", &tools),
+            "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nBye.\n"
+        );
+        assert_eq!(
+            render(template, "x", &Registry::new()),
+            "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
 
