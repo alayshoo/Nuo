@@ -87,13 +87,16 @@ fun ChatScreen(
     onOpenMenu: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     ballSeed: Long? = null,
+    /** A model's name as the person knows it, for under each answer. */
+    modelName: (String) -> String = ::shortModelName,
 ) {
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
     val pendingHere = chats.pendingHere
     val liveHere = chats.liveHere
-    val turns = remember(exchanges, pendingHere, liveHere) { turns(exchanges, pendingHere, liveHere) }
+    val landed = chats.landed
+    val turns = remember(exchanges, pendingHere, liveHere, landed) { turns(exchanges, pendingHere, liveHere, landed, modelName) }
 
     val list = rememberLazyListState()
     val lastTurn = turns.lastOrNull()
@@ -102,34 +105,23 @@ fun ChatScreen(
         if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
-    // Keep the newest content in view as the conversation grows, and land at the end of one just opened.
-    LaunchedEffect(chats.openId, turns.size, lastTurn?.key) {
-        // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
+    // The list moves on its own only twice: to the end of a conversation just opened, and to a message just
+    // sent. Never as an answer streams in or lands: the reader stays where they are.
+    LaunchedEffect(chats.opened) {
         if (turns.isEmpty()) return@LaunchedEffect
-        list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
-        // A new answer expands in over a few hundred ms; follow it once it has its full height.
-        delay(700)
-        list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
+        list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        // Answers with tables and charts take a moment to reach their full height.
+        delay(300)
+        list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
-
-    // While Nuo's answer streams in, stay with its end, unless the person scrolled up to read: then
-    // leave them be until they come back down.
-    var following by remember { mutableStateOf(true) }
-    LaunchedEffect(list) {
-        androidx.compose.runtime.snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) following = !list.canScrollForward
-        }
-    }
-    val growing = (lastTurn as? Turn.Nuo)?.takeIf { it.working }?.let { it.answer.orEmpty().length to it.steps.size }
-    LaunchedEffect(growing) {
-        if (growing != null && following && turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+    val sending = chats.pendingHere?.takeIf { it.error == null }?.id
+    LaunchedEffect(sending) {
+        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
     fun send(text: String) {
-        if (chats.send(text)) {
-            chats.draft = ""
-            following = true
-        }
+        if (chats.send(text)) chats.draft = ""
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
@@ -149,7 +141,7 @@ fun ChatScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                items(turns, key = { "${chats.openId}-${it.key}" }) { turn ->
+                items(turns, key = { it.key }) { turn ->
                     when (turn) {
                         is Turn.User -> UserMessage(turn.text)
                         is Turn.Nuo -> NuoMessage(
@@ -296,6 +288,19 @@ private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
     )
 }
 
+/**
+ * How a block opens and closes in the conversation: no overshoot, since text
+ * that grows past its size and settles back jumps under the eye.
+ */
+private val Settle = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
+    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+)
+private val SettleFast = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
+    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+)
+
 /** Space around the typing box. */
 private val ComposerMargin = 12.dp
 
@@ -327,8 +332,8 @@ private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files
         }
         AnimatedVisibility(
             visible = turn.answer != null,
-            enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+            enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(Settle),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
             Markdown(turn.answer.orEmpty())
         }
@@ -339,6 +344,10 @@ private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files
         if (turn.note != null) {
             Spacer(Modifier.height(8.dp))
             Text(turn.note, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        }
+        if (turn.footer != null && !turn.working) {
+            Spacer(Modifier.height(10.dp))
+            Text(turn.footer, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.testTag("footer"))
         }
         // Nuo lives under the latest answer: hopping while it works, idling after.
         if (isLatest) {
@@ -435,8 +444,8 @@ private fun Steps(turn: Turn.Nuo) {
         }
         AnimatedVisibility(
             visible = open,
-            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(Settle),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
             Column(
                 Modifier
@@ -491,8 +500,8 @@ private fun StepRow(step: Step, key: String) {
         }
         AnimatedVisibility(
             visible = open,
-            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
+            enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(Settle),
+            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
             Text(
                 text = step.detail,

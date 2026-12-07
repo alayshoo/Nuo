@@ -12,6 +12,15 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -190,21 +199,37 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
 
 /**
  * The reasoning level of the model above it, shown only when that model can
- * reason (or a level is set, so it can be cleared).
+ * reason (or a level is set, so it can be cleared). A detail of that model,
+ * so it sits under it, smaller and without a badge of its own.
  */
 @Composable
 private fun ReasoningLine(title: String, levels: ReasoningLevels?, level: String?, onClick: () -> Unit) {
     if (levels == null && level == null) return
-    Line(
-        title,
-        when {
-            level != null -> effortLabel(level)
-            levels?.default != null -> "Model default (${effortLabel(levels.default).lowercase()})"
-            else -> "Model default"
-        },
-        leading = { IconBadge(R.drawable.ic_reasoning) },
-        onClick = onClick,
-    )
+    val colors = MaterialTheme.colorScheme
+    val value = when {
+        level != null -> effortLabel(level)
+        levels?.default != null -> "Model default (${effortLabel(levels.default).lowercase()})"
+        else -> "Model default"
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Change ${title.lowercase()}", onClick = onClick)
+            .heightIn(min = 40.dp)
+            // In line with the model's name above: past its badge.
+            .padding(start = 16.dp + 36.dp + 14.dp, end = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_reasoning), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "Reasoning · $value",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** The server itself: where it is, locking it, and forgetting it. */

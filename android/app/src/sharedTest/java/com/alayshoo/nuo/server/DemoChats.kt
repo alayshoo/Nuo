@@ -113,7 +113,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
             "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out.",
-            Stop.Done, emptyList(), 0.0, null,
+            Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
         )
         val before = conversations[id]
         conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange)

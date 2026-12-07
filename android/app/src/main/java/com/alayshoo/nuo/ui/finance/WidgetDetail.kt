@@ -194,7 +194,7 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
                 single == Metric.Saved -> money(saved) to (if (income > 0) "${money(saved)} kept of ${money(income)}" else "No income")
                 // A month whose pay has not come in yet has no rate to speak of.
                 income <= 0 -> "—" to "No income yet"
-                rate.capped -> percent(rate.value) to "Capped, ${money(-saved)} more out than the ${money(income)} in"
+                rate.capped -> "(${percent(rate.value)})" to "Capped, ${money(-saved)} more out than the ${money(income)} in"
                 else -> percent(rate.value) to "${money(saved)} kept of ${money(income)}"
             }
         }
@@ -304,8 +304,13 @@ private fun Hero(metric: Metric, data: Analytics) {
         val noIncome = metric == Metric.SavingsRate && data.total(Metric.Income) <= 0
         val capped = metric == Metric.SavingsRate && data.rate.capped && !noIncome
         Text(
-            if (noIncome) "—" else figure(metric, data.value(metric)), style = Hero, color = colors.onSurface,
-            modifier = if (capped) Modifier.dottedUnderline(colors.onSurfaceVariant) else Modifier,
+            when {
+                noIncome -> "—"
+                // In parentheses: held at −100%, not the true figure.
+                capped -> "(${figure(metric, data.value(metric))})"
+                else -> figure(metric, data.value(metric))
+            },
+            style = Hero, color = colors.onSurface,
         )
         Spacer(Modifier.height(4.dp))
         Text(describe(metric, data), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
@@ -362,9 +367,9 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
         Readout(
             longDate(first[picked ?: first.lastIndex].date),
             metrics.mapIndexed { i, m ->
-                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { figure(m, it[nearest(at, it.size)].value) })
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { s -> s[nearest(at, s.size)].let { p -> figure(m, p.value).let { v -> if (p.capped) "($v)" else v } } })
             },
-            widest = metrics.mapIndexed { i, m -> series[i].map { figure(m, it.value) }.maxByOrNull { it.length } ?: "" },
+            widest = metrics.mapIndexed { i, m -> series[i].map { p -> figure(m, p.value).let { if (p.capped) "($it)" else it } }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))
         val along = { o: Offset, size: Size -> nearest((o.x / size.width).coerceIn(0f, 1f), first.size) }

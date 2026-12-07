@@ -65,7 +65,16 @@ class Shots {
     /** The demo's chats: replies wait on [com.alayshoo.nuo.server.DemoChats.hold] while one is set. */
     private val demoChats = com.alayshoo.nuo.server.DemoChats()
 
-    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = demoChats)
+    private fun demo() = com.alayshoo.nuo.server.Session.demo(
+        com.alayshoo.nuo.finance.DemoLedger.ledger,
+        models = listOf(
+            com.alayshoo.nuo.server.AiModel(
+                "anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5",
+                com.alayshoo.nuo.server.Provider.of("anthropic/claude-sonnet-5.5"), 3.0, 15.0, 200_000, true, 0,
+            ),
+        ),
+        chats = demoChats,
+    )
 
     /** Opens the demo's worked conversation from the menu. */
     private fun openConversation() {

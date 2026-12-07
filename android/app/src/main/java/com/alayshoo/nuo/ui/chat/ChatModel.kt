@@ -31,6 +31,8 @@ sealed interface Turn {
         val note: String? = null,
         /** While working: what Nuo is doing right now, when the server says. */
         val activity: String? = null,
+        /** Under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
+        val footer: String? = null,
     ) : Turn
 
     /** A message that didn't go through. */
@@ -42,24 +44,52 @@ sealed interface Turn {
  * The conversation's turns, then the message on its way (with Nuo at work,
  * as far as [live] shows) or the one that failed.
  */
-fun turns(exchanges: List<Exchange>, pending: Pending?, live: Live? = null): List<Turn> = buildList {
+fun turns(
+    exchanges: List<Exchange>,
+    pending: Pending?,
+    live: Live? = null,
+    /** Turn id to the pending message it answered: such a turn keeps that message's keys. */
+    landed: Map<Long, Long> = emptyMap(),
+    modelName: (String) -> String = ::shortModelName,
+): List<Turn> = buildList {
+    var total = 0.0
     exchanges.forEach { e ->
-        add(Turn.User("u${e.turnId}", e.message))
-        add(Turn.Nuo("n${e.turnId}", steps(e), e.reply, files = e.files, note = note(e)))
+        total += e.costUsd
+        // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
+        val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
+        add(Turn.User("u$key", e.message))
+        add(Turn.Nuo("n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName)))
     }
     if (pending != null) {
-        add(Turn.User("pending-user", pending.message))
-        if (pending.error == null) add(working(live))
-        else add(Turn.Failed("pending-failed", pending.error, pending.needsSetup, pending.lost))
+        add(Turn.User("up${pending.id}", pending.message))
+        if (pending.error == null) add(working(live, "np${pending.id}"))
+        else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost))
     }
 }
+
+/** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
+private fun footer(e: Exchange, total: Double, modelName: (String) -> String): String? {
+    if (e.model == null && e.costUsd <= 0.0) return null
+    return listOfNotNull(e.model?.let(modelName), usd(e.costUsd), "${usd(total)} in this chat").joinToString(" · ")
+}
+
+/** Dollars as OpenRouter bills them: fractions of a cent need more places than a coffee does. */
+fun usd(v: Double): String = when {
+    v <= 0.0 -> "$0"
+    v < 0.01 -> "$" + "%.4f".format(java.util.Locale.US, v)
+    v < 1 -> "$" + "%.3f".format(java.util.Locale.US, v)
+    else -> "$" + "%.2f".format(java.util.Locale.US, v)
+}
+
+/** A model's id without its maker, when there is no better name: "anthropic/claude-haiku-5.5" is "claude-haiku-5.5". */
+fun shortModelName(id: String): String = id.substringAfter('/')
 
 /**
  * Nuo at work. A round that called tools was thinking aloud, so its text is
  * a step; the latest round's text, before it calls anything, is the answer
  * as it is being written.
  */
-private fun working(live: Live?): Turn.Nuo {
+private fun working(live: Live?, key: String): Turn.Nuo {
     val rounds = live?.rounds.orEmpty()
     val writing = rounds.lastOrNull()?.takeIf { it.tools.isEmpty() && it.text.isNotBlank() }
     val steps = rounds.flatMap { r ->
@@ -72,7 +102,7 @@ private fun working(live: Live?): Turn.Nuo {
         writing != null -> "Answering"
         else -> null
     }
-    return Turn.Nuo("pending-nuo", steps, writing?.text, working = true, activity = activity)
+    return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity)
 }
 
 private fun step(t: LiveTool): Step {
