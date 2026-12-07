@@ -20,7 +20,9 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use crate::{
-    gateway::{ChatRequest, ChatResponse, Gateway, GatewayError, Message, ToolCall, Usage},
+    gateway::{
+        ChatRequest, ChatResponse, Gateway, GatewayError, Message, Reasoning, ToolCall, Usage,
+    },
     python::File,
 };
 use tools::{BoxFuture, Registry, ToolError, TurnContext};
@@ -49,6 +51,12 @@ pub struct AgentConfig {
     /// from the phone's settings, not the config file.
     #[serde(skip)]
     pub title_model: Option<String>,
+    /// Reasoning effort for chat turns and for titles; each model's own
+    /// default if None. Set from the phone, like the models.
+    #[serde(skip)]
+    pub chat_reasoning: Option<String>,
+    #[serde(skip)]
+    pub title_reasoning: Option<String>,
     /// Model calls per turn.
     pub max_rounds: u32,
     pub max_turn_secs: u64,
@@ -68,11 +76,15 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             title_model: None,
+            chat_reasoning: None,
+            title_reasoning: None,
             max_rounds: 10,
             max_turn_secs: 300,
             max_cost_usd: 0.50,
             max_turn_tokens: 500_000,
-            max_tokens: 4096,
+            // Room for reasoning: for models that take a thinking budget,
+            // OpenRouter makes it a share of this (high is about 80%).
+            max_tokens: 16_000,
             temperature: None,
             max_tool_result_chars: 20_000,
         }
@@ -218,6 +230,7 @@ impl Agent {
                 tools: specs.clone(),
                 max_tokens: Some(self.cfg.max_tokens),
                 temperature: self.cfg.temperature,
+                reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
             };
             let response = match tokio::time::timeout_at(deadline, self.model.chat(&request)).await
             {
@@ -275,7 +288,11 @@ impl Agent {
             }
         };
 
-        let new: Vec<Message> = messages.split_off(first_new);
+        let mut new: Vec<Message> = messages.split_off(first_new);
+        // Reasoning is sent back only within the turn that produced it.
+        for m in &mut new {
+            m.reasoning_details = None;
+        }
         let reply = match stop {
             StopReason::Done => new.last().and_then(|m| m.content.clone()),
             _ => None,
@@ -321,6 +338,7 @@ impl Agent {
                     content: Some(parts.join("\n\n")),
                     tool_calls: None,
                     tool_call_id: None,
+                    reasoning_details: None,
                 });
                 parts.clear();
             }
@@ -588,6 +606,7 @@ mod tests {
                 content: Some("It's 42.".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_details: None,
             },
             Message::user("q2"),
         ];
@@ -682,6 +701,44 @@ mod tests {
             }
         }
         assert!(pending.is_empty(), "calls left unanswered: {pending:?}");
+    }
+
+    #[tokio::test]
+    async fn reasoning_is_asked_for_and_sent_back_only_within_the_turn() {
+        let mut call = calls(&[("c1", "add", r#"{"a":2,"b":40}"#)]);
+        let details = json!([{"type": "reasoning.encrypted", "data": "opaque"}]);
+        call["choices"][0]["message"]["reasoning_details"] = details.clone();
+        call["choices"][0]["message"]["reasoning"] = json!("Adding.");
+        let model = Scripted::new(vec![call, answer("42")]);
+        let turn = agent(
+            model.clone(),
+            AgentConfig {
+                chat_reasoning: Some("high".into()),
+                ..AgentConfig::default()
+            },
+        )
+        .run_turn(history(), Workspace::default())
+        .await
+        .unwrap();
+        assert_eq!(turn.reply.as_deref(), Some("42"));
+        let seen = model.seen.lock().unwrap();
+        let body = serde_json::to_value(&seen[1]).unwrap();
+        assert_eq!(body["reasoning"], json!({"effort": "high"}));
+        // The tool-calling message goes back with its reasoning, as is.
+        assert_eq!(body["messages"][2]["reasoning_details"], details);
+        // The turn's messages, stored and sent to the app, carry none.
+        assert!(turn.messages.iter().all(|m| m.reasoning_details.is_none()));
+    }
+
+    #[tokio::test]
+    async fn no_reasoning_level_leaves_the_model_default() {
+        let model = Scripted::new(vec![answer("42")]);
+        agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let body = serde_json::to_value(&model.seen.lock().unwrap()[0]).unwrap();
+        assert!(body.get("reasoning").is_none(), "{body}");
     }
 
     #[tokio::test]

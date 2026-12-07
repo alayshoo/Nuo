@@ -181,6 +181,8 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
             tools.clone(),
             AgentConfig {
                 title_model: settings.title_model.clone(),
+                chat_reasoning: settings.chat_reasoning.clone(),
+                title_reasoning: settings.title_reasoning.clone(),
                 ..agent_config.clone()
             },
         )))

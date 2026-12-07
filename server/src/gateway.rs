@@ -29,6 +29,12 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// The model's reasoning as OpenRouter returns it (some of it signed or
+    /// encrypted), sent back unchanged with the rest of a turn: providers
+    /// such as Gemini reject a tool-calling continuation without it. It is
+    /// dropped once the turn ends, so it is never stored or sent to the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_details: Option<serde_json::Value>,
 }
 
 impl Message {
@@ -44,6 +50,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
+            reasoning_details: None,
         }
     }
     fn text(role: &str, text: impl Into<String>) -> Self {
@@ -52,6 +59,7 @@ impl Message {
             content: Some(text.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_details: None,
         }
     }
 }
@@ -96,6 +104,22 @@ pub struct ChatRequest {
     pub max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// How hard a reasoning model thinks; the model's default if None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// OpenRouter's `reasoning` parameter, effort only: it maps the level to a
+/// token budget for models that take one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reasoning {
+    pub effort: String,
+}
+
+impl Reasoning {
+    pub fn effort(effort: Option<&str>) -> Option<Self> {
+        effort.map(|e| Self { effort: e.into() })
+    }
 }
 
 #[derive(Serialize)]
@@ -386,6 +410,7 @@ mod tests {
             tools: vec![],
             max_tokens: Some(50),
             temperature: None,
+            reasoning: None,
         }
     }
 

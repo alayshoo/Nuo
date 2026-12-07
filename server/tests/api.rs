@@ -903,6 +903,8 @@ async fn the_phone_sets_the_key_and_models() {
                 Registry::new(),
                 AgentConfig {
                     title_model: s.title_model.clone(),
+                    chat_reasoning: s.chat_reasoning.clone(),
+                    title_reasoning: s.title_reasoning.clone(),
                     ..AgentConfig::default()
                 },
             )))
@@ -919,7 +921,8 @@ async fn the_phone_sets_the_key_and_models() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         b,
-        json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null})
+        json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
+               "chat_reasoning": null, "title_reasoning": null})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -928,30 +931,34 @@ async fn the_phone_sets_the_key_and_models() {
         .authed(
             "PATCH",
             "/v1/settings",
-            Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small"})),
+            Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small",
+                        "chat_reasoning": "high", "title_reasoning": "none"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
     assert_eq!(
         b,
-        json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small"})
+        json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
+               "chat_reasoning": "high", "title_reasoning": "none"})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
     assert_eq!(st["agent"]["title_model"], "provider/small");
     let (status, b) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::OK, "{b}");
-    assert_eq!(model.seen.lock().unwrap()[0].model, "provider/big");
-    assert_eq!(
-        model.titles_asked.lock().unwrap()[0].model,
-        "provider/small"
-    );
+    let chat = model.seen.lock().unwrap()[0].clone();
+    assert_eq!(chat.model, "provider/big");
+    assert_eq!(chat.reasoning.unwrap().effort, "high");
+    let title = model.titles_asked.lock().unwrap()[0].clone();
+    assert_eq!(title.model, "provider/small");
+    assert_eq!(title.reasoning.unwrap().effort, "none");
 
     // Refused changes change nothing, and never quote the key back.
     for bad in [
         json!({"openrouter_api_key": "sk-or bad key with spaces", "chat_model": "other/model"}),
         json!({"openrouter_api_key": 12345}),
         json!({"chat_model": "has spaces"}),
+        json!({"chat_reasoning": "very high"}),
         json!({"model": "provider/x"}),
     ] {
         let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
@@ -967,6 +974,7 @@ async fn the_phone_sets_the_key_and_models() {
     }
     let (_, b) = h.authed("GET", "/v1/settings", None).await;
     assert_eq!(b["chat_model"], "provider/big");
+    assert_eq!(b["chat_reasoning"], "high");
     assert!(!b.to_string().contains(KEY));
 
     // The settings survive a lock; the agent doesn't, until the next unlock.

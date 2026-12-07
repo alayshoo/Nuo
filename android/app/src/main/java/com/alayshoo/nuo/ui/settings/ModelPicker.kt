@@ -200,7 +200,7 @@ private fun GroupHeader(provider: Provider) {
 }
 
 @Composable
-private fun ModelRow(badge: (@Composable () -> Unit)?, title: String, subtitle: String, checked: Boolean, onClick: () -> Unit) {
+internal fun ModelRow(badge: (@Composable () -> Unit)?, title: String, subtitle: String, checked: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
