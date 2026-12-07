@@ -138,6 +138,51 @@ class ServerApi(address: String, var token: String? = null) {
         return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message)
     }
 
+    /**
+     * The same turn as [chat], streamed: [onEvent] hears what Nuo does as it
+     * does it, on a background thread. A server from before streaming gets
+     * the plain call instead. A stream that breaks off is [Unreachable]:
+     * the turn may still finish, and is stored if it does.
+     */
+    suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
+        val body = buildJsonObject {
+            put("message", message)
+            conversationId?.let { put("conversation_id", it) }
+        }
+        val req = Request.Builder().url("$base/v1/chat/stream")
+            .header("Accept", "application/x-ndjson")
+            .apply { token?.let { header("Authorization", "Bearer $it") } }
+            .post(body.toString().toRequestBody(JsonType))
+            .build()
+        val outcome = withContext(Dispatchers.IO) {
+            try {
+                streamClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
+                        val code = err?.strOrNull("error")
+                        // No such route: a server from before streaming. Nothing ran, so the plain call is safe.
+                        if (res.code == 404 && code == null) return@withContext null
+                        throw ServerError(res.code, code ?: "http_${res.code}", err?.strOrNull("detail"))
+                    }
+                    val source = res.body.source()
+                    while (true) {
+                        val text = source.readUtf8Line() ?: break
+                        when (val line = ChatJson.line(text)) {
+                            is ChatJson.Line.Event -> onEvent(line.event)
+                            is ChatJson.Line.Done -> return@withContext ChatJson.reply(line.turn, message)
+                            is ChatJson.Line.Failed -> throw line.error
+                            ChatJson.Line.Nothing -> {}
+                        }
+                    }
+                    throw IOException("the stream ended before the turn did")
+                }
+            } catch (e: IOException) {
+                throw Unreachable(e)
+            }
+        }
+        return outcome ?: chat(conversationId, message)
+    }
+
     suspend fun renameConversation(id: Long, title: String) {
         request("PATCH", "/v1/conversations/$id", buildJsonObject { put("title", title) })
     }
@@ -234,6 +279,9 @@ class ServerApi(address: String, var token: String? = null) {
         /** For a chat turn, which the server lets run for five minutes. */
         // Never resent behind the app's back: a chat sent twice is answered, and paid for, twice.
         private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
+
+        /** For a streamed turn: the server writes at least every 15 s, so a minute of silence means the line is gone. */
+        private val streamClient = client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
     }
 }
 

@@ -20,7 +20,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use crate::{
-    gateway::{ChatRequest, ChatResponse, Gateway, GatewayError, Message, ToolCall, Usage},
+    gateway::{ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, ToolCall, Usage},
     python::File,
 };
 use tools::{BoxFuture, Registry, ToolError, TurnContext};
@@ -31,6 +31,27 @@ pub trait ChatModel: Send + Sync {
         &'a self,
         request: &'a ChatRequest,
     ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>>;
+
+    /// The same call, with the answer's text handed to `on_text` as it is
+    /// written. Without streaming, the whole text arrives at once.
+    fn chat_stream<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+        on_text: OnText<'a>,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        Box::pin(async move {
+            let response = self.chat(request).await?;
+            if let Some(text) = response
+                .choices
+                .first()
+                .and_then(|c| c.message.content.as_deref())
+                .filter(|t| !t.is_empty())
+            {
+                on_text(text);
+            }
+            Ok(response)
+        })
+    }
 }
 
 impl ChatModel for Gateway {
@@ -40,7 +61,43 @@ impl ChatModel for Gateway {
     ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
         Box::pin(Gateway::chat(self, request))
     }
+
+    fn chat_stream<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+        on_text: OnText<'a>,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        Box::pin(Gateway::chat_stream(self, request, on_text))
+    }
 }
+
+/// What a turn is doing, as it does it, for a phone that watches it live.
+/// The finished [`Turn`] is the record; these only show the way there.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TurnEvent {
+    /// A model call starts: text from here on belongs to this round.
+    Round { round: u32 },
+    /// Text the model wrote. If the round goes on to call tools, it was
+    /// thinking out loud; otherwise it is the answer.
+    Text { round: u32, text: String },
+    /// A tool call is about to run.
+    ToolStart {
+        round: u32,
+        call_id: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
+    /// A tool call finished; `result` is what went back to the model.
+    ToolEnd {
+        #[serde(flatten)]
+        step: TraceStep,
+        result: String,
+    },
+}
+
+/// Where a turn's events go.
+pub type EventSink = Arc<dyn Fn(TurnEvent) + Send + Sync>;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -194,6 +251,22 @@ impl Agent {
         history: Vec<Message>,
         workspace: tools::Workspace,
     ) -> Result<Turn, AgentError> {
+        self.run_turn_live(history, workspace, None).await
+    }
+
+    /// [`Agent::run_turn`], telling `events` what happens as it happens:
+    /// the model's text as it is written, and each tool call.
+    pub async fn run_turn_live(
+        &self,
+        history: Vec<Message>,
+        workspace: tools::Workspace,
+        events: Option<EventSink>,
+    ) -> Result<Turn, AgentError> {
+        let emit = |e: TurnEvent| {
+            if let Some(sink) = &events {
+                sink(e)
+            }
+        };
         validate_history(&history)?;
         let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
         let mut messages = Vec::with_capacity(history.len() + 8);
@@ -219,13 +292,22 @@ impl Agent {
                 max_tokens: Some(self.cfg.max_tokens),
                 temperature: self.cfg.temperature,
             };
-            let response = match tokio::time::timeout_at(deadline, self.model.chat(&request)).await
-            {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => return Err(failed(e, &usage)),
-                // The cut-off call may still be billed; it can't be counted.
-                Err(_) => break StopReason::Timeout,
+            emit(TurnEvent::Round { round });
+            let on_text = |text: &str| {
+                emit(TurnEvent::Text {
+                    round,
+                    text: text.to_owned(),
+                })
             };
+            let response =
+                match tokio::time::timeout_at(deadline, self.model.chat_stream(&request, &on_text))
+                    .await
+                {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => return Err(failed(e, &usage)),
+                    // The cut-off call may still be billed; it can't be counted.
+                    Err(_) => break StopReason::Timeout,
+                };
             usage.add(response.usage.as_ref());
             let Some(choice) = response.choices.into_iter().next() else {
                 return Err(failed(GatewayError::Empty, &usage));
@@ -265,8 +347,19 @@ impl Agent {
                     self.answer_unrun(&mut messages, std::slice::from_ref(call), "turn time limit");
                     continue;
                 }
+                emit(TurnEvent::ToolStart {
+                    round,
+                    call_id: call.id.clone(),
+                    tool: call.function.name.clone(),
+                    arguments: serde_json::from_str(&call.function.arguments)
+                        .unwrap_or_else(|_| json!(call.function.arguments)),
+                });
                 let (step, result) = self.run_tool(&mut ctx, round, call, deadline).await;
                 timed_out = step.error.as_deref() == Some(TOOL_TIMEOUT);
+                emit(TurnEvent::ToolEnd {
+                    step: step.clone(),
+                    result: result.clone(),
+                });
                 trace.push(step);
                 messages.push(Message::tool_result(&call.id, result));
             }

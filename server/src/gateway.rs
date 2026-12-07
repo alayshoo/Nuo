@@ -104,6 +104,9 @@ struct WireRequest<'a> {
     request: &'a ChatRequest,
     provider: ProviderPolicy,
     usage: UsageRequest,
+    /// Server-sent events, a chunk at a time; usage comes in the last one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stream: bool,
 }
 
 /// Ask OpenRouter to report cost, for the agent's per-turn budget.
@@ -277,6 +280,7 @@ impl Gateway {
                 request,
                 provider: POLICY,
                 usage: UsageRequest { include: true },
+                stream: false,
             })
             .send()
             .await?;
@@ -311,6 +315,278 @@ impl Gateway {
             "llm call"
         );
         Ok(body)
+    }
+}
+
+/// Called with each piece of answer text as the model writes it.
+pub type OnText<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+impl Gateway {
+    /// Like [`Gateway::chat`], but streamed: `on_text` gets the answer's text
+    /// as it arrives, and the assembled response comes back at the end.
+    /// Temporary failures are retried only before any text went out, so what
+    /// was shown is never shown twice.
+    pub async fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        on_text: OnText<'_>,
+    ) -> Result<ChatResponse, GatewayError> {
+        let mut retry = 0;
+        loop {
+            let sent = std::sync::atomic::AtomicBool::new(false);
+            let counted = |t: &str| {
+                sent.store(true, std::sync::atomic::Ordering::Relaxed);
+                on_text(t)
+            };
+            match self.chat_stream_once(request, &counted).await {
+                Err(e)
+                    if e.is_retryable()
+                        && retry < self.retry.max_retries
+                        && !sent.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    let delay = self.retry.delay(retry);
+                    retry += 1;
+                    tracing::warn!(
+                        model = %request.model,
+                        error = %e,
+                        retry,
+                        of = self.retry.max_retries,
+                        delay_ms = delay.as_millis() as u64,
+                        "llm call failed, retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn chat_stream_once(
+        &self,
+        request: &ChatRequest,
+        on_text: OnText<'_>,
+    ) -> Result<ChatResponse, GatewayError> {
+        let started = Instant::now();
+        let mut resp = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(self.api_key.expose_secret())
+            .header("X-Title", "Nuo")
+            .json(&WireRequest {
+                request,
+                provider: POLICY,
+                usage: UsageRequest { include: true },
+                stream: true,
+            })
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let message = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
+            return Err(GatewayError::Upstream {
+                status: status.as_u16(),
+                message,
+            });
+        }
+
+        let mut assembler = StreamAssembler::default();
+        let mut pending: Vec<u8> = Vec::new();
+        'read: while let Some(chunk) = resp.chunk().await? {
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                match assembler.line(line.trim_end_matches(['\r', '\n']))? {
+                    Some(Piece::Text(t)) => on_text(&t),
+                    Some(Piece::Done) => break 'read,
+                    None => {}
+                }
+            }
+        }
+        let body = assembler.finish()?;
+        let usage = body.usage.clone().unwrap_or_default();
+        tracing::info!(
+            model = %body.model,
+            provider = body.provider.as_deref().unwrap_or("?"),
+            prompt_tokens = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            cost = usage.cost.unwrap_or(0.0),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "llm call (streamed)"
+        );
+        Ok(body)
+    }
+}
+
+/// What one line of a stream added.
+#[derive(Debug, PartialEq)]
+pub enum Piece {
+    Text(String),
+    Done,
+}
+
+/// Builds a [`ChatResponse`] from OpenRouter's server-sent events: text and
+/// tool calls arrive in pieces (a tool call's arguments split across many
+/// chunks, keyed by its index), usage in the last chunk.
+#[derive(Debug, Default)]
+pub struct StreamAssembler {
+    id: Option<String>,
+    model: String,
+    provider: Option<String>,
+    content: String,
+    calls: std::collections::BTreeMap<u64, ToolCall>,
+    finish_reason: Option<String>,
+    usage: Option<Usage>,
+    chunks: usize,
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    choices: Vec<ChunkChoice>,
+    #[serde(default)]
+    usage: Option<Usage>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ChunkChoice {
+    #[serde(default)]
+    delta: Option<Delta>,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct CallDelta {
+    #[serde(default)]
+    index: Option<u64>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
+}
+
+impl StreamAssembler {
+    /// Takes one line of the stream. Comments (OpenRouter's keep-alives)
+    /// and blank lines add nothing; an error sent mid-stream ends it.
+    pub fn line(&mut self, line: &str) -> Result<Option<Piece>, GatewayError> {
+        let Some(data) = line.strip_prefix("data:") else {
+            return Ok(None);
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(Some(Piece::Done));
+        }
+        let Ok(chunk) = serde_json::from_str::<Chunk>(data) else {
+            return Ok(None);
+        };
+        if let Some(e) = chunk.error {
+            return Err(GatewayError::Upstream {
+                status: e["code"].as_u64().map_or(502, |c| c as u16),
+                message: e["message"].as_str().unwrap_or_default().to_owned(),
+            });
+        }
+        self.chunks += 1;
+        if self.id.is_none() {
+            self.id = chunk.id;
+        }
+        if let Some(m) = chunk.model {
+            self.model = m;
+        }
+        if chunk.provider.is_some() {
+            self.provider = chunk.provider;
+        }
+        if chunk.usage.is_some() {
+            self.usage = chunk.usage;
+        }
+        let mut text = String::new();
+        for choice in chunk.choices {
+            if choice.finish_reason.is_some() {
+                self.finish_reason = choice.finish_reason;
+            }
+            let Some(delta) = choice.delta else { continue };
+            if let Some(c) = delta.content.filter(|c| !c.is_empty()) {
+                self.content.push_str(&c);
+                text.push_str(&c);
+            }
+            for (n, d) in delta.tool_calls.into_iter().flatten().enumerate() {
+                let index = d.index.unwrap_or(n as u64);
+                let call = self.calls.entry(index).or_insert_with(|| ToolCall {
+                    id: String::new(),
+                    kind: "function".into(),
+                    function: FunctionCall {
+                        name: String::new(),
+                        arguments: String::new(),
+                    },
+                });
+                if let Some(id) = d.id.filter(|i| !i.is_empty()) {
+                    call.id = id;
+                }
+                if let Some(f) = d.function {
+                    if let Some(name) = f.name {
+                        call.function.name.push_str(&name);
+                    }
+                    if let Some(a) = f.arguments {
+                        call.function.arguments.push_str(&a);
+                    }
+                }
+            }
+        }
+        Ok((!text.is_empty()).then_some(Piece::Text(text)))
+    }
+
+    /// The whole response, as a non-streamed call would have returned it.
+    pub fn finish(self) -> Result<ChatResponse, GatewayError> {
+        if self.chunks == 0 {
+            return Err(GatewayError::Empty);
+        }
+        let calls: Vec<ToolCall> = self.calls.into_values().collect();
+        Ok(ChatResponse {
+            id: self.id,
+            model: self.model,
+            provider: self.provider,
+            choices: vec![Choice {
+                message: Message {
+                    role: "assistant".into(),
+                    content: (!self.content.is_empty()).then_some(self.content),
+                    tool_calls: (!calls.is_empty()).then_some(calls),
+                    tool_call_id: None,
+                },
+                finish_reason: self.finish_reason,
+            }],
+            usage: self.usage,
+        })
     }
 }
 
@@ -555,5 +831,105 @@ mod tests {
         let p = RetryPolicy::default();
         let delays: Vec<u64> = (0..7).map(|r| p.delay(r).as_millis() as u64).collect();
         assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 8000, 8000]);
+    }
+
+    /// OpenRouter's stream for an answer that thinks aloud, then calls a
+    /// tool with its arguments split across chunks, then reports usage.
+    const STREAM: &str = ": OPENROUTER PROCESSING\n\n\
+data: {\"id\":\"g1\",\"model\":\"m/x\",\"provider\":\"P\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Let me \"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"check.\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"run_python\",\"arguments\":\"{\\\"co\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"de\\\": \\\"1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":5,\"cost\":0.002}}\n\n\
+data: [DONE]\n\n";
+
+    #[test]
+    fn a_stream_assembles_into_the_response_it_stands_for() {
+        let mut a = StreamAssembler::default();
+        let mut text = Vec::new();
+        for line in STREAM.lines() {
+            match a.line(line).unwrap() {
+                Some(Piece::Text(t)) => text.push(t),
+                Some(Piece::Done) => break,
+                None => {}
+            }
+        }
+        assert_eq!(text, ["Let me ", "check."]);
+        let r = a.finish().unwrap();
+        assert_eq!(
+            (r.model.as_str(), r.provider.as_deref()),
+            ("m/x", Some("P"))
+        );
+        let m = &r.choices[0].message;
+        assert_eq!(m.content.as_deref(), Some("Let me check."));
+        let calls = m.tool_calls.as_ref().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "c1");
+        assert_eq!(calls[0].function.name, "run_python");
+        assert_eq!(calls[0].function.arguments, r#"{"code": "1"}"#);
+        assert_eq!(r.choices[0].finish_reason.as_deref(), Some("tool_calls"));
+        let u = r.usage.unwrap();
+        assert_eq!(
+            (u.prompt_tokens, u.completion_tokens, u.cost),
+            (7, 5, Some(0.002))
+        );
+    }
+
+    #[test]
+    fn an_error_mid_stream_ends_it_and_nothing_is_empty() {
+        let mut a = StreamAssembler::default();
+        let e = a
+            .line(r#"data: {"error":{"code":502,"message":"provider went away"}}"#)
+            .unwrap_err();
+        assert!(matches!(e, GatewayError::Upstream { status: 502, .. }));
+        assert!(matches!(
+            StreamAssembler::default().finish(),
+            Err(GatewayError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_call_hands_over_text_as_it_comes() {
+        let seen = Seen::default();
+        let app = Router::new()
+            .route(
+                "/api/v1/chat/completions",
+                post(
+                    |State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                        seen.0.lock().unwrap().push((headers, body));
+                        ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], STREAM)
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let g = Gateway::new(
+            &format!("http://{addr}/api/v1"),
+            SecretString::from("k"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let req = ChatRequest {
+            model: "m/x".into(),
+            messages: vec![Message::user("hi")],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+        };
+        let got = Mutex::new(String::new());
+        let r = g
+            .chat_stream(&req, &|t: &str| got.lock().unwrap().push_str(t))
+            .await
+            .unwrap();
+        assert_eq!(got.into_inner().unwrap(), "Let me check.");
+        assert_eq!(
+            r.choices[0].message.content.as_deref(),
+            Some("Let me check.")
+        );
+        let sent = seen.0.lock().unwrap()[0].1.clone();
+        assert_eq!(sent["stream"], true);
+        assert_eq!(sent["usage"]["include"], true);
     }
 }

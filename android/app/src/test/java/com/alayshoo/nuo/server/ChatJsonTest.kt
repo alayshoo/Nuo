@@ -61,4 +61,24 @@ class ChatJsonTest {
         val list = ChatJson.summaries(ChatJson.parse("""[{"id": 1, "title": "A", "created_at": 5, "updated_at": 9, "turns": 2, "cost_usd": 0.5}]"""))
         assertEquals(ConversationSummary(1, "A", 5, 9, 2, 0.5), list.single())
     }
+
+    @Test fun readsTheLinesOfAStreamedTurn() {
+        assertEquals(ChatJson.Line.Event(TurnEvent.Round(1)), ChatJson.line("""{"type":"round","round":1}"""))
+        assertEquals(ChatJson.Line.Event(TurnEvent.Text(2, "Hi ")), ChatJson.line("""{"type":"text","round":2,"text":"Hi "}"""))
+        val start = ChatJson.line("""{"type":"tool_start","round":1,"call_id":"c1","tool":"run_python","arguments":{"code":"print(1)"}}""")
+        assertEquals("c1", ((start as ChatJson.Line.Event).event as TurnEvent.ToolStart).callId)
+        assertEquals(
+            ChatJson.Line.Event(TurnEvent.ToolEnd("c1", false, "boom", "{\"error\":\"boom\"}")),
+            ChatJson.line("""{"type":"tool_end","round":1,"call_id":"c1","tool":"run_python","arguments":{},"ok":false,"error":"boom","duration_ms":3,"result":"{\"error\":\"boom\"}"}"""),
+        )
+        val failed = ChatJson.line("""{"type":"error","error":"llm_error","detail":"502: gone"}""") as ChatJson.Line.Failed
+        assertEquals("llm_error", failed.error.code)
+        assertEquals("502: gone", failed.error.detail)
+        assertEquals(ChatJson.Line.Nothing, ChatJson.line("""{"type":"ping"}"""))
+        assertEquals(ChatJson.Line.Nothing, ChatJson.line("not json"))
+        val done = ChatJson.line("""{"type":"done","turn":{"conversation_id":4,"turn_id":9,"reply":"Hi","stop":"done","messages":[],"trace":[],"usage":{},"files":[]}}""")
+        val reply = ChatJson.reply((done as ChatJson.Line.Done).turn, "hello")
+        assertEquals(4L, reply.conversationId)
+        assertEquals("Hi", reply.exchange.reply)
+    }
 }

@@ -203,6 +203,24 @@ class ServerEndToEnd {
         api.renameConversation(id, "Renamed")
         assertEquals("Renamed", api.conversation(id).title)
 
+        // Streamed: the same turn, told as it happens, ending with the same record.
+        val events = mutableListOf<TurnEvent>()
+        val streamed = api.chatStream(id, "Please use a tool") { events += it }
+        val text = { round: Int -> events.filterIsInstance<TurnEvent.Text>().filter { it.round == round }.joinToString("") { it.text } }
+        assertEquals(TurnEvent.Round(1), events.first())
+        assertEquals("Let me check.", text(1))
+        assertTrue(events.filterIsInstance<TurnEvent.Text>().size > 2)
+        val started = events.filterIsInstance<TurnEvent.ToolStart>().single()
+        assertEquals("run_python", started.tool)
+        assertEquals(false, events.filterIsInstance<TurnEvent.ToolEnd>().single { it.callId == started.callId }.ok)
+        assertTrue(TurnEvent.Round(2) in events)
+        assertEquals(streamed.exchange.reply, text(2))
+        assertEquals(listOf("Let me check."), streamed.exchange.thoughts)
+        assertEquals(id, streamed.conversationId)
+        assertEquals(streamed.exchange.reply, api.conversation(id).exchanges.last().reply)
+        val missing = try { api.chatStream(999_999, "Hi") {}; null } catch (e: ServerError) { e.code }
+        assertEquals("conversation_not_found", missing)
+
         // The same through Chats, on one thread like the app's main thread.
         val thread = java.util.concurrent.Executors.newSingleThreadExecutor()
         val scope = kotlinx.coroutines.CoroutineScope(thread.asCoroutineDispatcher() + kotlinx.coroutines.SupervisorJob())
@@ -210,6 +228,8 @@ class ServerEndToEnd {
             override suspend fun conversations() = api.conversations()
             override suspend fun conversation(id: Long) = api.conversation(id)
             override suspend fun chat(conversationId: Long?, message: String) = api.chat(conversationId, message)
+            override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit) =
+                api.chatStream(conversationId, message, onEvent)
             override suspend fun rename(id: Long, title: String) = api.renameConversation(id, title)
             override suspend fun delete(id: Long) = api.deleteConversation(id)
             override suspend fun file(conversationId: Long, fileId: Long) = api.file(conversationId, fileId)
@@ -224,7 +244,7 @@ class ServerEndToEnd {
         assertNotEquals(id, fresh)
         until("the title") { chats.title == "Test title" }
         kotlinx.coroutines.withContext(scope.coroutineContext) { chats.open(id) }
-        until("the old conversation") { !chats.opening && chats.exchanges.size == 2 }
+        until("the old conversation") { !chats.opening && chats.exchanges.size == 3 }
         kotlinx.coroutines.withContext(scope.coroutineContext) { chats.delete(fresh) }
         until("the deletion") { (chats.list as? ChatListState.Loaded)?.chats?.none { it.id == fresh } == true }
 
