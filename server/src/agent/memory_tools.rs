@@ -69,6 +69,7 @@ fn now() -> i64 {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdArgs {
     #[serde(deserialize_with = "lenient::int")]
     id: i64,
@@ -109,6 +110,7 @@ impl Tool for ReadMemory {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WriteArgs {
     #[serde(default, deserialize_with = "lenient::opt_int")]
     id: Option<i64>,

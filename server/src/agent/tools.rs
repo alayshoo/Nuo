@@ -3,8 +3,10 @@
 //! Tools are the only way the model acts. Each one declares a JSON schema
 //! for the model and parses its arguments into a typed struct, generously
 //! (`super::lenient`): whatever has one sensible reading is read that way,
-//! stray keys are ignored, and only what can't be read becomes an error the
-//! model sees, saying what to send.
+//! and only what can't be read becomes an error the model sees, saying what
+//! to send. Unknown keys are refused (`deny_unknown_fields`), unless null:
+//! a misspelt key silently dropped would be worse than an error naming the
+//! right ones.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,8 +46,7 @@ pub trait Tool: Send + Sync {
 }
 
 /// Parse a tool's arguments: `null` is none, a key set to `null` is left
-/// out, and keys the struct doesn't know are ignored (don't use
-/// `deny_unknown_fields`). Use `super::lenient`'s `deserialize_with`
+/// out. Use a struct with `deny_unknown_fields`, and `super::lenient`'s `deserialize_with`
 /// helpers for numbers and booleans, which the model often quotes.
 pub fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
     serde_json::from_value(super::lenient::arguments(args))
@@ -268,6 +269,7 @@ mod tests {
     #[test]
     fn parse_args_reads_generously() {
         #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(deny_unknown_fields)]
         struct A {
             #[serde(deserialize_with = "crate::agent::lenient::int")]
             x: i64,
@@ -278,7 +280,9 @@ mod tests {
         let want = A { x: 1, y: None };
         assert_eq!(a(serde_json::json!({"x": 1})).unwrap(), want);
         assert_eq!(a(serde_json::json!({"x": "1", "y": null})).unwrap(), want);
-        assert_eq!(a(serde_json::json!({"x": 1, "stray": 2})).unwrap(), want);
+        assert_eq!(a(serde_json::json!({"x": 1, "stray": null})).unwrap(), want);
+        let e = a(serde_json::json!({"x": 1, "stray": 2})).unwrap_err();
+        assert!(e.to_string().contains("unknown field `stray`"), "{e}");
         assert_eq!(a(serde_json::json!("{\"x\": 1}")).unwrap(), want);
         assert_eq!(
             a(serde_json::json!({"x": 1, "y": "true"})).unwrap(),

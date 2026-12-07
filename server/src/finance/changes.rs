@@ -216,7 +216,11 @@ impl Entity {
             .or_else(|| k.strip_suffix('s').map(str::to_owned));
         Entity::ALL.into_iter().find(|e| {
             let n = e.as_str();
-            n == k || Some(n) == singular.as_deref() || n.replace('_', "") == k
+            let plain = n.replace('_', "");
+            n == k
+                || Some(n) == singular.as_deref()
+                || plain == k
+                || Some(plain.as_str()) == singular.as_deref()
         })
     }
 
@@ -338,8 +342,13 @@ impl ChangeInput {
     /// object holding it under `changes`, or one change on its own.
     pub fn list(raw: Value) -> Result<Vec<ChangeInput>, String> {
         let raw = match raw {
-            Value::String(s) => serde_json::from_str(s.trim())
-                .map_err(|e| format!("changes: not a JSON list of changes ({e})"))?,
+            Value::String(s) => serde_json::from_str(s.trim()).map_err(|e| {
+                if s.trim().ends_with(".json") {
+                    format!("changes: {s:?} looks like a file name; pass it as file instead")
+                } else {
+                    format!("changes: not a JSON list of changes ({e})")
+                }
+            })?,
             v => v,
         };
         let items = match raw {
@@ -373,17 +382,26 @@ impl ChangeInput {
             return Err(SHAPE.into());
         };
         let mut m: Map<String, Value> = m.into_iter().map(|(k, v)| (key(&k), v)).collect();
-        let mut take = |names: &[&str]| names.iter().find_map(|n| m.remove(*n));
+        // Every spelling is taken out (so none is left to look like a
+        // field); the first one given counts.
+        let mut take = |names: &[&str]| {
+            names
+                .iter()
+                .filter_map(|n| m.remove(*n))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .next()
+        };
 
         let op = take(&["op", "operation", "action"])
             .ok_or("op is missing: create, update or delete")?;
         let op = match lenient::text_of(&op).map(|s| key(&s)).as_deref() {
             Some("create" | "add" | "insert" | "new") => Op::Create,
             Some("update" | "edit" | "modify" | "change" | "set") => Op::Update,
-            Some("delete" | "remove") => Op::Delete,
+            Some("delete") => Op::Delete,
             _ => return Err(format!("op {op}: must be create, update or delete")),
         };
-        let entity = take(&["entity", "table", "item"]).ok_or_else(|| {
+        let entity = take(&["entity", "table"]).ok_or_else(|| {
             format!(
                 "entity is missing: one of {}",
                 Entity::ALL.map(Entity::as_str).join(", ")
@@ -401,11 +419,19 @@ impl ChangeInput {
             None | Some(Value::Null) => None,
             Some(v) => Some(lenient::int_of(&v).ok_or(format!("id {v}: must be a whole number"))?),
         };
+        // Text only, and never a number: a field's number is an id.
         let reference = match take(&["ref", "reference"]) {
             None | Some(Value::Null) => None,
-            Some(v) => Some(lenient::text_of(&v).ok_or(format!("ref {v}: must be text"))?),
+            Some(Value::String(r)) if lenient::int_of(&Value::String(r.clone())).is_none() => {
+                Some(r)
+            }
+            Some(v) => {
+                return Err(format!(
+                    "ref {v}: must be a name, not a number (numbers are ids), such as \"new_account\""
+                ));
+            }
         };
-        let mut fields = match take(&["fields", "values", "data"]) {
+        let written = match take(&["fields", "values"]) {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(f)) => f,
             Some(Value::String(s)) => match serde_json::from_str(s.trim()) {
@@ -414,12 +440,19 @@ impl ChangeInput {
             },
             Some(_) => return Err("fields must be an object of field: value".into()),
         };
-        // Fields written beside op and entity count as fields.
-        for (k, v) in m {
-            fields.entry(k).or_insert(v);
+        // Fields written beside op and entity count as fields; a field
+        // written both ways must say the same thing.
+        let mut fields: Map<String, Value> = Map::new();
+        for (k, v) in fields_in(written)?.into_iter().chain(m) {
+            match fields.get(&k) {
+                Some(old) if *old != v => {
+                    return Err(format!("{k} is given twice, as {old} and {v}"));
+                }
+                _ => {
+                    fields.insert(k, v);
+                }
+            }
         }
-        let mut fields: Map<String, Value> =
-            fields.into_iter().map(|(k, v)| (key(&k), v)).collect();
         // The row's id written among the fields of an update or delete.
         let id = match (id, op) {
             (None, Op::Update | Op::Delete) => match fields.remove("id") {
@@ -438,6 +471,22 @@ impl ChangeInput {
             fields,
         })
     }
+}
+
+/// A change's `fields` with their keys as compared, refusing two keys that
+/// mean one field but say different things.
+fn fields_in(fields: Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut out = Map::new();
+    for (k, v) in fields {
+        let k = key(&k);
+        match out.get(&k) {
+            Some(old) if *old != v => return Err(format!("{k} is given twice, as {old} and {v}")),
+            _ => {
+                out.insert(k, v);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A checked change, as stored with its proposal and applied on approval.
@@ -530,8 +579,12 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
         let fields = c.entity.fields();
         // A field by its name, its column or its name with _id; and null
         // for a field that can't be null is the field left out.
+        if c.op == Op::Delete && !c.fields.is_empty() {
+            return Err(at(
+                "a delete takes only the row's id, no fields; to clear a field, update it".into(),
+            ));
+        }
         let mut given: Map<String, Value> = Map::new();
-        let mut nulls: Vec<&str> = Vec::new();
         for (k, v) in &c.fields {
             let Some(field) = fields
                 .iter()
@@ -546,18 +599,23 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
                     fields.iter().map(|f| f.name).collect::<Vec<_>>().join(", ")
                 )));
             };
-            if v.is_null() && !field.nullable {
-                nulls.push(field.name);
-                continue;
+            // null for a field that can't be null: on a new row, the field
+            // left out; on a text field that may be blank, cleared.
+            let v = match (v, field.kind) {
+                (Value::Null, _) if field.nullable => v.clone(),
+                (Value::Null, Kind::Line(_) | Kind::Text(_)) if !field.required => "".into(),
+                (Value::Null, _) if c.op == Op::Create => continue,
+                (v, _) => v.clone(),
+            };
+            if let Some(old) = given.get(field.name)
+                && *old != v
+            {
+                return Err(at(format!(
+                    "{} is given twice, as {old} and {v}",
+                    field.name
+                )));
             }
-            given.insert(field.name.to_string(), v.clone());
-        }
-        if c.op == Op::Delete {
-            // A delete takes no fields: any written are only context.
-            given.clear();
-        }
-        if c.op == Op::Update && given.is_empty() && !nulls.is_empty() {
-            return Err(at(format!("{} can't be null", nulls.join(", "))));
+            given.insert(field.name.to_string(), v);
         }
         if c.op == Op::Update && given.is_empty() {
             return Err(at("nothing to change".into()));
@@ -634,7 +692,17 @@ fn value(field: &Field, v: &Value, refs: &HashMap<String, Entity>) -> Result<Val
             // A number is accepted too, but only as written, never via floats.
             let s = match v {
                 Value::Number(n) => n.to_string(),
-                _ => text()?.trim_start_matches('+').to_string(),
+                _ => {
+                    let s = text()?;
+                    match s.strip_prefix('+') {
+                        Some(rest)
+                            if rest.starts_with(|c: char| c.is_ascii_digit() || c == '.') =>
+                        {
+                            rest.to_string()
+                        }
+                        _ => s.to_string(),
+                    }
+                }
             };
             let d = decimal(&s).ok_or("must be a plain decimal, like \"-12.50\"")?;
             match field.kind {
@@ -674,13 +742,20 @@ fn value(field: &Field, v: &Value, refs: &HashMap<String, Entity>) -> Result<Val
             s.into()
         }
         Kind::Ref(entity) => match v {
-            Value::Number(n) => n.as_i64().ok_or("must be an id or a ref")?.into(),
-            // Written as {"ref": name}, as the stored form is.
+            Value::Number(_) => lenient::int_of(v).ok_or("must be an id or a ref")?.into(),
+            // Written as {"ref": name}, as the stored form is: a ref only.
             Value::Object(o) if o.len() == 1 && o.get("ref").is_some_and(Value::is_string) => {
+                let r = o["ref"].as_str().unwrap_or_default();
+                if !refs.contains_key(r) {
+                    return Err(format!(
+                        "no {} with ref {r:?} earlier in this batch",
+                        entity.as_str()
+                    ));
+                }
                 return value(field, &o["ref"], refs);
             }
-            // An id as text, unless it names a row this batch creates.
-            Value::String(r) if !refs.contains_key(r) && lenient::int_of(v).is_some() => {
+            // An id as text (refs are never numbers).
+            Value::String(_) if lenient::int_of(v).is_some() => {
                 lenient::int_of(v).unwrap_or_default().into()
             }
             Value::String(r) => match refs.get(r) {
@@ -1334,51 +1409,107 @@ mod tests {
             {"op": "update", "entity": "transaction", "id": 10, "fields":
                 {"amount": "-5", "category": 3, "kind": "income", "date": "2026-11-05"}},
         ]));
+        let read = |v: Value| ChangeInput::list(v).and_then(parse);
         for sloppy in [
             // Names in other cases and spellings, the id as text, fields
             // beside op, columns for names, a date with a time.
             json!([{"Op": "Edit", "Entity": "Transactions", "id": "10",
                     "Amount": "-5", "category_id": "3", "kind": "Income", "date": "2026-11-05T00:00:00"}]),
+            // The id among the fields; a number for a decimal; null for a
+            // field it doesn't have; the same value written two ways.
             json!([{"action": "update", "table": "transaction", "fields":
-                {"id": 10, "amount": -5, "category": {"ref": "x"}, "kind": "income", "date": "2026-11-05", "note": null}}]),
-            // One change on its own, as a JSON string, or under "changes".
+                {"id": 10, "amount": -5, "category": 3, "kind": "income", "date": "2026-11-05", "note": null},
+                "Category": 3}]),
+            // As a JSON string, under "changes", or one change on its own.
             json!(
                 "[{\"op\": \"update\", \"entity\": \"transaction\", \"id\": 10, \"fields\": {\"amount\": \"-5\", \"category\": 3, \"kind\": \"income\", \"date\": \"2026-11-05\"}}]"
             ),
             json!({"changes": [{"op": "update", "entity": "transaction", "id": 10, "values":
-                {"amount": "+-5", "category": 3, "kind": "income", "date": "2026-11-05"}}]}),
+                {"amount": "-5", "category": 3.0, "kind": "income", "date": "2026-11-05"}}]}),
             json!({"op": "update", "entity": "transaction", "id": 10, "fields":
                 {"amount": "-5", "category": "3", "kind": "income", "date": "2026-11-05"}}),
         ] {
-            let input = ChangeInput::list(sloppy.clone());
-            let got = input.and_then(parse);
-            match &got {
-                // {"ref": "x"} names no row in this batch: said so.
-                Err(e) if sloppy.to_string().contains("\"ref\"") => {
-                    assert!(e.contains("no category with ref \"x\""), "{e}")
-                }
-                Err(e) if sloppy.to_string().contains("+-5") => {
-                    assert!(e.contains("plain decimal"), "{e}")
-                }
-                _ => assert_eq!(got.unwrap(), want, "{sloppy}"),
-            }
+            assert_eq!(read(sloppy.clone()).unwrap(), want, "{sloppy}");
         }
-        // Context written into a delete is ignored; null on a create is left out.
+        assert_eq!(
+            read(json!([{"op": "update", "entity": "transaction", "id": 10, "fields": {"amount": "+5"}}]))
+                .unwrap()[0]
+                .values["amount"],
+            "5"
+        );
+        // null on a new row leaves the field out; on a text field that may
+        // be blank, it clears it.
         let c = changes(json!([
-            {"op": "remove", "entity": "goal", "id": 1, "fields": {"name": "Trip"}},
-            {"op": "add", "entity": "asset class", "fields":
+            {"op": "add", "entity": "asset classes", "fields":
                 {"name": "Gold", "series": "lime", "is_liability": "false", "sort_order": null}},
+            {"op": "update", "entity": "institution", "id": 1, "fields": {"notes": null}},
         ]));
-        assert!(c[0].values.is_empty());
-        assert_eq!(c[1].entity, Entity::AssetClass);
-        assert_eq!(c[1].values["is_liability"], 0);
-        // What has no sensible reading still says what to send.
-        let e = ChangeInput::list(json!([{"op": "frobnicate", "entity": "goal"}])).unwrap_err();
-        assert!(e.contains("create, update or delete"), "{e}");
-        let e = ChangeInput::list(json!([{"op": "create", "entity": "pet"}])).unwrap_err();
-        assert!(e.contains("one of institution"), "{e}");
-        let e = ChangeInput::list(json!([5])).unwrap_err();
-        assert!(e.contains("each change is an object"), "{e}");
+        assert_eq!(c[0].entity, Entity::AssetClass);
+        assert_eq!(c[0].values["is_liability"], 0);
+        assert!(!c[0].values.contains_key("sort_order"));
+        assert_eq!(c[1].values["notes"], "");
+        assert_eq!(Entity::named("AssetClasses"), Some(Entity::AssetClass));
+
+        // Nothing is read in a way that could change what a change does.
+        for (sloppy, says) in [
+            (
+                json!([{"op": "remove", "entity": "goal", "id": 1}]),
+                "create, update or delete",
+            ),
+            (
+                json!([{"op": "delete", "entity": "transaction", "id": 1, "fields": {"category": null}}]),
+                "a delete takes only the row's id",
+            ),
+            (
+                json!([{"op": "delete", "entity": "transaction", "id": 1, "reason": "dup"}]),
+                "a delete takes only the row's id",
+            ),
+            (
+                json!([{"op": "create", "entity": "product", "ref": 1}]),
+                "not a number",
+            ),
+            (
+                json!([{"op": "create", "entity": "product", "ref": "2"}]),
+                "not a number",
+            ),
+            (
+                json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"product": {"ref": "2"}}}]),
+                "no product with ref \"2\"",
+            ),
+            (
+                json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"Amount": "-5"}, "amount": "-500"}]),
+                "amount is given twice",
+            ),
+            (
+                json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"category": 5, "category_id": 7}}]),
+                "category is given twice",
+            ),
+            (
+                json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"amount": "+-5"}}]),
+                "plain decimal",
+            ),
+            (
+                json!([{"op": "update", "entity": "transaction", "id": 1, "fields": {"amount": null}}]),
+                "can't be null",
+            ),
+            (
+                json!([{"op": "update", "entity": "goal", "id": "1e3", "fields": {"name": "x"}}]),
+                "whole number",
+            ),
+            (json!("/work/data/batch.json"), "pass it as file"),
+            (
+                json!([{"op": "frobnicate", "entity": "goal"}]),
+                "create, update or delete",
+            ),
+            (
+                json!([{"op": "create", "entity": "pet"}]),
+                "one of institution",
+            ),
+            (json!([5]), "each change is an object"),
+        ] {
+            let e = read(sloppy.clone()).unwrap_err();
+            assert!(e.contains(says), "{sloppy}: {e}");
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ impl RunPython {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     #[serde(alias = "script", alias = "source")]
     code: String,

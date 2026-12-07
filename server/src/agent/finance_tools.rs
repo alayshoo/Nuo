@@ -30,6 +30,7 @@ impl FinanceQuery {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     #[serde(alias = "query")]
     sql: String,
@@ -137,6 +138,7 @@ impl ProposeChanges {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProposeArgs {
     #[serde(deserialize_with = "lenient::text")]
     summary: String,
@@ -224,8 +226,12 @@ impl Tool for ProposeChanges {
             }
             let file = file.filter(|f| !f.trim().is_empty());
             let raw = match (inline, file) {
-                // Both: the changes written out win.
-                (Some(c), _) => c,
+                (Some(_), Some(_)) => {
+                    return Err(ToolError::InvalidArguments(
+                        "give either changes or file, not both".into(),
+                    ));
+                }
+                (Some(c), None) => c,
                 (None, Some(name)) => {
                     let name = name
                         .trim_start_matches("/work/data/")

@@ -24,19 +24,29 @@ pub fn raw_arguments(raw: &str) -> Result<Value, String> {
     }
     let v = match serde_json::from_str::<Value>(s) {
         Ok(v) => v,
-        // A valid value followed by something else: take the value.
-        Err(e) => serde_json::Deserializer::from_str(s)
-            .into_iter::<Value>()
-            .next()
-            .and_then(Result::ok)
-            .ok_or_else(|| e.to_string())?,
+        // A valid value followed by stray text: take the value. Not when
+        // what follows is more JSON: which one was meant isn't clear.
+        Err(e) => {
+            let mut values = serde_json::Deserializer::from_str(s).into_iter::<Value>();
+            let first = values
+                .next()
+                .and_then(Result::ok)
+                .ok_or_else(|| e.to_string())?;
+            let rest = s[values.byte_offset()..].trim_start();
+            if rest.starts_with(['{', '[', '"']) {
+                return Err("more than one JSON value; send exactly one object".into());
+            }
+            first
+        }
     };
     Ok(arguments(v))
 }
 
 /// Arguments as a tool reads them: `null` is no arguments, a string that
 /// holds a JSON object is that object, and a key set to `null` is a key
-/// left out (so optional arguments take their default).
+/// left out (so optional arguments take their default). Keys a tool
+/// doesn't know are still refused, as a misspelt key would otherwise be
+/// dropped silently: serde's error names the keys it takes.
 pub fn arguments(v: Value) -> Value {
     match v {
         Value::Null => Value::Object(Map::new()),
@@ -49,20 +59,23 @@ pub fn arguments(v: Value) -> Value {
     }
 }
 
-/// A whole number, or one written as text (`"12"`, `"12.0"`).
+/// A whole number, or one written as text (`"12"`, `"12.0"`). Nothing
+/// rounded, nothing out of range, no exponents.
 pub fn int_of(v: &Value) -> Option<i64> {
     match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0)
+                .map(|f| f as i64)
+        }),
         Value::String(s) => {
             let s = s.trim();
-            s.parse::<i64>().ok().or_else(|| {
-                s.parse::<f64>()
-                    .ok()
-                    .filter(|f| f.fract() == 0.0 && f.is_finite())
-                    .map(|f| f as i64)
-            })
+            let whole = match s.split_once('.') {
+                Some((w, zeros)) if !zeros.is_empty() && zeros.bytes().all(|b| b == b'0') => w,
+                Some(_) => return None,
+                None => s,
+            };
+            whole.parse::<i64>().ok()
         }
         _ => None,
     }
@@ -154,10 +167,10 @@ mod tests {
             "```json\n{\"sql\": \"SELECT 1\"}\n```",
             "```\n{\"sql\": \"SELECT 1\"}```",
             r#"{"sql": "SELECT 1"} trailing"#,
-            r#"{"sql": "SELECT 1"}{"sql": "again"}"#,
         ] {
             assert_eq!(raw_arguments(raw).unwrap(), want, "{raw:?}");
         }
+        assert!(raw_arguments(r#"{"sql": "SELECT 1"}{"sql": "again"}"#).is_err());
         assert!(raw_arguments("{\"sql\": ").is_err());
         assert!(raw_arguments("not json").is_err());
     }
@@ -170,6 +183,10 @@ mod tests {
         assert_eq!(int_of(&json!("12.0")), Some(12));
         assert_eq!(int_of(&json!("12.5")), None);
         assert_eq!(int_of(&json!("twelve")), None);
+        assert_eq!(int_of(&json!("1e3")), None);
+        assert_eq!(int_of(&json!(1e30)), None);
+        assert_eq!(int_of(&json!("99999999999999999999")), None);
+        assert_eq!(int_of(&json!("12.")), None);
         assert_eq!(bool_of(&json!("True")), Some(true));
         assert_eq!(bool_of(&json!(0)), Some(false));
         assert_eq!(bool_of(&json!("maybe")), None);

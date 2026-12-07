@@ -111,6 +111,7 @@ impl LoadSkill {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     #[serde(alias = "skill")]
     name: String,
