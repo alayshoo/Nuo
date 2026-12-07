@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -215,9 +216,10 @@ private fun ReasoningLine(title: String, levels: ReasoningLevels?, level: String
         Modifier
             .fillMaxWidth()
             .clickable(onClickLabel = "Change ${title.lowercase()}", onClick = onClick)
-            .heightIn(min = 40.dp)
-            // In line with the model's name above: past its badge.
-            .padding(start = 16.dp + 36.dp + 14.dp, end = 16.dp, bottom = 6.dp),
+            .heightIn(min = 32.dp)
+            // In line with the model's name above: past its badge, and close under it.
+            .offset(y = (-4).dp)
+            .padding(start = 16.dp + 36.dp + 14.dp, end = 16.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_reasoning), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))

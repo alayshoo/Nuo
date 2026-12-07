@@ -76,8 +76,8 @@ private fun footer(e: Exchange, total: Double, modelName: (String) -> String): S
 /** Dollars as OpenRouter bills them: fractions of a cent need more places than a coffee does. */
 fun usd(v: Double): String = when {
     v <= 0.0 -> "$0"
-    v < 0.01 -> "$" + "%.4f".format(java.util.Locale.US, v)
-    v < 1 -> "$" + "%.3f".format(java.util.Locale.US, v)
+    // Two significant figures below a dollar: $0.0021, $0.015, $0.32.
+    v < 1 -> "$" + java.math.BigDecimal(v).round(java.math.MathContext(2)).stripTrailingZeros().toPlainString()
     else -> "$" + "%.2f".format(java.util.Locale.US, v)
 }
 
