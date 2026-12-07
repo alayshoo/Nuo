@@ -463,10 +463,6 @@ class Shots {
         compose.onNodeWithText("Vanguard FTSE All-World").performClick()
         advance(1_500)
         save("holdings_product")
-        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
-        advance(2_500)
-        save("holdings_snapshots")
-
         // The latest snapshot, edited.
         val latest = com.alayshoo.nuo.finance.DemoLedger.ledger.snapshots.filter { it.productId == 3L }.maxBy { it.date }
         val day = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK).format(latest.date)
@@ -478,6 +474,11 @@ class Shots {
         compose.onNodeWithText("Save").performClick()
         advance(1_500)
         compose.onNodeWithText("€15,000.00").assertExists()
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("holdings_snapshots")
+        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        advance(2_500)
 
         // A new snapshot starts on today, empty.
         compose.onNodeWithText("Snapshot").performClick()
