@@ -617,6 +617,9 @@ fn run(
     now: i64,
 ) -> Result<Ran, ApplyError> {
     let mut refs: HashMap<String, i64> = HashMap::new();
+    // Rows this batch created: their preview state (timestamps, record id)
+    // differs from the real one, so they aren't checked against it.
+    let mut created: std::collections::HashSet<(Entity, i64)> = Default::default();
     let mut ran = Ran {
         rows: Vec::with_capacity(changes.len()),
         items: Vec::with_capacity(changes.len()),
@@ -676,6 +679,7 @@ fn run(
                 conn.execute(&sql, params_from_iter(vals))
                     .map_err(|e| constraint(e, at))?;
                 let id = conn.last_insert_rowid();
+                created.insert((entity, id));
                 if let Some(r) = &change.reference {
                     refs.insert(r.clone(), id);
                 }
@@ -687,6 +691,7 @@ fn run(
                     .ok_or_else(|| at(format!("there is no {} {id}", entity.as_str())))?;
                 match mode {
                     Mode::Preview => change.before = Some(current.clone()),
+                    Mode::Apply if created.contains(&(entity, id)) => {}
                     Mode::Apply => {
                         if change.before.as_ref() != Some(&current) {
                             return Err(ApplyError::Stale(format!(
@@ -1240,6 +1245,29 @@ mod tests {
             revert(&c, record, 3000),
             Err(RevertError::AlreadyReverted)
         ));
+    }
+
+    #[test]
+    fn applied_rows_get_the_real_time_not_the_previews() {
+        let c = db();
+        let (batch, _) = preview(
+            &c,
+            "x",
+            changes(json!([
+                {"op": "create", "entity": "transaction", "ref": "t", "fields":
+                    {"product": 1, "date": "2026-11-05", "amount": "-1", "description": "a", "kind": "expense"}},
+            ])),
+        )
+        .unwrap();
+        apply(&c, 1, None, "x", &batch, 5000).unwrap();
+        let at: i64 = c
+            .query_row(
+                "SELECT created_at FROM transactions WHERE description = 'a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at, 5000);
     }
 
     #[test]
