@@ -86,17 +86,22 @@ class Shots {
     }
 
     /**
-     * The dark passes run every step, but keep a picture of these screens only:
-     * the rest look the same as in light, and a picture of each is noise.
+     * Every step runs and checks the app, but only these screens are kept as
+     * pictures: one of each main screen, to look over in review. Pass
+     * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
-    private val darkShots = setOf(
-        "dark_chat", "menu_dark_open", "chat_dark_table", "chat_dark_answered",
-        "finance_dark_top", "finance_dark_menu", "connect_dark_address", "settings_dark", "models_dark",
-        "pages_dark_menu", "pages_dark_holdings", "detail_dark_house", "detail_dark_flows", "networth_dark_detail",
+    private val kept = setOf(
+        "light_chat", "chat_light_steps", "chat_light_working", "chat_light_answered", "chat_dark_answered",
+        "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
+        "connect_light_address", "connect_light_pair", "settings_light", "models_light",
+        "pages_light_menu", "pages_light_holdings", "pages_light_transactions",
+        "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
+        "touch_stacked_picked", "rate_capped_detail",
     )
+    private val allShots = System.getProperty("nuo.allShots") == "true"
 
     private fun save(name: String) {
-        if ("dark" in name.split('_') && name !in darkShots) return
+        if (!allShots && name !in kept) return
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
