@@ -30,7 +30,8 @@ sealed interface Turn {
     ) : Turn
 
     /** A message that didn't go through. */
-    data class Failed(override val key: String, val message: String, val needsSetup: Boolean) : Turn
+    /** A message that didn't go through; [waiting] while it may still be answered, when it can only be checked on. */
+    data class Failed(override val key: String, val message: String, val needsSetup: Boolean, val waiting: Boolean = false) : Turn
 }
 
 /** The conversation's turns, then the message on its way (with Nuo at work) or the one that failed. */
@@ -42,7 +43,7 @@ fun turns(exchanges: List<Exchange>, pending: Pending?): List<Turn> = buildList 
     if (pending != null) {
         add(Turn.User("pending-user", pending.message))
         if (pending.error == null) add(Turn.Nuo("pending-nuo", emptyList(), null, working = true))
-        else add(Turn.Failed("pending-failed", pending.error, pending.needsSetup))
+        else add(Turn.Failed("pending-failed", pending.error, pending.needsSetup, pending.lost))
     }
 }
 

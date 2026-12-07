@@ -32,6 +32,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -150,17 +151,25 @@ fun ChatScreen(
                 }
             }
         }
-        NuoTopBar(title = chats.title ?: if (chats.openId == null) "New chat" else "", onOpenMenu = onOpenMenu)
+        NuoTopBar(title = chats.title ?: if (chats.openId == null) "New chat" else "Chat", onOpenMenu = onOpenMenu)
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
         val surface = MaterialTheme.colorScheme.surface
-        Box(
+        Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface))
                 .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin),
         ) {
+            if (chats.busyElsewhere) {
+                Text(
+                    "Nuo is answering in another chat. You can send this once it's done.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                )
+            }
             Composer(
                 text = chats.draft,
                 onText = { chats.draft = it },
@@ -243,9 +252,13 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
         Text(turn.message, style = MaterialTheme.typography.bodyMedium, color = colors.error)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (turn.needsSetup) Pill("Open settings", primary = true, onClick = onSettings)
-            else Pill("Try again", primary = true, onClick = onRetry)
-            Pill("Edit message", primary = false, onClick = onEdit)
+            when {
+                turn.needsSetup -> Pill("Open settings", primary = true, onClick = onSettings)
+                // Sending it again could have it answered twice: only look for the answer.
+                turn.waiting -> Pill("Check again", primary = true, onClick = onRetry)
+                else -> Pill("Try again", primary = true, onClick = onRetry)
+            }
+            if (!turn.waiting) Pill("Edit message", primary = false, onClick = onEdit)
         }
     }
 }
@@ -258,6 +271,7 @@ private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
         style = MaterialTheme.typography.labelLarge,
         color = if (primary) colors.onPrimary else colors.onSurface,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
             .background(if (primary) colors.primary else colors.surfaceContainer)
             .clickable(role = Role.Button, onClick = onClick)
@@ -330,7 +344,7 @@ private fun FileView(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
         val img = image
         if (img != null) {
             androidx.compose.foundation.Image(
-                img, contentDescription = file.name,
+                img, contentDescription = "Image from Nuo: ${file.name}",
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(img.width.toFloat() / img.height.coerceAtLeast(1))

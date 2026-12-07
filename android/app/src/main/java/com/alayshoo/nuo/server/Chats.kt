@@ -30,6 +30,8 @@ sealed interface ChatListState {
 
 /** A message sent and not yet answered, or one that didn't go through. */
 data class Pending(
+    /** Which send this is: two sends of the same words are still two. */
+    val id: Long,
     /** The conversation it went to; null for a new one. */
     val conversationId: Long?,
     val message: String,
@@ -37,12 +39,18 @@ data class Pending(
     val error: String? = null,
     /** Chat isn't set up: the way out is Settings, not trying again. */
     val needsSetup: Boolean = false,
-    /** The connection dropped: the server may still be answering, and the app keeps checking. */
+    /**
+     * The connection dropped after the message went: the server may still be
+     * answering, and will keep the answer. The app watches for it, and won't
+     * send the message again meanwhile, which would be a second, paid answer.
+     */
     val lost: Boolean = false,
     /** The newest turn of that conversation when it was sent: an answer is a turn after it. */
     val after: Long = -1,
-    /** For a new conversation: the ones that existed when it was sent. */
+    /** For a new conversation: the ones known to exist when it was sent. */
     val known: Set<Long> = emptySet(),
+    /** When it was sent, on the phone's clock. */
+    val sentAt: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -94,10 +102,16 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
     /** Whether a message can go now. */
     val canSend: Boolean get() = !answering && !opening && openError == null
 
+    /** Why a message can't go now, when the reason is somewhere else: Nuo is busy in another chat. */
+    val busyElsewhere: Boolean get() = answering && pendingHere == null
+
     private var job = SupervisorJob(parent.coroutineContext[Job])
     private var scope = CoroutineScope(parent.coroutineContext + job)
     private var openJob: Job? = null
     private val files = HashMap<Pair<Long, Long>, ByteArray>()
+    private var nextPending = 0L
+    private var listAsked = 0L
+    private var listShown = 0L
 
     /** Runs [block], dropping a sign-out (the session handles it) and handing other failures to [failed]. */
     private fun launch(failed: (Exception) -> Unit = {}, block: suspend CoroutineScope.() -> Unit): Job = scope.launch {
@@ -111,10 +125,19 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         }
     }
 
-    fun refreshList() {
-        launch({ e -> if (list !is ChatListState.Loaded) list = ChatListState.Failed(describe(e)) }) {
-            list = ChatListState.Loaded(backend.conversations())
+    /** Fetches the list; an answer older than one already shown is dropped, so the menu never goes back in time. */
+    private suspend fun fetchList(): List<ConversationSummary> {
+        val asked = ++listAsked
+        val chats = backend.conversations()
+        if (asked > listShown) {
+            listShown = asked
+            list = ChatListState.Loaded(chats)
         }
+        return chats
+    }
+
+    fun refreshList() {
+        launch({ e -> if (list !is ChatListState.Loaded) list = ChatListState.Failed(describe(e)) }) { fetchList() }
     }
 
     /** Opens a past conversation. */
@@ -131,16 +154,17 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             val c = backend.conversation(id)
             if (openId != id) return@launch
             title = c.title
-            exchanges = c.exchanges
+            // An answer that landed while this was on its way may be newer than what the server sent.
+            exchanges = merge(c.exchanges, exchanges)
             opening = false
             // The answer may already be stored while its reply is still on the way: show it once.
-            pending?.takeIf { it.conversationId == id && it.error == null }?.let { p ->
+            pending?.takeIf { it.conversationId == id && (it.error == null || it.lost) }?.let { p ->
                 if (answered(c, p) != null) pending = null
             }
         }
     }
 
-    /** A fresh conversation: an empty screen until the first message. */
+    /** A fresh conversation: an empty screen until the first message. Nothing exists on the server until then. */
     fun newChat() {
         openJob?.cancel()
         dropFailed()
@@ -155,42 +179,41 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
     fun send(text: String): Boolean {
         val message = text.trim()
         if (message.isEmpty() || !canSend) return false
-        val to = openId
+        sendTo(openId, message, after = exchanges.lastOrNull()?.turnId ?: -1)
+        return true
+    }
+
+    private fun sendTo(to: Long?, message: String, after: Long) {
         val p = Pending(
-            to, message,
-            after = exchanges.lastOrNull()?.turnId ?: -1,
+            ++nextPending, to, message, after = after,
             known = if (to == null) (list as? ChatListState.Loaded)?.chats?.map { it.id }?.toSet().orEmpty() else emptySet(),
         )
         pending = p
         launch({ e -> failed(p, e) }) {
             val reply = backend.chat(to, message)
-            if (pending == p) pending = null
+            if (pending?.id == p.id) pending = null
             land(to, reply)
         }
-        return true
     }
 
-    /** Sends the failed message again, unless the server turns out to have answered it after all. */
+    /**
+     * Sends the failed message again. One whose connection dropped is only
+     * checked on: the server may still be answering it, and sending it again
+     * would be answered, and paid for, twice.
+     */
     fun retry() {
         val p = pending?.takeIf { it.error != null && it.conversationId == openId } ?: return
         if (p.lost) {
-            // Check before sending again: a second send would be a second, paid answer.
-            pending = p.copy(error = null, lost = false)
-            launch({ e -> failed(p, e) }) {
-                if (!found(p)) {
-                    pending = null
-                    send(p.message)
-                }
-            }
+            launch { runCatching { found(p) } }
             return
         }
         pending = null
-        send(p.message)
+        sendTo(p.conversationId, p.message, after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after)
     }
 
-    /** Drops the failed message, putting its text back where it can be edited. */
+    /** Drops the failed message, putting its text back where it can be edited. Not while it may still be answered. */
     fun discard() {
-        val p = pending?.takeIf { it.error != null } ?: return
+        val p = pending?.takeIf { it.error != null && !it.lost } ?: return
         pending = null
         keep(p.message)
     }
@@ -201,7 +224,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         launch({ e -> notice = "Couldn't rename that chat. ${describe(e)}" }) {
             backend.rename(id, t)
             if (openId == id) title = t
-            list = ChatListState.Loaded(backend.conversations())
+            fetchList()
         }
     }
 
@@ -212,9 +235,11 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             else "Couldn't delete that chat. ${describe(e)}"
         }) {
             backend.delete(id)
+            // Whatever was waiting on it went with it.
+            if (pending?.conversationId == id) pending = null
             if (openId == id) newChat()
             (list as? ChatListState.Loaded)?.let { l -> list = ChatListState.Loaded(l.chats.filter { it.id != id }) }
-            list = ChatListState.Loaded(backend.conversations())
+            fetchList()
         }
     }
 
@@ -243,8 +268,10 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         job.cancel()
         job = SupervisorJob(parent.coroutineContext[Job])
         scope = CoroutineScope(parent.coroutineContext + job)
+        openJob = null
         generation++
         list = ChatListState.Loading
+        listShown = listAsked
         openId = null
         title = null
         exchanges = emptyList()
@@ -257,38 +284,54 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
     }
 
     private fun failed(p: Pending, e: Exception) {
-        if (pending != p && pending?.message != p.message) return
-        val lost = e is Unreachable || (e is ServerError && e.code == "conversation_busy")
-        pending = p.copy(error = describe(e), needsSetup = e is ServerError && e.code == "agent_unavailable", lost = lost)
+        if (pending?.id != p.id) return
+        val lost = when (e) {
+            is Unreachable -> e.maybeSent
+            // The server's own refusals mean the turn never ran; anything else in front of it (a proxy's 502 or 504) may not.
+            is ServerError -> e.code == "conversation_busy" || e.code.startsWith("http_5")
+            is Session.SignedOut -> false
+            // A reply that came back and couldn't be read: the turn ran.
+            else -> true
+        }
+        pending = p.copy(
+            error = if (lost) Lost else describe(e),
+            needsSetup = e is ServerError && e.code == "agent_unavailable",
+            lost = lost,
+        )
         // The server goes on with a turn whose phone went away, and stores it: watch for it.
-        if (lost) launch { watch(p) }
+        if (lost) launch { watch(pending!!) }
     }
 
     /** Checks every few seconds, for as long as a turn can run, whether the server answered [p] after all. */
     private suspend fun watch(p: Pending) {
         repeat(WatchTries) {
             delay(WatchEveryMs)
-            if (pending?.message != p.message || pending?.lost != true) return
+            if (pending?.id != p.id) return
             if (runCatching { found(p) }.getOrDefault(false)) return
         }
+        // Longer than any turn runs: it isn't coming. Now it can be sent again.
+        if (pending?.id == p.id) pending = p.copy(lost = false, error = "Nuo didn't get to answer this one. Try again, or edit it.")
     }
 
     /** Whether the server stored an answer to [p]; if so, shows it and clears the pending message. */
     private suspend fun found(p: Pending): Boolean {
         val id = p.conversationId ?: run {
-            // A new conversation: one the list didn't have, that starts with this message.
-            val fresh = backend.conversations().filter { it.id !in p.known }
+            // A new conversation: one made since it was sent (allowing for the clocks differing), starting with this message.
+            val fresh = backend.conversations()
+                .filter { it.id !in p.known && it.createdAt >= p.sentAt - ClockSlackMs }
+                .sortedBy { it.createdAt }
             fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull()?.message == p.message }?.id
         } ?: return false
         val c = backend.conversation(id)
         answered(c, p) ?: return false
+        if (pending?.id != p.id) return true
         pending = null
-        if (openId == p.conversationId) {
+        if (openId == p.conversationId && !opening) {
             openId = id
             title = c.title
-            exchanges = c.exchanges
+            exchanges = merge(c.exchanges, exchanges)
         }
-        list = ChatListState.Loaded(backend.conversations())
+        fetchList()
         return true
     }
 
@@ -303,8 +346,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             exchanges = exchanges + reply.exchange
         }
         // A new conversation is named by the server from its first message.
-        val chats = runCatching { backend.conversations() }.getOrNull()
-        if (chats != null) list = ChatListState.Loaded(chats)
+        val chats = runCatching { fetchList() }.getOrNull()
         if (openId == reply.conversationId && title == null) {
             title = chats?.firstOrNull { it.id == reply.conversationId }?.title ?: reply.exchange.message.lineSequence().first().take(60)
         }
@@ -325,6 +367,15 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         private const val WatchEveryMs = 5_000L
         /** About six minutes: longer than the server lets a turn run. */
         private const val WatchTries = 72
+        private const val ClockSlackMs = 10 * 60_000L
+
+        /** Fetched exchanges, then any held here that are newer: an answer that landed after the fetch left. */
+        internal fun merge(fetched: List<Exchange>, local: List<Exchange>): List<Exchange> {
+            val newest = fetched.maxOfOrNull { it.turnId } ?: Long.MIN_VALUE
+            return fetched + local.filter { it.turnId > newest }
+        }
+
+        const val Lost = "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
 
         /** A chat failure, in words for the user. */
         fun describe(e: Throwable): String = when {
@@ -333,7 +384,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             e is ServerError && e.code == "conversation_busy" -> "Nuo is still answering an earlier message here. This chat will update when it's done."
             e is ServerError && e.code == "conversation_not_found" -> "This conversation is gone from the server."
             e is ServerError && e.code == "bad_request" -> "The server couldn't take that message. It may be too long."
-            e is Unreachable -> "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
+            e is Unreachable && e.maybeSent -> Lost
             else -> Session.describe(e)
         }
     }

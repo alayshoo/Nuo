@@ -133,6 +133,7 @@ fun ChatDrawer(
         ) {
             val empty = when {
                 state is ChatListState.Failed -> state.message
+                state is ChatListState.Loading -> "Loading chats"
                 state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
                 state is ChatListState.Loaded && shown.isEmpty() -> "No chats match"
                 else -> null

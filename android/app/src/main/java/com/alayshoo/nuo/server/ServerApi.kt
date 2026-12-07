@@ -28,7 +28,13 @@ import java.util.Base64
 class ServerError(val status: Int, val code: String, val detail: String?) : Exception("$status $code${detail?.let { ": $it" } ?: ""}")
 
 /** The server couldn't be reached at all: wrong address, Tailscale off, or the server down. */
-class Unreachable(cause: Throwable) : Exception(cause.message, cause)
+class Unreachable(cause: Throwable) : Exception(cause.message, cause) {
+    /** Whether the request may have reached the server: false only when the connection never opened. */
+    val maybeSent: Boolean = !(
+        cause is java.net.ConnectException || cause is java.net.UnknownHostException || cause is java.net.NoRouteToHostException ||
+            (cause is java.net.SocketTimeoutException && cause.message?.contains("connect", ignoreCase = true) == true)
+        )
+}
 
 /** What was typed isn't an address at all. */
 class BadAddress : Exception("not an address")
@@ -226,7 +232,8 @@ class ServerApi(address: String, var token: String? = null) {
             .build()
 
         /** For a chat turn, which the server lets run for five minutes. */
-        private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).build()
+        // Never resent behind the app's back: a chat sent twice is answered, and paid for, twice.
+        private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
     }
 }
 
