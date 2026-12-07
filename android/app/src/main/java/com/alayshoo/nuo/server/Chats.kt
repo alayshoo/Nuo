@@ -22,6 +22,25 @@ interface ChatBackend {
     suspend fun rename(id: Long, title: String)
     suspend fun delete(id: Long)
     suspend fun file(conversationId: Long, fileId: Long): ByteArray
+
+    // Memories and proposals: a backend without them says so.
+    suspend fun memories(deleted: Boolean = false): List<Memory> = throw ServerError(404, "not_found", null)
+    suspend fun memory(id: Long): MemoryHistory = throw ServerError(404, "memory_not_found", null)
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = throw ServerError(404, "not_found", null)
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = throw ServerError(404, "memory_not_found", null)
+    suspend fun deleteMemory(id: Long): Unit = throw ServerError(404, "memory_not_found", null)
+    suspend fun restoreMemory(id: Long, versionId: Long): Memory = throw ServerError(404, "memory_not_found", null)
+    suspend fun proposal(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
+    suspend fun approve(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
+    suspend fun reject(id: Long, note: String?): Proposal = throw ServerError(404, "proposal_not_found", null)
+    suspend fun revertRecord(id: Long): Unit = throw ServerError(404, "record_not_found", null)
+}
+
+/** Nuo's memories, as the memories page lists them. */
+sealed interface MemoriesState {
+    data object Loading : MemoriesState
+    data class Loaded(val live: List<Memory>, val deleted: List<Memory>) : MemoriesState
+    data class Failed(val message: String) : MemoriesState
 }
 
 sealed interface ChatListState {
@@ -96,7 +115,12 @@ data class LiveTool(
  * [reset] cancels, so nothing comes back once the app locks.
  */
 @Stable
-class Chats(private val backend: ChatBackend, private val parent: CoroutineScope) {
+class Chats(
+    private val backend: ChatBackend,
+    private val parent: CoroutineScope,
+    /** An approved or reverted proposal changed the ledger: fetch it again. */
+    private val onLedgerChanged: () -> Unit = {},
+) {
     var list: ChatListState by mutableStateOf(ChatListState.Loading)
         private set
 
@@ -326,6 +350,106 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         }
     }
 
+    var memories: MemoriesState by mutableStateOf(MemoriesState.Loading)
+        private set
+
+    fun refreshMemories() {
+        launch({ e -> if (memories !is MemoriesState.Loaded) memories = MemoriesState.Failed(describe(e)) }) { fetchMemories() }
+    }
+
+    private suspend fun fetchMemories() {
+        val live = backend.memories()
+        val deleted = runCatching { backend.memories(deleted = true) }.getOrDefault(emptyList())
+        memories = MemoriesState.Loaded(live, deleted.sortedByDescending { it.deletedAt ?: it.updatedAt })
+    }
+
+    /** A memory with every state it has been in. */
+    suspend fun memoryHistory(id: Long): Result<MemoryHistory> = attempt { backend.memory(id) }
+
+    /** Saves a memory written or edited by the person: a new one when [id] is null. */
+    suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean): Result<Memory> = attempt {
+        (if (id == null) backend.createMemory(text, summary, pinned) else backend.editMemory(id, text, summary, pinned))
+            .also { runCatching { fetchMemories() } }
+    }
+
+    suspend fun deleteMemory(id: Long): Result<Unit> = attempt {
+        backend.deleteMemory(id)
+        runCatching { fetchMemories() }
+        Unit
+    }
+
+    /** Puts a memory back as one of its versions left it; a deleted version deletes it. */
+    suspend fun restoreMemory(id: Long, versionId: Long): Result<Memory> = attempt {
+        backend.restoreMemory(id, versionId).also { runCatching { fetchMemories() } }
+    }
+
+    /**
+     * Undoes what [change] did: a memory Nuo made is deleted, an edit or a
+     * deletion goes back to the version before it.
+     */
+    suspend fun revertMemoryChange(change: MemoryChange): Result<Unit> = attempt {
+        if (change.action == MemoryChange.Action.Created) {
+            backend.deleteMemory(change.memoryId)
+        } else {
+            val versions = backend.memory(change.memoryId).versions
+            val before = versions.lastOrNull { it.id < change.versionId } ?: throw ServerError(404, "memory_not_found", null)
+            backend.restoreMemory(change.memoryId, before.id)
+        }
+        runCatching { fetchMemories() }
+        Unit
+    }
+
+    /** The proposal as the server has it now, for a review opened later. */
+    suspend fun proposal(id: Long): Result<Proposal> = attempt { backend.proposal(id).also(::keepProposal) }
+
+    /** Approves or rejects a proposal; the conversation shows the outcome. */
+    suspend fun decide(p: Proposal, approve: Boolean, note: String? = null): Result<Proposal> {
+        val r = attempt { if (approve) backend.approve(p.id) else backend.reject(p.id, note?.trim()?.ifEmpty { null }) }
+        r.onSuccess {
+            keepProposal(it)
+            if (it.status == Proposal.Status.Applied) onLedgerChanged()
+        }
+        // Decided elsewhere, or out of date: show where it stands now.
+        r.onFailure { e -> if (e is ServerError && e.status == 409) runCatching { keepProposal(backend.proposal(p.id)) } }
+        return r
+    }
+
+    /** Undoes an applied proposal's changes to the ledger. */
+    suspend fun revert(p: Proposal): Result<Proposal> {
+        val record = p.recordId ?: return Result.failure(ServerError(422, "not_revertable", null))
+        val r = attempt {
+            try {
+                backend.revertRecord(record)
+            } catch (e: ServerError) {
+                if (e.code != "already_reverted") throw e
+            }
+            onLedgerChanged()
+            runCatching { backend.proposal(p.id) }.getOrElse { p.copy(status = Proposal.Status.Reverted) }.also(::keepProposal)
+        }
+        return r
+    }
+
+    /** Puts [p] in the exchange it came from, in place of what was there. */
+    private fun keepProposal(p: Proposal) {
+        if (p.conversationId != openId) return
+        exchanges = exchanges.map { e ->
+            if (e.proposals.none { it.id == p.id }) e else e.copy(proposals = e.proposals.map { if (it.id == p.id) p else it })
+        }
+    }
+
+    /** Runs [block] for a screen that waits on it: a failure comes back as its words. Gone once the app locks. */
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> {
+        val gen = generation
+        return try {
+            val v = block()
+            if (gen != generation) Result.failure(CancellationException("locked")) else Result.success(v)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /** Forgets everything and stops all work: the app locked, or the phone was signed out. */
     fun reset() {
         job.cancel()
@@ -345,6 +469,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         landed = emptyMap()
         draft = ""
         notice = null
+        memories = MemoriesState.Loading
         files.clear()
     }
 
@@ -461,6 +586,15 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             e is ServerError && e.code == "conversation_busy" -> "Nuo is still answering an earlier message here. This chat will update when it's done."
             e is ServerError && e.code == "conversation_not_found" -> "This conversation is gone from the server."
             e is ServerError && e.code == "bad_request" -> "The server couldn't take that message. It may be too long."
+            e is ServerError && e.code in setOf("invalid_memory", "proposal_stale", "revert_conflict") ->
+                e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
+                    ?: "The server didn't accept that."
+            e is ServerError && e.code == "proposal_decided" -> "This was already decided" + (e.detail?.let { ": $it." } ?: ".")
+            e is ServerError && e.code == "memory_not_found" -> "That memory isn't on the server any more."
+            e is ServerError && e.code == "proposal_not_found" -> "That proposal isn't on the server any more."
+            e is ServerError && e.code == "already_reverted" -> "These changes were already undone."
+            e is ServerError && e.code == "not_revertable" -> "These changes can't be undone from here."
+            e is ServerError && (e.code == "not_found" || e.code == "http_404") -> "Your server doesn't know about this yet. Update it to the latest version."
             e is Unreachable && e.maybeSent -> Lost
             else -> Session.describe(e)
         }

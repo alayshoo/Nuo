@@ -89,7 +89,10 @@ fun ChatScreen(
     ballSeed: Long? = null,
     /** A model's name as the person knows it, for under each answer. */
     modelName: (String) -> String = ::shortModelName,
+    /** Opens a proposal's review beside the chat. */
+    onReview: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
 ) {
+    var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
@@ -99,7 +102,8 @@ fun ChatScreen(
     val turns = remember(exchanges, pendingHere, liveHere, landed) { turns(exchanges, pendingHere, liveHere, landed, modelName) }
 
     val list = rememberLazyListState()
-    val lastTurn = turns.lastOrNull()
+    // Nuo lives under the latest answer, not under the proposals that may follow it.
+    val lastTurn = turns.lastOrNull { it !is Turn.Proposals }
     // As the typing box grows or shrinks, keep the end of the conversation just above it.
     LaunchedEffect(composerHeight) {
         if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
@@ -149,7 +153,12 @@ fun ChatScreen(
                             isLatest = turn === lastTurn,
                             ballSeed = ballSeed,
                             files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
+                            onMemory = { memoryShown = it },
+                            onProposal = onReview,
                         )
+                        is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
+                        }
                         is Turn.Failed -> FailedMessage(
                             turn,
                             onRetry = chats::retry,
@@ -186,6 +195,10 @@ fun ChatScreen(
                 onSend = { send(chats.draft) },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
             )
+        }
+        // A memory change, opened from its line in an answer.
+        SheetLayer(memoryShown, onDismiss = { memoryShown = null }) { change ->
+            MemoryChangeDetails(change, chats, onDone = { memoryShown = null })
         }
     }
 }
@@ -321,7 +334,14 @@ private fun UserMessage(text: String) {
 }
 
 @Composable
-private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files: suspend (ChatFile) -> ByteArray?) {
+private fun NuoMessage(
+    turn: Turn.Nuo,
+    isLatest: Boolean,
+    ballSeed: Long?,
+    files: suspend (ChatFile) -> ByteArray?,
+    onMemory: (com.alayshoo.nuo.server.MemoryChange) -> Unit = {},
+    onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
+) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
     // No animateContentSize here: it clips, and Nuo's hops and squish draw outside its bounds.
@@ -329,6 +349,14 @@ private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files
         if (turn.steps.isNotEmpty() || turn.working) {
             Steps(turn)
             Spacer(Modifier.height(8.dp))
+        }
+        // What the answer did along the way: memories it kept, changes already decided.
+        if (turn.memoryChanges.isNotEmpty() || turn.decided.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.memoryChanges.forEach { c -> MemoryChip(c, onClick = { onMemory(c) }) }
+                turn.decided.forEach { p -> ProposalChip(p, onClick = { onProposal(p) }) }
+            }
+            Spacer(Modifier.height(12.dp))
         }
         AnimatedVisibility(
             visible = turn.answer != null,

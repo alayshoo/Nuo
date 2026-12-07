@@ -241,6 +241,38 @@ class ServerApi(address: String, var token: String? = null) {
         request("DELETE", "/v1/conversations/$id")
     }
 
+    suspend fun memories(deleted: Boolean = false): List<Memory> =
+        AgentJson.memories(request("GET", if (deleted) "/v1/memories?deleted=true" else "/v1/memories"))
+
+    suspend fun memory(id: Long): MemoryHistory = AgentJson.history(request("GET", "/v1/memories/$id"))
+
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
+        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    )
+
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
+        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    )
+
+    suspend fun deleteMemory(id: Long) {
+        request("DELETE", "/v1/memories/$id")
+    }
+
+    suspend fun restoreMemory(id: Long, versionId: Long): Memory = AgentJson.memory(
+        request("POST", "/v1/memories/$id/restore", buildJsonObject { put("version_id", versionId) }).jsonObject,
+    )
+
+    suspend fun proposal(id: Long): Proposal = AgentJson.proposal(request("GET", "/v1/proposals/$id"))
+
+    suspend fun approveProposal(id: Long): Proposal = AgentJson.proposal(request("POST", "/v1/proposals/$id/approve", slow = true))
+
+    suspend fun rejectProposal(id: Long, note: String?): Proposal =
+        AgentJson.proposal(request("POST", "/v1/proposals/$id/reject", buildJsonObject { note?.let { put("note", it) } }))
+
+    suspend fun revertRecord(id: Long) {
+        request("POST", "/v1/finance/records/$id/revert", slow = true)
+    }
+
     /** A file's bytes, such as a chart from an earlier turn. */
     suspend fun file(conversationId: Long, fileId: Long): ByteArray = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")

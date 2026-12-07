@@ -22,6 +22,9 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     private val summaries = mutableListOf<ConversationSummary>()
     private var nextTurn = 100L
 
+    /** Memories and proposals, as the server keeps them. */
+    val agent = DemoAgent(now)
+
     init {
         val code = """
             import pandas as pd
@@ -88,6 +91,43 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             ),
         )
         summaries += ConversationSummary(1, "Groceries and eating out", daysAgo(0, 30), daysAgo(0, 1), 2, 0.01)
+        conversations[20] = Conversation(
+            20, "Revolut spending",
+            listOf(
+                Exchange(
+                    20, "Add my October spending from the Revolut app, it's in this export.",
+                    thoughts = emptyList(),
+                    tools = listOf(
+                        ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the export and match categories\n...")) }, "3 rows", true, null, 760),
+                        ToolUse("propose_changes", buildJsonObject { put("summary", JsonPrimitive("October on the Revolut card")) }, "proposed", true, null, 120),
+                    ),
+                    reply = "I found **3 card payments** in October and matched each to a category. They're ready for you to review.",
+                    stop = Stop.Done, files = emptyList(), costUsd = 0.005, model = "anthropic/claude-sonnet-5.5",
+                ),
+                Exchange(
+                    21, "Now November. Also the Continente shop on the 9th was groceries, and I think Netflix went up.",
+                    thoughts = listOf("Read the November rows, check them against what's already in the ledger, then fix the two the person mentioned."),
+                    tools = listOf(
+                        ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# November rows from the export\n...")) }, "5 rows", true, null, 810),
+                        ToolUse("write_memory", buildJsonObject { put("summary", JsonPrimitive("Revolut is the everyday card")) }, "saved", true, null, 40),
+                        ToolUse("propose_changes", buildJsonObject { put("summary", JsonPrimitive("November from your Revolut export")) }, "proposed", true, null, 140),
+                    ),
+                    reply = """
+                        November's export has **5 payments, €130.59** in all. I've put them on a new *Revolut card* account, since these are card payments rather than savings.
+
+                        While checking, I also found:
+
+                        - the **Continente** shop on the 9th, moved from eating out to groceries
+                        - **Netflix** went up to €17.99 in November
+                        - a **Pingo Doce** payment on the 3rd that was in twice, once from the export
+
+                        Have a look and approve it if it's right.
+                    """.trimIndent(),
+                    stop = Stop.Done, files = emptyList(), costUsd = 0.008, model = "anthropic/claude-sonnet-5.5",
+                ),
+            ),
+        )
+        summaries += ConversationSummary(20, "Revolut spending", daysAgo(1, 3), daysAgo(0, 2), 2, 0.013)
         listOf(
             "Weekly budget check-in" to daysAgo(0, 5), "Electricity bill jump" to daysAgo(1), "Holiday savings plan" to daysAgo(3),
             "Subscriptions to cancel" to daysAgo(4), "Splitting the rent" to daysAgo(12), "Emergency fund target" to daysAgo(16),
@@ -104,7 +144,20 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     override suspend fun conversations() = summaries.sortedByDescending { it.updatedAt }
 
-    override suspend fun conversation(id: Long) = conversations[id] ?: throw ServerError(404, "conversation_not_found", null)
+    override suspend fun conversation(id: Long) = (conversations[id] ?: throw ServerError(404, "conversation_not_found", null)).let { c ->
+        c.copy(exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), proposals = agent.proposals(it.turnId)) })
+    }
+
+    override suspend fun memories(deleted: Boolean) = agent.memories(deleted)
+    override suspend fun memory(id: Long) = agent.history(id)
+    override suspend fun createMemory(text: String, summary: String, pinned: Boolean) = agent.create(text, summary, pinned)
+    override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = agent.edit(id, text, summary, pinned)
+    override suspend fun deleteMemory(id: Long) = agent.delete(id)
+    override suspend fun restoreMemory(id: Long, versionId: Long) = agent.restore(id, versionId)
+    override suspend fun proposal(id: Long) = agent.proposal(id)
+    override suspend fun approve(id: Long) = agent.approve(id)
+    override suspend fun reject(id: Long, note: String?) = agent.reject(id, note)
+    override suspend fun revertRecord(id: Long) = agent.revert(id)
 
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
     override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
