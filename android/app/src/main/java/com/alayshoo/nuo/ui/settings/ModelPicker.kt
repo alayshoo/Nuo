@@ -67,7 +67,7 @@ fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
     val selected = if (picked != null && session.busy) picked else current
     androidx.compose.runtime.LaunchedEffect(Unit) { session.clearError() }
     fun choose(id: String?) {
-        // Already chosen: nothing to save , and its reasoning level stays.
+        // Already chosen: nothing to save, and its reasoning level stays.
         if (id == current) return onDone()
         picked = id ?: ""
         session.saveSettings(mapOf(key to id), onDone = onDone)
