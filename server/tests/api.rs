@@ -113,6 +113,26 @@ impl Harness {
         )
     }
 
+    /// A streamed chat: the status, and each line of the body as JSON.
+    async fn stream(&self, body: Value) -> (StatusCode, Vec<Value>) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/stream")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let lines = String::from_utf8(bytes.to_vec())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|_| json!({ "raw": l })))
+            .collect();
+        (status, lines)
+    }
+
     async fn authed(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call(method, uri, Some(&self.token.clone()), body)
             .await
@@ -705,6 +725,59 @@ async fn conversations_are_stored_and_continued() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_streamed_turn_shows_its_way_then_ends_as_the_plain_one_would() {
+    let model = scripted(vec![python_call("c1", "print(1)"), answer("All done.")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+
+    let (status, lines) = h.stream(say("how much?")).await;
+    assert_eq!(status, StatusCode::OK);
+    let kinds: Vec<&str> = lines
+        .iter()
+        .map(|l| l["type"].as_str().unwrap_or("?"))
+        .collect();
+    // No tools here, so the call fails, and the model answers next round.
+    assert_eq!(
+        kinds,
+        ["round", "tool_start", "tool_end", "round", "text", "done"],
+        "{lines:?}"
+    );
+    assert_eq!(lines[1]["tool"], "run_python");
+    assert_eq!(lines[1]["arguments"]["code"], "print(1)");
+    assert_eq!(lines[2]["call_id"], "c1");
+    assert_eq!(lines[2]["ok"], false);
+    assert_eq!(
+        (lines[4]["round"].as_u64(), lines[4]["text"].as_str()),
+        (Some(2), Some("All done."))
+    );
+    let turn = &lines[5]["turn"];
+    assert_eq!(turn["reply"], "All done.");
+    assert_eq!(turn["stop"], "done");
+    let id = turn["conversation_id"].as_i64().unwrap();
+
+    // Stored like any other turn.
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        conv["messages"].as_array().unwrap().last().unwrap()["content"],
+        "All done."
+    );
+
+    // Refusals before a turn starts are plain errors, as from /v1/chat.
+    let (status, lines) = h
+        .stream(json!({"conversation_id": 999, "message": "x"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lines:?}");
+    assert_eq!(lines.last().unwrap()["type"], "error");
+    assert_eq!(lines.last().unwrap()["error"], "conversation_not_found");
+    let (status, lines) = h.stream(say("  ")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(lines[0]["error"], "bad_request");
 }
 
 #[tokio::test]

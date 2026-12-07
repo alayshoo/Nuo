@@ -92,7 +92,8 @@ fun ChatScreen(
     val density = LocalDensity.current
     val exchanges = chats.exchanges
     val pendingHere = chats.pendingHere
-    val turns = remember(exchanges, pendingHere) { turns(exchanges, pendingHere) }
+    val liveHere = chats.liveHere
+    val turns = remember(exchanges, pendingHere, liveHere) { turns(exchanges, pendingHere, liveHere) }
 
     val list = rememberLazyListState()
     val lastTurn = turns.lastOrNull()
@@ -111,8 +112,24 @@ fun ChatScreen(
         list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
     }
 
+    // While Nuo's answer streams in, stay with its end, unless the person scrolled up to read: then
+    // leave them be until they come back down.
+    var following by remember { mutableStateOf(true) }
+    LaunchedEffect(list) {
+        androidx.compose.runtime.snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) following = !list.canScrollForward
+        }
+    }
+    val growing = (lastTurn as? Turn.Nuo)?.takeIf { it.working }?.let { it.answer.orEmpty().length to it.steps.size }
+    LaunchedEffect(growing) {
+        if (growing != null && following && turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+    }
+
     fun send(text: String) {
-        if (chats.send(text)) chats.draft = ""
+        if (chats.send(text)) {
+            chats.draft = ""
+            following = true
+        }
     }
 
     // The conversation scrolls underneath the top bar, which fades it out.
@@ -488,8 +505,8 @@ private fun StepRow(step: Step, key: String) {
 }
 
 private fun summary(turn: Turn.Nuo): String {
-    // The server answers in one go, so while it works there is nothing to show but that it is.
-    if (turn.working) return "Working on it"
+    // While it works: what it is doing, when the server says; that it is, when it doesn't.
+    if (turn.working) return turn.activity ?: "Working on it"
     val reasoned = turn.steps.any { it.kind == Step.Kind.Reasoning }
     if (turn.steps.isEmpty()) return ""
     val tools = turn.steps.count { it.kind == Step.Kind.Tool }

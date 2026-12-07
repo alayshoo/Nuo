@@ -96,6 +96,16 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     override suspend fun conversation(id: Long) = conversations[id] ?: throw ServerError(404, "conversation_not_found", null)
 
+    /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
+    override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
+        onEvent(TurnEvent.Round(1))
+        onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
+        onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
+        onEvent(TurnEvent.Round(2))
+        onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
+        return chat(conversationId, message)
+    }
+
     override suspend fun chat(conversationId: Long?, message: String): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val id = conversationId ?: (summaries.maxOf { it.id } + 1)

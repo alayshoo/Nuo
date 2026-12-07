@@ -58,6 +58,19 @@ data class Conversation(val id: Long, val title: String, val exchanges: List<Exc
 /** What a chat call answers: the conversation it went into (new or not) and the exchange it added. */
 data class ChatReply(val conversationId: Long, val exchange: Exchange)
 
+/**
+ * What a streamed turn says as it goes. Only for showing the way: the
+ * finished turn ([ChatReply]) is the record and replaces it all.
+ */
+sealed interface TurnEvent {
+    /** A model call starts; text from here on belongs to [round]. */
+    data class Round(val round: Int) : TurnEvent
+    /** Text the model just wrote: thinking aloud if the round goes on to call tools, else the answer. */
+    data class Text(val round: Int, val text: String) : TurnEvent
+    data class ToolStart(val round: Int, val callId: String, val tool: String, val arguments: JsonElement?) : TurnEvent
+    data class ToolEnd(val callId: String, val ok: Boolean, val error: String?, val result: String?) : TurnEvent
+}
+
 /** Reads the server's chat JSON. Pure, so it can be tested without a server. */
 object ChatJson {
     fun summaries(json: JsonElement): List<ConversationSummary> = json.jsonArray.map {
@@ -141,6 +154,39 @@ object ChatJson {
         o.long("id"), o.str("name"), o.strOrNull("media_type") ?: "application/octet-stream", o.longOrNull("size") ?: 0,
         o.strOrNull("data")?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() },
     )
+
+    /** One line of a streamed turn, read. */
+    sealed interface Line {
+        data class Event(val event: TurnEvent) : Line
+        data class Done(val turn: JsonElement) : Line
+        data class Failed(val error: ServerError) : Line
+        /** A keep-alive, or a kind this app doesn't know yet. */
+        data object Nothing : Line
+    }
+
+    fun line(text: String): Line {
+        val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return Line.Nothing
+        return when (o.strOrNull("type")) {
+            "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt()))
+            "text" -> Line.Event(TurnEvent.Text(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
+            "tool_start" -> Line.Event(TurnEvent.ToolStart(o.long("round").toInt(), o.str("call_id"), o.strOrNull("tool") ?: "tool", o["arguments"]))
+            "tool_end" -> Line.Event(
+                TurnEvent.ToolEnd(o.str("call_id"), o.strOrNull("ok")?.toBoolean() ?: true, o.strOrNull("error"), o.strOrNull("result")),
+            )
+            "done" -> o["turn"]?.let { Line.Done(it) } ?: Line.Nothing
+            "error" -> {
+                val code = o.strOrNull("error") ?: "internal"
+                val status = when (code) {
+                    "conversation_not_found" -> 404
+                    "llm_error" -> 502
+                    "bad_history" -> 400
+                    else -> 500
+                }
+                Line.Failed(ServerError(status, code, o.strOrNull("detail")))
+            }
+            else -> Line.Nothing
+        }
+    }
 
     internal fun parse(text: String): JsonElement = Json.parseToJsonElement(text)
 }

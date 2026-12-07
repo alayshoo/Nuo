@@ -45,6 +45,12 @@ class ChatsTest {
             }
             return onChat(ChatReply(id, e))
         }
+        /** Told to the app before the reply, as the server streams them. */
+        var stream: List<TurnEvent> = emptyList()
+        override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
+            stream.forEach(onEvent)
+            return chat(conversationId, message)
+        }
         override suspend fun rename(id: Long, title: String) {}
         override suspend fun delete(id: Long) { convos.remove(id) }
         override suspend fun file(conversationId: Long, fileId: Long) = ByteArray(0)
@@ -158,5 +164,40 @@ class ChatsTest {
         assertTrue(chats.pendingHere!!.needsSetup)
         chats.discard()
         assertEquals("First\n\nhalf typed", chats.draft)
+    }
+
+    @Test
+    fun anAnswerIsShownAsItIsWrittenThenReplacedByTheRecord() = test { fake, chats ->
+        fake.stream = listOf(
+            TurnEvent.Round(1),
+            TurnEvent.Text(1, "Let me check. "),
+            TurnEvent.ToolStart(1, "c1", "run_python", null),
+            TurnEvent.ToolEnd("c1", true, null, "42"),
+            TurnEvent.Round(2),
+            TurnEvent.Text(2, "It's "),
+            TurnEvent.Text(2, "42."),
+        )
+        fake.gate = CompletableDeferred()
+        chats.send("How much?"); settle()
+        val live = chats.liveHere!!
+        assertEquals(listOf("Let me check. ", "It's 42."), live.rounds.map { it.text })
+        assertTrue(live.rounds[0].tools.single().done)
+        val working = com.alayshoo.nuo.ui.chat.turns(chats.exchanges, chats.pendingHere, live).last() as com.alayshoo.nuo.ui.chat.Turn.Nuo
+        assertEquals("It's 42.", working.answer)
+        assertEquals(listOf("Thought", "Python"), working.steps.map { it.label })
+        assertEquals("Answering", working.activity)
+
+        fake.gate!!.complete(Unit); settle()
+        assertNull(chats.live)
+        assertNull(chats.pending)
+        assertEquals("Answer to How much?", chats.exchanges.single().reply)
+    }
+
+    @Test
+    fun aToolStillRunningSaysSo() {
+        val live = Live(1).with(TurnEvent.Round(1)).with(TurnEvent.ToolStart(1, "c1", "run_python", null))
+        val nuo = com.alayshoo.nuo.ui.chat.turns(emptyList(), Pending(1, null, "Hi"), live).last() as com.alayshoo.nuo.ui.chat.Turn.Nuo
+        assertEquals("Running Python", nuo.activity)
+        assertNull(nuo.answer)
     }
 }

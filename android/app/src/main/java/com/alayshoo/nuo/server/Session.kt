@@ -448,6 +448,8 @@ class Session(
             override suspend fun conversations() = server { it.conversations() }
             override suspend fun conversation(id: Long) = server { it.conversation(id) }
             override suspend fun chat(conversationId: Long?, message: String) = server { it.chat(conversationId, message) }
+            override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit) =
+                server { it.chatStream(conversationId, message, onEvent) }
             override suspend fun rename(id: Long, title: String) = server { it.renameConversation(id, title) }
             override suspend fun delete(id: Long) = server { it.deleteConversation(id) }
             override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }

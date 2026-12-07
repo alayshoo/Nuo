@@ -17,6 +17,8 @@ interface ChatBackend {
     suspend fun conversations(): List<ConversationSummary>
     suspend fun conversation(id: Long): Conversation
     suspend fun chat(conversationId: Long?, message: String): ChatReply
+    /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
+    suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply = chat(conversationId, message)
     suspend fun rename(id: Long, title: String)
     suspend fun delete(id: Long)
     suspend fun file(conversationId: Long, fileId: Long): ByteArray
@@ -53,6 +55,38 @@ data class Pending(
     val sentAt: Long = System.currentTimeMillis(),
 )
 
+/** What Nuo has done so far on the message being answered, as the server streams it. */
+data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) {
+    /** This, with [e] taken in. */
+    fun with(e: TurnEvent): Live = when (e) {
+        is TurnEvent.Round -> round(e.round) { it }
+        is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
+        is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
+        is TurnEvent.ToolEnd -> copy(
+            rounds = rounds.map { r ->
+                r.copy(tools = r.tools.map { t -> if (t.callId == e.callId) t.copy(done = true, ok = e.ok, error = e.error, result = e.result) else t })
+            },
+        )
+    }
+
+    private fun round(n: Int, change: (LiveRound) -> LiveRound): Live =
+        if (rounds.any { it.round == n }) copy(rounds = rounds.map { if (it.round == n) change(it) else it })
+        else copy(rounds = rounds + change(LiveRound(n)))
+}
+
+/** One model call: what it wrote, and the tools it called. */
+data class LiveRound(val round: Int, val text: String = "", val tools: List<LiveTool> = emptyList())
+
+data class LiveTool(
+    val callId: String,
+    val tool: String,
+    val arguments: kotlinx.serialization.json.JsonElement?,
+    val done: Boolean = false,
+    val ok: Boolean = true,
+    val error: String? = null,
+    val result: String? = null,
+)
+
 /**
  * The chats: the list in the menu, the conversation on screen, a message on
  * its way, and what is typed. One message is answered at a time; switching
@@ -82,6 +116,10 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
     var pending: Pending? by mutableStateOf(null)
         private set
 
+    /** What Nuo has done so far on the pending message, streamed as it happens. */
+    var live: Live? by mutableStateOf(null)
+        private set
+
     /** What is typed, kept across conversations and rotation. */
     var draft by mutableStateOf("")
 
@@ -98,6 +136,9 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
 
     /** The pending message if it belongs to what is on screen. */
     val pendingHere: Pending? get() = pending?.takeIf { it.conversationId == openId }
+
+    /** [live], if it belongs to the message being answered on screen. */
+    val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
 
     /** Whether a message can go now. */
     val canSend: Boolean get() = !answering && !opening && openError == null
@@ -189,9 +230,17 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             known = if (to == null) (list as? ChatListState.Loaded)?.chats?.map { it.id }?.toSet().orEmpty() else emptySet(),
         )
         pending = p
+        live = Live(p.id)
+        val here = scope
         launch({ e -> failed(p, e) }) {
-            val reply = backend.chat(to, message)
-            if (pending?.id == p.id) pending = null
+            val reply = backend.chatStream(to, message) { e ->
+                // Heard on the network's thread; taken in on this scope's, in order. Gone once the app locks.
+                here.launch { live?.takeIf { it.pendingId == p.id }?.let { live = it.with(e) } }
+            }
+            if (pending?.id == p.id) {
+                pending = null
+                live = null
+            }
             land(to, reply)
         }
     }
@@ -278,6 +327,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         opening = false
         openError = null
         pending = null
+        live = null
         draft = ""
         notice = null
         files.clear()
@@ -293,6 +343,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             // A reply that came back and couldn't be read: the turn ran.
             else -> true
         }
+        live = null
         pending = p.copy(
             error = if (lost) Lost else describe(e),
             needsSetup = e is ServerError && e.code == "agent_unavailable",

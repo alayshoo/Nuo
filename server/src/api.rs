@@ -24,7 +24,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, AgentError, StopReason, TraceStep, TurnUsage, tools::Workspace},
+    agent::{Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage, tools::Workspace},
     auth::DeviceAuth,
     chat,
     finance::{
@@ -124,6 +124,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/chat",
             post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/chat/stream",
+            post(chat_stream).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )
         .route("/v1/conversations", get(list_conversations))
         .route(
@@ -564,12 +568,98 @@ impl Drop for Busy {
     }
 }
 
+/// A turn under way: its task, which stores it when it ends.
+type TurnTask =
+    tokio::task::JoinHandle<Result<(Arc<crate::agent::Turn>, chat::SavedTurn), ApiError>>;
+
 /// One agent turn in a stored conversation. Needs every vault unlocked: the
 /// conversation lives in the chat vault and the agent's tools read the rest.
 async fn chat(
     State(state): State<AppState>,
     Json(body): Json<ChatBody>,
 ) -> Result<Json<ChatResponse>, ApiError> {
+    let task = start_turn(state, body, None).await?;
+    finished(task).await.map(Json)
+}
+
+/// The same turn, streamed: one JSON object per line, as it happens.
+/// `round`, `text`, `tool_start` and `tool_end` show the way; `ping` keeps
+/// an idle connection open; the last line is `done`, with what `/v1/chat`
+/// returns under `turn`, or `error`, with its `error` code and `detail`.
+/// Anything refused before the turn starts (busy, locked, not set up) is a
+/// plain error response, as from `/v1/chat`.
+async fn chat_stream(
+    State(state): State<AppState>,
+    Json(body): Json<ChatBody>,
+) -> Result<Response, ApiError> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<bytes::Bytes>();
+    let send = |tx: &tokio::sync::mpsc::UnboundedSender<bytes::Bytes>, v: &serde_json::Value| {
+        let mut line = serde_json::to_vec(v).unwrap_or_default();
+        line.push(b'\n');
+        // A phone that went away just stops reading; the turn goes on.
+        let _ = tx.send(line.into());
+    };
+    let events: EventSink = {
+        let tx = tx.clone();
+        Arc::new(move |e| send(&tx, &serde_json::to_value(e).unwrap_or_default()))
+    };
+    let task = start_turn(state, body, Some(events)).await?;
+    tokio::spawn(async move {
+        let result = finished(task);
+        tokio::pin!(result);
+        let mut ping = tokio::time::interval(STREAM_PING);
+        ping.tick().await;
+        let last = loop {
+            tokio::select! {
+                r = &mut result => break r,
+                _ = ping.tick() => send(&tx, &json!({ "type": "ping" })),
+            }
+        };
+        match last {
+            Ok(turn) => send(&tx, &json!({ "type": "done", "turn": turn })),
+            Err(e) => {
+                let (_, code, detail) = e.parts();
+                send(
+                    &tx,
+                    &json!({ "type": "error", "error": code, "detail": detail }),
+                );
+            }
+        }
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        axum::body::Body::from_stream(Lines(rx)),
+    )
+        .into_response())
+}
+
+/// Often enough that nothing between the phone and the server drops a
+/// connection for being quiet while a tool runs.
+const STREAM_PING: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The lines of a streamed turn, as a response body.
+struct Lines(tokio::sync::mpsc::UnboundedReceiver<bytes::Bytes>);
+
+impl futures_core::Stream for Lines {
+    type Item = Result<bytes::Bytes, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|line| line.map(Ok))
+    }
+}
+
+/// Checks a chat request and starts its turn. Errors here mean nothing ran.
+async fn start_turn(
+    state: AppState,
+    body: ChatBody,
+    events: Option<EventSink>,
+) -> Result<TurnTask, ApiError> {
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
@@ -599,7 +689,7 @@ async fn chat(
     // The turn and its save run in their own task: if the phone disconnects,
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
-    let task = tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let _busy = busy;
         let (mut history, files) = match body.conversation_id {
             None => (Vec::new(), Workspace::default()),
@@ -623,8 +713,10 @@ async fn chat(
         // A new conversation is named by a model, in parallel with its first turn.
         let (turn, title) = match body.conversation_id {
             None => {
-                let (turn, title) =
-                    tokio::join!(agent.run_turn(history, files), agent.title(&message));
+                let (turn, title) = tokio::join!(
+                    agent.run_turn_live(history, files, events),
+                    agent.title(&message)
+                );
                 if let (Err(_), Some(u)) = (&turn, title.as_ref().and_then(|t| t.usage.as_ref())) {
                     tracing::warn!(
                         prompt_tokens = u.prompt_tokens,
@@ -635,7 +727,7 @@ async fn chat(
                 }
                 (turn?, title)
             }
-            Some(_) => (agent.run_turn(history, files).await?, None),
+            Some(_) => (agent.run_turn_live(history, files, events).await?, None),
         };
         let mut turn = turn;
         let title = title.and_then(|t| {
@@ -662,10 +754,14 @@ async fn chat(
             .await?
         };
         Ok::<_, ApiError>((turn, saved))
-    });
+    }))
+}
+
+/// Waits for a turn to end and be stored, and says what it was.
+async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
     let (turn, saved) = task.await.map_err(|_| ApiError::Internal)??;
     let turn = Arc::into_inner(turn).ok_or(ApiError::Internal)?;
-    Ok(Json(ChatResponse {
+    Ok(ChatResponse {
         conversation_id: saved.conversation_id,
         turn_id: saved.turn_id,
         reply: turn.reply,
@@ -685,7 +781,7 @@ async fn chat(
                 name: f.name,
             })
             .collect(),
-    }))
+    })
 }
 
 async fn list_conversations(
@@ -830,8 +926,10 @@ fn vault_error(e: &VaultError) -> (StatusCode, &'static str) {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// Status, code and detail, as the error is sent: in a response, or as
+    /// the last line of a streamed turn.
+    fn parts(&self) -> (StatusCode, &'static str, Option<String>) {
         let mut detail = None;
         let (status, code) = match &self {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
@@ -872,6 +970,13 @@ impl IntoResponse for ApiError {
             }
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
+        (status, code, detail)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code, detail) = self.parts();
         let body = match detail {
             Some(d) => json!({ "error": code, "detail": d }),
             None => json!({ "error": code }),
