@@ -558,7 +558,8 @@ class Shots {
         looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
 
         // The memories page, from the top of the chat menu.
