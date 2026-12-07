@@ -575,6 +575,10 @@ class Shots {
         compose.onNodeWithContentDescription("New memory").performClick()
         advance(1_500)
         compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[0].performTextInput("Saving for a flat")
+        advance(500)
+        // Focus moves on the next frame: tap the second field and let it take focus before typing.
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[1].performClick()
+        advance(500)
         compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[1].performTextInput("Saving €400 a month towards a deposit on a flat in Lisbon, aiming for 2028.")
         advance(800)
         save("memories_new")

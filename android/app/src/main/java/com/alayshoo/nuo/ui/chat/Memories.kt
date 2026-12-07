@@ -706,29 +706,27 @@ private fun common(a: List<String>, b: List<String>): Pair<BooleanArray, Boolean
 internal fun diffBefore(before: String, after: String, mark: Color): AnnotatedString {
     val a = words(before)
     val (keep, _) = common(a, words(after))
-    return buildAnnotatedString {
-        a.forEachIndexed { i, w ->
-            if (keep[i] || w.isBlank()) append(w)
-            else {
-                withStyle(SpanStyle(color = mark, textDecoration = TextDecoration.LineThrough, background = mark.copy(alpha = 0.10f))) { append(w.trimEnd()) }
-                append(w.drop(w.trimEnd().length))
-            }
-        }
-    }
+    return marked(a, keep, SpanStyle(color = mark, textDecoration = TextDecoration.LineThrough, background = mark.copy(alpha = 0.10f)))
 }
 
 /** The new text, with the words that came in marked. */
 internal fun diffAfter(before: String, after: String, mark: Color): AnnotatedString {
     val b = words(after)
     val (_, keep) = common(words(before), b)
-    return buildAnnotatedString {
-        b.forEachIndexed { i, w ->
-            if (keep[i] || w.isBlank()) append(w)
-            else {
-                withStyle(SpanStyle(color = mark, fontWeight = FontWeight.SemiBold, background = mark.copy(alpha = 0.10f))) { append(w.trimEnd()) }
-                append(w.drop(w.trimEnd().length))
-            }
-        }
+    return marked(b, keep, SpanStyle(color = mark, fontWeight = FontWeight.SemiBold, background = mark.copy(alpha = 0.10f)))
+}
+
+/** [ws] put back together, each run of words not kept marked as one span, spaces inside it included. */
+private fun marked(ws: List<String>, keep: BooleanArray, style: SpanStyle): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < ws.size) {
+        if (keep[i] || ws[i].isBlank()) { append(ws[i]); i++; continue }
+        var j = i
+        while (j + 1 < ws.size && !keep[j + 1] && ws[j + 1].isNotBlank()) j++
+        val run = ws.subList(i, j + 1).joinToString("")
+        withStyle(style) { append(run.trimEnd()) }
+        append(run.drop(run.trimEnd().length))
+        i = j + 1
     }
 }
 
