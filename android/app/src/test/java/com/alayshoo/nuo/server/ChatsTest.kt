@@ -222,4 +222,19 @@ class ChatsTest {
         assertEquals("\$1.25", com.alayshoo.nuo.ui.chat.usd(1.249))
         assertNull(com.alayshoo.nuo.ui.chat.turns(listOf(ex(3, "x")), null).filterIsInstance<com.alayshoo.nuo.ui.chat.Turn.Nuo>().single().footer)
     }
+
+    @Test
+    fun reasoningShowsAsAStepAndSaysItIsThinking() {
+        val thinking = Live(1).with(TurnEvent.Round(1)).with(TurnEvent.Reasoning(1, "Sum the "))
+            .with(TurnEvent.Reasoning(1, "rows."))
+        val nuo = com.alayshoo.nuo.ui.chat.turns(emptyList(), Pending(1, null, "Hi"), thinking).last() as com.alayshoo.nuo.ui.chat.Turn.Nuo
+        assertEquals("Thinking", nuo.activity)
+        assertEquals(listOf("Reasoning" to "Sum the rows."), nuo.steps.map { it.label to it.detail })
+        assertNull(nuo.answer)
+        val answering = thinking.with(TurnEvent.Text(1, "It's 4."))
+        val next = com.alayshoo.nuo.ui.chat.turns(emptyList(), Pending(1, null, "Hi"), answering).last() as com.alayshoo.nuo.ui.chat.Turn.Nuo
+        assertEquals("Answering", next.activity)
+        assertEquals("It's 4.", next.answer)
+        assertEquals(listOf("Reasoning"), next.steps.map { it.label })
+    }
 }

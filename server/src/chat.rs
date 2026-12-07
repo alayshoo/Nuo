@@ -22,6 +22,8 @@ use crate::{
 pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     CONVERSATIONS,
+    // The model's reasoning in words, for the app; never replayed to the model.
+    "ALTER TABLE messages ADD COLUMN reasoning TEXT",
 ];
 
 const CONVERSATIONS: &str = "
@@ -144,6 +146,8 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             tool_calls: tool_calls_column(2, tool_calls)?,
             tool_call_id: r.get(3)?,
             reasoning_details: None,
+            // Only for reading: a later turn's model never sees it.
+            reasoning: None,
         })
     })?
     .collect()
@@ -249,8 +253,8 @@ pub fn save_turn(
     let turn_id = tx.last_insert_rowid();
 
     let mut insert = tx.prepare(
-        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     insert.execute(params![
         conversation_id,
@@ -259,7 +263,8 @@ pub fn save_turn(
         user_message,
         None::<String>,
         None::<String>,
-        started_at
+        started_at,
+        None::<String>
     ])?;
     for m in &turn.messages {
         let tool_calls = m
@@ -273,7 +278,8 @@ pub fn save_turn(
             m.content,
             tool_calls,
             m.tool_call_id,
-            now
+            now,
+            m.reasoning
         ])?;
     }
     drop(insert);
@@ -391,7 +397,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let messages = conn
         .prepare(
-            "SELECT id, turn_id, role, content, tool_calls, tool_call_id, created_at
+            "SELECT id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning
              FROM messages WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -405,6 +411,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                     tool_calls: tool_calls_column(4, tool_calls)?,
                     tool_call_id: r.get(5)?,
                     reasoning_details: None,
+                    reasoning: r.get(7)?,
                 },
                 created_at: r.get(6)?,
             })
@@ -541,6 +548,7 @@ mod tests {
         Turn {
             messages: vec![
                 Message {
+                    reasoning: None,
                     role: "assistant".into(),
                     content: None,
                     tool_calls: Some(vec![ToolCall {
@@ -556,6 +564,7 @@ mod tests {
                 },
                 Message::tool_result("c1", "{\"stdout\":\"42\"}"),
                 Message {
+                    reasoning: None,
                     role: "assistant".into(),
                     content: Some(reply.into()),
                     tool_calls: None,

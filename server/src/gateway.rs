@@ -35,6 +35,11 @@ pub struct Message {
     /// dropped once the turn ends, so it is never stored or sent to the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_details: Option<serde_json::Value>,
+    /// The model's reasoning in words (or a summary of it, for models that
+    /// only give one), for the person to read. Stored with the turn, but
+    /// never sent back to the model in later turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 impl Message {
@@ -51,6 +56,7 @@ impl Message {
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
             reasoning_details: None,
+            reasoning: None,
         }
     }
     fn text(role: &str, text: impl Into<String>) -> Self {
@@ -60,6 +66,7 @@ impl Message {
             tool_calls: None,
             tool_call_id: None,
             reasoning_details: None,
+            reasoning: None,
         }
     }
 }
@@ -342,8 +349,30 @@ impl Gateway {
     }
 }
 
-/// Called with each piece of answer text as the model writes it.
-pub type OnText<'a> = &'a (dyn Fn(&str) + Send + Sync);
+/// A piece of what the model is writing, as it writes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Streamed<'a> {
+    /// Its reasoning, or a summary of it.
+    Reasoning(&'a str),
+    /// The message itself.
+    Text(&'a str),
+}
+
+/// Called with each piece as it arrives.
+pub type OnText<'a> = &'a (dyn Fn(Streamed<'_>) + Send + Sync);
+
+/// The readable part of OpenRouter's `reasoning_details`: reasoning text and
+/// summaries, in order. Encrypted entries have nothing to read.
+pub fn readable_reasoning(details: Option<&serde_json::Value>) -> Option<String> {
+    let text: String = details?
+        .as_array()?
+        .iter()
+        .filter_map(|d| d.get("text").or_else(|| d.get("summary"))?.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
 
 impl Gateway {
     /// Like [`Gateway::chat`], but streamed: `on_text` gets the answer's text
@@ -358,7 +387,7 @@ impl Gateway {
         let mut retry = 0;
         loop {
             let sent = std::sync::atomic::AtomicBool::new(false);
-            let counted = |t: &str| {
+            let counted = |t: Streamed<'_>| {
                 sent.store(true, std::sync::atomic::Ordering::Relaxed);
                 on_text(t)
             };
@@ -427,10 +456,12 @@ impl Gateway {
             while let Some(end) = pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line);
-                match assembler.line(line.trim_end_matches(['\r', '\n']))? {
-                    Some(Piece::Text(t)) => on_text(&t),
-                    Some(Piece::Done) => break 'read,
-                    None => {}
+                for piece in assembler.line(line.trim_end_matches(['\r', '\n']))? {
+                    match piece {
+                        Piece::Reasoning(t) => on_text(Streamed::Reasoning(&t)),
+                        Piece::Text(t) => on_text(Streamed::Text(&t)),
+                        Piece::Done => break 'read,
+                    }
                 }
             }
         }
@@ -452,6 +483,7 @@ impl Gateway {
 /// What one line of a stream added.
 #[derive(Debug, PartialEq)]
 pub enum Piece {
+    Reasoning(String),
     Text(String),
     Done,
 }
@@ -465,6 +497,8 @@ pub struct StreamAssembler {
     model: String,
     provider: Option<String>,
     content: String,
+    /// The reasoning in words, as it streamed.
+    thinking: String,
     calls: std::collections::BTreeMap<u64, ToolCall>,
     /// Reasoning entries, by their index, rebuilt from their pieces.
     reasoning: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>>,
@@ -502,6 +536,8 @@ struct Delta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<CallDelta>>,
     #[serde(default)]
     reasoning_details: Option<Vec<serde_json::Value>>,
@@ -528,16 +564,16 @@ struct FunctionDelta {
 impl StreamAssembler {
     /// Takes one line of the stream. Comments (OpenRouter's keep-alives)
     /// and blank lines add nothing; an error sent mid-stream ends it.
-    pub fn line(&mut self, line: &str) -> Result<Option<Piece>, GatewayError> {
+    pub fn line(&mut self, line: &str) -> Result<Vec<Piece>, GatewayError> {
         let Some(data) = line.strip_prefix("data:") else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let data = data.trim();
         if data == "[DONE]" {
-            return Ok(Some(Piece::Done));
+            return Ok(vec![Piece::Done]);
         }
         let Ok(chunk) = serde_json::from_str::<Chunk>(data) else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         if let Some(e) = chunk.error {
             return Err(GatewayError::Upstream {
@@ -559,11 +595,27 @@ impl StreamAssembler {
             self.usage = chunk.usage;
         }
         let mut text = String::new();
+        let mut thinking = String::new();
         for choice in chunk.choices {
             if choice.finish_reason.is_some() {
                 self.finish_reason = choice.finish_reason;
             }
             let Some(delta) = choice.delta else { continue };
+            // In words: `reasoning` when OpenRouter gives it, else the text
+            // and summaries among the details (never the encrypted ones).
+            let words = delta.reasoning.filter(|r| !r.is_empty()).or_else(|| {
+                let t: String = delta
+                    .reasoning_details
+                    .iter()
+                    .flatten()
+                    .filter_map(|d| d.get("text").or_else(|| d.get("summary"))?.as_str())
+                    .collect();
+                (!t.is_empty()).then_some(t)
+            });
+            if let Some(r) = words {
+                self.thinking.push_str(&r);
+                thinking.push_str(&r);
+            }
             if let Some(c) = delta.content.filter(|c| !c.is_empty()) {
                 self.content.push_str(&c);
                 text.push_str(&c);
@@ -616,7 +668,14 @@ impl StreamAssembler {
                 }
             }
         }
-        Ok((!text.is_empty()).then_some(Piece::Text(text)))
+        let mut pieces = Vec::new();
+        if !thinking.is_empty() {
+            pieces.push(Piece::Reasoning(thinking));
+        }
+        if !text.is_empty() {
+            pieces.push(Piece::Text(text));
+        }
+        Ok(pieces)
     }
 
     /// The whole response, as a non-streamed call would have returned it.
@@ -635,6 +694,10 @@ impl StreamAssembler {
                     content: (!self.content.is_empty()).then_some(self.content),
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: None,
+                    reasoning: {
+                        let t = self.thinking.trim();
+                        (!t.is_empty()).then(|| t.to_owned())
+                    },
                     reasoning_details: (!self.reasoning.is_empty()).then(|| {
                         serde_json::Value::Array(
                             self.reasoning
@@ -910,10 +973,12 @@ data: [DONE]\n\n";
         let mut a = StreamAssembler::default();
         let mut text = Vec::new();
         for line in STREAM.lines() {
-            match a.line(line).unwrap() {
-                Some(Piece::Text(t)) => text.push(t),
-                Some(Piece::Done) => break,
-                None => {}
+            for piece in a.line(line).unwrap() {
+                match piece {
+                    Piece::Text(t) => text.push(t),
+                    Piece::Reasoning(_) => {}
+                    Piece::Done => break,
+                }
             }
         }
         assert_eq!(text, ["Let me ", "check."]);
@@ -957,6 +1022,44 @@ data: [DONE]\n\n";
             ]))
         );
         assert_eq!(m.content.as_deref(), Some("Hi"));
+        // In words: the text pieces, never the encrypted data.
+        assert_eq!(m.reasoning.as_deref(), Some("First think."));
+    }
+
+    #[test]
+    fn reasoning_in_words_streams_as_its_own_pieces() {
+        let mut a = StreamAssembler::default();
+        let first = a
+            .line(r#"data: {"choices":[{"delta":{"reasoning":"Sum the ","reasoning_details":[{"type":"reasoning.text","index":0,"text":"Sum the "}]}}]}"#)
+            .unwrap();
+        assert_eq!(first, [Piece::Reasoning("Sum the ".into())]);
+        let second = a
+            .line(r#"data: {"choices":[{"delta":{"reasoning":"rows.","content":"It's 4."}}]}"#)
+            .unwrap();
+        assert_eq!(
+            second,
+            [
+                Piece::Reasoning("rows.".into()),
+                Piece::Text("It's 4.".into())
+            ]
+        );
+        // Summary-only models: the summary is what there is to read.
+        let summary = a
+            .line(r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":1,"summary":" Checked."}]}}]}"#)
+            .unwrap();
+        assert_eq!(summary, [Piece::Reasoning(" Checked.".into())]);
+        let m = a.finish().unwrap().choices.remove(0).message;
+        assert_eq!(m.reasoning.as_deref(), Some("Sum the rows. Checked."));
+        assert_eq!(
+            readable_reasoning(Some(
+                &json!([{"type": "reasoning.summary", "summary": "A"}, {"type": "reasoning.encrypted", "data": "x"}, {"type": "reasoning.text", "text": "B"}])
+            )),
+            Some("A\n\nB".into())
+        );
+        assert_eq!(
+            readable_reasoning(Some(&json!([{"type": "reasoning.encrypted", "data": "x"}]))),
+            None
+        );
     }
 
     #[test]
@@ -1005,7 +1108,11 @@ data: [DONE]\n\n";
         };
         let got = Mutex::new(String::new());
         let r = g
-            .chat_stream(&req, &|t: &str| got.lock().unwrap().push_str(t))
+            .chat_stream(&req, &|t: Streamed<'_>| {
+                if let Streamed::Text(t) = t {
+                    got.lock().unwrap().push_str(t)
+                }
+            })
             .await
             .unwrap();
         assert_eq!(got.into_inner().unwrap(), "Let me check.");

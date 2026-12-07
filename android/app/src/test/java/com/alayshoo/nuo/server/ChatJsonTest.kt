@@ -81,4 +81,26 @@ class ChatJsonTest {
         assertEquals(4L, reply.conversationId)
         assertEquals("Hi", reply.exchange.reply)
     }
+
+    @Test fun keepsReasoningThoughtsAndToolsInTheOrderTheyHappened() {
+        val c = ChatJson.conversation(ChatJson.parse("""
+            {"id": 1, "title": "T",
+             "messages": [
+               {"turn_id": 5, "role": "user", "content": "2+2?"},
+               {"turn_id": 5, "role": "assistant", "reasoning": "Add them.", "content": "Checking.",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "run_python", "arguments": "{}"}}]},
+               {"turn_id": 5, "role": "tool", "tool_call_id": "c1", "content": "4"},
+               {"turn_id": 5, "role": "assistant", "reasoning": "It printed 4.", "content": "Four."}
+             ],
+             "turns": [{"id": 5, "stop": "done", "trace": [{"call_id": "c1", "tool": "run_python", "arguments": {}, "ok": true, "duration_ms": 3}]}],
+             "files": []}
+        """.trimIndent()))
+        val steps = c.exchanges.single().steps
+        assertEquals(
+            listOf(ExchangeStep.Reasoning("Add them."), ExchangeStep.Thought("Checking."), ExchangeStep.Tool(c.exchanges.single().tools.single()), ExchangeStep.Reasoning("It printed 4.")),
+            steps,
+        )
+        assertEquals("Four.", c.exchanges.single().reply)
+        assertEquals(ChatJson.Line.Event(TurnEvent.Reasoning(1, "Hm")), ChatJson.line("""{"type":"reasoning","round":1,"text":"Hm"}"""))
+    }
 }

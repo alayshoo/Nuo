@@ -93,13 +93,16 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     val rounds = live?.rounds.orEmpty()
     val writing = rounds.lastOrNull()?.takeIf { it.tools.isEmpty() && it.text.isNotBlank() }
     val steps = rounds.flatMap { r ->
+        val reasoning = r.reasoning.trim().takeIf { it.isNotEmpty() }?.let { Step(Step.Kind.Reasoning, "Reasoning", it) }
         val thought = r.text.trim().takeIf { it.isNotEmpty() && r !== writing }?.let { Step(Step.Kind.Reasoning, "Thought", it) }
-        listOfNotNull(thought) + r.tools.map(::step)
+        listOfNotNull(reasoning, thought) + r.tools.map(::step)
     }
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
+        // Reasoning so far, nothing said or run yet in this round.
+        rounds.lastOrNull()?.let { it.reasoning.isNotBlank() && it.text.isBlank() && it.tools.isEmpty() } == true -> "Thinking"
         else -> null
     }
     return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity)
@@ -119,8 +122,13 @@ private fun step(t: LiveTool): Step {
 
 private fun clip(s: String) = if (s.length > 1_500) s.take(1_500) + "…" else s
 
-private fun steps(e: Exchange): List<Step> =
-    e.thoughts.map { Step(Step.Kind.Reasoning, "Thought", it) } + e.tools.map(::step)
+private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
+    when (s) {
+        is com.alayshoo.nuo.server.ExchangeStep.Reasoning -> Step(Step.Kind.Reasoning, "Reasoning", s.text)
+        is com.alayshoo.nuo.server.ExchangeStep.Thought -> Step(Step.Kind.Reasoning, "Thought", s.text)
+        is com.alayshoo.nuo.server.ExchangeStep.Tool -> step(s.use)
+    }
+}
 
 private fun step(t: ToolUse): Step {
     val args = t.argumentsText()?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }

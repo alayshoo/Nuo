@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -175,6 +176,16 @@ class Shots {
             compose.onNodeWithTag("table").performTouchInput { swipeLeft(startX = right * 0.9f, endX = left, durationMillis = 400) }
             advance(1_500)
             save("chat_${theme}_table_panned")
+            // The steps behind the table: reasoning before each Python call.
+            compose.onNodeWithTag("conversation").performScrollToNode(androidx.compose.ui.test.hasText("Thought it through, used 2 tools"))
+            advance(500)
+            compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+            advance(800)
+            compose.onAllNodesWithText("Reasoning")[0].performClick()
+            advance(800)
+            save("chat_${theme}_steps")
+            compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+            advance(800)
             compose.onNodeWithTag("composer").performTextInput("How did I sleep last night?")
             advance(800)
             save("chat_${theme}_typing")

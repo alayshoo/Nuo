@@ -61,6 +61,7 @@ data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) 
     fun with(e: TurnEvent): Live = when (e) {
         is TurnEvent.Round -> round(e.round) { it }
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
+        is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
         is TurnEvent.ToolEnd -> copy(
             rounds = rounds.map { r ->
@@ -75,7 +76,7 @@ data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) 
 }
 
 /** One model call: what it wrote, and the tools it called. */
-data class LiveRound(val round: Int, val text: String = "", val tools: List<LiveTool> = emptyList())
+data class LiveRound(val round: Int, val text: String = "", val tools: List<LiveTool> = emptyList(), val reasoning: String = "")
 
 data class LiveTool(
     val callId: String,

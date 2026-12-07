@@ -36,9 +36,19 @@ enum class Stop { Done, Empty, MaxRounds, Budget, Timeout;
     }
 }
 
+/** One thing Nuo did on its way to an answer, in the order it did it. */
+sealed interface ExchangeStep {
+    /** The model's reasoning in words, or its summary. */
+    data class Reasoning(val text: String) : ExchangeStep
+    /** Text the model wrote alongside its tool calls: thinking aloud. */
+    data class Thought(val text: String) : ExchangeStep
+    data class Tool(val use: ToolUse) : ExchangeStep
+}
+
 /**
  * One exchange: the person's message, and what Nuo did and said back. Text
- * the model wrote alongside its tool calls is kept in [thoughts], in order.
+ * the model wrote alongside its tool calls is kept in [thoughts], in order;
+ * [steps] has those, its reasoning and its tools, interleaved as they happened.
  */
 data class Exchange(
     val turnId: Long,
@@ -50,6 +60,7 @@ data class Exchange(
     val files: List<ChatFile>,
     val costUsd: Double,
     val model: String?,
+    val steps: List<ExchangeStep> = thoughts.map(ExchangeStep::Thought) + tools.map(ExchangeStep::Tool),
 )
 
 /** A whole conversation, as stored on the server. */
@@ -67,6 +78,8 @@ sealed interface TurnEvent {
     data class Round(val round: Int) : TurnEvent
     /** Text the model just wrote: thinking aloud if the round goes on to call tools, else the answer. */
     data class Text(val round: Int, val text: String) : TurnEvent
+    /** The model's reasoning in words (or its summary), as it reasons. */
+    data class Reasoning(val round: Int, val text: String) : TurnEvent
     data class ToolStart(val round: Int, val callId: String, val tool: String, val arguments: JsonElement?) : TurnEvent
     data class ToolEnd(val callId: String, val ok: Boolean, val error: String?, val result: String?) : TurnEvent
 }
@@ -137,8 +150,8 @@ object ChatJson {
         val thoughts = assistant.filter { !(it["tool_calls"] as? JsonArray).isNullOrEmpty() }
             .mapNotNull { it.strOrNull("content")?.trim()?.takeIf(String::isNotEmpty) }
         val results = messages.filter { it.strOrNull("role") == "tool" }.associate { it.strOrNull("tool_call_id") to it.strOrNull("content") }
-        val tools = trace.orEmpty().map { it.jsonObject }.map { s ->
-            ToolUse(
+        val traced = trace.orEmpty().map { it.jsonObject }.map { s ->
+            s.strOrNull("call_id") to ToolUse(
                 tool = s.strOrNull("tool") ?: "tool",
                 arguments = s["arguments"],
                 result = results[s.strOrNull("call_id")],
@@ -147,7 +160,22 @@ object ChatJson {
                 durationMs = s.longOrNull("duration_ms") ?: 0,
             )
         }
-        return Exchange(turnId, message, thoughts, tools, answer?.takeIf { it.isNotBlank() }, stop, files, costUsd, model)
+        val tools = traced.map { it.second }
+        // Round by round: what the model reasoned, what it said while calling tools, then the tools it called.
+        val byCall = traced.filter { it.first != null }.toMap()
+        val placed = mutableSetOf<String>()
+        val steps = buildList {
+            assistant.forEach { m ->
+                m.strOrNull("reasoning")?.trim()?.takeIf(String::isNotEmpty)?.let { add(ExchangeStep.Reasoning(it)) }
+                val calls = (m["tool_calls"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.strOrNull("id") }
+                if (calls.isEmpty()) return@forEach
+                m.strOrNull("content")?.trim()?.takeIf(String::isNotEmpty)?.let { add(ExchangeStep.Thought(it)) }
+                calls.forEach { id -> byCall[id]?.let { add(ExchangeStep.Tool(it)); placed += id } }
+            }
+            // Anything traced that no message called, at the end rather than lost.
+            traced.filter { it.first == null || it.first !in placed }.forEach { add(ExchangeStep.Tool(it.second)) }
+        }
+        return Exchange(turnId, message, thoughts, tools, answer?.takeIf { it.isNotBlank() }, stop, files, costUsd, model, steps)
     }
 
     private fun file(o: JsonObject) = ChatFile(
@@ -169,6 +197,7 @@ object ChatJson {
         return when (o.strOrNull("type")) {
             "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt()))
             "text" -> Line.Event(TurnEvent.Text(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
+            "reasoning" -> Line.Event(TurnEvent.Reasoning(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
             "tool_start" -> Line.Event(TurnEvent.ToolStart(o.long("round").toInt(), o.str("call_id"), o.strOrNull("tool") ?: "tool", o["arguments"]))
             "tool_end" -> Line.Event(
                 TurnEvent.ToolEnd(o.str("call_id"), o.strOrNull("ok")?.toBoolean() ?: true, o.strOrNull("error"), o.strOrNull("result")),
