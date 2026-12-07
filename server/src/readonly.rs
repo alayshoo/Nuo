@@ -30,6 +30,8 @@ pub struct Limits {
     pub max_rows: usize,
     /// Longest string or blob a query may build, in bytes.
     pub max_value_bytes: i32,
+    /// Most text and blob bytes a whole result may hold.
+    pub max_total_bytes: usize,
 }
 
 impl Default for Limits {
@@ -38,6 +40,7 @@ impl Default for Limits {
             timeout: Duration::from_secs(5),
             max_rows: 100_000,
             max_value_bytes: 1_000_000,
+            max_total_bytes: 50_000_000,
         }
     }
 }
@@ -57,6 +60,8 @@ pub enum QueryError {
     Timeout(u128),
     #[error("more than {0} rows; narrow the query or aggregate in SQL")]
     TooManyRows(usize),
+    #[error("the result is over {0} bytes; select fewer or shorter columns")]
+    TooLarge(usize),
     #[error("{0}")]
     Sql(String),
 }
@@ -95,7 +100,7 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
         .set_limit(Limit::SQLITE_LIMIT_LENGTH, limits.max_value_bytes)
         .map_err(sql_error)?;
 
-    let result = run(conn, sql, limits.max_rows);
+    let result = run(conn, sql, limits);
 
     // Cleared whatever happened: the connection is shared with everything else.
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, old_length);
@@ -113,7 +118,7 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
     })
 }
 
-fn run(conn: &Connection, sql: &str, max_rows: usize) -> Result<Rows, QueryError> {
+fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
     let mut stmt = conn.prepare(sql).map_err(sql_error)?;
     if !stmt.readonly() {
         return Err(QueryError::Refused(
@@ -126,14 +131,22 @@ fn run(conn: &Connection, sql: &str, max_rows: usize) -> Result<Rows, QueryError
     }
     let n = columns.len();
     let mut out = Vec::new();
+    let mut bytes = 0usize;
     let mut rows = stmt.query([]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        if out.len() == max_rows {
-            return Err(QueryError::TooManyRows(max_rows));
+        if out.len() == limits.max_rows {
+            return Err(QueryError::TooManyRows(limits.max_rows));
         }
         let mut values = Vec::with_capacity(n);
         for i in 0..n {
-            values.push(match row.get_ref(i).map_err(sql_error)? {
+            let v = row.get_ref(i).map_err(sql_error)?;
+            if let ValueRef::Text(b) | ValueRef::Blob(b) = v {
+                bytes += b.len();
+                if bytes > limits.max_total_bytes {
+                    return Err(QueryError::TooLarge(limits.max_total_bytes));
+                }
+            }
+            values.push(match v {
                 ValueRef::Null => Value::Null,
                 ValueRef::Integer(v) => v.into(),
                 ValueRef::Real(v) => {
@@ -335,6 +348,18 @@ mod tests {
             q(&mut c, "SELECT zeroblob(5000000)"),
             Err(QueryError::Sql(_))
         ));
+        let tight = Limits {
+            max_total_bytes: 1000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            query(
+                &mut c,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10) SELECT printf('%.*c', 200, 'x') FROM n",
+                tight
+            ),
+            Err(QueryError::TooLarge(1000))
+        );
     }
 
     #[test]

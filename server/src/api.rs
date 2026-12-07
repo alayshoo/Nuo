@@ -938,18 +938,20 @@ async fn approve_proposal(
     let chat_id = proposal.conversation_id;
     let applied = finance_db(&state, move |c| {
         // Applied already, but the answer (or marking it) was lost.
-        if let Some(record) = changes::record_of_proposal(c, id, chat_id, &summary)? {
-            return Ok(Ok(record));
+        if let Some(found) = changes::record_of_proposal(c, id, chat_id, &summary)? {
+            return Ok(Ok(found));
         }
         match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
-            Ok(record) => Ok(Ok(record)),
+            Ok(record) => Ok(Ok((record, false))),
             Err(ApplyError::Db(e)) => Err(e.into()),
             Err(e) => Ok(Err(e.to_string())),
         }
     })
     .await?;
     let (status, note, record) = match &applied {
-        Ok(record) => ("applied", None, Some(*record)),
+        // Applied, then reverted from the ledger before this was marked.
+        Ok((record, true)) => ("reverted", None, Some(*record)),
+        Ok((record, false)) => ("applied", None, Some(*record)),
         Err(why) => ("failed", Some(why.clone()), None),
     };
     let decided = chat_db(&state, move |c| {
@@ -961,7 +963,7 @@ async fn approve_proposal(
     .unwrap_or(Proposal {
         status: status.into(),
         note: applied.as_ref().err().cloned(),
-        record_id: applied.as_ref().ok().copied(),
+        record_id: applied.as_ref().ok().map(|(r, _)| *r),
         decided_at: Some(now),
         ..proposal
     });
@@ -1018,19 +1020,30 @@ async fn revert_record(
         .map(|Path(id)| id)
         .map_err(|_| ApiError::RecordNotFound)?;
     let now = chrono::Utc::now().timestamp_millis();
-    finance_db(&state, move |c| {
-        changes::revert(c, id, now).map_err(|e| match e {
+    let (reverted, proposal) = finance_db(&state, move |c| {
+        let reverted = changes::revert(c, id, now).map_err(|e| match e {
             RevertError::NotFound => ApiError::RecordNotFound,
             RevertError::AlreadyReverted => ApiError::AlreadyReverted,
             RevertError::NotRevertable => ApiError::NotRevertable,
             RevertError::Conflict(why) => ApiError::RevertConflict(why),
             RevertError::Db(e) => e.into(),
-        })
+        });
+        let proposal = match &reverted {
+            Ok(()) | Err(ApiError::AlreadyReverted) => changes::proposal_of_record(c, id)?,
+            Err(_) => None,
+        };
+        Ok((reverted, proposal))
     })
     .await?;
-    // The proposal it came from says so, for the app and the model.
-    chat_db(&state, move |c| proposals::mark_reverted(c, id, now)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    // The proposal it came from says so, for the app and the model; again
+    // on a repeat, in case marking it was lost the first time.
+    if let Some((proposal, chat_id, summary)) = proposal {
+        chat_db(&state, move |c| {
+            proposals::mark_reverted(c, proposal, chat_id, &summary, id, now)
+        })
+        .await?;
+    }
+    reverted.map(|()| StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, Default)]

@@ -164,12 +164,22 @@ pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<Proposal>> {
     .collect()
 }
 
-/// The proposal applied as a finance record that has now been reverted.
-pub fn mark_reverted(conn: &Connection, record_id: i64, now: i64) -> rusqlite::Result<()> {
+/// Proposal `id`, applied as finance record `record_id`, which has now been
+/// reverted. Matched on the conversation and summary too, as the record
+/// names them, in case ids were ever reused.
+pub fn mark_reverted(
+    conn: &Connection,
+    id: i64,
+    conversation_id: i64,
+    summary: &str,
+    record_id: i64,
+    now: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE proposals SET status = 'reverted', decided_at = ?2
-         WHERE record_id = ?1 AND status = 'applied'",
-        params![record_id, now],
+        "UPDATE proposals SET status = 'reverted', decided_at = ?5
+         WHERE id = ?1 AND conversation_id = ?2 AND summary = ?3 AND record_id = ?4
+           AND status = 'applied'",
+        params![id, conversation_id, summary, record_id, now],
     )?;
     Ok(())
 }

@@ -607,7 +607,7 @@ pub fn apply(
 }
 
 /// The record already made from this proposal, if any (an approval whose
-/// answer was lost, tried again).
+/// answer was lost, tried again), and whether it has been reverted since.
 /// Matched on the conversation and summary too, in case proposal ids ever
 /// start again (a chat vault made anew beside an old finance vault).
 pub fn record_of_proposal(
@@ -615,13 +615,35 @@ pub fn record_of_proposal(
     proposal_id: i64,
     chat_id: i64,
     summary: &str,
-) -> rusqlite::Result<Option<i64>> {
+) -> rusqlite::Result<Option<(i64, bool)>> {
     conn.query_row(
-        "SELECT id FROM records WHERE proposal_id = ?1 AND chat_id = ?2 AND summary = ?3",
+        "SELECT id, reverted_at IS NOT NULL FROM records
+         WHERE proposal_id = ?1 AND chat_id = ?2 AND summary = ?3
+         ORDER BY id DESC LIMIT 1",
         rusqlite::params![proposal_id, chat_id, summary],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
+}
+
+/// The proposal a record was made from: its id, conversation and summary.
+pub fn proposal_of_record(
+    conn: &Connection,
+    record_id: i64,
+) -> rusqlite::Result<Option<(i64, i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT proposal_id, chat_id, summary FROM records WHERE id = ?1",
+            [record_id],
+            |r| {
+                Ok(match (r.get(0)?, r.get(1)?) {
+                    (Some(p), Some(c)) => Some((p, c, r.get(2)?)),
+                    _ => None,
+                })
+            },
+        )
+        .optional()?
+        .flatten())
 }
 
 fn run(
@@ -1030,6 +1052,7 @@ pub fn revert(conn: &Connection, record_id: i64, now: i64) -> Result<(), RevertE
         .ok_or(RevertError::NotRevertable)?
         .changes;
     let tx = conn.unchecked_transaction()?;
+    let mut restored = Vec::new();
     for c in changes.iter().rev() {
         let entity = Entity::ALL
             .into_iter()
@@ -1084,8 +1107,19 @@ pub fn revert(conn: &Connection, record_id: i64, now: i64) -> Result<(), RevertE
                 }
                 conn.execute(&sql, params_from_iter(params))
                     .map_err(|e| RevertError::Conflict(format!("{what} can't be put back: {e}")))?;
+                restored.push((entity, c.id));
             }
             (None, None) => {}
+        }
+    }
+    // The ledger may have moved on since: each row put back must still fit
+    // it (a category's kind, say). Checked once all are back.
+    for (entity, id) in restored {
+        if let Some(msg) = semantic_check(conn, entity, id)? {
+            return Err(RevertError::Conflict(format!(
+                "{} {id} can't be put back: {msg}",
+                entity.as_str()
+            )));
         }
     }
     conn.execute(
@@ -1254,7 +1288,9 @@ mod tests {
         let (batch, _) = preview(&c, "Broker", batch).unwrap();
         let record = apply(&c, 7, Some(3), "Broker", &batch, 1000).unwrap();
         assert_eq!(
-            record_of_proposal(&c, 7, 3, "Broker").unwrap(),
+            record_of_proposal(&c, 7, 3, "Broker")
+                .unwrap()
+                .map(|(r, _)| r),
             Some(record)
         );
         assert_eq!(record_of_proposal(&c, 7, 4, "Broker").unwrap(), None);
@@ -1426,6 +1462,42 @@ mod tests {
         );
         assert_eq!(count(&c, "goals"), 0);
         assert_eq!(count(&c, "records"), 0);
+    }
+
+    #[test]
+    fn revert_refuses_what_no_longer_fits_the_ledger() {
+        let c = db();
+        c.execute(
+            "INSERT INTO categories (id, name, kind, series) VALUES (30, 'Gifts', 'expense', 'lime')",
+            [],
+        )
+        .unwrap();
+        let (batch, _) = preview(
+            &c,
+            "x",
+            changes(json!([
+                {"op": "update", "entity": "category", "id": 30, "fields": {"kind": "income"}},
+            ])),
+        )
+        .unwrap();
+        let record = apply(&c, 1, None, "x", &batch, 0).unwrap();
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, category_id, created_at)
+             VALUES (1, '2026-11-05', '50', 'Present', 'income', 30, 0)",
+            [],
+        )
+        .unwrap();
+        let e = revert(&c, record, 1).unwrap_err();
+        assert!(
+            matches!(e, RevertError::Conflict(ref m) if m.contains("category 30 can't be put back")),
+            "{e}"
+        );
+        let kind: String = c
+            .query_row("SELECT kind FROM categories WHERE id = 30", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(kind, "income");
     }
 
     #[test]
