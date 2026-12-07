@@ -1,11 +1,11 @@
 ---
 name: finance
 description: The user's money: accounts and holdings, balances over time, transactions, spending categories and savings goals. Load it for any question about their finances.
-tools: finance_query
+tools: finance_query, propose_changes
 ---
 # Finance
 
-You can read the user's finance ledger with `finance_query`, one read-only SQLite `SELECT` at a time. Look before you answer: never guess a balance, a total or a name.
+You can read the user's finance ledger with `finance_query`, one read-only SQLite `SELECT` at a time, and propose changes to it with `propose_changes`. Look before you answer: never guess a balance, a total or a name.
 
 ## How the ledger is organised
 
@@ -43,3 +43,27 @@ To see a table's or view's columns: `SELECT sql FROM sqlite_schema WHERE name = 
 - For analysis or charts over many rows, pass `save_as` (e.g. `"spending_2026.csv"`): every row is saved to `/work/data/<name>` for `run_python`, and only a preview comes back.
 - Name products, categories and institutions in your answer, not ids.
 - Totals of a period with missing data (no transactions imported for some months, no snapshot for a while) are incomplete: say so.
+
+## Changing the ledger
+
+You never change data directly. `propose_changes` sends a batch of changes that the user reviews as a card and approves or rejects as a whole. Before that, the server checks the batch against the data; if anything is wrong you get an error naming the change, fix it and call again.
+
+- Each change is `{"op": "create" | "update" | "delete", "entity": ..., "id": ..., "ref": ..., "fields": {...}}`. Updates and deletes need the row's `id` (find it with `finance_query`); an update lists only the fields that change.
+- A row created in the batch can be given a `ref` (any short name) and used by later changes in place of an id: `"product": "p1"`.
+- Changes are applied in order, and every row that changes must be in the batch: to delete a product, delete its transactions and snapshots first in the same batch; to delete a category, move or delete what uses it first.
+- Amounts are strings with a plain decimal (`"-42.10"`), dates `"YYYY-MM-DD"`, currencies three capital letters.
+- For many rows (a statement import), parse in `run_python`, write the array of changes to `/work/out/changes.json`, and pass `"file": "changes.json"`.
+- Check for duplicates before importing: compare dates, amounts and descriptions with what is already there.
+- One batch per request from the user, with a clear `summary`. After proposing, say briefly what you proposed; it is not applied until they approve. Later in the conversation the result of your call shows whether they approved, rejected (with their note) or it could not be applied.
+
+Fields per entity (`*` required when creating):
+
+- **institution**: name*, type* (bank, broker, exchange, wallet, employer, pension, insurance, other), notes
+- **asset_class**: name*, series*, is_liability (true/false), sort_order
+- **category**: name*, kind* (expense, income), series (top-level only, required there), parent (a top-level category of the same kind; a sub-category has no series)
+- **product**: institution*, asset_class*, name*, currency*, identifier, archived (true/false)
+- **snapshot**: product*, date*, value*, quantity, unit_price, note
+- **transaction**: product*, date*, amount*, description*, kind*, counterparty, category (only for expense and income, of the same kind), transfer_group, quantity, fx_rate
+- **goal**: name*, target* (above 0), series*, saved, currency (default EUR)
+
+Colours (`series`): teal, saffron, magenta, violet, jade, cobalt, lime, coral.

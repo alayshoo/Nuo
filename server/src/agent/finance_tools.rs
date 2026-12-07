@@ -1,4 +1,5 @@
-//! The finance skill's tools (doc 04): reading the ledger with SQL.
+//! The finance skill's tools (doc 04): reading the ledger with SQL, and
+//! proposing changes for the user to review.
 
 use std::sync::Arc;
 
@@ -7,6 +8,8 @@ use serde_json::json;
 
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::{
+    finance::changes::{self, ApplyError, ChangeInput},
+    proposals::Proposed,
     python::{self, File},
     readonly::{self, Limits, QueryError, Rows},
     vault::{Domain, VaultError, Vaults},
@@ -117,6 +120,163 @@ impl Tool for FinanceQuery {
                     "rows": rows.rows,
                 })),
             }
+        })
+    }
+}
+
+/// `propose_changes`: a batch of changes to the ledger, checked against the
+/// data and stored for the user to approve or reject.
+pub struct ProposeChanges;
+
+impl ProposeChanges {
+    pub const NAME: &'static str = "propose_changes";
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeArgs {
+    summary: String,
+    #[serde(default)]
+    changes: Option<serde_json::Value>,
+    #[serde(default)]
+    file: Option<String>,
+}
+
+impl Tool for ProposeChanges {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn description(&self) -> String {
+        "Propose changes to the finance ledger. Nothing is applied: the user sees them as a card \
+         and approves or rejects the whole batch. The changes are checked against the data first; \
+         if anything is wrong you get an error to fix and nothing is proposed. Give the changes \
+         inline, or for many of them write a JSON file to /work/out with run_python and pass its \
+         name as file (the file holds the same array)."
+            .into()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        let entities: Vec<&str> = changes::Entity::ALL.iter().map(|e| e.as_str()).collect();
+        json!({
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string",
+                    "description": "One line saying what the batch does, shown as the card's title."
+                },
+                "changes": {
+                    "type": "array",
+                    "description": "Applied in order.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string", "enum": ["create", "update", "delete"]},
+                            "entity": {"type": "string", "enum": entities},
+                            "id": {"type": "integer", "description": "The row to update or delete."},
+                            "ref": {"type": "string", "description": "A name for a row this batch creates, so later changes can use it in place of an id."},
+                            "fields": {"type": "object", "description": "Field values: for update only those that change."}
+                        },
+                        "required": ["op", "entity"],
+                        "additionalProperties": false
+                    }
+                },
+                "file": {
+                    "type": "string",
+                    "description": "Instead of changes: the name of a JSON file in /work/data holding the array."
+                }
+            },
+            "required": ["summary"],
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        args: serde_json::Value,
+    ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
+        Box::pin(async move {
+            let ProposeArgs {
+                summary,
+                changes: inline,
+                file,
+            } = parse_args(args)?;
+            let summary = summary.trim().to_string();
+            if summary.is_empty()
+                || summary.chars().count() > changes::MAX_SUMMARY_CHARS
+                || summary.chars().any(char::is_control)
+            {
+                return Err(ToolError::InvalidArguments(format!(
+                    "summary: one line of 1 to {} characters",
+                    changes::MAX_SUMMARY_CHARS
+                )));
+            }
+            let raw = match (inline, file) {
+                (Some(c), None) => c,
+                (None, Some(name)) => {
+                    let name = name
+                        .trim_start_matches("/work/data/")
+                        .trim_start_matches("/work/out/");
+                    let f = ctx
+                        .workspace
+                        .files()
+                        .iter()
+                        .find(|f| f.name == name)
+                        .ok_or_else(|| {
+                            ToolError::InvalidArguments(format!("no file {name:?} in /work/data"))
+                        })?;
+                    serde_json::from_slice(&f.bytes).map_err(|e| {
+                        ToolError::InvalidArguments(format!("{name} is not valid JSON: {e}"))
+                    })?
+                }
+                _ => {
+                    return Err(ToolError::InvalidArguments(
+                        "give either changes or file".into(),
+                    ));
+                }
+            };
+            let input: Vec<ChangeInput> = serde_json::from_value(raw)
+                .map_err(|e| ToolError::InvalidArguments(format!("changes: {e}")))?;
+            let parsed = changes::parse(input).map_err(ToolError::InvalidArguments)?;
+            let vaults = ctx.vaults.clone().ok_or_else(unavailable)?;
+            let title = summary.clone();
+            let previewed = tokio::task::spawn_blocking(move || {
+                vaults.with_conn_try(Domain::Finance, |c| {
+                    Ok::<_, VaultError>(changes::preview(c, &title, parsed))
+                })
+            })
+            .await
+            .map_err(|_| ToolError::Failed("checking the changes failed".into()))?
+            .map_err(|e| match e {
+                VaultError::Locked => unavailable(),
+                e => {
+                    tracing::error!(error = %e, "previewing changes");
+                    ToolError::Failed("checking the changes failed".into())
+                }
+            })?;
+            let (checked, view) = match previewed {
+                Ok(v) => v,
+                Err(ApplyError::Db(e)) => {
+                    tracing::error!(error = %e, "previewing changes");
+                    return Err(ToolError::Failed("checking the changes failed".into()));
+                }
+                Err(e) => return Err(ToolError::Failed(e.to_string())),
+            };
+            let counts = view["counts"].clone();
+            ctx.proposals.push(Proposed {
+                call_id: ctx.call_id.clone(),
+                summary: summary.clone(),
+                changes: checked,
+                view,
+            });
+            Ok(json!({
+                "status": "pending",
+                "summary": summary,
+                "counts": counts,
+                "meaning": "Checked and waiting for the user's review: nothing is applied yet. \
+                            Tell the user what you proposed; don't assume it was applied.",
+            }))
         })
     }
 }
@@ -302,5 +462,63 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.to_string(), "the finance data isn't available right now");
+    }
+
+    #[tokio::test]
+    async fn changes_can_come_from_a_file() {
+        let (_dir, vaults) = vaults();
+        let mut ctx = ctx(&vaults);
+        ctx.call_id = "c9".into();
+        let batch = json!([{"op": "create", "entity": "goal", "fields": {"name": "Bike", "target": "500", "series": "jade"}}]);
+        ctx.workspace.put(File {
+            name: "changes.json".into(),
+            bytes: batch.to_string().into_bytes(),
+        });
+        let r = ProposeChanges
+            .call(
+                &mut ctx,
+                json!({"summary": "A goal", "file": "/work/out/changes.json"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["status"], "pending");
+        assert_eq!(ctx.proposals.len(), 1);
+        assert_eq!(ctx.proposals[0].call_id, "c9");
+        assert_eq!(ctx.proposals[0].view["changes"][0]["after"]["name"], "Bike");
+        for bad in [
+            json!({"summary": "x", "file": "missing.json"}),
+            json!({"summary": "x"}),
+            json!({"summary": "x", "changes": [], "file": "changes.json"}),
+            json!({"summary": "", "changes": batch}),
+            json!({"summary": "x", "changes": [{"op": "create", "entity": "goal", "fields": {"name": "B"}}]}),
+        ] {
+            assert!(
+                matches!(
+                    ProposeChanges.call(&mut ctx, bad.clone()).await,
+                    Err(ToolError::InvalidArguments(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert_eq!(ctx.proposals.len(), 1);
+    }
+
+    /// The skill's instructions list every field the code accepts.
+    #[test]
+    fn the_skill_lists_every_field() {
+        let skill = crate::agent::skills::catalog()
+            .iter()
+            .find(|s| s.name == "finance")
+            .unwrap();
+        for e in changes::Entity::ALL {
+            let line = skill
+                .instructions
+                .lines()
+                .find(|l| l.starts_with(&format!("- **{}**:", e.as_str())))
+                .unwrap_or_else(|| panic!("no line for {}", e.as_str()));
+            for f in e.field_names() {
+                assert!(line.contains(f), "{}: {f}", e.as_str());
+            }
+        }
     }
 }

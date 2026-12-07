@@ -4,7 +4,10 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nuo_server::{
     agent::{
-        Agent, AgentConfig, finance_tools::FinanceQuery, python_tool::RunPython, tools::Registry,
+        Agent, AgentConfig,
+        finance_tools::{FinanceQuery, ProposeChanges},
+        python_tool::RunPython,
+        tools::Registry,
     },
     api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
@@ -152,6 +155,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
 async fn agent_builder(config: &Config) -> AgentBuilder {
     let mut tools = Registry::new();
     tools.register(Arc::new(FinanceQuery));
+    tools.register(Arc::new(ProposeChanges));
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
         Ok(sandbox) => match sandbox.probe().await {

@@ -59,6 +59,10 @@ pub struct TurnContext {
     pub skills: BTreeSet<String>,
     /// Those loaded during this turn, in order: stored with the turn.
     pub skills_loaded: Vec<String>,
+    /// The id of the tool call being run.
+    pub call_id: String,
+    /// Changes proposed during this turn, stored with it for the user to review.
+    pub proposals: Vec<crate::proposals::Proposed>,
 }
 
 impl From<Workspace> for TurnContext {

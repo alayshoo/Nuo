@@ -10,6 +10,7 @@ pub mod fsutil;
 pub mod gateway;
 pub mod hardening;
 pub mod keys;
+pub mod proposals;
 pub mod python;
 pub mod readonly;
 pub mod settings;

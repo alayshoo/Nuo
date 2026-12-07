@@ -3,6 +3,7 @@
 //! sources, categories with one level of sub-categories, records instead of
 //! imports, and the app's eight-hue chart palette.
 
+pub mod changes;
 pub mod goals;
 pub mod ledger;
 pub mod model;

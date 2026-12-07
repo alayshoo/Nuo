@@ -243,9 +243,9 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
                 source: r.get(3)?,
                 chat_id: r.get(4)?,
                 reverted_at: r.get(5)?,
-                added: added.get(&id).copied().unwrap_or(0),
-                edited: revert.edited_snapshots.len() as u64,
-                removed: revert.deleted_snapshots.len() as u64,
+                added: added.get(&id).copied().unwrap_or(0).max(revert.created()),
+                edited: (revert.edited_snapshots.len() + revert.updated()) as u64,
+                removed: (revert.deleted_snapshots.len() + revert.deleted()) as u64,
             })
         },
     )?;
@@ -269,6 +269,35 @@ struct RevertCounts {
     edited_snapshots: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     deleted_snapshots: Vec<serde::de::IgnoredAny>,
+    /// A record made from a proposal: every row it touched.
+    #[serde(default)]
+    changes: Vec<ChangeShape>,
+}
+
+/// Whether a row was there before and after (`changes::RowChange`).
+#[derive(serde::Deserialize)]
+struct ChangeShape {
+    before: Option<serde::de::IgnoredAny>,
+    after: Option<serde::de::IgnoredAny>,
+}
+
+impl RevertCounts {
+    fn count(&self, before: bool, after: bool) -> usize {
+        self.changes
+            .iter()
+            .filter(|c| c.before.is_some() == before && c.after.is_some() == after)
+            .count()
+    }
+    /// Every row the record created, whether or not it carries the record's id.
+    fn created(&self) -> u64 {
+        self.count(false, true) as u64
+    }
+    fn updated(&self) -> usize {
+        self.count(true, true)
+    }
+    fn deleted(&self) -> usize {
+        self.count(true, false)
+    }
 }
 
 fn rows<T>(

@@ -31,6 +31,7 @@ pub const MIGRATIONS: &[&str] = &[
         turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
         PRIMARY KEY (conversation_id, skill)
     )",
+    crate::proposals::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -139,19 +140,32 @@ fn tool_calls_column(
         })
 }
 
-/// The history to give the agent: every stored message, in order.
+/// The history to give the agent: every stored message, in order. The
+/// result of each `propose_changes` call is the proposal's status as it is
+/// now, so the model knows whether the user approved it.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
+    let proposals: std::collections::HashMap<String, String> =
+        crate::proposals::of_conversation(conn, id)?
+            .iter()
+            .map(|p| (p.call_id.clone(), crate::proposals::status_for_model(p)))
+            .collect();
     let mut stmt = conn.prepare(
         "SELECT role, content, tool_calls, tool_call_id FROM messages
          WHERE conversation_id = ?1 ORDER BY id",
     )?;
     stmt.query_map([id], |r| {
         let tool_calls: Option<String> = r.get(2)?;
+        let tool_call_id: Option<String> = r.get(3)?;
+        let content: Option<String> = r.get(1)?;
+        let content = match tool_call_id.as_ref().and_then(|c| proposals.get(c)) {
+            Some(status) => Some(status.clone()),
+            None => content,
+        };
         Ok(Message {
             role: r.get(0)?,
-            content: r.get(1)?,
+            content,
             tool_calls: tool_calls_column(2, tool_calls)?,
-            tool_call_id: r.get(3)?,
+            tool_call_id,
             reasoning_details: None,
             // Only for reading: a later turn's model never sees it.
             reasoning: None,
@@ -211,6 +225,8 @@ pub struct SavedTurn {
     pub turn_id: i64,
     /// Ids of the turn's files, in the order of `Turn::files`.
     pub file_ids: Vec<i64>,
+    /// The changes it proposed, waiting for the user.
+    pub proposals: Vec<crate::proposals::Proposal>,
 }
 
 /// Save a finished turn and the user message that started it, creating the
@@ -309,6 +325,8 @@ pub fn save_turn(
         )?;
     }
 
+    let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
+
     let mut file_ids = Vec::with_capacity(turn.files.len());
     for f in &turn.files {
         tx.execute(
@@ -330,6 +348,7 @@ pub fn save_turn(
         conversation_id,
         turn_id,
         file_ids,
+        proposals,
     })
 }
 
@@ -406,6 +425,8 @@ pub struct Conversation {
     pub turns: Vec<StoredTurn>,
     /// Metadata only; fetch the bytes with the file route.
     pub files: Vec<StoredFile>,
+    /// Changes the model proposed, with their status.
+    pub proposals: Vec<crate::proposals::Proposal>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -490,6 +511,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         messages,
         turns,
         files,
+        proposals: crate::proposals::of_conversation(conn, id)?,
     }))
 }
 
@@ -616,6 +638,7 @@ mod tests {
             },
             files,
             skills_loaded: vec![],
+            proposals: vec![],
         }
     }
 

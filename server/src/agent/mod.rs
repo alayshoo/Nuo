@@ -215,6 +215,9 @@ pub struct Turn {
     /// Skills loaded during this turn, stored with the conversation.
     #[serde(skip)]
     pub skills_loaded: Vec<String>,
+    /// Changes proposed during this turn, stored for the user to review.
+    #[serde(skip)]
+    pub proposals: Vec<crate::proposals::Proposed>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -488,6 +491,7 @@ impl Agent {
             usage,
             files: ctx.workspace.into_changed(),
             skills_loaded: ctx.skills_loaded,
+            proposals: ctx.proposals,
         })
     }
 
@@ -586,6 +590,7 @@ impl Agent {
                 "arguments are not valid JSON: {e}"
             ))),
             (Some(tool), Ok(args)) => {
+                ctx.call_id = call.id.clone();
                 match tokio::time::timeout_at(deadline, tool.call(ctx, args.clone())).await {
                     Ok(r) => r,
                     Err(_) => Err(ToolError::Failed(TOOL_TIMEOUT.into())),
@@ -885,6 +890,7 @@ mod tests {
         let mut tools = Registry::new();
         tools.register(Arc::new(Add));
         tools.register(Arc::new(finance_tools::FinanceQuery));
+        tools.register(Arc::new(finance_tools::ProposeChanges));
         Agent::new(model, "m".into(), tools, AgentConfig::default())
     }
 
@@ -904,7 +910,10 @@ mod tests {
         assert_eq!(turn.skills_loaded, ["finance"]);
         let seen = model.seen.lock().unwrap();
         assert_eq!(tool_names(&seen[0]), ["add", "load_skill"]);
-        assert_eq!(tool_names(&seen[2]), ["add", "finance_query", "load_skill"]);
+        assert_eq!(
+            tool_names(&seen[2]),
+            ["add", "finance_query", "load_skill", "propose_changes"]
+        );
         assert!(
             seen[0].messages[0]
                 .content
@@ -946,7 +955,10 @@ mod tests {
         let turn = agent.run_turn(history(), ctx).await.unwrap();
         assert!(turn.skills_loaded.is_empty());
         let seen = model.seen.lock().unwrap();
-        assert_eq!(tool_names(&seen[0]), ["add", "finance_query", "load_skill"]);
+        assert_eq!(
+            tool_names(&seen[0]),
+            ["add", "finance_query", "load_skill", "propose_changes"]
+        );
     }
 
     #[tokio::test]

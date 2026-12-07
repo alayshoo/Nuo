@@ -31,11 +31,13 @@ use crate::{
     auth::DeviceAuth,
     chat,
     finance::{
+        changes::{self, ApplyError, RevertError},
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         ledger::{self, Ledger},
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
+    proposals::{self, Proposal},
     settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
@@ -140,6 +142,11 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_conversation),
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
+        .route("/v1/proposals", get(pending_proposals))
+        .route("/v1/proposals/{id}", get(get_proposal))
+        .route("/v1/proposals/{id}/approve", post(approve_proposal))
+        .route("/v1/proposals/{id}/reject", post(reject_proposal))
+        .route("/v1/finance/records/{id}/revert", post(revert_record))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -454,6 +461,8 @@ struct ChatResponse {
     usage: TurnUsage,
     /// Files the turn wrote (charts, CSVs), with their bytes in base64.
     files: Vec<ChatFile>,
+    /// Changes the turn proposed, waiting for the user's review.
+    proposals: Vec<Proposal>,
 }
 
 #[derive(Serialize)]
@@ -792,6 +801,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
                 name: f.name,
             })
             .collect(),
+        proposals: saved.proposals,
     })
 }
 
@@ -867,6 +877,135 @@ async fn get_file(
         .into_response())
 }
 
+/// Every proposal waiting for the user, oldest first.
+async fn pending_proposals(State(state): State<AppState>) -> Result<Json<Vec<Proposal>>, ApiError> {
+    Ok(Json(chat_db(&state, proposals::pending).await?))
+}
+
+fn proposal_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::ProposalNotFound)
+}
+
+async fn get_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    chat_db(&state, move |c| proposals::get(c, id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::ProposalNotFound)
+}
+
+/// Apply a pending proposal to the finance vault, as one record. If a row
+/// it touches changed since it was proposed, nothing is applied and the
+/// proposal is marked failed (`proposal_stale`), so the model proposes it
+/// again from the data as it is.
+async fn approve_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    let (proposal, batch) = chat_db(&state, move |c| {
+        Ok(proposals::get(c, id)?.zip(proposals::changes(c, id)?))
+    })
+    .await?
+    .ok_or(ApiError::ProposalNotFound)?;
+    if proposal.status != "pending" {
+        return Err(ApiError::ProposalDecided(proposal.status));
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let summary = proposal.summary.clone();
+    let chat_id = proposal.conversation_id;
+    let applied = finance_db(&state, move |c| {
+        // Applied already, but the answer (or marking it) was lost.
+        if let Some(record) = changes::record_of_proposal(c, id)? {
+            return Ok(Ok(record));
+        }
+        match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
+            Ok(record) => Ok(Ok(record)),
+            Err(ApplyError::Db(e)) => Err(e.into()),
+            Err(e) => Ok(Err(e.to_string())),
+        }
+    })
+    .await?;
+    let (status, note, record) = match &applied {
+        Ok(record) => ("applied", None, Some(*record)),
+        Err(why) => ("failed", Some(why.clone()), None),
+    };
+    let decided = chat_db(&state, move |c| {
+        proposals::decide(c, id, status, note.as_deref(), record, now)?;
+        proposals::get(c, id)
+    })
+    .await?
+    .ok_or(ApiError::ProposalNotFound)?;
+    match applied {
+        Ok(_) => Ok(Json(decided)),
+        Err(why) => Err(ApiError::ProposalStale(why)),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RejectBody {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Reject a pending proposal, with an optional note the model will see.
+async fn reject_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Option<Json<RejectBody>>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    let note = body
+        .map(|Json(b)| b.note)
+        .unwrap_or_default()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if note
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > proposals::MAX_NOTE_CHARS)
+    {
+        return Err(ApiError::BadRequest);
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let (decided, proposal) = chat_db(&state, move |c| {
+        let decided = proposals::decide(c, id, "rejected", note.as_deref(), None, now)?;
+        Ok((decided, proposals::get(c, id)?))
+    })
+    .await?;
+    let proposal = proposal.ok_or(ApiError::ProposalNotFound)?;
+    if !decided {
+        return Err(ApiError::ProposalDecided(proposal.status));
+    }
+    Ok(Json(proposal))
+}
+
+/// Undo a record made from a proposal. 204 when done.
+async fn revert_record(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = id
+        .map(|Path(id)| id)
+        .map_err(|_| ApiError::RecordNotFound)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    finance_db(&state, move |c| {
+        changes::revert(c, id, now).map_err(|e| match e {
+            RevertError::NotFound => ApiError::RecordNotFound,
+            RevertError::AlreadyReverted => ApiError::AlreadyReverted,
+            RevertError::NotRevertable => ApiError::NotRevertable,
+            RevertError::Conflict(why) => ApiError::RevertConflict(why),
+            RevertError::Db(e) => e.into(),
+        })
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
@@ -878,6 +1017,15 @@ pub enum ApiError {
     ConversationBusy,
     FileNotFound,
     GoalNotFound,
+    ProposalNotFound,
+    /// The proposal was already decided: its status.
+    ProposalDecided(String),
+    /// Approved, but couldn't be applied: why.
+    ProposalStale(String),
+    RecordNotFound,
+    AlreadyReverted,
+    NotRevertable,
+    RevertConflict(String),
     InvalidGoal(String),
     InvalidSettings(String),
     InvalidKdf(String),
@@ -951,6 +1099,22 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),
+            ApiError::ProposalDecided(status) => {
+                detail = Some(status.clone());
+                (StatusCode::CONFLICT, "proposal_decided")
+            }
+            ApiError::ProposalStale(why) => {
+                detail = Some(why.clone());
+                (StatusCode::CONFLICT, "proposal_stale")
+            }
+            ApiError::RecordNotFound => (StatusCode::NOT_FOUND, "record_not_found"),
+            ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
+            ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),
+            ApiError::RevertConflict(why) => {
+                detail = Some(why.clone());
+                (StatusCode::CONFLICT, "revert_conflict")
+            }
             ApiError::InvalidKdf(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_kdf")
