@@ -53,6 +53,23 @@ class ServerEndToEnd {
         // A new chat model starts at its own default level.
         assertEquals(null, api.updateSettings(mapOf("chat_model" to "anthropic/claude-other")).chatReasoning)
 
+        // Memories: written, edited, deleted and brought back, every state kept.
+        val m = api.createMemory("Pays rent on the 1st.", "Rent day", pinned = false)
+        val edited = api.editMemory(m.id, "Pays rent on the 2nd.", "Rent day", pinned = true)
+        assertTrue(edited.pinned)
+        api.deleteMemory(m.id)
+        assertTrue(api.memories().none { it.id == m.id })
+        assertTrue(api.memories(deleted = true).any { it.id == m.id })
+        val history = api.memory(m.id)
+        assertEquals(3, history.versions.size)
+        val back = api.restoreMemory(m.id, history.versions[0].id)
+        assertEquals("Pays rent on the 1st.", back.text)
+        assertEquals(null, back.deletedAt)
+        val bad = try { api.createMemory("x", "two\nlines", pinned = false); null } catch (e: ServerError) { e.code }
+        assertEquals("invalid_memory", bad)
+        val none = try { api.proposal(999); null } catch (e: ServerError) { e.code }
+        assertEquals("proposal_not_found", none)
+
         val goal = api.createGoal("Winter jacket", BigDecimal("240"), Series.Saffron)
         assertEquals(BigDecimal("240"), goal.target)
         val changed = api.updateGoal(goal.id, saved = BigDecimal("180.50"))
@@ -281,6 +298,34 @@ class ServerEndToEnd {
         until("the old conversation") { !chats.opening && chats.exchanges.size == 3 }
         kotlinx.coroutines.withContext(scope.coroutineContext) { chats.delete(fresh) }
         until("the deletion") { (chats.list as? ChatListState.Loaded)?.chats?.none { it.id == fresh } == true }
+
+        // A memory written in a turn comes back with it, and with the conversation.
+        val remembered = api.chat(id, "Please remember this")
+        val change = remembered.exchange.memoryChanges.single()
+        assertEquals(MemoryChange.Action.Created, change.action)
+        assertEquals("Tea drinker", change.summary)
+        assertEquals(listOf(change), api.conversation(id).exchanges.last().memoryChanges)
+        assertTrue(api.memories().any { it.id == change.memoryId })
+
+        // A proposal: approved, undone, and another rejected with a note.
+        val proposed = api.chatStream(id, "Please propose a goal") {}
+        val p = proposed.exchange.proposals.single()
+        assertEquals(Proposal.Status.Pending, p.status)
+        assertEquals(1, p.view.creates)
+        assertEquals("Bike", p.view.changes.single().after?.text("name"))
+        assertEquals(p, api.conversation(id).exchanges.last().proposals.single())
+        val applied = api.approveProposal(p.id)
+        assertEquals(Proposal.Status.Applied, applied.status)
+        assertTrue(api.ledger().goals.any { it.name == "Bike" })
+        val twice = try { api.approveProposal(p.id); null } catch (e: ServerError) { e.code }
+        assertEquals("proposal_decided", twice)
+        api.revertRecord(applied.recordId!!)
+        assertEquals(Proposal.Status.Reverted, api.proposal(p.id).status)
+        assertTrue(api.ledger().goals.none { it.name == "Bike" })
+        val again = api.chat(id, "Please propose a goal").exchange.proposals.single()
+        val rejected = api.rejectProposal(again.id, "Not now")
+        assertEquals(Proposal.Status.Rejected, rejected.status)
+        assertEquals("Not now", rejected.note)
 
         api.deleteConversation(id)
         val gone = try { api.conversation(id); null } catch (e: ServerError) { e.code }
