@@ -1119,7 +1119,7 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
-            ApiError::HoldingNotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ApiError::HoldingNotFound => (StatusCode::NOT_FOUND, "holding_not_found"),
             ApiError::InvalidHolding(what) => {
                 detail = Some(what.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_holding")

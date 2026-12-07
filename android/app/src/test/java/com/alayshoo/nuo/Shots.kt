@@ -99,7 +99,7 @@ class Shots {
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
         "touch_stacked_picked", "rate_capped_detail",
         "holdings_overview", "holdings_institution", "holdings_product", "holdings_snapshots",
-        "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution",
+        "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution", "holdings_new_product",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
 
@@ -509,6 +509,25 @@ class Shots {
         compose.onNodeWithContentDescription("Edit institution").performClick()
         advance(1_500)
         save("holdings_edit_institution")
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_000)
+
+        // A new product in a class made on the way: the product form waits underneath, as it was left.
+        compose.onNodeWithText("Product").performClick()
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[0].performTextInput("Euro bonds")
+        compose.onNodeWithText("New class").performClick()
+        advance(1_500)
+        // The class form is drawn over the product form, so its name field comes last.
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).onLast().performTextInput("Bonds")
+        advance(500)
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Euro bonds")).assertExists()
+        save("holdings_new_product")
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        compose.onNodeWithText("Euro bonds").assertExists()
     }
 
     /** The Finance menu and each page behind it, in both themes. */

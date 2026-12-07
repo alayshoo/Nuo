@@ -16,6 +16,19 @@ class HoldingFormsTest {
         assertNull(number(""))
         assertNull(number("1.2.3"))
         assertNull(number("-"))
+        // Amounts are written as the app shows them: a lone separator before three digits groups thousands.
+        assertEquals(BigDecimal("1250"), number("1,250", money = true))
+        assertEquals(BigDecimal("1250"), number("1.250", money = true))
+        assertEquals(BigDecimal("0.125"), number("0.125", money = true))
+        assertEquals(BigDecimal("12.5"), number("12,5", money = true))
+        assertEquals(BigDecimal("1250000"), number("1.250.000", money = true))
+        assertEquals(BigDecimal("1250000.5"), number("1,250,000.5", money = true))
+        // Units are not money: 0.125 bitcoin, 1.250 shares.
+        assertEquals(BigDecimal("1.250"), number("1.250"))
+        assertEquals(BigDecimal("1.25"), number("1,25"))
+        assertNull(number("1,25,0"))
+        assertNull(number("1.250,5.0"))
+        assertNull(number("12e3"))
     }
 
     @Test

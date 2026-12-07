@@ -101,7 +101,7 @@ class ServerEndToEnd {
         api.deleteHolding("institutions", bank.id)
         api.deleteHolding("asset_classes", cls.id)
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
-        assertEquals("not_found", gone)
+        assertEquals("holding_not_found", gone)
 
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
         kotlinx.coroutines.delay(1_500)

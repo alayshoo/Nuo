@@ -75,11 +75,13 @@ import java.util.Locale
  */
 internal sealed interface Form {
     val code: String
+    /** The row it edits; 0 makes a new one. */
+    val id: Long
 
-    data class Inst(val id: Long) : Form { override val code = "fi$id" }
-    data class Class(val id: Long) : Form { override val code = "fc$id" }
-    data class Prod(val id: Long, val institutionId: Long = 0) : Form { override val code = "fp$id.$institutionId" }
-    data class Snap(val id: Long, val productId: Long = 0) : Form { override val code = "fs$id.$productId" }
+    data class Inst(override val id: Long) : Form { override val code = "fi$id" }
+    data class Class(override val id: Long) : Form { override val code = "fc$id" }
+    data class Prod(override val id: Long, val institutionId: Long = 0) : Form { override val code = "fp$id.$institutionId" }
+    data class Snap(override val id: Long, val productId: Long = 0) : Form { override val code = "fs$id.$productId" }
 
     companion object {
         fun of(code: String): Form? {
@@ -95,14 +97,35 @@ internal sealed interface Form {
     }
 }
 
-/** The sheet for [form], sliding up from the bottom; null closes it. */
+/**
+ * The sheets for [code], sliding up from the bottom; null closes them. A form
+ * can open another over itself ("fp0.3>fc0": a new class while making a
+ * product), and closing that one goes back to the first as it was left.
+ */
 @Composable
-internal fun HoldingForm(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onForm: (String) -> Unit = {}) {
+internal fun HoldingForm(code: String?, ledger: Ledger, onCode: (String?) -> Unit) {
+    val levels = code?.split('>').orEmpty()
+    fun upTo(depth: Int) = levels.take(depth).joinToString(">").ifEmpty { null }
+    BackHandler(enabled = levels.isNotEmpty()) { onCode(upTo(levels.size - 1)) }
+    Box(Modifier.fillMaxSize()) {
+        for (depth in 0 until MaxDepth) {
+            FormLayer(
+                levels.getOrNull(depth)?.let(Form::of), ledger,
+                onDismiss = { onCode(upTo(depth)) },
+                onOpen = { child -> if (depth + 1 < MaxDepth) onCode((levels.take(depth + 1) + child).joinToString(">")) },
+            )
+        }
+    }
+}
+
+private const val MaxDepth = 2
+
+@Composable
+private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
     val motion = MaterialTheme.motionScheme
     // What it last showed, so it slides away with its content rather than empty.
     var shown by remember { mutableStateOf(form) }
     if (form != null) shown = form
-    BackHandler(enabled = form != null, onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(form != null, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
             Box(
@@ -121,15 +144,30 @@ internal fun HoldingForm(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onF
             val f = shown ?: return@AnimatedVisibility
             // A new form starts from its own row, not from what the last one held.
             key(f.code) {
-                when (f) {
-                    is Form.Inst -> InstitutionForm(ledger, ledger.institutions.firstOrNull { it.id == f.id }, onDismiss)
-                    is Form.Class -> AssetClassForm(ledger, ledger.assetClasses.firstOrNull { it.id == f.id }, onDismiss)
-                    is Form.Prod -> ProductForm(ledger, ledger.products.firstOrNull { it.id == f.id }, f.institutionId, onDismiss, onForm)
-                    is Form.Snap -> SnapshotForm(ledger, ledger.snapshots.firstOrNull { it.id == f.id }, f.productId, onDismiss)
+                // The row as it was when the form opened: it stays an edit of that row while it slides away.
+                val row = remember { f.row(ledger) }
+                // Gone from under an open edit (deleted elsewhere, or here): close rather than turn into a new one.
+                val gone = f.id != 0L && f.row(ledger) == null
+                LaunchedEffect(gone) { if (gone && form != null) onDismiss() }
+                // An edit whose row was never there shows nothing: the effect above closes it.
+                if (f.id == 0L || row != null) {
+                    when (f) {
+                        is Form.Inst -> InstitutionForm(ledger, row as Institution?, onDismiss)
+                        is Form.Class -> AssetClassForm(ledger, row as AssetClass?, onDismiss)
+                        is Form.Prod -> ProductForm(ledger, row as Product?, f.institutionId, onDismiss, onOpen)
+                        is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
+                    }
                 }
             }
         }
     }
+}
+
+private fun Form.row(ledger: Ledger): Any? = when (this) {
+    is Form.Inst -> ledger.institutions.firstOrNull { it.id == id }
+    is Form.Class -> ledger.assetClasses.firstOrNull { it.id == id }
+    is Form.Prod -> ledger.products.firstOrNull { it.id == id }
+    is Form.Snap -> ledger.snapshots.firstOrNull { it.id == id }
 }
 
 // The forms.
@@ -199,6 +237,9 @@ private fun ProductForm(ledger: Ledger, old: Product?, institutionId: Long, onDo
     var currency by rememberSaveable { mutableStateOf(old?.currency ?: "EUR") }
     var identifier by rememberSaveable { mutableStateOf(old?.identifier.orEmpty()) }
     var archived by rememberSaveable { mutableStateOf(old?.archived ?: false) }
+    // A class made from here ("New class") is the one meant: pick it once it lands.
+    val known = remember { ledger.assetClasses.map { it.id }.toSet() }
+    LaunchedEffect(ledger.assetClasses) { ledger.assetClasses.filter { it.id !in known }.maxByOrNull { it.id }?.let { cls = it.id } }
     val ready = name.isNotBlank() && currency.length == 3 &&
         ledger.institutions.any { it.id == inst } && ledger.assetClasses.any { it.id == cls }
     Sheet(if (old == null) "New product" else "Edit product") {
@@ -261,7 +302,7 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
     var quantity by rememberSaveable { mutableStateOf(old?.quantity?.let(::plain).orEmpty()) }
     var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }
     var picking by rememberSaveable { mutableStateOf(false) }
-    val amount = number(value)
+    val amount = number(value, money = true)
     val units = if (quantity.isBlank()) null else number(quantity)
     val ready = amount != null && (quantity.isBlank() || units != null)
     Sheet(if (old == null) "New snapshot" else "Edit snapshot") {
@@ -279,10 +320,14 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
                 .clickable(onClickLabel = "Change the date") { picking = true }
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         )
-        Label(if (owed) "Owed on that date" else "Value on that date")
-        Field(value, { v -> value = decimalInput(v) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = "€")
+        // What is owed is entered as it reads on the statement: a positive amount.
+        Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == "EUR") "" else ", in ${product.currency}")
+        Field(
+            value, { v -> value = decimalInput(v, signed = !owed) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            prefix = if (product.currency == "EUR") "€" else null,
+        )
         Label("Units held, if it has any")
-        Field(quantity, { v -> quantity = decimalInput(v) }, "Like 12.5 shares", KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        Field(quantity, { v -> quantity = decimalInput(v, signed = false) }, "Like 12.5 shares", KeyboardOptions(keyboardType = KeyboardType.Decimal))
         Label("Note")
         Field(note, { note = it }, "Where the figure came from", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
         Errors()
@@ -310,22 +355,47 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
     }
 }
 
-/** What a typed amount means: "1.250,50" and "1250.50" are both 1250.5; null if it isn't a number. */
-internal fun number(text: String): java.math.BigDecimal? {
+/**
+ * What a typed amount means, or null if it isn't one. A separator used more
+ * than once, or before the last one of the other kind, groups thousands:
+ * "1.250,50" and "1,250.50" are both 1250.5. A lone separator is the decimal
+ * point, except in [money] when exactly three digits follow it: amounts carry
+ * cents, so "1,250" and "1.250" are 1250, as the app itself writes them.
+ */
+internal fun number(text: String, money: Boolean = false): java.math.BigDecimal? {
     val t = text.trim()
-    if (t.isEmpty()) return null
-    // The last separator is the decimal point when two kinds are used; one kind alone is a point.
-    val normal = if ('.' in t && ',' in t) {
-        val point = maxOf(t.lastIndexOf('.'), t.lastIndexOf(','))
-        t.substring(0, point).filter { it.isDigit() || it == '-' } + "." + t.substring(point + 1)
-    } else t.replace(',', '.')
+    if (t.isEmpty() || t.any { !it.isDigit() && it != '.' && it != ',' && it != '-' }) return null
+    val seps = t.filter { it == '.' || it == ',' }
+    val normal = when {
+        seps.isEmpty() -> t
+        // Two kinds: the last is the point, the rest group thousands.
+        seps.toSet().size == 2 -> {
+            val point = maxOf(t.lastIndexOf('.'), t.lastIndexOf(','))
+            if (t.substring(0, point).filter { it == t[point] }.isNotEmpty()) return null
+            t.substring(0, point).filter { it.isDigit() || it == '-' } + "." + t.substring(point + 1)
+        }
+        // One kind, more than once: thousands only, every group three digits.
+        seps.length > 1 -> {
+            val groups = t.split(seps[0])
+            if (groups.drop(1).any { it.length != 3 }) return null
+            groups.joinToString("")
+        }
+        money && groupsThousands(t, seps[0]) -> t.replace(seps, "")
+        else -> t.replace(',', '.')
+    }
     return normal.toBigDecimalOrNull()
 }
 
-/** Keeps only what a decimal can hold: digits, separators, and a leading minus. */
-private fun decimalInput(v: String): String {
+/** "1,250" but not "0,125" or "12,50": three digits after a separator, a whole number before it. */
+private fun groupsThousands(t: String, sep: Char): Boolean {
+    val whole = t.substringBefore(sep).trimStart('-')
+    return t.substringAfter(sep).length == 3 && whole.isNotEmpty() && whole != "0"
+}
+
+/** Keeps only what a decimal can hold: digits, separators, and a leading minus where [signed]. */
+private fun decimalInput(v: String, signed: Boolean = true): String {
     val kept = v.filter { it.isDigit() || it == '.' || it == ',' }
-    return if (v.trimStart().startsWith('-')) "-$kept" else kept
+    return if (signed && v.trimStart().startsWith('-')) "-$kept" else kept
 }
 
 // Pieces of a form.

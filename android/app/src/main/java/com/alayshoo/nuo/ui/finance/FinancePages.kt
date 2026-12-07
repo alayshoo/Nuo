@@ -94,7 +94,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
             actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
         )
         if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
-        if (page == FinancePage.Setup) HoldingForm(form?.let(Form::of), ledger, onDismiss = { form = null }, onForm = { form = it })
+        if (page == FinancePage.Setup) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 

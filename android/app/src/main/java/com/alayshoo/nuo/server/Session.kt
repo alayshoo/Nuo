@@ -338,7 +338,7 @@ class Session(
 
     fun saveAssetClass(c: AssetClass, onDone: (AssetClass) -> Unit = {}) = run {
         val saved = if (demoMode) {
-            demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name.equals(c.name, true) }, "an asset class with that name already exists")
+            demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name == c.name }, "an asset class with that name already exists")
             if (c.id != 0L) c else c.copy(id = nextId(ledgerNow.assetClasses.map { it.id }), sortOrder = (ledgerNow.assetClasses.maxOfOrNull { it.sortOrder } ?: -1) + 1)
         } else holding(c.id) { it.saveAssetClass(c) }
         updateLedger { l -> l.copy(assetClasses = l.assetClasses.upsert(saved) { it.id }.sortedWith(compareBy({ it.sortOrder }, { it.id }))) }
@@ -347,10 +347,10 @@ class Session(
 
     fun saveInstitution(i: Institution, onDone: (Institution) -> Unit = {}) = run {
         val saved = if (demoMode) {
-            demoCheck(ledgerNow.institutions.none { it.id != i.id && it.name.equals(i.name, true) }, "an institution with that name already exists")
+            demoCheck(ledgerNow.institutions.none { it.id != i.id && it.name == i.name }, "an institution with that name already exists")
             if (i.id != 0L) i else i.copy(id = nextId(ledgerNow.institutions.map { it.id }))
         } else holding(i.id) { it.saveInstitution(i) }
-        updateLedger { l -> l.copy(institutions = l.institutions.upsert(saved) { it.id }.sortedBy { it.name.lowercase() }) }
+        updateLedger { l -> l.copy(institutions = l.institutions.upsert(saved) { it.id }.sortedWith(compareBy({ it.name }, { it.id }))) }
         onDone(saved)
     }
 
@@ -418,7 +418,7 @@ class Session(
         if (id == 0L) refresh()
         throw e
     } catch (e: ServerError) {
-        if (e.code == "not_found") refresh()
+        if (e.code == "holding_not_found") refresh()
         throw e
     }
 
@@ -574,7 +574,7 @@ class Session(
         fun demo(ledger: Ledger, models: List<AiModel> = emptyList(), chats: ChatBackend? = null): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
             phase = Phase.Ready
             // Demo snapshots have no server ids: number them, so each can be edited on its own.
-            finance = FinanceState.Loaded(ledger.copy(snapshots = ledger.snapshots.mapIndexed { i, s -> if (s.id == 0L) s.copy(id = i + 1L) else s }))
+            finance = FinanceState.Loaded(ledger.copy(snapshots = ledger.snapshots.let { all -> val top = all.maxOfOrNull { it.id } ?: 0; all.mapIndexed { i, s -> if (s.id == 0L) s.copy(id = top + i + 1) else s } }))
             this.models = ModelsState.Loaded(models)
             demoMode = true
             if (chats != null) {
@@ -609,7 +609,7 @@ class Session(
                 "already_initialized" -> "This server was set up already. Go back and pair instead."
                 "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
-                "not_found" -> "That isn't on the server any more. Showing what it has now."
+                "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
                 "locked" -> "The server is locked."
                 else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
             }

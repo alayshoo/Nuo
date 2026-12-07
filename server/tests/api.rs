@@ -625,7 +625,7 @@ async fn holdings_are_built_and_edited_from_an_empty_vault() {
     let (status, b) = h.authed("PATCH", &uri, Some(json!({"value": "1"}))).await;
     assert_eq!(
         (status, b["error"].as_str()),
-        (StatusCode::NOT_FOUND, Some("not_found"))
+        (StatusCode::NOT_FOUND, Some("holding_not_found"))
     );
     let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(ledger["snapshots"], json!([]));

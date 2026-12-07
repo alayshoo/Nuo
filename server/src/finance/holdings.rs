@@ -6,7 +6,7 @@
 //! keeps its `record_id` when edited.
 
 use chrono::NaiveDate;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer};
 
@@ -424,19 +424,21 @@ pub fn update_snapshot(conn: &Connection, id: i64, change: SnapshotChange) -> Re
     if let Some(d) = &change.date {
         s.date = date(d)?;
     }
+    // Compared as numbers: an import keeps "1250.50" as written, and the app
+    // sends it back as "1250.5". The same number keeps its stored text.
     if let Some(v) = &change.value {
         let v = amount("value", v)?;
-        if v != s.value {
+        if !same(Some(&v), Some(&s.value)) {
             s.unit_price = None;
+            s.value = v;
         }
-        s.value = v;
     }
     if let Some(q) = &change.quantity {
         let q = q.as_deref().map(|q| amount("quantity", q)).transpose()?;
-        if q != s.quantity {
+        if !same(q.as_deref(), s.quantity.as_deref()) {
             s.unit_price = None;
+            s.quantity = q;
         }
-        s.quantity = q;
     }
     if let Some(n) = &change.note {
         s.note = text("note", n)?;
@@ -459,6 +461,17 @@ pub fn delete_snapshot(conn: &Connection, id: i64) -> Result<()> {
 
 // Checks
 
+/// Whether two stored decimals are the same number; absent only matches absent.
+fn same(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a == b || matches!((decimal(a), decimal(b)), (Some(x), Some(y)) if x == y)
+        }
+        _ => false,
+    }
+}
+
 fn exists(conn: &Connection, table: &str, id: i64, what: &str) -> Result<()> {
     let found = conn
         .query_row(
@@ -470,11 +483,15 @@ fn exists(conn: &Connection, table: &str, id: i64, what: &str) -> Result<()> {
     found.ok_or_else(|| HoldingError::Invalid(format!("there is no such {what}")))
 }
 
-/// A unique constraint broken is a conflict worth explaining; anything else
-/// stays a database error.
+/// A unique constraint broken is a conflict worth explaining; anything else,
+/// another constraint included, stays a database error.
 fn taken(what: &'static str) -> impl Fn(rusqlite::Error) -> HoldingError {
-    move |e| match e.sqlite_error_code() {
-        Some(ErrorCode::ConstraintViolation) => HoldingError::Conflict(what.into()),
+    move |e| match &e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            HoldingError::Conflict(what.into())
+        }
         _ => HoldingError::Db(e),
     }
 }
@@ -779,6 +796,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(same.unit_price.as_deref(), Some("10"));
+        // As an import stores it, with its trailing zeros: the app sends the same number back.
+        c.execute(
+            "UPDATE snapshots SET value = '100.00', quantity = '10.000' WHERE id = ?1",
+            [s.id],
+        )
+        .unwrap();
+        let kept = update_snapshot(
+            &c,
+            s.id,
+            SnapshotChange {
+                value: Some("100".into()),
+                quantity: Some(Some("10".into())),
+                note: Some("Checked".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                kept.value.as_str(),
+                kept.quantity.as_deref(),
+                kept.unit_price.as_deref()
+            ),
+            ("100.00", Some("10.000"), Some("10"))
+        );
         let moved = update_snapshot(
             &c,
             s.id,

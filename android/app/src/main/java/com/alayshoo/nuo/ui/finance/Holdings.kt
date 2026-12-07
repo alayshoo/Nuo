@@ -95,6 +95,11 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
         }
     }
     val here = live.last()
+    // Forget pages whose row is gone: a new row can take a deleted one's id, and must not reopen it.
+    androidx.compose.runtime.LaunchedEffect(live) {
+        val kept = live.joinToString(",") { it.code }
+        if (kept != path) path = kept
+    }
     fun open(spot: Spot) { path = (live + spot).joinToString(",") { it.code } }
     fun back() { if (live.size > 1) path = live.dropLast(1).joinToString(",") { it.code } else onBack() }
 
@@ -132,7 +137,7 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
                 }
             },
         )
-        HoldingForm(form?.let(Form::of), ledger, onDismiss = { form = null }, onForm = { form = it })
+        HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -308,7 +313,7 @@ private fun ProductPage(ledger: Ledger, id: Long, onForm: (String) -> Unit) {
                         "Asset class" to (cls?.name ?: "—") + if (cls?.isLiability == true) ", a liability" else "",
                         "Currency" to p.currency,
                         p.identifier.ifBlank { null }?.let { "Identifier" to it },
-                        if (p.archived) "Archived" to "Kept for its history, out of today's figures" else null,
+                        if (p.archived) "Status" to "Archived" else null,
                     ),
                 )
             }
