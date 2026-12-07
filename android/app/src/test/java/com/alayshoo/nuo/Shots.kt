@@ -119,10 +119,13 @@ class Shots {
             compose.onAllNodesWithText("Holiday savings plan")[0].performClick()
             advance(2_000)
             save("menu_${theme}_opened")
+            // The light pass renames it; the dark pass renames it back.
+            val held = if (theme == "light") "Electricity bill jump" else "Power bill jump"
+            val renamed = if (theme == "light") "Power bill jump" else "Electricity bill jump"
             // Held, a chat offers to rename or delete it.
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
-            compose.onAllNodesWithText("Electricity bill jump")[0].performTouchInput { longClick() }
+            compose.onAllNodesWithText(held)[0].performTouchInput { longClick() }
             advance(800)
             save("menu_${theme}_held")
             compose.onNodeWithText("Delete").performClick()
@@ -130,14 +133,14 @@ class Shots {
             save("menu_${theme}_delete")
             compose.onNodeWithText("Keep it").performClick()
             advance(500)
-            compose.onAllNodesWithText("Electricity bill jump")[0].performTouchInput { longClick() }
+            compose.onAllNodesWithText(held)[0].performTouchInput { longClick() }
             advance(800)
             compose.onNodeWithText("Rename").performClick()
             advance(800)
             save("menu_${theme}_rename")
-            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Electricity bill jump")).performTextReplacement("Power bill jump")
+            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText(held)).performTextReplacement(renamed)
             advance(300)
-            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Power bill jump")).let {
+            compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText(renamed)).let {
                 it.performImeAction()
             }
             advance(1_500)
