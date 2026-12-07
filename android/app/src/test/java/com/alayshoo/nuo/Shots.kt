@@ -535,10 +535,13 @@ class Shots {
         compose.onNodeWithText("Euro bonds").assertExists()
     }
 
+    /** Whether a node tagged [tag] is in view, clear of the top bar and the typing box. */
+    private fun inView(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { it.boundsInRoot.top > 250f && it.boundsInRoot.bottom < 1950f }
+
     /** Swipes the conversation down (towards its start) until [tag] is on screen. */
     private fun findUp(tag: String) {
-        repeat(8) {
-            if (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) return
+        repeat(10) {
+            if (inView(tag)) return
             compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 250f, endY = top + 750f, durationMillis = 300) }
             advance(1_200)
         }
@@ -590,7 +593,7 @@ class Shots {
         openConversation()
         findUp("memory-change")
         save("chat_memory_updated")
-        compose.onNodeWithTag("memory-change").performClick()
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
         advance(2_000)
         save("memory_change_updated")
         compose.onNodeWithText("Close").performClick()
@@ -604,7 +607,7 @@ class Shots {
         save("proposal_card")
         findUp("proposal-chip")
         save("proposal_chips")
-        compose.onNodeWithTag("memory-change").performClick()
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
         advance(2_000)
         save("memory_change_created")
         compose.onNodeWithText("Edit memory").performClick()
@@ -617,7 +620,7 @@ class Shots {
 
         // Reviewing it: the chat slides left and the review comes in beside it.
         repeat(6) {
-            if (compose.onAllNodesWithTag("proposal-card").fetchSemanticsNodes().isNotEmpty()) return@repeat
+            if (inView("proposal-card")) return@repeat
             compose.onNodeWithTag("conversation").performTouchInput { swipeUp(startY = bottom - 300f, endY = top + 100f, durationMillis = 300) }
             advance(1_200)
         }
