@@ -1,9 +1,10 @@
 //! What a tool is, and the registry the agent loop calls into.
 //!
 //! Tools are the only way the model acts. Each one declares a JSON schema
-//! for the model and parses its arguments into a typed struct with
-//! `deny_unknown_fields`, so a malformed call becomes an error the model sees
-//! and can correct, never a guess.
+//! for the model and parses its arguments into a typed struct, generously
+//! (`super::lenient`): whatever has one sensible reading is read that way,
+//! stray keys are ignored, and only what can't be read becomes an error the
+//! model sees, saying what to send.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -42,9 +43,13 @@ pub trait Tool: Send + Sync {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>>;
 }
 
-/// Parse a tool's arguments. Use a struct with `deny_unknown_fields`.
+/// Parse a tool's arguments: `null` is none, a key set to `null` is left
+/// out, and keys the struct doesn't know are ignored (don't use
+/// `deny_unknown_fields`). Use `super::lenient`'s `deserialize_with`
+/// helpers for numbers and booleans, which the model often quotes.
 pub fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, ToolError> {
-    serde_json::from_value(args).map_err(|e| ToolError::InvalidArguments(e.to_string()))
+    serde_json::from_value(super::lenient::arguments(args))
+        .map_err(|e| ToolError::InvalidArguments(e.to_string()))
 }
 
 /// State that lives for one turn and that tools share.
@@ -261,17 +266,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_rejects_unknown_fields() {
-        #[derive(serde::Deserialize, Debug)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
+    fn parse_args_reads_generously() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
         struct A {
-            x: i32,
+            #[serde(deserialize_with = "crate::agent::lenient::int")]
+            x: i64,
+            #[serde(default, deserialize_with = "crate::agent::lenient::opt_bool")]
+            y: Option<bool>,
         }
-        assert!(parse_args::<A>(serde_json::json!({"x": 1})).is_ok());
-        assert!(matches!(
-            parse_args::<A>(serde_json::json!({"x": 1, "y": 2})),
-            Err(ToolError::InvalidArguments(_))
-        ));
+        let a = |v| parse_args::<A>(v);
+        let want = A { x: 1, y: None };
+        assert_eq!(a(serde_json::json!({"x": 1})).unwrap(), want);
+        assert_eq!(a(serde_json::json!({"x": "1", "y": null})).unwrap(), want);
+        assert_eq!(a(serde_json::json!({"x": 1, "stray": 2})).unwrap(), want);
+        assert_eq!(a(serde_json::json!("{\"x\": 1}")).unwrap(), want);
+        assert_eq!(
+            a(serde_json::json!({"x": 1, "y": "true"})).unwrap(),
+            A {
+                x: 1,
+                y: Some(true)
+            }
+        );
+        // What can't be read is still an error, saying what's missing.
+        let e = a(serde_json::json!(null)).unwrap_err();
+        assert!(e.to_string().contains("missing field `x`"), "{e}");
     }
 }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::{
     finance::changes::{self, ApplyError, ChangeInput},
@@ -29,10 +30,10 @@ impl FinanceQuery {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Args {
+    #[serde(alias = "query")]
     sql: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_text")]
     save_as: Option<String>,
 }
 
@@ -72,6 +73,9 @@ impl Tool for FinanceQuery {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
             let Args { sql, save_as } = parse_args(args)?;
+            let save_as = save_as
+                .map(|n| n.trim().trim_start_matches("/work/data/").to_string())
+                .filter(|n| !n.is_empty());
             if sql.len() > MAX_SQL_BYTES {
                 return Err(ToolError::InvalidArguments(format!(
                     "sql is over {MAX_SQL_BYTES} bytes"
@@ -133,12 +137,12 @@ impl ProposeChanges {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProposeArgs {
+    #[serde(deserialize_with = "lenient::text")]
     summary: String,
     #[serde(default)]
     changes: Option<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_text")]
     file: Option<String>,
 }
 
@@ -202,7 +206,13 @@ impl Tool for ProposeChanges {
                 changes: inline,
                 file,
             } = parse_args(args)?;
-            let summary = summary.trim().to_string();
+            // One line: line breaks and tabs become spaces.
+            let summary = summary
+                .split(|c: char| c.is_control())
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
             if summary.is_empty()
                 || summary.chars().count() > changes::MAX_SUMMARY_CHARS
                 || summary.chars().any(char::is_control)
@@ -212,8 +222,10 @@ impl Tool for ProposeChanges {
                     changes::MAX_SUMMARY_CHARS
                 )));
             }
+            let file = file.filter(|f| !f.trim().is_empty());
             let raw = match (inline, file) {
-                (Some(c), None) => c,
+                // Both: the changes written out win.
+                (Some(c), _) => c,
                 (None, Some(name)) => {
                     let name = name
                         .trim_start_matches("/work/data/")
@@ -236,8 +248,7 @@ impl Tool for ProposeChanges {
                     ));
                 }
             };
-            let input: Vec<ChangeInput> = serde_json::from_value(raw)
-                .map_err(|e| ToolError::InvalidArguments(format!("changes: {e}")))?;
+            let input = ChangeInput::list(raw).map_err(ToolError::InvalidArguments)?;
             let parsed = changes::parse(input).map_err(ToolError::InvalidArguments)?;
             let vaults = ctx.vaults.clone().ok_or_else(unavailable)?;
             let title = summary.clone();

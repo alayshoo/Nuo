@@ -19,8 +19,8 @@ impl RunPython {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Args {
+    #[serde(alias = "script", alias = "source")]
     code: String,
 }
 
@@ -177,7 +177,7 @@ mod tests {
         );
 
         let err = tool
-            .call(&mut TurnContext::default(), json!({"script": "1"}))
+            .call(&mut TurnContext::default(), json!({"cod": "1"}))
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArguments(_)));

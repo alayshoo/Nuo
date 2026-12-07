@@ -111,8 +111,8 @@ impl LoadSkill {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Args {
+    #[serde(alias = "skill")]
     name: String,
 }
 
@@ -150,16 +150,21 @@ impl Tool for LoadSkill {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
             let Args { name } = parse_args(args)?;
-            let skill = self.skills.iter().find(|s| s.name == name).ok_or_else(|| {
-                ToolError::InvalidArguments(format!(
-                    "no skill {name:?}; there are: {}",
-                    self.skills
-                        .iter()
-                        .map(|s| s.name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            })?;
+            let name = name.trim();
+            let skill = self
+                .skills
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| {
+                    ToolError::InvalidArguments(format!(
+                        "no skill {name:?}; there are: {}",
+                        self.skills
+                            .iter()
+                            .map(|s| s.name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                })?;
             // Loading again returns the instructions again: the earlier
             // copy may no longer be in what the model sees.
             if ctx.skills.insert(skill.name.to_owned()) {
