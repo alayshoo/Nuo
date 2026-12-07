@@ -9,7 +9,7 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
 
 ## How the ledger is organised
 
-- **institutions**: where money is held (bank, broker, exchange, wallet, fund...).
+- **institutions**: where money is held (bank, broker, exchange, wallet, pension...).
 - **asset_classes**: what kind of holding a product is (cash, stocks, crypto, a mortgage...). `is_liability = 1` means the product is a debt.
 - **products**: one account or holding at an institution, in one `currency`. `archived = 1` means closed; leave archived products out of current totals unless asked.
 - **snapshots**: a product's `value` on a `date`, exact on that date. Balances between snapshots are unknown, not zero. For liabilities the value is what is owed, as a positive number. `quantity` and `unit_price` are set for holdings like shares.
