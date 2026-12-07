@@ -326,6 +326,10 @@ pub struct Change {
     /// The whole row just before this change, as the preview found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Map<String, Value>>,
+    /// The existing rows it points to (column → row), as the preview found
+    /// them: approval refuses if one changed, as its id may now be another's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, Map<String, Value>>,
 }
 
 /// A row as a record keeps it: before and after one change (None: absent).
@@ -432,6 +436,7 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
             reference: c.reference,
             values,
             before: None,
+            targets: BTreeMap::new(),
         });
     }
     Ok(out)
@@ -650,16 +655,40 @@ fn run(
         // Rows pointed at must exist (SQLite would only say "FOREIGN KEY
         // constraint failed").
         for field in entity.fields() {
-            if let Kind::Ref(target) = field.kind
-                && let Some((_, SqlValue::Integer(id))) =
-                    values.iter().find(|(c, _)| c == field.column)
-                && row(conn, target.table(), *id)?.is_none()
+            // Only ids given as numbers: rows this batch creates are its own.
+            let Kind::Ref(target) = field.kind else {
+                continue;
+            };
+            if !change
+                .values
+                .get(field.column)
+                .is_some_and(Value::is_number)
             {
+                continue;
+            }
+            let Some((_, SqlValue::Integer(id))) = values.iter().find(|(c, _)| c == field.column)
+            else {
+                continue;
+            };
+            let Some(found) = row(conn, target.table(), *id)? else {
                 return Err(at(format!(
                     "{}: there is no {} {id}",
                     field.name,
                     target.as_str()
                 )));
+            };
+            match mode {
+                Mode::Preview => {
+                    change.targets.insert(field.column.to_string(), found);
+                }
+                Mode::Apply => {
+                    if change.targets.get(field.column) != Some(&found) {
+                        return Err(ApplyError::Stale(format!(
+                            "the {} {id} it points to changed since this was proposed",
+                            target.as_str()
+                        )));
+                    }
+                }
             }
         }
 
@@ -1314,6 +1343,25 @@ mod tests {
             Err(ApplyError::Stale(_))
         ));
         assert_eq!(count(&c, "goals"), 1);
+    }
+
+    #[test]
+    fn a_row_pointed_to_must_not_change_either() {
+        let c = db();
+        let (batch, _) = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "update", "entity": "transaction", "id": 10, "fields": {"category": 2}}])),
+        )
+        .unwrap();
+        // Category 2 is renamed meanwhile (or deleted and its id reused).
+        c.execute("UPDATE categories SET name = 'Other' WHERE id = 2", [])
+            .unwrap();
+        let e = apply(&c, 1, None, "x", &batch, 0).unwrap_err();
+        assert!(
+            matches!(e, ApplyError::Stale(ref m) if m == "the category 2 it points to changed since this was proposed"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -1472,6 +1472,8 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, p) = h.authed("GET", &format!("/v1/proposals/{id}"), None).await;
+    assert_eq!(p["status"], "reverted");
     let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(ledger["transactions"], json!([]));
     assert_eq!(ledger["institutions"], json!([]));

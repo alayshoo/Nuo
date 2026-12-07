@@ -124,7 +124,7 @@ impl Tool for LoadSkill {
     fn description(&self) -> String {
         "Load one of the skills listed in the system prompt: returns its instructions, \
          and its tools are available from your next step for the rest of the conversation. \
-         Load a skill before working in its area; a skill stays loaded, so load it once."
+         Load a skill before working in its area; a skill stays loaded for the rest of the conversation."
             .into()
     }
 
@@ -160,14 +160,11 @@ impl Tool for LoadSkill {
                         .join(", ")
                 ))
             })?;
-            if !ctx.skills.insert(skill.name.to_owned()) {
-                return Ok(format!(
-                    "The {} skill is already loaded; its instructions are earlier in this conversation.",
-                    skill.name
-                )
-                .into());
+            // Loading again returns the instructions again: the earlier
+            // copy may no longer be in what the model sees.
+            if ctx.skills.insert(skill.name.to_owned()) {
+                ctx.skills_loaded.push(skill.name.to_owned());
             }
-            ctx.skills_loaded.push(skill.name.to_owned());
             let tools = if skill.tools.is_empty() {
                 String::new()
             } else {
@@ -209,7 +206,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loading_twice_returns_the_instructions_once() {
+    async fn loading_twice_is_stored_once() {
         let skill: &'static Skill = Box::leak(Box::new(
             parse("---\nname: s\ndescription: d\ntools: t\n---\nRead me.").unwrap(),
         ));
@@ -218,7 +215,7 @@ mod tests {
         let first = tool.call(&mut ctx, json!({"name": "s"})).await.unwrap();
         assert_eq!(first, "Read me.\n\nTools now available: t.");
         let again = tool.call(&mut ctx, json!({"name": "s"})).await.unwrap();
-        assert!(again.as_str().unwrap().contains("already loaded"));
+        assert_eq!(again, first);
         assert_eq!(ctx.skills_loaded, ["s"]);
         assert!(matches!(
             tool.call(&mut ctx, json!({"name": "nope"})).await,

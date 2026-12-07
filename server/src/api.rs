@@ -922,8 +922,11 @@ async fn approve_proposal(
     let id = proposal_id(id)?;
     // Claimed first (`applying`), so a rejection can't land in between.
     let (claimed, proposal, batch) = chat_db(&state, move |c| {
-        let claimed = proposals::claim(c, id)?;
-        Ok((claimed, proposals::get(c, id)?, proposals::changes(c, id)?))
+        // Read (and parsed) before claiming, so a proposal that can't be
+        // read isn't left `applying`.
+        let batch = proposals::changes(c, id)?;
+        let claimed = batch.is_some() && proposals::claim(c, id)?;
+        Ok((claimed, proposals::get(c, id)?, batch))
     })
     .await?;
     let (proposal, batch) = proposal.zip(batch).ok_or(ApiError::ProposalNotFound)?;
@@ -954,7 +957,14 @@ async fn approve_proposal(
         proposals::get(c, id)
     })
     .await?
-    .ok_or(ApiError::ProposalNotFound)?;
+    // Its conversation was deleted meanwhile: say what happened all the same.
+    .unwrap_or(Proposal {
+        status: status.into(),
+        note: applied.as_ref().err().cloned(),
+        record_id: applied.as_ref().ok().copied(),
+        decided_at: Some(now),
+        ..proposal
+    });
     match applied {
         Ok(_) => Ok(Json(decided)),
         Err(why) => Err(ApiError::ProposalStale(why)),
@@ -1018,6 +1028,8 @@ async fn revert_record(
         })
     })
     .await?;
+    // The proposal it came from says so, for the app and the model.
+    chat_db(&state, move |c| proposals::mark_reverted(c, id, now)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -27,7 +27,7 @@ CREATE TABLE proposals (
     changes TEXT NOT NULL,
     -- JSON: the readable view for the review card.
     view TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending','applying','applied','rejected','failed')),
+    status TEXT NOT NULL CHECK (status IN ('pending','applying','applied','rejected','failed','reverted')),
     -- The user's note when rejecting, or why applying failed.
     note TEXT,
     -- The finance record it was applied as.
@@ -56,7 +56,7 @@ pub struct Proposal {
     pub call_id: String,
     pub summary: String,
     /// `pending`, `applying` (approved, being applied), `applied`,
-    /// `rejected` or `failed`.
+    /// `rejected`, `failed` or `reverted` (applied, then undone).
     pub status: String,
     pub note: Option<String>,
     pub record_id: Option<i64>,
@@ -164,6 +164,16 @@ pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<Proposal>> {
     .collect()
 }
 
+/// The proposal applied as a finance record that has now been reverted.
+pub fn mark_reverted(conn: &Connection, record_id: i64, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE proposals SET status = 'reverted', decided_at = ?2
+         WHERE record_id = ?1 AND status = 'applied'",
+        params![record_id, now],
+    )?;
+    Ok(())
+}
+
 /// Mark a proposal as being applied, so a rejection can't land while it
 /// is. True if it was pending (or a lost earlier approval left it
 /// `applying`): the caller then applies it.
@@ -200,15 +210,24 @@ pub fn status_for_model(p: &Proposal) -> String {
             "pending",
             "Waiting for the user's review: nothing is applied yet.",
         ),
+        "applying" => (
+            "applying",
+            "The user approved it and it is being applied. Don't propose it again.",
+        ),
         "applied" => ("applied", "The user approved it and it is applied."),
+        "reverted" => (
+            "reverted",
+            "The user approved it, then undid it: none of it is in the data any more.",
+        ),
         "rejected" => (
             "rejected",
             "The user rejected it: nothing was applied. Their note, if any, says why.",
         ),
-        _ => (
+        "failed" => (
             "failed",
             "Approved, but it could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense.",
         ),
+        other => (other, ""),
     };
     v["status"] = status.into();
     v["meaning"] = say.into();
@@ -223,4 +242,33 @@ pub fn status_for_model(p: &Proposal) -> String {
         v["record"] = r.into();
     }
     v.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_status_has_its_own_meaning_for_the_model() {
+        for status in [
+            "pending", "applying", "applied", "rejected", "failed", "reverted",
+        ] {
+            let p = Proposal {
+                id: 1,
+                conversation_id: 1,
+                turn_id: 1,
+                call_id: "c".into(),
+                summary: "s".into(),
+                status: status.into(),
+                note: None,
+                record_id: None,
+                created_at: 0,
+                decided_at: None,
+                view: Value::Null,
+            };
+            let v: Value = serde_json::from_str(&status_for_model(&p)).unwrap();
+            assert_eq!(v["status"], status);
+            assert!(!v["meaning"].as_str().unwrap().is_empty(), "{status}");
+        }
+    }
 }

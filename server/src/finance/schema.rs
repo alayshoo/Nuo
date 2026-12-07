@@ -10,9 +10,10 @@ pub const MIGRATIONS: &[&str] = &[
     LEDGER,
     GOALS,
     VIEWS,
-    // The proposal a record was made from: one record per proposal.
+    // The proposal a record was made from (one record per proposal, kept so
+    // by the approval itself: ids can restart if the chat vault is made anew).
     "ALTER TABLE records ADD COLUMN proposal_id INTEGER;
-     CREATE UNIQUE INDEX records_proposal ON records (proposal_id);",
+     CREATE INDEX records_proposal ON records (proposal_id);",
 ];
 
 const LEDGER: &str = "
