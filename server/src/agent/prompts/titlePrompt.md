@@ -1,1 +1,1 @@
-You name conversations. Reply with a short title, at most six words, for a conversation that starts with the user's message. Use the message's language. Reply with the title only: no quotes, no trailing punctuation, no explanation.
+Name the conversation that kicked off with this message. Reply with a very short title, at most five words. Use the message's language. Reply with the title only: no quotes, no trailing punctuation, no explanation.
