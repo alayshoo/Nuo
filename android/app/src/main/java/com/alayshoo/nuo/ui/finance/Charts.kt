@@ -69,8 +69,9 @@ fun LineChart(
         fun y(v: Double) = inset + h * (1 - ((v - lo) / (hi - lo))).toFloat()
         if (lo < 0 && hi > 0) drawLine(guide, Offset(0f, y(0.0)), Offset(size.width, y(0.0)), 1.dp.toPx())
 
-        if (selected != null) {
-            val x = lineX(selected, w, lines.first { it.size >= 2 }.size)
+        val longest = lines.maxOf { it.size }
+        if (selected != null && longest >= 2) {
+            val x = lineX(selected, w, longest)
             drawLine(guide.copy(alpha = 0.6f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
         }
         lines.forEachIndexed { i, values ->

@@ -339,7 +339,19 @@ private val Reach = 20.dp
 private fun LinesCard(data: Analytics, metrics: List<Metric>) {
     val ledger = data.ledger
     val series = remember(data, metrics) { metrics.map { data.series(it) } }
-    val first = series.first()
+    // Dates come from the longest line: one may be empty, or shorter, in a range it barely reaches.
+    val first = series.maxByOrNull { it.size }.orEmpty()
+    if (first.isEmpty()) {
+        ChartCard {
+            Text(
+                "Nothing to chart in this range",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 24.dp),
+            )
+        }
+        return
+    }
     var picked by remember(data) { mutableStateOf<Int?>(null) }
     val f = picked?.let { if (first.size > 1) it.toFloat() / (first.size - 1) else 0f }
     // Day by day there are hundreds of points: a tick per week (or month, on long lines) feels like detents, not a buzz.
