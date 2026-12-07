@@ -29,6 +29,12 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// The model's reasoning as OpenRouter returns it (some of it signed or
+    /// encrypted), sent back unchanged with the rest of a turn: providers
+    /// such as Gemini reject a tool-calling continuation without it. It is
+    /// dropped once the turn ends, so it is never stored or sent to the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_details: Option<serde_json::Value>,
 }
 
 impl Message {
@@ -44,6 +50,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
+            reasoning_details: None,
         }
     }
     fn text(role: &str, text: impl Into<String>) -> Self {
@@ -52,6 +59,7 @@ impl Message {
             content: Some(text.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_details: None,
         }
     }
 }
@@ -96,6 +104,22 @@ pub struct ChatRequest {
     pub max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// How hard a reasoning model thinks; the model's default if None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// OpenRouter's `reasoning` parameter, effort only: it maps the level to a
+/// token budget for models that take one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reasoning {
+    pub effort: String,
+}
+
+impl Reasoning {
+    pub fn effort(effort: Option<&str>) -> Option<Self> {
+        effort.map(|e| Self { effort: e.into() })
+    }
 }
 
 #[derive(Serialize)]
@@ -442,6 +466,8 @@ pub struct StreamAssembler {
     provider: Option<String>,
     content: String,
     calls: std::collections::BTreeMap<u64, ToolCall>,
+    /// Reasoning entries, by their index, rebuilt from their pieces.
+    reasoning: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
     chunks: usize,
@@ -477,6 +503,8 @@ struct Delta {
     content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<CallDelta>>,
+    #[serde(default)]
+    reasoning_details: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +568,31 @@ impl StreamAssembler {
                 self.content.push_str(&c);
                 text.push_str(&c);
             }
+            for (n, d) in delta.reasoning_details.into_iter().flatten().enumerate() {
+                let serde_json::Value::Object(piece) = d else {
+                    continue;
+                };
+                let index = piece
+                    .get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(n as u64);
+                let entry = self.reasoning.entry(index).or_default();
+                for (k, v) in piece {
+                    // Text arrives in pieces; everything else (type, id,
+                    // format, signature) whole, whenever it comes.
+                    match (k.as_str(), &v, entry.get_mut(&k)) {
+                        (
+                            "text" | "summary" | "data",
+                            serde_json::Value::String(more),
+                            Some(serde_json::Value::String(so_far)),
+                        ) => so_far.push_str(more),
+                        _ if !v.is_null() => {
+                            entry.insert(k, v);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             for (n, d) in delta.tool_calls.into_iter().flatten().enumerate() {
                 let index = d.index.unwrap_or(n as u64);
                 let call = self.calls.entry(index).or_insert_with(|| ToolCall {
@@ -582,6 +635,14 @@ impl StreamAssembler {
                     content: (!self.content.is_empty()).then_some(self.content),
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: None,
+                    reasoning_details: (!self.reasoning.is_empty()).then(|| {
+                        serde_json::Value::Array(
+                            self.reasoning
+                                .into_values()
+                                .map(serde_json::Value::Object)
+                                .collect(),
+                        )
+                    }),
                 },
                 finish_reason: self.finish_reason,
             }],
@@ -662,6 +723,7 @@ mod tests {
             tools: vec![],
             max_tokens: Some(50),
             temperature: None,
+            reasoning: None,
         }
     }
 
@@ -876,6 +938,28 @@ data: [DONE]\n\n";
     }
 
     #[test]
+    fn reasoning_is_rebuilt_from_its_pieces() {
+        let mut a = StreamAssembler::default();
+        for line in [
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"First "}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"think.","signature":null}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"signature":"sig"},{"type":"reasoning.encrypted","index":1,"data":"abc"}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#,
+        ] {
+            a.line(line).unwrap();
+        }
+        let m = &a.finish().unwrap().choices[0].message;
+        assert_eq!(
+            m.reasoning_details,
+            Some(json!([
+                {"type": "reasoning.text", "index": 0, "text": "First think.", "signature": "sig"},
+                {"type": "reasoning.encrypted", "index": 1, "data": "abc"}
+            ]))
+        );
+        assert_eq!(m.content.as_deref(), Some("Hi"));
+    }
+
+    #[test]
     fn an_error_mid_stream_ends_it_and_nothing_is_empty() {
         let mut a = StreamAssembler::default();
         let e = a
@@ -917,6 +1001,7 @@ data: [DONE]\n\n";
             tools: vec![],
             max_tokens: None,
             temperature: None,
+            reasoning: None,
         };
         let got = Mutex::new(String::new());
         let r = g

@@ -359,6 +359,7 @@ class Shots {
             advance(1_500)
             save("settings_${theme}_saved")
             show("settings_${theme}_server") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Server) }
+            show("settings_${theme}_reasoning") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatReasoning) }
             show("models_${theme}") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
             compose.onAllNodesWithText("Google")[0].performClick()
             advance(800)

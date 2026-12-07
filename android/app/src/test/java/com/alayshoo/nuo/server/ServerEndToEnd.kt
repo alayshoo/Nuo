@@ -49,6 +49,9 @@ class ServerEndToEnd {
         val settings = api.updateSettings(mapOf("chat_model" to "anthropic/claude-test", "openrouter_api_key" to "sk-or-test"))
         assertTrue(settings.apiKeySet)
         assertEquals("anthropic/claude-test", api.settings().chatModel)
+        assertEquals("high", api.updateSettings(mapOf("chat_reasoning" to "high")).chatReasoning)
+        // A new chat model starts at its own default level.
+        assertEquals(null, api.updateSettings(mapOf("chat_model" to "anthropic/claude-other")).chatReasoning)
 
         val goal = api.createGoal("Winter jacket", BigDecimal("240"), Series.Saffron)
         assertEquals(BigDecimal("240"), goal.target)

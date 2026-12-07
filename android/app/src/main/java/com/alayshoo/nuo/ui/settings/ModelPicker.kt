@@ -67,6 +67,8 @@ fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
     val selected = if (picked != null && session.busy) picked else current
     androidx.compose.runtime.LaunchedEffect(Unit) { session.clearError() }
     fun choose(id: String?) {
+        // Already chosen: nothing to save, and its reasoning level stays.
+        if (id == current) return onDone()
         picked = id ?: ""
         session.saveSettings(mapOf(key to id), onDone = onDone)
     }
@@ -200,7 +202,7 @@ private fun GroupHeader(provider: Provider) {
 }
 
 @Composable
-private fun ModelRow(badge: (@Composable () -> Unit)?, title: String, subtitle: String, checked: Boolean, onClick: () -> Unit) {
+internal fun ModelRow(badge: (@Composable () -> Unit)?, title: String, subtitle: String, checked: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),

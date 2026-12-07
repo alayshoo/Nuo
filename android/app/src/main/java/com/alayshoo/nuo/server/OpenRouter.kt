@@ -6,6 +6,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,7 +29,32 @@ data class AiModel(
     val tools: Boolean,
     /** When it was added to OpenRouter, epoch seconds. */
     val created: Long,
+    /** The reasoning levels it takes, or null if it doesn't reason (or OpenRouter doesn't say). */
+    val reasoning: ReasoningLevels? = null,
 )
+
+/** How hard a model can be asked to think, from OpenRouter's list. */
+data class ReasoningLevels(
+    /** The levels to offer, highest first: "none" (off) only where the model can stop reasoning. */
+    val efforts: List<String>,
+    /** The level it uses when none is set, when OpenRouter says. */
+    val default: String?,
+)
+
+/** Every level the server accepts, highest first. */
+val ReasoningEfforts = listOf("max", "xhigh", "high", "medium", "low", "minimal", "none")
+
+/** "Extra high", "Off". */
+fun effortLabel(effort: String): String = when (effort) {
+    "max" -> "Max"
+    "xhigh" -> "Extra high"
+    "high" -> "High"
+    "medium" -> "Medium"
+    "low" -> "Low"
+    "minimal" -> "Minimal"
+    "none" -> "Off"
+    else -> effort
+}
 
 /** Who makes a model: its OpenRouter id prefix, the name to show, and a logo for the main ones. */
 data class Provider(val slug: String, val name: String, val logo: Int?) {
@@ -92,6 +120,7 @@ object OpenRouter {
             val id = o.str("id")
             val fullName = o.strOrNull("name") ?: id
             val pricing = o["pricing"] as? JsonObject
+            val params = (o["supported_parameters"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
             AiModel(
                 id = id,
                 name = fullName.substringAfter(": "),
@@ -99,10 +128,27 @@ object OpenRouter {
                 inputPrice = pricing?.price("prompt"),
                 outputPrice = pricing?.price("completion"),
                 context = o.longOrNull("context_length") ?: 0,
-                tools = (o["supported_parameters"] as? JsonArray)?.any { it.jsonPrimitive.content == "tools" } == true,
+                tools = "tools" in params,
                 created = o.longOrNull("created") ?: 0,
+                reasoning = reasoningOf(o["reasoning"] as? JsonObject, params),
             )
         }.sortedByDescending { it.created }
+
+    /**
+     * The levels a model takes. Its `reasoning` object lists them (`supported_efforts`,
+     * null for all) and says whether reasoning can be turned off (`mandatory`); a model
+     * with only "reasoning" among its parameters takes every level.
+     */
+    internal fun reasoningOf(r: JsonObject?, params: List<String>): ReasoningLevels? {
+        if (r == null && "reasoning" !in params) return null
+        val mandatory = (r?.get("mandatory") as? JsonPrimitive)?.booleanOrNull == true
+        val listed = (r?.get("supported_efforts") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        val efforts = ReasoningEfforts.filter { e ->
+            (if (listed != null) e in listed else e != "max") && !(mandatory && e == "none")
+        }
+        if (efforts.isEmpty()) return null
+        return ReasoningLevels(efforts, r?.strOrNull("default_effort")?.takeIf { it in ReasoningEfforts })
+    }
 
     /** Per token as OpenRouter gives it, per million here; negative means variable. */
     private fun JsonObject.price(key: String): Double? = strOrNull(key)?.toDoubleOrNull()?.takeIf { it >= 0 }?.times(1_000_000)

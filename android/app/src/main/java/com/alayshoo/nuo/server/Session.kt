@@ -268,14 +268,31 @@ class Session(
     fun saveSettings(changes: Map<String, String?>, onDone: () -> Unit = {}) = run {
         settings = if (demoMode) {
             val s = settings ?: ServerSettings(false, null, null)
+            // As the server does: a new model starts at its own default level.
+            fun level(key: String, model: String, old: String?) = when {
+                key in changes -> changes[key]
+                model in changes -> null
+                else -> old
+            }
             ServerSettings(
                 apiKeySet = if ("openrouter_api_key" in changes) changes["openrouter_api_key"] != null else s.apiKeySet,
                 chatModel = if ("chat_model" in changes) changes["chat_model"] else s.chatModel,
                 titleModel = if ("title_model" in changes) changes["title_model"] else s.titleModel,
+                chatReasoning = level("chat_reasoning", "chat_model", s.chatReasoning),
+                titleReasoning = when {
+                    "title_reasoning" in changes -> changes["title_reasoning"]
+                    // Titles follow the chat model when none is set.
+                    "title_model" in changes || ("chat_model" in changes && (if ("title_model" in changes) changes["title_model"] else s.titleModel) == null) -> null
+                    else -> s.titleReasoning
+                },
             )
         } else server { it.updateSettings(changes) }
         onDone()
     }
+
+    /** The reasoning levels [modelId] takes, when it is in OpenRouter's list and can reason. */
+    fun levelsOf(modelId: String?): ReasoningLevels? =
+        modelId?.let { id -> (models as? ModelsState.Loaded)?.models?.firstOrNull { it.id == id }?.reasoning }
 
     /** Fetches OpenRouter's model list, once per run of the app unless it failed. */
     fun loadModels(force: Boolean = false) {
