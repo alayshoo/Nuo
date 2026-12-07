@@ -1,0 +1,371 @@
+//! Read-only SQL for the model: one `SELECT` (or `WITH … SELECT`) against
+//! an open vault, with nothing else allowed.
+//!
+//! The checks are SQLite's own, not a parse of the text: an authorizer
+//! that allows reading and nothing else (no writes, no `ATTACH`, no
+//! `PRAGMA`, no transactions, no extension loading, nothing in another
+//! database), then `sqlite3_stmt_readonly` on the prepared statement as a
+//! second lock. A progress handler stops a query that runs too long, and a
+//! length limit stops one that builds huge strings or blobs. All three are
+//! set for the query only and cleared before the connection goes back.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use rusqlite::{
+    Connection,
+    hooks::{AuthAction, AuthContext, Authorization},
+    limits::Limit,
+    types::ValueRef,
+};
+use serde::Serialize;
+use serde_json::Value;
+
+/// How much one query may do.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub timeout: Duration,
+    pub max_rows: usize,
+    /// Longest string or blob a query may build, in bytes.
+    pub max_value_bytes: i32,
+    /// Most text and blob bytes a whole result may hold.
+    pub max_total_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(5),
+            max_rows: 100_000,
+            max_value_bytes: 1_000_000,
+            max_total_bytes: 50_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Rows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// Why a query didn't run; every message is meant for the model to act on.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum QueryError {
+    #[error("only reading is allowed: {0}")]
+    Refused(String),
+    #[error("the query took longer than {0} ms; narrow it or aggregate in SQL")]
+    Timeout(u128),
+    #[error("more than {0} rows; narrow the query or aggregate in SQL")]
+    TooManyRows(usize),
+    #[error("the result is over {0} bytes; select fewer or shorter columns")]
+    TooLarge(usize),
+    #[error("{0}")]
+    Sql(String),
+}
+
+/// Run `sql` and return every row, or an error saying why not.
+pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
+    let refused: Arc<Mutex<Option<String>>> = Arc::default();
+    {
+        let refused = refused.clone();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| match allowed(&ctx) {
+            Ok(()) => Authorization::Allow,
+            Err(why) => {
+                refused.lock().unwrap().get_or_insert(why);
+                Authorization::Deny
+            }
+        }))
+        .map_err(sql_error)?;
+    }
+    let deadline = Instant::now() + limits.timeout;
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let timed_out = timed_out.clone();
+        conn.progress_handler(
+            10_000,
+            Some(move || {
+                let over = Instant::now() >= deadline;
+                if over {
+                    timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                over
+            }),
+        )
+        .map_err(sql_error)?;
+    }
+    let old_length = conn
+        .set_limit(Limit::SQLITE_LIMIT_LENGTH, limits.max_value_bytes)
+        .map_err(sql_error)?;
+
+    let result = run(conn, sql, limits);
+
+    // Cleared whatever happened: the connection is shared with everything else.
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, old_length);
+    let _ = conn.progress_handler(0, None::<fn() -> bool>);
+    let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+    result.map_err(|e| {
+        if let Some(why) = refused.lock().unwrap().take() {
+            QueryError::Refused(why)
+        } else if timed_out.load(std::sync::atomic::Ordering::Relaxed) {
+            QueryError::Timeout(limits.timeout.as_millis())
+        } else {
+            e
+        }
+    })
+}
+
+fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
+    let mut stmt = conn.prepare(sql).map_err(sql_error)?;
+    if !stmt.readonly() {
+        return Err(QueryError::Refused(
+            "the statement would change something".into(),
+        ));
+    }
+    let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    if columns.is_empty() {
+        return Err(QueryError::Refused("only a query that returns rows".into()));
+    }
+    let n = columns.len();
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    let mut rows = stmt.query([]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        if out.len() == limits.max_rows {
+            return Err(QueryError::TooManyRows(limits.max_rows));
+        }
+        let mut values = Vec::with_capacity(n);
+        for i in 0..n {
+            let v = row.get_ref(i).map_err(sql_error)?;
+            if let ValueRef::Text(b) | ValueRef::Blob(b) = v {
+                bytes += b.len();
+                if bytes > limits.max_total_bytes {
+                    return Err(QueryError::TooLarge(limits.max_total_bytes));
+                }
+            }
+            values.push(match v {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(v) => v.into(),
+                ValueRef::Real(v) => {
+                    serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
+                }
+                ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned().into(),
+                ValueRef::Blob(b) => format!("<{} bytes>", b.len()).into(),
+            });
+        }
+        out.push(values);
+    }
+    Ok(Rows { columns, rows: out })
+}
+
+fn sql_error(e: rusqlite::Error) -> QueryError {
+    QueryError::Sql(match e {
+        rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
+        e => e.to_string(),
+    })
+}
+
+/// What a read-only query may do. Reading any table or view in the vault
+/// itself is fine (SQLite's own `sqlite_schema` included, so the model can
+/// look the schema up); everything else is refused, with a reason.
+fn allowed(ctx: &AuthContext<'_>) -> Result<(), String> {
+    match ctx.action {
+        AuthAction::Select | AuthAction::Recursive => Ok(()),
+        AuthAction::Read { table_name, .. } => match ctx.database_name {
+            Some("main") | None => {
+                if table_name.starts_with("sqlite_")
+                    && !matches!(table_name, "sqlite_schema" | "sqlite_master")
+                {
+                    Err(format!("{table_name} is internal"))
+                } else {
+                    Ok(())
+                }
+            }
+            Some(db) => Err(format!("database {db}")),
+        },
+        AuthAction::Function { function_name } => {
+            let f = function_name.to_ascii_lowercase();
+            if f == "load_extension" || f.starts_with("sqlcipher") || f.starts_with("sqlite_") {
+                Err(format!("function {function_name}"))
+            } else {
+                Ok(())
+            }
+        }
+        AuthAction::Pragma { pragma_name, .. } => Err(format!("PRAGMA {pragma_name}")),
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Err("ATTACH/DETACH".into()),
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => Err("transactions".into()),
+        AuthAction::Insert { .. } | AuthAction::Update { .. } | AuthAction::Delete { .. } => {
+            Err("changing rows".into())
+        }
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// Rows as CSV: a header, then one line per row; fields quoted when they
+/// need it, nulls left empty.
+pub fn to_csv(rows: &Rows) -> String {
+    fn field(out: &mut String, v: &str) {
+        if v.contains([',', '"', '\n', '\r']) {
+            out.push('"');
+            out.push_str(&v.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(v);
+        }
+    }
+    let mut out = String::new();
+    for (i, c) in rows.columns.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        field(&mut out, c);
+    }
+    out.push('\n');
+    for row in &rows.rows {
+        for (i, v) in row.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            match v {
+                Value::Null => {}
+                Value::String(s) => field(&mut out, s),
+                other => field(&mut out, &other.to_string()),
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, amount TEXT, r REAL, b BLOB);
+             INSERT INTO t VALUES (1, 'a', '1.50', 0.5, x'0102'), (2, 'b,\"c\"', '-2', NULL, NULL);
+             CREATE VIEW v AS SELECT name FROM t;",
+        )
+        .unwrap();
+        c
+    }
+
+    fn q(c: &mut Connection, sql: &str) -> Result<Rows, QueryError> {
+        query(c, sql, Limits::default())
+    }
+
+    #[test]
+    fn reads_tables_views_and_the_schema() {
+        let mut c = db();
+        let r = q(&mut c, "SELECT id, name, amount, r, b FROM t ORDER BY id").unwrap();
+        assert_eq!(r.columns, ["id", "name", "amount", "r", "b"]);
+        assert_eq!(
+            r.rows[0],
+            vec![
+                Value::from(1),
+                "a".into(),
+                "1.50".into(),
+                Value::from(0.5),
+                "<2 bytes>".into()
+            ]
+        );
+        assert_eq!(q(&mut c, "SELECT * FROM v").unwrap().rows.len(), 2);
+        assert!(q(&mut c, "SELECT sql FROM sqlite_schema").is_ok());
+        assert!(
+            q(
+                &mut c,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<5) SELECT sum(x) FROM n"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn refuses_anything_but_reading() {
+        let mut c = db();
+        for sql in [
+            "DELETE FROM t",
+            "UPDATE t SET name = 'x'",
+            "INSERT INTO t (name) VALUES ('x')",
+            "DROP TABLE t",
+            "CREATE TABLE u (x)",
+            "PRAGMA table_info(t)",
+            "SELECT * FROM pragma_table_info('t')",
+            "ATTACH 'x.db' AS x",
+            "BEGIN",
+            "SELECT load_extension('x')",
+            "SELECT sqlcipher_export('x')",
+        ] {
+            let e = q(&mut c, sql).unwrap_err();
+            assert!(
+                matches!(e, QueryError::Refused(_) | QueryError::Sql(_)),
+                "{sql}: {e:?}"
+            );
+        }
+        assert!(matches!(
+            q(&mut c, "DELETE FROM t").unwrap_err(),
+            QueryError::Refused(_)
+        ));
+        assert!(q(&mut c, "SELECT 1; DELETE FROM t").is_err());
+        assert_eq!(q(&mut c, "SELECT count(*) FROM t").unwrap().rows[0][0], 2);
+    }
+
+    #[test]
+    fn hooks_are_cleared_afterwards() {
+        let mut c = db();
+        q(&mut c, "SELECT 1").unwrap();
+        let _ = q(&mut c, "DELETE FROM t");
+        c.execute("DELETE FROM t WHERE id = 1", []).unwrap();
+        c.execute_batch("PRAGMA user_version = 3").unwrap();
+        c.query_row("SELECT length(zeroblob(2000000))", [], |_| Ok(()))
+            .unwrap();
+    }
+
+    #[test]
+    fn stops_long_and_large_queries() {
+        let mut c = db();
+        let slow =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n";
+        let limits = Limits {
+            timeout: Duration::from_millis(200),
+            ..Limits::default()
+        };
+        assert_eq!(query(&mut c, slow, limits), Err(QueryError::Timeout(200)));
+        let small = Limits {
+            max_rows: 1,
+            ..Limits::default()
+        };
+        assert_eq!(
+            query(&mut c, "SELECT * FROM t", small),
+            Err(QueryError::TooManyRows(1))
+        );
+        assert!(matches!(
+            q(&mut c, "SELECT zeroblob(5000000)"),
+            Err(QueryError::Sql(_))
+        ));
+        let tight = Limits {
+            max_total_bytes: 1000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            query(
+                &mut c,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10) SELECT printf('%.*c', 200, 'x') FROM n",
+                tight
+            ),
+            Err(QueryError::TooLarge(1000))
+        );
+    }
+
+    #[test]
+    fn csv_quotes_what_needs_it() {
+        let mut c = db();
+        let r = q(&mut c, "SELECT id, name, r FROM t ORDER BY id").unwrap();
+        assert_eq!(to_csv(&r), "id,name,r\n1,a,0.5\n2,\"b,\"\"c\"\"\",\n");
+    }
+}

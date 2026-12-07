@@ -12,6 +12,8 @@ use http_body_util::BodyExt;
 use nuo_server::{
     agent::{
         Agent, AgentConfig, ChatModel,
+        finance_tools::{FinanceQuery, ProposeChanges},
+        memory_tools,
         python_tool::RunPython,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
@@ -701,6 +703,12 @@ fn python_call(id: &str, code: &str) -> Value {
             "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]})
 }
 
+fn tool_call(id: &str, name: &str, args: Value) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
+        "tool_calls": [{"id": id, "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}}]}}]})
+}
+
 fn say(text: &str) -> Value {
     json!({"message": text})
 }
@@ -733,7 +741,7 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "title_model": "test/model", "tools": []})
+        json!({"model": "test/model", "title_model": "test/model", "tools": [], "skills": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
     assert_eq!(status_body["vaults"][3]["domain"], "settings");
@@ -1415,4 +1423,422 @@ async fn wrong_keys_from_one_address_dont_hold_up_another() {
         .call_from(phone, "POST", "/v1/pair", None, Some(right))
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_loaded_skill_reads_the_finance_vault_and_stays_loaded() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call(
+            "c2",
+            "finance_query",
+            json!({"sql": "SELECT count(*) AS n FROM v_transactions"}),
+        ),
+        answer("You have no transactions yet."),
+        answer("Still none."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+    let (_, status) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(status["agent"]["skills"], json!(["finance"]));
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("How much did I spend?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["ok"] == true),
+        "{body}"
+    );
+    assert_eq!(
+        body["messages"][3]["content"],
+        r#"{"columns":["n"],"row_count":1,"rows":[[0]]}"#
+    );
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "And now?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = model.seen.lock().unwrap();
+    let names = |i: usize| -> Vec<String> {
+        seen[i]
+            .tools
+            .iter()
+            .map(|t| t.function.name.clone())
+            .collect()
+    };
+    assert_eq!(names(0), ["load_skill"]);
+    assert_eq!(names(1), ["finance_query", "load_skill", "propose_changes"]);
+    // The next turn offers the skill's tools from its first call.
+    assert_eq!(names(3), ["finance_query", "load_skill", "propose_changes"]);
+}
+
+fn finance_tools() -> Registry {
+    let mut tools = Registry::new();
+    tools.register(Arc::new(FinanceQuery));
+    tools.register(Arc::new(ProposeChanges));
+    tools
+}
+
+fn new_account() -> Value {
+    json!({"summary": "Add my bank account", "changes": [
+        {"op": "create", "entity": "institution", "ref": "b", "fields": {"name": "Bank", "type": "bank"}},
+        {"op": "create", "entity": "asset_class", "ref": "c", "fields": {"name": "Cash", "series": "teal"}},
+        {"op": "create", "entity": "product", "ref": "p", "fields":
+            {"institution": "b", "asset_class": "c", "name": "Current", "currency": "EUR"}},
+        {"op": "create", "entity": "transaction", "fields":
+            {"product": "p", "date": "2026-11-03", "amount": "-42.10", "description": "Groceries", "kind": "expense"}},
+    ]})
+}
+
+#[tokio::test]
+async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call("c2", "propose_changes", new_account()),
+        answer("I proposed adding your account."),
+        answer("Done."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Add my account")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let proposal = &body["proposals"][0];
+    assert_eq!(proposal["status"], "pending");
+    assert_eq!(proposal["summary"], "Add my bank account");
+    assert_eq!(proposal["view"]["counts"]["create"], 4);
+    assert_eq!(
+        proposal["view"]["new_transactions"]["by_product"][0],
+        json!({"product": "Current", "currency": "EUR", "count": 1, "amount": "-42.1"})
+    );
+    let id = proposal["id"].as_i64().unwrap();
+    let conversation = body["conversation_id"].as_i64().unwrap();
+    // Nothing is applied yet.
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["transactions"], json!([]));
+    let (_, pending) = h.authed("GET", "/v1/proposals", None).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+
+    let (status, body) = h
+        .authed("POST", &format!("/v1/proposals/{id}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "applied");
+    let record = body["record_id"].as_i64().unwrap();
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["transactions"][0]["amount"], "-42.10");
+    assert_eq!(ledger["records"][0]["summary"], "Add my bank account");
+    assert_eq!(ledger["records"][0]["chat_id"], conversation);
+    let (status, body) = h
+        .authed("POST", &format!("/v1/proposals/{id}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["detail"], "applied");
+    let (_, pending) = h.authed("GET", "/v1/proposals", None).await;
+    assert_eq!(pending, json!([]));
+
+    // The next turn tells the model it was applied, in its own tool result.
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": conversation, "message": "Thanks"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let result = model.seen.lock().unwrap()[3]
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+        .and_then(|m| m.content.clone())
+        .unwrap();
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], "applied");
+    assert_eq!(result["record"], record);
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{conversation}"), None)
+        .await;
+    assert_eq!(conv["proposals"][0]["status"], "applied");
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            &format!("/v1/finance/records/{record}/revert"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, p) = h.authed("GET", &format!("/v1/proposals/{id}"), None).await;
+    assert_eq!(p["status"], "reverted");
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["transactions"], json!([]));
+    assert_eq!(ledger["institutions"], json!([]));
+    let (status, body) = h
+        .authed(
+            "POST",
+            &format!("/v1/finance/records/{record}/revert"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::CONFLICT, Some("already_reverted"))
+    );
+    let (status, _) = h
+        .authed("POST", "/v1/finance/records/999/revert", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_rejection_and_its_note_reach_the_model() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call("c2", "propose_changes", new_account()),
+        answer("Proposed."),
+        answer("Sorry."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+    let (_, body) = h
+        .authed("POST", "/v1/chat", Some(say("Add my account")))
+        .await;
+    let id = body["proposals"][0]["id"].as_i64().unwrap();
+    let conversation = body["conversation_id"].as_i64().unwrap();
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            &format!("/v1/proposals/{id}/reject"),
+            Some(json!({"note": "It's a savings account"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "rejected");
+    let (status, _) = h
+        .authed("POST", &format!("/v1/proposals/{id}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["institutions"], json!([]));
+
+    h.authed(
+        "POST",
+        "/v1/chat",
+        Some(json!({"conversation_id": conversation, "message": "?"})),
+    )
+    .await;
+    let result = model.seen.lock().unwrap()[3]
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+        .and_then(|m| m.content.clone())
+        .unwrap();
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], "rejected");
+    assert_eq!(result["user_note"], "It's a savings account");
+
+    let (status, _) = h.authed("POST", "/v1/proposals/999/reject", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_proposal_is_refused_if_its_rows_changed_meanwhile() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call("c2", "propose_changes", new_account()),
+        tool_call(
+            "c3",
+            "propose_changes",
+            json!({"summary": "Rename", "changes": [
+            {"op": "update", "entity": "goal", "id": 1, "fields": {"name": "Car"}}]}),
+        ),
+        tool_call(
+            "c4",
+            "propose_changes",
+            json!({"summary": "Bad", "changes": [
+            {"op": "update", "entity": "goal", "id": 99, "fields": {"name": "Car"}}]}),
+        ),
+        answer("Proposed."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/finance/goals",
+            Some(json!({"name": "Trip", "target": "900", "series": "lime"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, body) = h.authed("POST", "/v1/chat", Some(say("Go"))).await;
+    // The bad one was an error the model saw, not a proposal.
+    assert_eq!(body["proposals"].as_array().unwrap().len(), 2, "{body}");
+    assert!(
+        body["trace"][3]["error"]
+            .as_str()
+            .unwrap()
+            .contains("there is no goal 99")
+    );
+    let rename = body["proposals"][1]["id"].as_i64().unwrap();
+    assert_eq!(
+        body["proposals"][1]["view"]["changes"][0]["changed"],
+        json!(["name"])
+    );
+
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/finance/goals/1",
+            Some(json!({"saved": "100"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = h
+        .authed("POST", &format!("/v1/proposals/{rename}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "proposal_stale");
+    assert_eq!(body["detail"], "goal 1 changed since this was proposed");
+    let (_, p) = h
+        .authed("GET", &format!("/v1/proposals/{rename}"), None)
+        .await;
+    assert_eq!(p["status"], "failed");
+    let (_, goals) = h.authed("GET", "/v1/finance/goals", None).await;
+    assert_eq!(goals[0]["name"], "Trip");
+}
+
+#[tokio::test]
+async fn memories_are_kept_across_conversations_and_the_user_can_undo_them() {
+    let model = scripted(vec![
+        tool_call(
+            "c1",
+            "write_memory",
+            json!({"text": "Paid on the 25th; bonus in June.", "summary": "When salary and bonus arrive"}),
+        ),
+        answer("Noted."),
+        tool_call("c2", "read_memory", json!({"id": 1})),
+        tool_call(
+            "c3",
+            "write_memory",
+            json!({"id": 1, "text": "Paid on the 24th; bonus in June."}),
+        ),
+        answer("Updated."),
+    ]);
+    let mut tools = Registry::new();
+    memory_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("I get paid on the 25th")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["conversation_id"].as_i64().unwrap();
+    let change = &body["memory_changes"][0];
+    assert_eq!(change["action"], "created");
+    assert_eq!(change["memory_id"], 1);
+    assert_eq!(change["conversation_id"], first);
+    assert_eq!(change["turn_id"], body["turn_id"]);
+
+    // A new conversation sees the summary, not the text, and can read it.
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Actually the 24th")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = body["conversation_id"].as_i64().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(body["memory_changes"][0]["action"], "updated");
+    {
+        let seen = model.seen.lock().unwrap();
+        let system = seen[2].messages[0].content.clone().unwrap();
+        assert!(
+            system.contains("- 1: When salary and bonus arrive\n"),
+            "{system}"
+        );
+        assert!(!system.contains("25th"));
+        let read = seen[3]
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+            .and_then(|m| m.content.clone())
+            .unwrap();
+        assert!(read.contains("Paid on the 25th"), "{read}");
+    }
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{second}"), None)
+        .await;
+    assert_eq!(conv["memory_changes"].as_array().unwrap().len(), 1);
+
+    // The user sees it, its history, and can put it back.
+    let (_, list) = h.authed("GET", "/v1/memories", None).await;
+    assert_eq!(list[0]["text"], "Paid on the 24th; bonus in June.");
+    let (_, m) = h.authed("GET", "/v1/memories/1", None).await;
+    let versions = m["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["author"], "agent");
+    let v1 = versions[0]["id"].as_i64().unwrap();
+    let (status, m) = h
+        .authed(
+            "POST",
+            "/v1/memories/1/restore",
+            Some(json!({"version_id": v1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["text"], "Paid on the 25th; bonus in June.");
+
+    let (status, m) = h
+        .authed(
+            "PATCH",
+            "/v1/memories/1",
+            Some(json!({"summary": "Pay days", "pinned": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["pinned"], true);
+    let (status, body) = h
+        .authed("PATCH", "/v1/memories/1", Some(json!({"summary": ""})))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_memory"))
+    );
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/memories",
+            Some(json!({"text": "Vegetarian.", "summary": "Diet"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, changes) = h.authed("GET", "/v1/memories/changes?limit=2", None).await;
+    assert_eq!(changes.as_array().unwrap().len(), 2);
+    assert_eq!(changes[0]["author"], "user");
+
+    let (status, _) = h.authed("DELETE", "/v1/memories/1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/memories", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (_, gone) = h.authed("GET", "/v1/memories?deleted=true", None).await;
+    assert_eq!(gone[0]["id"], 1);
+    let (status, _) = h
+        .authed("DELETE", "/v1/memories/1?forever=true", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.authed("GET", "/v1/memories/1", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

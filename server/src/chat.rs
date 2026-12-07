@@ -24,6 +24,15 @@ pub const MIGRATIONS: &[&str] = &[
     CONVERSATIONS,
     // The model's reasoning in words, for the app; never replayed to the model.
     "ALTER TABLE messages ADD COLUMN reasoning TEXT",
+    // Skills each conversation loaded: their tools stay offered in it.
+    "CREATE TABLE conversation_skills (
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        skill TEXT NOT NULL,
+        turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        PRIMARY KEY (conversation_id, skill)
+    )",
+    crate::proposals::MIGRATION,
+    crate::memory::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -132,25 +141,58 @@ fn tool_calls_column(
         })
 }
 
-/// The history to give the agent: every stored message, in order.
+/// The history to give the agent: every stored message, in order. The
+/// result of each `propose_changes` call is the proposal's status as it is
+/// now, so the model knows whether the user approved it.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
+    // Keyed by turn too: some providers reuse call ids across turns.
+    let proposals: std::collections::HashMap<(i64, String), String> =
+        crate::proposals::of_conversation(conn, id)?
+            .iter()
+            .map(|p| {
+                (
+                    (p.turn_id, p.call_id.clone()),
+                    crate::proposals::status_for_model(p),
+                )
+            })
+            .collect();
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, turn_id FROM messages
          WHERE conversation_id = ?1 ORDER BY id",
     )?;
     stmt.query_map([id], |r| {
         let tool_calls: Option<String> = r.get(2)?;
+        let tool_call_id: Option<String> = r.get(3)?;
+        let content: Option<String> = r.get(1)?;
+        let turn_id: i64 = r.get(4)?;
+        let content = match tool_call_id
+            .as_ref()
+            .and_then(|c| proposals.get(&(turn_id, c.clone())))
+        {
+            Some(status) => Some(status.clone()),
+            None => content,
+        };
         Ok(Message {
             role: r.get(0)?,
-            content: r.get(1)?,
+            content,
             tool_calls: tool_calls_column(2, tool_calls)?,
-            tool_call_id: r.get(3)?,
+            tool_call_id,
             reasoning_details: None,
             // Only for reading: a later turn's model never sees it.
             reasoning: None,
         })
     })?
     .collect()
+}
+
+/// The skills a conversation has loaded.
+pub fn loaded_skills(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    conn.prepare("SELECT skill FROM conversation_skills WHERE conversation_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect()
 }
 
 /// The conversation's files for the next turn: the newest version of each
@@ -194,6 +236,10 @@ pub struct SavedTurn {
     pub turn_id: i64,
     /// Ids of the turn's files, in the order of `Turn::files`.
     pub file_ids: Vec<i64>,
+    /// The changes it proposed, waiting for the user.
+    pub proposals: Vec<crate::proposals::Proposal>,
+    /// The changes it made to memories.
+    pub memory_changes: Vec<crate::memory::Change>,
 }
 
 /// Save a finished turn and the user message that started it, creating the
@@ -284,6 +330,18 @@ pub fn save_turn(
     }
     drop(insert);
 
+    for skill in &turn.skills_loaded {
+        tx.execute(
+            "INSERT OR IGNORE INTO conversation_skills (conversation_id, skill, turn_id)
+             VALUES (?1, ?2, ?3)",
+            params![conversation_id, skill, turn_id],
+        )?;
+    }
+
+    let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
+    crate::memory::attach_to_turn(&tx, &turn.memory_versions, conversation_id, turn_id)?;
+    let memory_changes = crate::memory::changes_in_turn(&tx, turn_id)?;
+
     let mut file_ids = Vec::with_capacity(turn.files.len());
     for f in &turn.files {
         tx.execute(
@@ -305,6 +363,8 @@ pub fn save_turn(
         conversation_id,
         turn_id,
         file_ids,
+        proposals,
+        memory_changes,
     })
 }
 
@@ -381,6 +441,10 @@ pub struct Conversation {
     pub turns: Vec<StoredTurn>,
     /// Metadata only; fetch the bytes with the file route.
     pub files: Vec<StoredFile>,
+    /// Changes the model proposed, with their status.
+    pub proposals: Vec<crate::proposals::Proposal>,
+    /// Changes the model made to memories in this conversation, each with its turn.
+    pub memory_changes: Vec<crate::memory::Change>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -465,6 +529,8 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         messages,
         turns,
         files,
+        proposals: crate::proposals::of_conversation(conn, id)?,
+        memory_changes: crate::memory::changes_in_conversation(conn, id)?,
     }))
 }
 
@@ -590,6 +656,9 @@ mod tests {
                 cost_usd: 0.01,
             },
             files,
+            skills_loaded: vec![],
+            proposals: vec![],
+            memory_versions: vec![],
         }
     }
 
@@ -598,6 +667,57 @@ mod tests {
             name: name.into(),
             bytes: bytes.to_vec(),
         }
+    }
+
+    #[test]
+    fn loaded_skills_stay_with_their_conversation() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.skills_loaded = vec!["finance".into()];
+        let id = save_turn(&c, None, "hi", None, "m", 0, &t)
+            .unwrap()
+            .conversation_id;
+        // Loading it again later changes nothing.
+        save_turn(&c, Some(id), "again", None, "m", 1, &t).unwrap();
+        let other = save_turn(&c, None, "x", None, "m", 0, &turn("ok", vec![]))
+            .unwrap()
+            .conversation_id;
+        assert_eq!(
+            loaded_skills(&c, id).unwrap(),
+            ["finance".to_string()].into()
+        );
+        assert!(loaded_skills(&c, other).unwrap().is_empty());
+        assert!(delete(&c, id).unwrap());
+        assert!(loaded_skills(&c, id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_proposals_status_replaces_only_its_own_call_result() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.proposals = vec![crate::proposals::Proposed {
+            call_id: "c1".into(),
+            summary: "s".into(),
+            changes: vec![],
+            view: serde_json::json!({}),
+        }];
+        let id = save_turn(&c, None, "a", None, "m", 0, &t)
+            .unwrap()
+            .conversation_id;
+        // The next turn's call reuses the id "c1", for another tool.
+        save_turn(&c, Some(id), "b", None, "m", 1, &turn("ok", vec![])).unwrap();
+        let h = history(&c, id).unwrap();
+        let results: Vec<_> = h
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.clone().unwrap())
+            .collect();
+        assert!(
+            results[0].contains("\"status\":\"pending\""),
+            "{}",
+            results[0]
+        );
+        assert_eq!(results[1], "{\"stdout\":\"42\"}");
     }
 
     #[test]

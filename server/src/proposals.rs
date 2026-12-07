@@ -1,0 +1,284 @@
+//! Proposals: changes to the user's data that the model asked for, waiting
+//! for the user to approve or reject them. Stored in the chat vault, with
+//! the turn that made them; applied to the finance vault on approval
+//! (`finance::changes`).
+//!
+//! The model learns the outcome through its own tool result: when a
+//! conversation is replayed, the result of each `propose_changes` call is
+//! replaced by the proposal's current status ([`status_for_model`]).
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::finance::changes::Change;
+
+/// Applied by the chat vault (see `chat::MIGRATIONS`).
+pub const MIGRATION: &str = "
+CREATE TABLE proposals (
+    -- AUTOINCREMENT: a finance record names its proposal, so ids are never reused.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    -- The propose_changes call that made it.
+    call_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    -- JSON array of finance::changes::Change: what approval applies.
+    changes TEXT NOT NULL,
+    -- JSON: the readable view for the review card.
+    view TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','applying','applied','rejected','failed','reverted')),
+    -- The user's note when rejecting, or why applying failed.
+    note TEXT,
+    -- The finance record it was applied as.
+    record_id INTEGER,
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER
+);
+CREATE INDEX proposals_conversation ON proposals(conversation_id);
+CREATE INDEX proposals_status ON proposals(status);
+";
+
+/// A proposal made during a turn, stored with it.
+#[derive(Debug, Clone)]
+pub struct Proposed {
+    pub call_id: String,
+    pub summary: String,
+    pub changes: Vec<Change>,
+    pub view: Value,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Proposal {
+    pub id: i64,
+    pub conversation_id: i64,
+    pub turn_id: i64,
+    pub call_id: String,
+    pub summary: String,
+    /// `pending`, `applying` (approved, being applied), `applied`,
+    /// `rejected`, `failed` or `reverted` (applied, then undone).
+    pub status: String,
+    pub note: Option<String>,
+    pub record_id: Option<i64>,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+    /// What the card shows: counts, totals, each change before and after.
+    pub view: Value,
+}
+
+pub const MAX_NOTE_CHARS: usize = 2000;
+
+/// Store a turn's proposals, inside the turn's transaction.
+pub fn insert(
+    conn: &Connection,
+    conversation_id: i64,
+    turn_id: i64,
+    proposed: &[Proposed],
+    now: i64,
+) -> rusqlite::Result<Vec<Proposal>> {
+    let mut out = Vec::with_capacity(proposed.len());
+    for p in proposed {
+        conn.execute(
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+            params![
+                conversation_id,
+                turn_id,
+                p.call_id,
+                p.summary,
+                serde_json::to_string(&p.changes).expect("serializable"),
+                p.view.to_string(),
+                now
+            ],
+        )?;
+        out.push(Proposal {
+            id: conn.last_insert_rowid(),
+            conversation_id,
+            turn_id,
+            call_id: p.call_id.clone(),
+            summary: p.summary.clone(),
+            status: "pending".into(),
+            note: None,
+            record_id: None,
+            created_at: now,
+            decided_at: None,
+            view: p.view.clone(),
+        });
+    }
+    Ok(out)
+}
+
+const SELECT: &str =
+    "SELECT id, conversation_id, turn_id, call_id, summary, status, note, record_id,
+                             created_at, decided_at, view FROM proposals";
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
+    let view: String = r.get(10)?;
+    Ok(Proposal {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        turn_id: r.get(2)?,
+        call_id: r.get(3)?,
+        summary: r.get(4)?,
+        status: r.get(5)?,
+        note: r.get(6)?,
+        record_id: r.get(7)?,
+        created_at: r.get(8)?,
+        decided_at: r.get(9)?,
+        view: serde_json::from_str(&view).unwrap_or(Value::Null),
+    })
+}
+
+pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Proposal>> {
+    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row)
+        .optional()
+}
+
+/// The changes approval would apply.
+pub fn changes(conn: &Connection, id: i64) -> rusqlite::Result<Option<Vec<Change>>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT changes FROM proposals WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    raw.map(|j| {
+        serde_json::from_str(&j).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+        })
+    })
+    .transpose()
+}
+
+pub fn of_conversation(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Vec<Proposal>> {
+    conn.prepare(&format!("{SELECT} WHERE conversation_id = ?1 ORDER BY id"))?
+        .query_map([conversation_id], row)?
+        .collect()
+}
+
+/// Every proposal not yet settled, oldest first.
+pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<Proposal>> {
+    conn.prepare(&format!(
+        "{SELECT} WHERE status IN ('pending', 'applying') ORDER BY id"
+    ))?
+    .query_map([], row)?
+    .collect()
+}
+
+/// Proposal `id`, applied as finance record `record_id`, which has now been
+/// reverted. Matched on the conversation and summary too, as the record
+/// names them, in case ids were ever reused.
+pub fn mark_reverted(
+    conn: &Connection,
+    id: i64,
+    conversation_id: i64,
+    summary: &str,
+    record_id: i64,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE proposals SET status = 'reverted', decided_at = ?5
+         WHERE id = ?1 AND conversation_id = ?2 AND summary = ?3 AND record_id = ?4
+           AND status = 'applied'",
+        params![id, conversation_id, summary, record_id, now],
+    )?;
+    Ok(())
+}
+
+/// Mark a proposal as being applied, so a rejection can't land while it
+/// is. True if it was pending (or a lost earlier approval left it
+/// `applying`): the caller then applies it.
+pub fn claim(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE proposals SET status = 'applying' WHERE id = ?1 AND status IN ('pending', 'applying')",
+        [id],
+    )? == 1)
+}
+
+/// Settle a proposal that is in status `from`. False if it isn't (or
+/// doesn't exist).
+pub fn decide(
+    conn: &Connection,
+    id: i64,
+    from: &str,
+    status: &str,
+    note: Option<&str>,
+    record_id: Option<i64>,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE proposals SET status = ?3, note = ?4, record_id = ?5, decided_at = ?6
+         WHERE id = ?1 AND status = ?2",
+        params![id, from, status, note, record_id, now],
+    )? == 1)
+}
+
+/// What the model sees as the result of the call that made `p`, now.
+pub fn status_for_model(p: &Proposal) -> String {
+    let mut v = json!({ "proposal": p.id, "summary": p.summary });
+    let (status, say) = match p.status.as_str() {
+        "pending" => (
+            "pending",
+            "Waiting for the user's review: nothing is applied yet.",
+        ),
+        "applying" => (
+            "applying",
+            "The user approved it and it is being applied. Don't propose it again.",
+        ),
+        "applied" => ("applied", "The user approved it and it is applied."),
+        "reverted" => (
+            "reverted",
+            "The user approved it, then undid it: none of it is in the data any more.",
+        ),
+        "rejected" => (
+            "rejected",
+            "The user rejected it: nothing was applied. Their note, if any, says why.",
+        ),
+        "failed" => (
+            "failed",
+            "Approved, but it could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense.",
+        ),
+        other => (other, ""),
+    };
+    v["status"] = status.into();
+    v["meaning"] = say.into();
+    if let Some(n) = &p.note {
+        v[if p.status == "rejected" {
+            "user_note"
+        } else {
+            "reason"
+        }] = n.clone().into();
+    }
+    if let Some(r) = p.record_id {
+        v["record"] = r.into();
+    }
+    v.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_status_has_its_own_meaning_for_the_model() {
+        for status in [
+            "pending", "applying", "applied", "rejected", "failed", "reverted",
+        ] {
+            let p = Proposal {
+                id: 1,
+                conversation_id: 1,
+                turn_id: 1,
+                call_id: "c".into(),
+                summary: "s".into(),
+                status: status.into(),
+                note: None,
+                record_id: None,
+                created_at: 0,
+                decided_at: None,
+                view: Value::Null,
+            };
+            let v: Value = serde_json::from_str(&status_for_model(&p)).unwrap();
+            assert_eq!(v["status"], status);
+            assert!(!v["meaning"].as_str().unwrap().is_empty(), "{status}");
+        }
+    }
+}

@@ -24,10 +24,14 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage, tools::Workspace},
+    agent::{
+        Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
+        tools::{TurnContext, Workspace},
+    },
     auth::DeviceAuth,
     chat,
     finance::{
+        changes::{self, ApplyError, RevertError},
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         holdings::{
             self, AssetClassChange, HoldingError, InstitutionChange, NewAssetClass, NewInstitution,
@@ -37,6 +41,8 @@ use crate::{
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
+    memory::{self, Memory, MemoryError},
+    proposals::{self, Proposal},
     settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
@@ -161,6 +167,18 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_conversation),
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
+        .route("/v1/proposals", get(pending_proposals))
+        .route("/v1/proposals/{id}", get(get_proposal))
+        .route("/v1/proposals/{id}/approve", post(approve_proposal))
+        .route("/v1/proposals/{id}/reject", post(reject_proposal))
+        .route("/v1/finance/records/{id}/revert", post(revert_record))
+        .route("/v1/memories", get(list_memories).post(create_memory))
+        .route("/v1/memories/changes", get(memory_changes))
+        .route(
+            "/v1/memories/{id}",
+            get(get_memory).patch(edit_memory).delete(delete_memory),
+        )
+        .route("/v1/memories/{id}/restore", post(restore_memory))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -203,6 +221,8 @@ struct AgentStatus {
     model: String,
     title_model: String,
     tools: Vec<&'static str>,
+    /// Skills the model can load (their tools are in `tools` too).
+    skills: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -225,6 +245,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
             model: a.model_id().into(),
             title_model: a.title_model_id().into(),
             tools: a.tool_names(),
+            skills: a.skill_names(),
         }),
     })
 }
@@ -472,6 +493,10 @@ struct ChatResponse {
     usage: TurnUsage,
     /// Files the turn wrote (charts, CSVs), with their bytes in base64.
     files: Vec<ChatFile>,
+    /// Changes the turn proposed, waiting for the user's review.
+    proposals: Vec<Proposal>,
+    /// Changes the turn made to memories.
+    memory_changes: Vec<memory::Change>,
 }
 
 #[derive(Serialize)]
@@ -856,8 +881,8 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, files) = match body.conversation_id {
-            None => (Vec::new(), Workspace::default()),
+        let (mut history, mut ctx) = match body.conversation_id {
+            None => (Vec::new(), TurnContext::default()),
             Some(id) => chat_db(&state, move |c| {
                 if !chat::exists(c, id)? {
                     return Ok(None);
@@ -866,12 +891,19 @@ async fn start_turn(
                     chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
                 Ok(Some((
                     chat::history(c, id)?,
-                    Workspace::seeded(files, left_out),
+                    TurnContext {
+                        workspace: Workspace::seeded(files, left_out),
+                        skills: chat::loaded_skills(c, id)?,
+                        ..TurnContext::default()
+                    },
                 )))
             })
             .await?
             .ok_or(ApiError::ConversationNotFound)?,
         };
+        ctx.vaults = Some(state.vaults.clone());
+        ctx.conversation_id = body.conversation_id;
+        ctx.memories = chat_db(&state, crate::memory::list).await?;
         history.push(Message::user(message.clone()));
 
         let started_at = chrono::Utc::now().timestamp_millis();
@@ -879,7 +911,7 @@ async fn start_turn(
         let (turn, title) = match body.conversation_id {
             None => {
                 let (turn, title) = tokio::join!(
-                    agent.run_turn_live(history, files, events),
+                    agent.run_turn_live(history, ctx, events),
                     agent.title(&message)
                 );
                 if let (Err(_), Some(u)) = (&turn, title.as_ref().and_then(|t| t.usage.as_ref())) {
@@ -892,7 +924,7 @@ async fn start_turn(
                 }
                 (turn?, title)
             }
-            Some(_) => (agent.run_turn_live(history, files, events).await?, None),
+            Some(_) => (agent.run_turn_live(history, ctx, events).await?, None),
         };
         let mut turn = turn;
         let title = title.and_then(|t| {
@@ -946,6 +978,8 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
                 name: f.name,
             })
             .collect(),
+        proposals: saved.proposals,
+        memory_changes: saved.memory_changes,
     })
 }
 
@@ -1021,6 +1055,361 @@ async fn get_file(
         .into_response())
 }
 
+/// Every proposal waiting for the user, oldest first.
+async fn pending_proposals(State(state): State<AppState>) -> Result<Json<Vec<Proposal>>, ApiError> {
+    Ok(Json(chat_db(&state, proposals::pending).await?))
+}
+
+fn proposal_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::ProposalNotFound)
+}
+
+async fn get_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    chat_db(&state, move |c| proposals::get(c, id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::ProposalNotFound)
+}
+
+/// Apply a pending proposal to the finance vault, as one record. If a row
+/// it touches changed since it was proposed, nothing is applied and the
+/// proposal is marked failed (`proposal_stale`), so the model proposes it
+/// again from the data as it is.
+async fn approve_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    // Claimed first (`applying`), so a rejection can't land in between.
+    let (claimed, proposal, batch) = chat_db(&state, move |c| {
+        // Read (and parsed) before claiming, so a proposal that can't be
+        // read isn't left `applying`.
+        let batch = proposals::changes(c, id)?;
+        let claimed = batch.is_some() && proposals::claim(c, id)?;
+        Ok((claimed, proposals::get(c, id)?, batch))
+    })
+    .await?;
+    let (proposal, batch) = proposal.zip(batch).ok_or(ApiError::ProposalNotFound)?;
+    if !claimed {
+        return Err(ApiError::ProposalDecided(proposal.status));
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let summary = proposal.summary.clone();
+    let chat_id = proposal.conversation_id;
+    let applied = finance_db(&state, move |c| {
+        // Applied already, but the answer (or marking it) was lost.
+        if let Some(found) = changes::record_of_proposal(c, id, chat_id, &summary)? {
+            return Ok(Ok(found));
+        }
+        match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
+            Ok(record) => Ok(Ok((record, false))),
+            Err(ApplyError::Db(e)) => Err(e.into()),
+            Err(e) => Ok(Err(e.to_string())),
+        }
+    })
+    .await?;
+    let (status, note, record) = match &applied {
+        // Applied, then reverted from the ledger before this was marked.
+        Ok((record, true)) => ("reverted", None, Some(*record)),
+        Ok((record, false)) => ("applied", None, Some(*record)),
+        Err(why) => ("failed", Some(why.clone()), None),
+    };
+    let decided = chat_db(&state, move |c| {
+        proposals::decide(c, id, "applying", status, note.as_deref(), record, now)?;
+        proposals::get(c, id)
+    })
+    .await?
+    // Its conversation was deleted meanwhile: say what happened all the same.
+    .unwrap_or(Proposal {
+        status: status.into(),
+        note: applied.as_ref().err().cloned(),
+        record_id: applied.as_ref().ok().map(|(r, _)| *r),
+        decided_at: Some(now),
+        ..proposal
+    });
+    match applied {
+        Ok(_) => Ok(Json(decided)),
+        Err(why) => Err(ApiError::ProposalStale(why)),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RejectBody {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Reject a pending proposal, with an optional note the model will see.
+async fn reject_proposal(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Option<Json<RejectBody>>,
+) -> Result<Json<Proposal>, ApiError> {
+    let id = proposal_id(id)?;
+    let note = body
+        .map(|Json(b)| b.note)
+        .unwrap_or_default()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if note
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > proposals::MAX_NOTE_CHARS)
+    {
+        return Err(ApiError::BadRequest);
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let (decided, proposal) = chat_db(&state, move |c| {
+        let decided = proposals::decide(c, id, "pending", "rejected", note.as_deref(), None, now)?;
+        Ok((decided, proposals::get(c, id)?))
+    })
+    .await?;
+    let proposal = proposal.ok_or(ApiError::ProposalNotFound)?;
+    if !decided {
+        return Err(ApiError::ProposalDecided(proposal.status));
+    }
+    Ok(Json(proposal))
+}
+
+/// Undo a record made from a proposal. 204 when done.
+async fn revert_record(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = id
+        .map(|Path(id)| id)
+        .map_err(|_| ApiError::RecordNotFound)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (reverted, proposal) = finance_db(&state, move |c| {
+        let reverted = changes::revert(c, id, now).map_err(|e| match e {
+            RevertError::NotFound => ApiError::RecordNotFound,
+            RevertError::AlreadyReverted => ApiError::AlreadyReverted,
+            RevertError::NotRevertable => ApiError::NotRevertable,
+            RevertError::Conflict(why) => ApiError::RevertConflict(why),
+            RevertError::Db(e) => e.into(),
+        });
+        let proposal = match &reverted {
+            Ok(()) | Err(ApiError::AlreadyReverted) => changes::proposal_of_record(c, id)?,
+            Err(_) => None,
+        };
+        Ok((reverted, proposal))
+    })
+    .await?;
+    // The proposal it came from says so, for the app and the model; again
+    // on a repeat, in case marking it was lost the first time.
+    if let Some((proposal, chat_id, summary)) = proposal {
+        chat_db(&state, move |c| {
+            proposals::mark_reverted(c, proposal, chat_id, &summary, id, now)
+        })
+        .await?;
+    }
+    reverted.map(|()| StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct MemoryListQuery {
+    #[serde(default)]
+    deleted: bool,
+}
+
+/// Live memories, oldest first; with `?deleted=true`, the deleted ones.
+async fn list_memories(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<MemoryListQuery>,
+) -> Result<Json<Vec<Memory>>, ApiError> {
+    Ok(Json(
+        chat_db(&state, move |c| {
+            if q.deleted {
+                memory::deleted(c)
+            } else {
+                memory::list(c)
+            }
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryBody {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+impl From<MemoryBody> for memory::Edit {
+    fn from(b: MemoryBody) -> Self {
+        Self {
+            text: b.text,
+            summary: b.summary,
+            pinned: b.pinned,
+        }
+    }
+}
+
+fn memory_body(body: Result<Json<MemoryBody>, JsonRejection>) -> Result<MemoryBody, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidMemory(e.body_text()))
+}
+
+fn memory_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::MemoryNotFound)
+}
+
+impl From<MemoryError> for ApiError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Invalid(why) => ApiError::InvalidMemory(why),
+            MemoryError::NotFound => ApiError::MemoryNotFound,
+            MemoryError::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn memory_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, MemoryError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Chat, move |c| Ok(f(c)?)).await
+}
+
+async fn create_memory(
+    State(state): State<AppState>,
+    body: Result<Json<MemoryBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Memory>), ApiError> {
+    let edit = memory_body(body)?.into();
+    let now = chrono::Utc::now().timestamp_millis();
+    let (m, _) = memory_db(&state, move |c| {
+        memory::write(c, None, edit, memory::By::user(), now)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(m)))
+}
+
+#[derive(Serialize)]
+struct MemoryWithVersions {
+    #[serde(flatten)]
+    memory: Memory,
+    /// Every state it has been in, oldest first, with who made each change.
+    versions: Vec<memory::Version>,
+}
+
+/// A memory (deleted or not) and its versions.
+async fn get_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<MemoryWithVersions>, ApiError> {
+    let id = memory_id(id)?;
+    memory_db(&state, move |c| {
+        let memory = memory::get(c, id)?.ok_or(MemoryError::NotFound)?;
+        Ok(MemoryWithVersions {
+            memory,
+            versions: memory::versions(c, id)?,
+        })
+    })
+    .await
+    .map(Json)
+}
+
+async fn edit_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<MemoryBody>, JsonRejection>,
+) -> Result<Json<Memory>, ApiError> {
+    let id = memory_id(id)?;
+    let edit = memory_body(body)?.into();
+    let now = chrono::Utc::now().timestamp_millis();
+    let (m, _) = memory_db(&state, move |c| {
+        memory::write(c, Some(id), edit, memory::By::user(), now)
+    })
+    .await?;
+    Ok(Json(m))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DeleteMemoryQuery {
+    #[serde(default)]
+    forever: bool,
+}
+
+/// Delete a memory (restorable), or with `?forever=true` remove it and its
+/// versions for good. 204.
+async fn delete_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    axum::extract::Query(q): axum::extract::Query<DeleteMemoryQuery>,
+) -> Result<StatusCode, ApiError> {
+    let id = memory_id(id)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    memory_db(&state, move |c| {
+        if q.forever {
+            if memory::purge(c, id)? {
+                Ok(())
+            } else {
+                Err(MemoryError::NotFound)
+            }
+        } else {
+            memory::delete(c, id, memory::By::user(), now).map(|_| ())
+        }
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreBody {
+    version_id: i64,
+}
+
+/// Put a memory back as one of its versions left it.
+async fn restore_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<RestoreBody>, JsonRejection>,
+) -> Result<Json<Memory>, ApiError> {
+    let id = memory_id(id)?;
+    let RestoreBody { version_id } = body
+        .map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidMemory(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    memory_db(&state, move |c| memory::restore(c, id, version_id, now))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangesQuery {
+    #[serde(default = "default_changes")]
+    limit: u32,
+}
+
+fn default_changes() -> u32 {
+    50
+}
+
+/// The latest changes to any memory, newest first (`?limit=`, up to 500).
+async fn memory_changes(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ChangesQuery>,
+) -> Result<Json<Vec<memory::Change>>, ApiError> {
+    let limit = q.limit.clamp(1, 500);
+    Ok(Json(
+        chat_db(&state, move |c| memory::recent_changes(c, limit)).await?,
+    ))
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
@@ -1032,6 +1421,17 @@ pub enum ApiError {
     ConversationBusy,
     FileNotFound,
     GoalNotFound,
+    ProposalNotFound,
+    /// The proposal was already decided: its status.
+    ProposalDecided(String),
+    /// Approved, but couldn't be applied: why.
+    ProposalStale(String),
+    RecordNotFound,
+    AlreadyReverted,
+    NotRevertable,
+    RevertConflict(String),
+    MemoryNotFound,
+    InvalidMemory(String),
     InvalidGoal(String),
     HoldingNotFound,
     InvalidHolding(String),
@@ -1119,6 +1519,27 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
+            ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),
+            ApiError::ProposalDecided(status) => {
+                detail = Some(status.clone());
+                (StatusCode::CONFLICT, "proposal_decided")
+            }
+            ApiError::ProposalStale(why) => {
+                detail = Some(why.clone());
+                (StatusCode::CONFLICT, "proposal_stale")
+            }
+            ApiError::RecordNotFound => (StatusCode::NOT_FOUND, "record_not_found"),
+            ApiError::MemoryNotFound => (StatusCode::NOT_FOUND, "memory_not_found"),
+            ApiError::InvalidMemory(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_memory")
+            }
+            ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
+            ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),
+            ApiError::RevertConflict(why) => {
+                detail = Some(why.clone());
+                (StatusCode::CONFLICT, "revert_conflict")
+            }
             ApiError::HoldingNotFound => (StatusCode::NOT_FOUND, "holding_not_found"),
             ApiError::InvalidHolding(what) => {
                 detail = Some(what.clone());
