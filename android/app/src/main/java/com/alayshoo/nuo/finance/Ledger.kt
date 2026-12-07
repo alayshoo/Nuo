@@ -79,6 +79,9 @@ data class Snapshot(
     val date: LocalDate,
     val value: BigDecimal,
     val quantity: BigDecimal? = null,
+    /** The server's id, for editing; 0 for one made up in a demo. */
+    val id: Long = 0,
+    val note: String = "",
 )
 
 /**

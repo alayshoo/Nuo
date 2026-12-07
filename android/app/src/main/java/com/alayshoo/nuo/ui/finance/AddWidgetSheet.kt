@@ -73,8 +73,7 @@ private enum class Choice(val title: String, val blurb: String) {
 /** At most this many series in one chart, so it stays readable. */
 private const val MaxSeries = 4
 
-private val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
-private val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
+private val PickerCardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 
 /**
  * Picks a widget in two steps: the kind of chart, shown as a little preview
@@ -211,7 +210,7 @@ private fun KindGrid(onPick: (Choice) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { Preview(c) }
                 Spacer(Modifier.height(10.dp))
-                Text(c.title, style = CardTitle, color = colors.onSurface)
+                Text(c.title, style = PickerCardTitle, color = colors.onSurface)
                 Spacer(Modifier.height(2.dp))
                 Text(c.blurb, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, minLines = 2, maxLines = 2)
             }

@@ -24,7 +24,7 @@ pub struct Ledger {
     pub goals: Vec<Goal>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Institution {
     pub id: i64,
     pub name: String,
@@ -33,7 +33,7 @@ pub struct Institution {
     pub notes: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct AssetClass {
     pub id: i64,
     pub name: String,
@@ -52,7 +52,7 @@ pub struct Category {
     pub parent_id: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Product {
     pub id: i64,
     pub institution_id: i64,
@@ -64,7 +64,7 @@ pub struct Product {
     pub record_id: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Snapshot {
     pub id: i64,
     pub product_id: i64,

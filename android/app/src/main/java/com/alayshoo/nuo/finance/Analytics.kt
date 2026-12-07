@@ -107,6 +107,7 @@ sealed interface Metric {
     data object NetWorth : Balance { override val key = "net-worth" }
     data class AssetClassValue(val id: Long) : Balance { override val key = "class-$id" }
     data class InstitutionValue(val id: Long) : Balance { override val key = "inst-$id" }
+    data class ProductValue(val id: Long) : Balance { override val key = "prod-$id" }
     data object Income : Flow { override val key = "income" }
     data object Spending : Flow { override val key = "spending" }
     data object Saved : Flow { override val key = "saved" }
@@ -167,6 +168,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
         Metric.NetWorth -> true
         is Metric.AssetClassValue -> p.assetClassId == id
         is Metric.InstitutionValue -> p.institutionId == id
+        is Metric.ProductValue -> p.id == id
     }
 
     private fun Map<Long, Double>.total(metric: Metric.Balance): Double =

@@ -122,7 +122,8 @@ fun WidgetDetail(
 // Sections.
 
 /** The range sits under the chart it changes; a list has no chart, so there it leads. */
-private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit) {
+/** [held]: list what a balance is made of; off where the page lists that itself. */
+internal fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range: @Composable () -> Unit, held: Boolean = true) {
     val ledger = data.ledger
     val single = metrics.singleOrNull()
     if (single != null) item(key = "hero") { Hero(single, data) }
@@ -154,7 +155,8 @@ private fun LazyListScope.metrics(metrics: List<Metric>, data: Analytics, range:
 
     when (single) {
         Metric.NetWorth -> sliceSection("By asset class", data.slices(Breakdown.AssetClass), data)
-        is Metric.AssetClassValue, is Metric.InstitutionValue -> {
+        is Metric.ProductValue -> {}
+        is Metric.AssetClassValue, is Metric.InstitutionValue -> if (held) {
             val held = data.holdings(single)
             val institutions = ledger.institutions.associateBy { it.id }
             val classes = ledger.assetClasses.associateBy { it.id }

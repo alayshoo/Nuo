@@ -31,24 +31,13 @@ object LedgerJson {
     fun parse(o: JsonObject, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): Ledger {
         fun list(key: String) = o[key]?.jsonArray?.map { it.jsonObject }.orEmpty()
         return Ledger(
-            institutions = list("institutions").map {
-                Institution(it.long("id"), it.str("name"), enumOf(it.str("type"), InstitutionType.Other), it.strOrNull("notes").orEmpty())
-            },
-            assetClasses = list("asset_classes").map {
-                AssetClass(it.long("id"), it.str("name"), series(it.str("series")), it.bool("is_liability"), it.long("sort_order").toInt())
-            },
+            institutions = list("institutions").map(::institution),
+            assetClasses = list("asset_classes").map(::assetClass),
             categories = list("categories").map {
                 Category(it.long("id"), it.str("name"), enumOf(it.str("kind"), FlowKind.Expense), series(it.str("series")), it.longOrNull("parent_id"))
             },
-            products = list("products").map {
-                Product(
-                    it.long("id"), it.long("institution_id"), it.long("asset_class_id"), it.str("name"),
-                    currency = it.str("currency"), identifier = it.strOrNull("identifier").orEmpty(), archived = it.bool("archived"),
-                )
-            },
-            snapshots = list("snapshots").map {
-                Snapshot(it.long("product_id"), LocalDate.parse(it.str("date")), BigDecimal(it.str("value")), it.strOrNull("quantity")?.let(::BigDecimal))
-            },
+            products = list("products").map(::product),
+            snapshots = list("snapshots").map(::snapshot),
             transactions = list("transactions").map {
                 Transaction(
                     it.long("id"), it.long("product_id"), LocalDate.parse(it.str("date")), BigDecimal(it.str("amount")),
@@ -68,6 +57,22 @@ object LedgerJson {
             goals = list("goals").map(::goal),
         )
     }
+
+    fun institution(o: JsonObject) =
+        Institution(o.long("id"), o.str("name"), enumOf(o.str("type"), InstitutionType.Other), o.strOrNull("notes").orEmpty())
+
+    fun assetClass(o: JsonObject) =
+        AssetClass(o.long("id"), o.str("name"), series(o.str("series")), o.bool("is_liability"), o.long("sort_order").toInt())
+
+    fun product(o: JsonObject) = Product(
+        o.long("id"), o.long("institution_id"), o.long("asset_class_id"), o.str("name"),
+        currency = o.str("currency"), identifier = o.strOrNull("identifier").orEmpty(), archived = o.bool("archived"),
+    )
+
+    fun snapshot(o: JsonObject) = Snapshot(
+        o.long("product_id"), LocalDate.parse(o.str("date")), BigDecimal(o.str("value")), o.strOrNull("quantity")?.let(::BigDecimal),
+        id = o.longOrNull("id") ?: 0, note = o.strOrNull("note").orEmpty(),
+    )
 
     fun goal(o: JsonObject) = Goal(o.long("id"), o.str("name"), BigDecimal(o.str("target")), BigDecimal(o.str("saved")), series(o.str("series")))
 

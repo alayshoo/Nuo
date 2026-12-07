@@ -3,7 +3,11 @@ package com.alayshoo.nuo.server
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.alayshoo.nuo.finance.AssetClass
 import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.Institution
+import com.alayshoo.nuo.finance.Product
+import com.alayshoo.nuo.finance.Snapshot
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.CoroutineScope
@@ -329,6 +333,104 @@ class Session(
         updateLedger { l -> l.copy(goals = l.goals.filter { it.id != id }) }
     }
 
+    // Holdings. Like goals: each change goes to the server first, and the
+    // ledger takes the row it sends back. A demo applies them in memory.
+
+    fun saveAssetClass(c: AssetClass, onDone: (AssetClass) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name == c.name }, "an asset class with that name already exists")
+            if (c.id != 0L) c else c.copy(id = nextId(ledgerNow.assetClasses.map { it.id }), sortOrder = (ledgerNow.assetClasses.maxOfOrNull { it.sortOrder } ?: -1) + 1)
+        } else holding(c.id) { it.saveAssetClass(c) }
+        updateLedger { l -> l.copy(assetClasses = l.assetClasses.upsert(saved) { it.id }.sortedWith(compareBy({ it.sortOrder }, { it.id }))) }
+        onDone(saved)
+    }
+
+    fun saveInstitution(i: Institution, onDone: (Institution) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            demoCheck(ledgerNow.institutions.none { it.id != i.id && it.name == i.name }, "an institution with that name already exists")
+            if (i.id != 0L) i else i.copy(id = nextId(ledgerNow.institutions.map { it.id }))
+        } else holding(i.id) { it.saveInstitution(i) }
+        updateLedger { l -> l.copy(institutions = l.institutions.upsert(saved) { it.id }.sortedWith(compareBy({ it.name }, { it.id }))) }
+        onDone(saved)
+    }
+
+    fun saveProduct(p: Product, onDone: (Product) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            if (p.id != 0L) p else p.copy(id = nextId(ledgerNow.products.map { it.id }))
+        } else holding(p.id) { it.saveProduct(p) }
+        updateLedger { l -> l.copy(products = l.products.upsert(saved) { it.id }) }
+        onDone(saved)
+    }
+
+    fun saveSnapshot(snap: Snapshot, onDone: (Snapshot) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            demoCheck(ledgerNow.snapshots.none { it.productId == snap.productId && it.date == snap.date && it.id != snap.id }, "this product already has a snapshot on that date")
+            if (snap.id != 0L) snap else snap.copy(id = nextId(ledgerNow.snapshots.map { it.id }))
+        } else holding(snap.id) { it.saveSnapshot(snap) }
+        updateLedger { l -> l.copy(snapshots = l.snapshots.upsert(saved) { it.id }.sortedWith(compareBy({ it.date }, { it.productId }))) }
+        onDone(saved)
+    }
+
+    /** Only one that holds no products; the server says so otherwise. */
+    fun deleteInstitution(id: Long, onDone: () -> Unit = {}) = run {
+        if (demoMode) demoCheck(ledgerNow.products.none { it.institutionId == id }, "it still holds products: move or delete them first")
+        else holding(id) { it.deleteHolding("institutions", id) }
+        updateLedger { l -> l.copy(institutions = l.institutions.filter { it.id != id }) }
+        onDone()
+    }
+
+    fun deleteAssetClass(id: Long, onDone: () -> Unit = {}) = run {
+        if (demoMode) demoCheck(ledgerNow.products.none { it.assetClassId == id }, "products are still in it: move them to another class first")
+        else holding(id) { it.deleteHolding("asset_classes", id) }
+        updateLedger { l -> l.copy(assetClasses = l.assetClasses.filter { it.id != id }) }
+        onDone()
+    }
+
+    /** Its snapshots and transactions go with it. */
+    fun deleteProduct(id: Long, onDone: () -> Unit = {}) = run {
+        if (!demoMode) holding(id) { it.deleteHolding("products", id) }
+        updateLedger { l ->
+            l.copy(
+                products = l.products.filter { it.id != id },
+                snapshots = l.snapshots.filter { it.productId != id },
+                transactions = l.transactions.filter { it.productId != id },
+            )
+        }
+        onDone()
+    }
+
+    fun deleteSnapshot(id: Long, onDone: () -> Unit = {}) = run {
+        if (!demoMode) holding(id) { it.deleteHolding("snapshots", id) }
+        updateLedger { l -> l.copy(snapshots = l.snapshots.filter { it.id != id }) }
+        onDone()
+    }
+
+    private val ledgerNow: Ledger get() = (finance as FinanceState.Loaded).ledger
+
+    /**
+     * A holdings call. A new row whose answer got lost may have been made, and
+     * a row that is gone was removed elsewhere: either way the ledger is fetched
+     * again, so what is on screen is what the server has.
+     */
+    private suspend fun <T> holding(id: Long, call: suspend (ServerApi) -> T): T = try {
+        server(call)
+    } catch (e: Unreachable) {
+        if (id == 0L) refresh()
+        throw e
+    } catch (e: ServerError) {
+        if (e.code == "holding_not_found") refresh()
+        throw e
+    }
+
+    private fun demoCheck(ok: Boolean, why: String) {
+        if (!ok) throw ServerError(409, "holding_conflict", why)
+    }
+
+    private fun nextId(ids: List<Long>) = (ids.maxOrNull() ?: 0) + 1
+
+    private fun <T> List<T>.upsert(row: T, id: (T) -> Long): List<T> =
+        if (any { id(it) == id(row) }) map { if (id(it) == id(row)) row else it } else this + row
+
     // Internals.
 
     /** Goes up with every change made here, so a refresh fetched before one can't undo it. */
@@ -471,7 +573,8 @@ class Session(
         /** A session that is already open on [ledger], with no server behind it: for screenshots and previews. */
         fun demo(ledger: Ledger, models: List<AiModel> = emptyList(), chats: ChatBackend? = null): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
             phase = Phase.Ready
-            finance = FinanceState.Loaded(ledger)
+            // Demo snapshots have no server ids: number them, so each can be edited on its own.
+            finance = FinanceState.Loaded(ledger.copy(snapshots = ledger.snapshots.let { all -> val top = all.maxOfOrNull { it.id } ?: 0; all.mapIndexed { i, s -> if (s.id == 0L) s.copy(id = top + i + 1) else s } }))
             this.models = ModelsState.Loaded(models)
             demoMode = true
             if (chats != null) {
@@ -504,7 +607,9 @@ class Session(
                 "wrong_passphrase" -> "That passphrase doesn't match this server."
                 "too_many_attempts" -> "Too many tries. Wait a moment, then try again."
                 "already_initialized" -> "This server was set up already. Go back and pair instead."
-                "invalid_goal", "invalid_settings" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+                "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
+                    e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+                "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
                 "locked" -> "The server is locked."
                 else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
             }

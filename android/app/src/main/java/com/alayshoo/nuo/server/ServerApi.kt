@@ -1,6 +1,10 @@
 package com.alayshoo.nuo.server
 
+import com.alayshoo.nuo.finance.AssetClass
 import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.Institution
+import com.alayshoo.nuo.finance.Product
+import com.alayshoo.nuo.finance.Snapshot
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +132,45 @@ class ServerApi(address: String, var token: String? = null) {
 
     suspend fun deleteGoal(id: Long) {
         request("DELETE", "/v1/finance/goals/$id")
+    }
+
+    // Holdings: asset classes, institutions, products and snapshots. An update
+    // sends every field, as the form holds them; the server sends the row back.
+
+    suspend fun saveAssetClass(c: AssetClass): AssetClass = LedgerJson.assetClass(
+        save("asset_classes", c.id, buildJsonObject {
+            put("name", c.name); put("series", c.series.name.lowercase()); put("is_liability", c.isLiability)
+            if (c.id != 0L) put("sort_order", c.sortOrder)
+        }),
+    )
+
+    suspend fun saveInstitution(i: Institution): Institution = LedgerJson.institution(
+        save("institutions", i.id, buildJsonObject { put("name", i.name); put("type", i.type.name.lowercase()); put("notes", i.notes) }),
+    )
+
+    suspend fun saveProduct(p: Product): Product = LedgerJson.product(
+        save("products", p.id, buildJsonObject {
+            put("institution_id", p.institutionId); put("asset_class_id", p.assetClassId); put("name", p.name)
+            put("currency", p.currency); put("identifier", p.identifier); put("archived", p.archived)
+        }),
+    )
+
+    suspend fun saveSnapshot(s: Snapshot): Snapshot = LedgerJson.snapshot(
+        save("snapshots", s.id, buildJsonObject {
+            if (s.id == 0L) put("product_id", s.productId)
+            put("date", s.date.toString()); put("value", s.value.toPlainString())
+            put("quantity", s.quantity?.toPlainString()?.let(::JsonPrimitive) ?: JsonNull)
+            put("note", s.note)
+        }),
+    )
+
+    /** Id 0 is a new row. */
+    private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
+        (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
+
+    /** [kind] is `asset_classes`, `institutions`, `products` or `snapshots`. */
+    suspend fun deleteHolding(kind: String, id: Long) {
+        request("DELETE", "/v1/finance/$kind/$id")
     }
 
     // Chat.
