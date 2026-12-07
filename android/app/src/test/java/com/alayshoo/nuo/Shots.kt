@@ -90,7 +90,7 @@ class Shots {
      * the rest look the same as in light, and a picture of each is noise.
      */
     private val darkShots = setOf(
-        "dark_chat", "menu_dark_open", "chat_dark_table", "chat_dark_steps", "chat_dark_answered",
+        "dark_chat", "menu_dark_open", "chat_dark_table", "chat_dark_answered",
         "finance_dark_top", "finance_dark_menu", "connect_dark_address", "settings_dark", "models_dark",
         "pages_dark_menu", "pages_dark_holdings", "detail_dark_house", "detail_dark_flows", "networth_dark_detail",
     )
@@ -183,20 +183,22 @@ class Shots {
             compose.onNodeWithTag("table").performTouchInput { swipeLeft(startX = right * 0.9f, endX = left, durationMillis = 400) }
             advance(1_500)
             save("chat_${theme}_table_panned")
-            // The steps behind the table: reasoning before each Python call.
-            // Swipes, not performScrollToNode: with the clock held, that waits on a scroll that never lands.
-            repeat(6) {
-                if (compose.onAllNodesWithText("Thought it through, used 2 tools").fetchSemanticsNodes().isNotEmpty()) return@repeat
-                compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 700f, durationMillis = 300) }
-                advance(1_500)
+            // The steps behind the table, in light: reasoning before each Python call.
+            if (theme == "light") {
+                // Swipes, not performScrollToNode: with the clock held, that waits on a scroll that never lands.
+                repeat(6) {
+                    if (compose.onAllNodesWithText("Thought it through, used 2 tools").fetchSemanticsNodes().isNotEmpty()) return@repeat
+                    compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 700f, durationMillis = 300) }
+                    advance(1_500)
+                }
+                compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+                advance(800)
+                compose.onAllNodesWithText("Reasoning")[0].performClick()
+                advance(800)
+                save("chat_${theme}_steps")
+                compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+                advance(800)
             }
-            compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
-            advance(800)
-            compose.onAllNodesWithText("Reasoning")[0].performClick()
-            advance(800)
-            save("chat_${theme}_steps")
-            compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
-            advance(800)
             compose.onNodeWithTag("composer").performTextInput("How did I sleep last night?")
             advance(800)
             save("chat_${theme}_typing")
