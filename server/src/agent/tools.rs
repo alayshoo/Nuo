@@ -63,6 +63,12 @@ pub struct TurnContext {
     pub call_id: String,
     /// Changes proposed during this turn, stored with it for the user to review.
     pub proposals: Vec<crate::proposals::Proposed>,
+    /// The conversation, unless this turn starts it.
+    pub conversation_id: Option<i64>,
+    /// Memories as the turn started, for the system prompt.
+    pub memories: Vec<crate::memory::Memory>,
+    /// Versions of memories written during this turn, tied to it when saved.
+    pub memory_versions: Vec<i64>,
 }
 
 impl From<Workspace> for TurnContext {

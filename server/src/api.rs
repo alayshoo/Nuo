@@ -37,6 +37,7 @@ use crate::{
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
+    memory::{self, Memory, MemoryError},
     proposals::{self, Proposal},
     settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
@@ -147,6 +148,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
         .route("/v1/proposals/{id}/reject", post(reject_proposal))
         .route("/v1/finance/records/{id}/revert", post(revert_record))
+        .route("/v1/memories", get(list_memories).post(create_memory))
+        .route("/v1/memories/changes", get(memory_changes))
+        .route(
+            "/v1/memories/{id}",
+            get(get_memory).patch(edit_memory).delete(delete_memory),
+        )
+        .route("/v1/memories/{id}/restore", post(restore_memory))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -463,6 +471,8 @@ struct ChatResponse {
     files: Vec<ChatFile>,
     /// Changes the turn proposed, waiting for the user's review.
     proposals: Vec<Proposal>,
+    /// Changes the turn made to memories.
+    memory_changes: Vec<memory::Change>,
 }
 
 #[derive(Serialize)]
@@ -727,6 +737,8 @@ async fn start_turn(
             .ok_or(ApiError::ConversationNotFound)?,
         };
         ctx.vaults = Some(state.vaults.clone());
+        ctx.conversation_id = body.conversation_id;
+        ctx.memories = chat_db(&state, crate::memory::list).await?;
         history.push(Message::user(message.clone()));
 
         let started_at = chrono::Utc::now().timestamp_millis();
@@ -802,6 +814,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
             })
             .collect(),
         proposals: saved.proposals,
+        memory_changes: saved.memory_changes,
     })
 }
 
@@ -1006,6 +1019,205 @@ async fn revert_record(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct MemoryListQuery {
+    #[serde(default)]
+    deleted: bool,
+}
+
+/// Live memories, oldest first; with `?deleted=true`, the deleted ones.
+async fn list_memories(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<MemoryListQuery>,
+) -> Result<Json<Vec<Memory>>, ApiError> {
+    Ok(Json(
+        chat_db(&state, move |c| {
+            if q.deleted {
+                memory::deleted(c)
+            } else {
+                memory::list(c)
+            }
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryBody {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+impl From<MemoryBody> for memory::Edit {
+    fn from(b: MemoryBody) -> Self {
+        Self {
+            text: b.text,
+            summary: b.summary,
+            pinned: b.pinned,
+        }
+    }
+}
+
+fn memory_body(body: Result<Json<MemoryBody>, JsonRejection>) -> Result<MemoryBody, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidMemory(e.body_text()))
+}
+
+fn memory_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::MemoryNotFound)
+}
+
+impl From<MemoryError> for ApiError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Invalid(why) => ApiError::InvalidMemory(why),
+            MemoryError::NotFound => ApiError::MemoryNotFound,
+            MemoryError::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn memory_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, MemoryError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Chat, move |c| Ok(f(c)?)).await
+}
+
+async fn create_memory(
+    State(state): State<AppState>,
+    body: Result<Json<MemoryBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Memory>), ApiError> {
+    let edit = memory_body(body)?.into();
+    let now = chrono::Utc::now().timestamp_millis();
+    let (m, _) = memory_db(&state, move |c| {
+        memory::write(c, None, edit, memory::By::user(), now)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(m)))
+}
+
+#[derive(Serialize)]
+struct MemoryWithVersions {
+    #[serde(flatten)]
+    memory: Memory,
+    /// Every state it has been in, oldest first, with who made each change.
+    versions: Vec<memory::Version>,
+}
+
+/// A memory (deleted or not) and its versions.
+async fn get_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<MemoryWithVersions>, ApiError> {
+    let id = memory_id(id)?;
+    memory_db(&state, move |c| {
+        let memory = memory::get(c, id)?.ok_or(MemoryError::NotFound)?;
+        Ok(MemoryWithVersions {
+            memory,
+            versions: memory::versions(c, id)?,
+        })
+    })
+    .await
+    .map(Json)
+}
+
+async fn edit_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<MemoryBody>, JsonRejection>,
+) -> Result<Json<Memory>, ApiError> {
+    let id = memory_id(id)?;
+    let edit = memory_body(body)?.into();
+    let now = chrono::Utc::now().timestamp_millis();
+    let (m, _) = memory_db(&state, move |c| {
+        memory::write(c, Some(id), edit, memory::By::user(), now)
+    })
+    .await?;
+    Ok(Json(m))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DeleteMemoryQuery {
+    #[serde(default)]
+    forever: bool,
+}
+
+/// Delete a memory (restorable), or with `?forever=true` remove it and its
+/// versions for good. 204.
+async fn delete_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    axum::extract::Query(q): axum::extract::Query<DeleteMemoryQuery>,
+) -> Result<StatusCode, ApiError> {
+    let id = memory_id(id)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    memory_db(&state, move |c| {
+        if q.forever {
+            if memory::purge(c, id)? {
+                Ok(())
+            } else {
+                Err(MemoryError::NotFound)
+            }
+        } else {
+            memory::delete(c, id, memory::By::user(), now).map(|_| ())
+        }
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreBody {
+    version_id: i64,
+}
+
+/// Put a memory back as one of its versions left it.
+async fn restore_memory(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<RestoreBody>, JsonRejection>,
+) -> Result<Json<Memory>, ApiError> {
+    let id = memory_id(id)?;
+    let RestoreBody { version_id } = body
+        .map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidMemory(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    memory_db(&state, move |c| memory::restore(c, id, version_id, now))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangesQuery {
+    #[serde(default = "default_changes")]
+    limit: u32,
+}
+
+fn default_changes() -> u32 {
+    50
+}
+
+/// The latest changes to any memory, newest first (`?limit=`, up to 500).
+async fn memory_changes(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ChangesQuery>,
+) -> Result<Json<Vec<memory::Change>>, ApiError> {
+    let limit = q.limit.clamp(1, 500);
+    Ok(Json(
+        chat_db(&state, move |c| memory::recent_changes(c, limit)).await?,
+    ))
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
@@ -1026,6 +1238,8 @@ pub enum ApiError {
     AlreadyReverted,
     NotRevertable,
     RevertConflict(String),
+    MemoryNotFound,
+    InvalidMemory(String),
     InvalidGoal(String),
     InvalidSettings(String),
     InvalidKdf(String),
@@ -1109,6 +1323,11 @@ impl ApiError {
                 (StatusCode::CONFLICT, "proposal_stale")
             }
             ApiError::RecordNotFound => (StatusCode::NOT_FOUND, "record_not_found"),
+            ApiError::MemoryNotFound => (StatusCode::NOT_FOUND, "memory_not_found"),
+            ApiError::InvalidMemory(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_memory")
+            }
             ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
             ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),
             ApiError::RevertConflict(why) => {

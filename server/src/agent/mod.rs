@@ -9,6 +9,7 @@
 //! Logs carry tool names, timings and counts, never arguments or results.
 
 pub mod finance_tools;
+pub mod memory_tools;
 pub mod prompt;
 pub mod python_tool;
 pub mod skills;
@@ -218,6 +219,9 @@ pub struct Turn {
     /// Changes proposed during this turn, stored for the user to review.
     #[serde(skip)]
     pub proposals: Vec<crate::proposals::Proposed>,
+    /// Versions of memories this turn wrote.
+    #[serde(skip)]
+    pub memory_versions: Vec<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -354,7 +358,11 @@ impl Agent {
             .into_iter()
             .filter(|t| Self::skill_of(t).is_none())
             .collect();
-        messages.push(Message::system(prompt::system_prompt(&base, &self.skills)));
+        messages.push(Message::system(prompt::system_prompt(
+            &base,
+            &self.skills,
+            &ctx.memories,
+        )));
         messages.extend(self.replayable(history, &ctx.skills));
         let first_new = messages.len();
 
@@ -492,6 +500,7 @@ impl Agent {
             files: ctx.workspace.into_changed(),
             skills_loaded: ctx.skills_loaded,
             proposals: ctx.proposals,
+            memory_versions: ctx.memory_versions,
         })
     }
 

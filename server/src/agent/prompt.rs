@@ -11,19 +11,31 @@
 //! - `{{#if no_tools}}` … `{{/if}}`: kept only when no tool is.
 //! - `{{#if skills}}` … `{{/if}}`: kept only when there are skills to load.
 //! - `{{skills}}`: one line per skill, `- name: description`.
+//! - `{{#if memories}}` … `{{/if}}`: kept when there are memories that
+//!   aren't pinned; `{{memories}}`: one line each, `- id: summary`.
+//! - `{{#if pinned}}` … `{{/if}}`: kept when there are pinned memories;
+//!   `{{pinned}}`: each in full, after its summary and id.
 
 use super::skills::Skill;
+use crate::memory::Memory;
 
 const SYSTEM_PROMPT: &str = include_str!("prompts/systemPrompt.md");
 
 /// `tools`: the tools available from the start; `skills`: those the model
 /// can load.
-pub fn system_prompt(tools: &[&str], skills: &[&Skill]) -> String {
+pub fn system_prompt(tools: &[&str], skills: &[&Skill], memories: &[Memory]) -> String {
     let today = chrono::Local::now().format("%A %Y-%m-%d").to_string();
-    render(SYSTEM_PROMPT, &today, tools, skills)
+    render(SYSTEM_PROMPT, &today, tools, skills, memories)
 }
 
-fn render(template: &str, today: &str, tools: &[&str], skills: &[&Skill]) -> String {
+fn render(
+    template: &str,
+    today: &str,
+    tools: &[&str],
+    skills: &[&Skill],
+    memories: &[Memory],
+) -> String {
+    let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
     let mut out = String::with_capacity(template.len());
     // Whether the lines being read are kept: false inside a block whose
     // condition doesn't hold. Blocks don't nest.
@@ -37,6 +49,8 @@ fn render(template: &str, today: &str, tools: &[&str], skills: &[&Skill]) -> Str
             keep = match cond.trim() {
                 "no_tools" => tools.is_empty(),
                 "skills" => !skills.is_empty(),
+                "memories" => !listed.is_empty(),
+                "pinned" => !pinned.is_empty(),
                 c => match c.strip_prefix("tool:") {
                     Some(name) => tools.contains(&name.trim()),
                     None => panic!("systemPrompt.md: unknown condition {c:?}"),
@@ -54,6 +68,18 @@ fn render(template: &str, today: &str, tools: &[&str], skills: &[&Skill]) -> Str
         if marker == "{{skills}}" {
             for s in skills {
                 out.push_str(&format!("- {}: {}\n", s.name, s.description));
+            }
+            continue;
+        }
+        if marker == "{{memories}}" {
+            for m in &listed {
+                out.push_str(&format!("- {}: {}\n", m.id, m.summary));
+            }
+            continue;
+        }
+        if marker == "{{pinned}}" {
+            for m in &pinned {
+                out.push_str(&format!("Memory {} ({}):\n{}\n\n", m.id, m.summary, m.text));
             }
             continue;
         }
@@ -76,15 +102,27 @@ mod tests {
         }
     }
 
+    fn memory(id: i64, pinned: bool) -> Memory {
+        Memory {
+            id,
+            text: format!("Text {id}"),
+            summary: format!("Summary {id}"),
+            pinned,
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+        }
+    }
+
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&[], &[]);
+        let p = system_prompt(&[], &[], &[]);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
     #[test]
     fn keeps_only_the_blocks_for_the_tools_there_are() {
-        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[]);
+        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[], &[]);
         assert!(none.contains("Today is Saturday 2026-12-05.\n"));
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
@@ -96,7 +134,10 @@ mod tests {
             "Saturday 2026-12-05",
             &["run_python", "load_skill"],
             &[&s],
+            &[memory(4, false), memory(5, true)],
         );
+        assert!(with.contains("- 4: Summary 4\n"), "{with}");
+        assert!(with.contains("Memory 5 (Summary 5):\nText 5\n"), "{with}");
         assert!(with.contains("run_python"));
         assert!(with.contains("- finance: Money.\n"), "{with}");
         assert!(!with.contains("no tools"));
@@ -125,11 +166,11 @@ mod tests {
                         Bye.\n";
         let s = skill();
         assert_eq!(
-            render(template, "Saturday 2026-12-05", &["run_python"], &[&s]),
+            render(template, "Saturday 2026-12-05", &["run_python"], &[&s], &[]),
             "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nSkills:\n- finance: Money.\nBye.\n"
         );
         assert_eq!(
-            render(template, "x", &[], &[]),
+            render(template, "x", &[], &[], &[]),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
@@ -140,6 +181,12 @@ mod tests {
     fn the_template_is_well_formed() {
         let opens = SYSTEM_PROMPT.matches("{{#if ").count();
         assert_eq!(opens, SYSTEM_PROMPT.matches("{{/if}}").count());
-        render(SYSTEM_PROMPT, "x", &[], &[]);
+        render(
+            SYSTEM_PROMPT,
+            "x",
+            &[],
+            &[],
+            &[memory(1, true), memory(2, false)],
+        );
     }
 }

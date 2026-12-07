@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (conversation_id, skill)
     )",
     crate::proposals::MIGRATION,
+    crate::memory::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -227,6 +228,8 @@ pub struct SavedTurn {
     pub file_ids: Vec<i64>,
     /// The changes it proposed, waiting for the user.
     pub proposals: Vec<crate::proposals::Proposal>,
+    /// The changes it made to memories.
+    pub memory_changes: Vec<crate::memory::Change>,
 }
 
 /// Save a finished turn and the user message that started it, creating the
@@ -326,6 +329,8 @@ pub fn save_turn(
     }
 
     let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
+    crate::memory::attach_to_turn(&tx, &turn.memory_versions, conversation_id, turn_id)?;
+    let memory_changes = crate::memory::changes_in_turn(&tx, turn_id)?;
 
     let mut file_ids = Vec::with_capacity(turn.files.len());
     for f in &turn.files {
@@ -349,6 +354,7 @@ pub fn save_turn(
         turn_id,
         file_ids,
         proposals,
+        memory_changes,
     })
 }
 
@@ -427,6 +433,8 @@ pub struct Conversation {
     pub files: Vec<StoredFile>,
     /// Changes the model proposed, with their status.
     pub proposals: Vec<crate::proposals::Proposal>,
+    /// Changes the model made to memories in this conversation, each with its turn.
+    pub memory_changes: Vec<crate::memory::Change>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -512,6 +520,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         turns,
         files,
         proposals: crate::proposals::of_conversation(conn, id)?,
+        memory_changes: crate::memory::changes_in_conversation(conn, id)?,
     }))
 }
 
@@ -639,6 +648,7 @@ mod tests {
             files,
             skills_loaded: vec![],
             proposals: vec![],
+            memory_versions: vec![],
         }
     }
 

@@ -13,6 +13,7 @@ use nuo_server::{
     agent::{
         Agent, AgentConfig, ChatModel,
         finance_tools::{FinanceQuery, ProposeChanges},
+        memory_tools,
         python_tool::RunPython,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
@@ -1607,4 +1608,127 @@ async fn a_proposal_is_refused_if_its_rows_changed_meanwhile() {
     assert_eq!(p["status"], "failed");
     let (_, goals) = h.authed("GET", "/v1/finance/goals", None).await;
     assert_eq!(goals[0]["name"], "Trip");
+}
+
+#[tokio::test]
+async fn memories_are_kept_across_conversations_and_the_user_can_undo_them() {
+    let model = scripted(vec![
+        tool_call(
+            "c1",
+            "write_memory",
+            json!({"text": "Paid on the 25th; bonus in June.", "summary": "When salary and bonus arrive"}),
+        ),
+        answer("Noted."),
+        tool_call("c2", "read_memory", json!({"id": 1})),
+        tool_call(
+            "c3",
+            "write_memory",
+            json!({"id": 1, "text": "Paid on the 24th; bonus in June."}),
+        ),
+        answer("Updated."),
+    ]);
+    let mut tools = Registry::new();
+    memory_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("I get paid on the 25th")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["conversation_id"].as_i64().unwrap();
+    let change = &body["memory_changes"][0];
+    assert_eq!(change["action"], "created");
+    assert_eq!(change["memory_id"], 1);
+    assert_eq!(change["conversation_id"], first);
+    assert_eq!(change["turn_id"], body["turn_id"]);
+
+    // A new conversation sees the summary, not the text, and can read it.
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Actually the 24th")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = body["conversation_id"].as_i64().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(body["memory_changes"][0]["action"], "updated");
+    {
+        let seen = model.seen.lock().unwrap();
+        let system = seen[2].messages[0].content.clone().unwrap();
+        assert!(
+            system.contains("- 1: When salary and bonus arrive\n"),
+            "{system}"
+        );
+        assert!(!system.contains("25th"));
+        let read = seen[3]
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+            .and_then(|m| m.content.clone())
+            .unwrap();
+        assert!(read.contains("Paid on the 25th"), "{read}");
+    }
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{second}"), None)
+        .await;
+    assert_eq!(conv["memory_changes"].as_array().unwrap().len(), 1);
+
+    // The user sees it, its history, and can put it back.
+    let (_, list) = h.authed("GET", "/v1/memories", None).await;
+    assert_eq!(list[0]["text"], "Paid on the 24th; bonus in June.");
+    let (_, m) = h.authed("GET", "/v1/memories/1", None).await;
+    let versions = m["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["author"], "agent");
+    let v1 = versions[0]["id"].as_i64().unwrap();
+    let (status, m) = h
+        .authed(
+            "POST",
+            "/v1/memories/1/restore",
+            Some(json!({"version_id": v1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["text"], "Paid on the 25th; bonus in June.");
+
+    let (status, m) = h
+        .authed(
+            "PATCH",
+            "/v1/memories/1",
+            Some(json!({"summary": "Pay days", "pinned": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["pinned"], true);
+    let (status, body) = h
+        .authed("PATCH", "/v1/memories/1", Some(json!({"summary": ""})))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_memory"))
+    );
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/memories",
+            Some(json!({"text": "Vegetarian.", "summary": "Diet"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, changes) = h.authed("GET", "/v1/memories/changes?limit=2", None).await;
+    assert_eq!(changes.as_array().unwrap().len(), 2);
+    assert_eq!(changes[0]["author"], "user");
+
+    let (status, _) = h.authed("DELETE", "/v1/memories/1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/memories", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (_, gone) = h.authed("GET", "/v1/memories?deleted=true", None).await;
+    assert_eq!(gone[0]["id"], 1);
+    let (status, _) = h
+        .authed("DELETE", "/v1/memories/1?forever=true", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.authed("GET", "/v1/memories/1", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

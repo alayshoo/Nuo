@@ -6,6 +6,7 @@ use nuo_server::{
     agent::{
         Agent, AgentConfig,
         finance_tools::{FinanceQuery, ProposeChanges},
+        memory_tools,
         python_tool::RunPython,
         tools::Registry,
     },
@@ -156,6 +157,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     let mut tools = Registry::new();
     tools.register(Arc::new(FinanceQuery));
     tools.register(Arc::new(ProposeChanges));
+    memory_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
         Ok(sandbox) => match sandbox.probe().await {
