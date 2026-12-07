@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,14 +106,19 @@ internal sealed interface Form {
 @Composable
 internal fun HoldingForm(code: String?, ledger: Ledger, onCode: (String?) -> Unit) {
     val levels = code?.split('>').orEmpty()
-    fun upTo(depth: Int) = levels.take(depth).joinToString(">").ifEmpty { null }
-    BackHandler(enabled = levels.isNotEmpty()) { onCode(upTo(levels.size - 1)) }
+    // What is open now, not when a layer was drawn: a save that answers late must not reopen what was closed meanwhile.
+    val now by rememberUpdatedState(levels)
+    BackHandler(enabled = levels.isNotEmpty()) { onCode(levels.dropLast(1).joinToString(">").ifEmpty { null }) }
     Box(Modifier.fillMaxSize()) {
         for (depth in 0 until MaxDepth) {
+            val mine = levels.getOrNull(depth)
             FormLayer(
-                levels.getOrNull(depth)?.let(Form::of), ledger,
-                onDismiss = { onCode(upTo(depth)) },
-                onOpen = { child -> if (depth + 1 < MaxDepth) onCode((levels.take(depth + 1) + child).joinToString(">")) },
+                mine?.let(Form::of), ledger,
+                // Closes this layer, and what is over it, only while it is still the one open at this depth.
+                onDismiss = { if (mine != null && now.getOrNull(depth) == mine) onCode(now.take(depth).joinToString(">").ifEmpty { null }) },
+                onOpen = { child ->
+                    if (depth + 1 < MaxDepth && now.getOrNull(depth) == mine) onCode((now.take(depth + 1) + child).joinToString(">"))
+                },
             )
         }
     }
@@ -147,7 +153,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                 // The row as it was when the form opened: it stays an edit of that row while it slides away.
                 val row = remember { f.row(ledger) }
                 // Gone from under an open edit (deleted elsewhere, or here): close rather than turn into a new one.
-                val gone = f.id != 0L && f.row(ledger) == null
+                val gone = (f.id != 0L && f.row(ledger) == null) || !f.parentThere(ledger)
                 LaunchedEffect(gone) { if (gone && form != null) onDismiss() }
                 // An edit whose row was never there shows nothing: the effect above closes it.
                 if (f.id == 0L || row != null) {
@@ -161,6 +167,13 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
             }
         }
     }
+}
+
+/** A new row's parent (a snapshot's product, a product's institution) is still there. */
+private fun Form.parentThere(ledger: Ledger): Boolean = when (this) {
+    is Form.Snap -> id != 0L || ledger.products.any { it.id == productId }
+    is Form.Prod -> id != 0L || ledger.institutions.any { it.id == institutionId }
+    else -> true
 }
 
 private fun Form.row(ledger: Ledger): Any? = when (this) {
@@ -237,9 +250,12 @@ private fun ProductForm(ledger: Ledger, old: Product?, institutionId: Long, onDo
     var currency by rememberSaveable { mutableStateOf(old?.currency ?: "EUR") }
     var identifier by rememberSaveable { mutableStateOf(old?.identifier.orEmpty()) }
     var archived by rememberSaveable { mutableStateOf(old?.archived ?: false) }
-    // A class made from here ("New class") is the one meant: pick it once it lands.
-    val known = remember { ledger.assetClasses.map { it.id }.toSet() }
-    LaunchedEffect(ledger.assetClasses) { ledger.assetClasses.filter { it.id !in known }.maxByOrNull { it.id }?.let { cls = it.id } }
+    // A class made from here ("New class") is the one meant: pick it once it lands, and only that one.
+    var known by rememberSaveable { mutableStateOf<List<Long>?>(null) }
+    LaunchedEffect(ledger.assetClasses) {
+        val waited = known ?: return@LaunchedEffect
+        ledger.assetClasses.filter { it.id !in waited }.maxByOrNull { it.id }?.let { cls = it.id; known = null }
+    }
     val ready = name.isNotBlank() && currency.length == 3 &&
         ledger.institutions.any { it.id == inst } && ledger.assetClasses.any { it.id == cls }
     Sheet(if (old == null) "New product" else "Edit product") {
@@ -255,7 +271,10 @@ private fun ProductForm(ledger: Ledger, old: Product?, institutionId: Long, onDo
         Label("Asset class")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ledger.assetClasses.sortedBy { it.sortOrder }.forEach { c -> Chip(c.name, c.id == cls) { cls = c.id } }
-            Chip("New class", false) { onForm(Form.Class(0).code) }
+            Chip("New class", false) {
+                known = ledger.assetClasses.map { it.id }
+                onForm(Form.Class(0).code)
+            }
         }
         Label("Currency")
         Field(currency, { v -> currency = v.filter { it.isLetter() }.take(3).uppercase() }, "EUR", KeyboardOptions(capitalization = KeyboardCapitalization.Characters))
@@ -302,8 +321,13 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
     var quantity by rememberSaveable { mutableStateOf(old?.quantity?.let(::plain).orEmpty()) }
     var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }
     var picking by rememberSaveable { mutableStateOf(false) }
-    val amount = number(value, money = true)
-    val units = if (quantity.isBlank()) null else number(quantity)
+    // Untouched, a prefilled figure is the stored one: "1234.567" must not be read back as thousands.
+    val amount = if (old != null && value == plain(old.value)) old.value else number(value, money = true)
+    val units = when {
+        quantity.isBlank() -> null
+        old?.quantity != null && quantity == plain(old.quantity) -> old.quantity
+        else -> number(quantity)
+    }
     val ready = amount != null && (quantity.isBlank() || units != null)
     Sheet(if (old == null) "New snapshot" else "Edit snapshot") {
         Text(product.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp))
@@ -320,10 +344,10 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
                 .clickable(onClickLabel = "Change the date") { picking = true }
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         )
-        // What is owed is entered as it reads on the statement: a positive amount.
+        // What is owed reads as on the statement, a positive amount; a card in credit can go below zero.
         Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == "EUR") "" else ", in ${product.currency}")
         Field(
-            value, { v -> value = decimalInput(v, signed = !owed) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            value, { v -> value = decimalInput(v) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
             prefix = if (product.currency == "EUR") "€" else null,
         )
         Label("Units held, if it has any")
@@ -371,7 +395,10 @@ internal fun number(text: String, money: Boolean = false): java.math.BigDecimal?
         // Two kinds: the last is the point, the rest group thousands.
         seps.toSet().size == 2 -> {
             val point = maxOf(t.lastIndexOf('.'), t.lastIndexOf(','))
-            if (t.substring(0, point).filter { it == t[point] }.isNotEmpty()) return null
+            val whole = t.substring(0, point)
+            if (whole.any { it == t[point] }) return null
+            // The groups before the point are thousands: three digits each after the first.
+            if (whole.trimStart('-').split('.', ',').drop(1).any { it.length != 3 }) return null
             t.substring(0, point).filter { it.isDigit() || it == '-' } + "." + t.substring(point + 1)
         }
         // One kind, more than once: thousands only, every group three digits.

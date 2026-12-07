@@ -29,6 +29,8 @@ class HoldingFormsTest {
         assertNull(number("1,25,0"))
         assertNull(number("1.250,5.0"))
         assertNull(number("12e3"))
+        assertNull(number("1,2.5", money = true))
+        assertEquals(BigDecimal("12345.5"), number("12,345.5", money = true))
     }
 
     @Test
