@@ -587,7 +587,7 @@ private fun MemoryField(value: String, onValue: (String) -> Unit, hint: String, 
         textStyle = style,
         cursorBrush = SolidColor(colors.onSurface),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag(if (singleLine) "memory-summary" else "memory-text"),
         decorationBox = { field ->
             Box(
                 Modifier.fillMaxWidth().heightIn(min = if (singleLine) 56.dp else 120.dp)

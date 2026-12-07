@@ -575,9 +575,9 @@ class Shots {
         compose.onNodeWithContentDescription("New memory").performClick()
         advance(1_500)
         // Set, not typed: with the clock held, typing goes to whichever field had focus first.
-        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[0].performTextReplacement("Saving for a flat")
+        compose.onNodeWithTag("memory-summary").performTextReplacement("Saving for a flat")
         advance(300)
-        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction())[1].performTextReplacement("Saving €400 a month towards a deposit on a flat in Lisbon, aiming for 2028.")
+        compose.onNodeWithTag("memory-text").performTextReplacement("Saving €400 a month towards a deposit on a flat in Lisbon, aiming for 2028.")
         advance(800)
         save("memories_new")
         compose.onNodeWithText("Add memory").performClick()
