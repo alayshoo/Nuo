@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -65,7 +66,16 @@ class Shots {
     /** The demo's chats: replies wait on [com.alayshoo.nuo.server.DemoChats.hold] while one is set. */
     private val demoChats = com.alayshoo.nuo.server.DemoChats()
 
-    private fun demo() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = demoChats)
+    private fun demo() = com.alayshoo.nuo.server.Session.demo(
+        com.alayshoo.nuo.finance.DemoLedger.ledger,
+        models = listOf(
+            com.alayshoo.nuo.server.AiModel(
+                "anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5",
+                com.alayshoo.nuo.server.Provider.of("anthropic/claude-sonnet-5.5"), 3.0, 15.0, 200_000, true, 0,
+            ),
+        ),
+        chats = demoChats,
+    )
 
     /** Opens the demo's worked conversation from the menu. */
     private fun openConversation() {
@@ -75,7 +85,18 @@ class Shots {
         advance(3_000)
     }
 
+    /**
+     * The dark passes run every step, but keep a picture of these screens only:
+     * the rest look the same as in light, and a picture of each is noise.
+     */
+    private val darkShots = setOf(
+        "dark_chat", "menu_dark_open", "chat_dark_table", "chat_dark_answered",
+        "finance_dark_top", "finance_dark_menu", "connect_dark_address", "settings_dark", "models_dark",
+        "pages_dark_menu", "pages_dark_holdings", "detail_dark_house", "detail_dark_flows", "networth_dark_detail",
+    )
+
     private fun save(name: String) {
+        if ("dark" in name.split('_') && name !in darkShots) return
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -107,12 +128,8 @@ class Shots {
             advance(9_000)
             save("${theme}_chat")
             compose.onNodeWithContentDescription("Menu").performClick()
-            var t = 0L
-            for (at in listOf(48L, 96, 160, 240, 400, 1_000)) {
-                advance(at - t)
-                t = at
-                save("menu_${theme}_%04d".format(at))
-            }
+            advance(1_000)
+            save("menu_${theme}_open")
             compose.onNodeWithText("Search chats").performClick()
             advance(1_000)
             save("menu_${theme}_search")
@@ -166,6 +183,22 @@ class Shots {
             compose.onNodeWithTag("table").performTouchInput { swipeLeft(startX = right * 0.9f, endX = left, durationMillis = 400) }
             advance(1_500)
             save("chat_${theme}_table_panned")
+            // The steps behind the table, in light: reasoning before each Python call.
+            if (theme == "light") {
+                // Swipes, not performScrollToNode: with the clock held, that waits on a scroll that never lands.
+                repeat(6) {
+                    if (compose.onAllNodesWithText("Thought it through, used 2 tools").fetchSemanticsNodes().isNotEmpty()) return@repeat
+                    compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 700f, durationMillis = 300) }
+                    advance(1_500)
+                }
+                compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+                advance(800)
+                compose.onAllNodesWithText("Reasoning")[0].performClick()
+                advance(800)
+                save("chat_${theme}_steps")
+                compose.onAllNodesWithText("Thought it through, used 2 tools")[0].performClick()
+                advance(800)
+            }
             compose.onNodeWithTag("composer").performTextInput("How did I sleep last night?")
             advance(800)
             save("chat_${theme}_typing")
@@ -376,7 +409,7 @@ class Shots {
         }
     }
 
-    /** Goals: the vials swaying over a few seconds, then making a new goal. */
+    /** Goals: the vials filling, then making a new goal. */
     @Test
     fun goals() {
         compose.mainClock.autoAdvance = false
@@ -388,10 +421,7 @@ class Shots {
         advance(600)
         save("goals_filling")
         advance(2_000)
-        for (i in 1..3) {
-            save("goals_wave_$i")
-            advance(1_200)
-        }
+        save("goals_filled")
         compose.onNodeWithContentDescription("New goal").performClick()
         advance(1_500)
         save("goals_new_empty")
@@ -437,28 +467,6 @@ class Shots {
             advance(1_500)
             compose.onNodeWithContentDescription("Back").performClick()
             advance(1_500)
-        }
-    }
-
-    /** Opening Holdings from the menu, frame by frame, then going back. */
-    @Test
-    fun pageMotion() {
-        compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
-        advance(2_000)
-        compose.onNodeWithContentDescription("Menu").performClick()
-        advance(1_500)
-        compose.onAllNodesWithText("Holdings")[0].performClick()
-        var t = 0L
-        for (at in listOf(48L, 100, 160, 220, 300, 400)) {
-            advance(at - t); t = at
-            save("motion_open_%04d".format(at))
-        }
-        compose.onNodeWithContentDescription("Back").performClick()
-        t = 0L
-        for (at in listOf(64L, 160, 320)) {
-            advance(at - t); t = at
-            save("motion_back_%04d".format(at))
         }
     }
 
@@ -527,8 +535,7 @@ class Shots {
             advance(2_500)
             save("networth_${theme}_home")
             compose.onNodeWithTag("net-worth").performClick()
-            for (at in listOf(96L, 240L)) { advance(if (at == 96L) 96 else 144); save("networth_${theme}_opening_$at") }
-            advance(1_500)
+            advance(1_740)
             save("networth_${theme}_detail")
             compose.onNodeWithTag("chart").performTouchInput { down(Offset(width * 0.55f, centerY)) }
             advance(1_000)
@@ -575,26 +582,6 @@ class Shots {
         save("rate_capped_detail_2")
     }
 
-    /** A widget growing into its page, and shrinking back. */
-    @Test
-    fun detailMotion() {
-        compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
-        advance(2_000)
-        compose.onNodeWithTag("widget-spent").performClick()
-        var t = 0L
-        for (at in listOf(32L, 96, 160, 240, 320, 480)) {
-            advance(at - t); t = at
-            save("expand_open_%04d".format(at))
-        }
-        compose.onNodeWithContentDescription("Back").performClick()
-        t = 0L
-        for (at in listOf(32L, 96, 160, 240, 320, 480)) {
-            advance(at - t); t = at
-            save("expand_back_%04d".format(at))
-        }
-    }
-
     /** Reading values off the charts, hiding a layer, and setting a figure to last month. */
     @Test
     fun detailTouch() {
@@ -613,7 +600,6 @@ class Shots {
         save("touch_bars_slid")
         compose.onNodeWithTag("chart").performTouchInput { up() }
         advance(1_000)
-        save("touch_bars_lifted")
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
 
@@ -632,14 +618,12 @@ class Shots {
         save("touch_stacked_picked")
         compose.onNodeWithTag("chart").performTouchInput { up() }
         advance(3_000)
-        save("touch_stacked_cleared")
         // Holding a name shows it alone.
         compose.onAllNodesWithText("Leisure")[1].performTouchInput { longClick() }
         advance(3_000)
         save("touch_stacked_solo")
         compose.onNodeWithContentDescription("Show all").performClick()
         advance(3_000)
-        save("touch_stacked_all")
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
 

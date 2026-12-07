@@ -212,6 +212,9 @@ class ServerEndToEnd {
         val text = { round: Int -> events.filterIsInstance<TurnEvent.Text>().filter { it.round == round }.joinToString("") { it.text } }
         assertEquals(TurnEvent.Round(1), events.first())
         assertEquals("Let me check.", text(1))
+        assertEquals("Thinking about it.", events.filterIsInstance<TurnEvent.Reasoning>().filter { it.round == 1 }.joinToString("") { it.text })
+        assertEquals(ExchangeStep.Reasoning("Thinking about it."), streamed.exchange.steps.first())
+        assertEquals(ExchangeStep.Reasoning("Thinking about it."), api.conversation(id).exchanges.last().steps.first())
         assertTrue(events.filterIsInstance<TurnEvent.Text>().size > 2)
         val started = events.filterIsInstance<TurnEvent.ToolStart>().single()
         assertEquals("run_python", started.tool)

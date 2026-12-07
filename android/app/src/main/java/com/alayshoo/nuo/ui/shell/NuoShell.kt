@@ -261,7 +261,15 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
             ) {
                 DestinationContent(
                     current,
-                    chat = { ChatScreen(session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true }) },
+                    chat = {
+                        // Names for the model under each answer; fetched once a run.
+                        androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
+                        val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
+                        ChatScreen(
+                            session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
+                            modelName = { id -> models.firstOrNull { it.id == id }?.name ?: com.alayshoo.nuo.ui.chat.shortModelName(id) },
+                        )
+                    },
                 ) {
                     // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
                     val view: FinanceView = when {

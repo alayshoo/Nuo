@@ -194,12 +194,13 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     Text(
                         when {
                             noIncome -> "—"
+                            // In parentheses: held at −100%, not the true figure.
+                            capped -> "(${percent(value)})"
                             metric is Metric.Ratio -> percent(value)
                             small -> moneyShort(value)
                             else -> money(value)
                         },
                         style = if (small) FigureSmall else FigureLarge, color = colors.onSurface, maxLines = 1,
-                        modifier = if (capped) Modifier.dottedUnderline(colors.onSurfaceVariant) else Modifier,
                     )
                 }
                 if (widget.h == 1 && widget.w >= 2 && trend) {
@@ -404,17 +405,6 @@ fun Ledger.title(kind: WidgetKind): String = when (kind) {
     is WidgetKind.Ring -> kind.breakdown.label
     is WidgetKind.Rows -> kind.list.label
     is WidgetKind.Goal -> goal(kind.id)?.name ?: "Goal"
-}
-
-/** A dotted line under a figure that is held at a floor rather than its true value. */
-fun Modifier.dottedUnderline(color: androidx.compose.ui.graphics.Color) = drawBehind {
-    val dot = 1.5.dp.toPx()
-    val y = size.height - dot
-    var x = dot
-    while (x < size.width) {
-        drawCircle(color, dot / 2 + 0.5f, androidx.compose.ui.geometry.Offset(x, y))
-        x += dot * 3
-    }
 }
 
 /** A one-cell goal: the card itself is the vial, filling to the goal's progress behind its name and figure. */

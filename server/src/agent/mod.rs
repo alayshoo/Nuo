@@ -21,8 +21,8 @@ use tokio::time::Instant;
 
 use crate::{
     gateway::{
-        ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, Reasoning, ToolCall,
-        Usage,
+        ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, Reasoning, Streamed,
+        ToolCall, Usage,
     },
     python::File,
 };
@@ -44,13 +44,13 @@ pub trait ChatModel: Send + Sync {
     ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
         Box::pin(async move {
             let response = self.chat(request).await?;
-            if let Some(text) = response
-                .choices
-                .first()
-                .and_then(|c| c.message.content.as_deref())
-                .filter(|t| !t.is_empty())
-            {
-                on_text(text);
+            if let Some(m) = response.choices.first().map(|c| &c.message) {
+                if let Some(r) = m.reasoning.as_deref().filter(|t| !t.is_empty()) {
+                    on_text(Streamed::Reasoning(r));
+                }
+                if let Some(t) = m.content.as_deref().filter(|t| !t.is_empty()) {
+                    on_text(Streamed::Text(t));
+                }
             }
             Ok(response)
         })
@@ -81,6 +81,8 @@ impl ChatModel for Gateway {
 pub enum TurnEvent {
     /// A model call starts: text from here on belongs to this round.
     Round { round: u32 },
+    /// The model's reasoning (or a summary of it), as it reasons.
+    Reasoning { round: u32, text: String },
     /// Text the model wrote. If the round goes on to call tools, it was
     /// thinking out loud; otherwise it is the answer.
     Text { round: u32, text: String },
@@ -315,10 +317,16 @@ impl Agent {
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
             };
             emit(TurnEvent::Round { round });
-            let on_text = |text: &str| {
-                emit(TurnEvent::Text {
-                    round,
-                    text: text.to_owned(),
+            let on_text = |piece: Streamed<'_>| {
+                emit(match piece {
+                    Streamed::Reasoning(t) => TurnEvent::Reasoning {
+                        round,
+                        text: t.to_owned(),
+                    },
+                    Streamed::Text(t) => TurnEvent::Text {
+                        round,
+                        text: t.to_owned(),
+                    },
                 })
             };
             let response =
@@ -336,6 +344,13 @@ impl Agent {
             };
             let mut message = choice.message;
             message.role = "assistant".into();
+            // Reasoning in words for the person: as given, or read out of the details.
+            message.reasoning = message
+                .reasoning
+                .take()
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty())
+                .or_else(|| crate::gateway::readable_reasoning(message.reasoning_details.as_ref()));
             // `tool_calls: []` is stored and sent back next turn, and some
             // providers reject an empty list.
             if message.tool_calls.as_ref().is_some_and(Vec::is_empty) {
@@ -436,6 +451,7 @@ impl Agent {
         let flush = |out: &mut Vec<Message>, parts: &mut Vec<String>| {
             if !parts.is_empty() {
                 out.push(Message {
+                    reasoning: None,
                     role: "assistant".into(),
                     content: Some(parts.join("\n\n")),
                     tool_calls: None,
@@ -707,6 +723,7 @@ mod tests {
             call,
             Message::tool_result("c1", r#"{"stdout":"42"}"#),
             Message {
+                reasoning: None,
                 role: "assistant".into(),
                 content: Some("It's 42.".into()),
                 tool_calls: None,

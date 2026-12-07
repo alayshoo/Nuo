@@ -74,7 +74,17 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
                         Takeaway has been *drifting down* since October.
                     """.trimIndent(),
                     stop = Stop.Done, files = listOf(ChatFile(7, "eating_out.csv", "text/csv", 1_240)), costUsd = 0.006, model = "anthropic/claude-sonnet-5.5",
-                ),
+                ).let { e ->
+                    // As a reasoning model leaves it: why it looks where it looks, before each call.
+                    e.copy(
+                        steps = listOf(
+                            ExchangeStep.Reasoning("Eating out spans three categories here: restaurants, takeaway and coffee. Group them by month from June."),
+                            ExchangeStep.Tool(e.tools[0]),
+                            ExchangeStep.Reasoning("To say whether this is high, compare each month with the same month last year."),
+                            ExchangeStep.Tool(e.tools[1]),
+                        ),
+                    )
+                },
             ),
         )
         summaries += ConversationSummary(1, "Groceries and eating out", daysAgo(0, 30), daysAgo(0, 1), 2, 0.01)
@@ -99,6 +109,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
     override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
         onEvent(TurnEvent.Round(1))
+        onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
         onEvent(TurnEvent.Round(2))
@@ -113,7 +124,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
             "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out.",
-            Stop.Done, emptyList(), 0.0, null,
+            Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
         )
         val before = conversations[id]
         conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange)

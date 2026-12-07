@@ -781,6 +781,42 @@ async fn a_streamed_turn_shows_its_way_then_ends_as_the_plain_one_would() {
 }
 
 #[tokio::test]
+async fn reasoning_is_shown_and_kept_for_reading_but_never_replayed() {
+    let mut first = answer("Four.");
+    first["choices"][0]["message"]["reasoning"] = json!("Two and two.");
+    let model = scripted(vec![first, answer("Still four.")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+
+    let (_, lines) = h.stream(say("2+2?")).await;
+    let kinds: Vec<&str> = lines
+        .iter()
+        .map(|l| l["type"].as_str().unwrap_or("?"))
+        .collect();
+    assert_eq!(kinds, ["round", "reasoning", "text", "done"], "{lines:?}");
+    assert_eq!(lines[1]["text"], "Two and two.");
+    let turn = &lines[3]["turn"];
+    assert_eq!(turn["messages"][0]["reasoning"], "Two and two.");
+    let id = turn["conversation_id"].as_i64().unwrap();
+
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"][1]["reasoning"], "Two and two.");
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "sure?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let replayed = model.seen.lock().unwrap()[1].clone();
+    assert!(replayed.messages.iter().all(|m| m.reasoning.is_none()));
+}
+
+#[tokio::test]
 async fn bad_chat_requests_are_refused_and_nothing_is_stored() {
     let h = harness_with(
         true,

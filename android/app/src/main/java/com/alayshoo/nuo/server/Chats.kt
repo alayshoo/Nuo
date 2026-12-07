@@ -61,6 +61,7 @@ data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) 
     fun with(e: TurnEvent): Live = when (e) {
         is TurnEvent.Round -> round(e.round) { it }
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
+        is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
         is TurnEvent.ToolEnd -> copy(
             rounds = rounds.map { r ->
@@ -75,7 +76,7 @@ data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) 
 }
 
 /** One model call: what it wrote, and the tools it called. */
-data class LiveRound(val round: Int, val text: String = "", val tools: List<LiveTool> = emptyList())
+data class LiveRound(val round: Int, val text: String = "", val tools: List<LiveTool> = emptyList(), val reasoning: String = "")
 
 data class LiveTool(
     val callId: String,
@@ -118,6 +119,18 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
 
     /** What Nuo has done so far on the pending message, streamed as it happens. */
     var live: Live? by mutableStateOf(null)
+        private set
+
+    /**
+     * Which sent message each answered turn came from (turn id to pending
+     * id), so the screen keeps the same rows when a message on its way
+     * becomes a stored turn, instead of swapping them under the reader.
+     */
+    var landed: Map<Long, Long> by mutableStateOf(emptyMap())
+        private set
+
+    /** Counts conversations finished opening: the screen goes to the end of one just opened, and only then. */
+    var opened by mutableIntStateOf(0)
         private set
 
     /** What is typed, kept across conversations and rotation. */
@@ -198,6 +211,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
             opening = false
+            opened++
             // The answer may already be stored while its reply is still on the way: show it once.
             pending?.takeIf { it.conversationId == id && (it.error == null || it.lost) }?.let { p ->
                 if (answered(c, p) != null) pending = null
@@ -241,7 +255,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
                 pending = null
                 live = null
             }
-            land(to, reply)
+            land(to, reply, p.id)
         }
     }
 
@@ -328,6 +342,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         openError = null
         pending = null
         live = null
+        landed = emptyMap()
         draft = ""
         notice = null
         files.clear()
@@ -377,6 +392,7 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
         answered(c, p) ?: return false
         if (pending?.id != p.id) return true
         pending = null
+        answered(c, p)?.let { landed = landed + (it.turnId to p.id) }
         if (openId == p.conversationId && !opening) {
             openId = id
             title = c.title
@@ -390,11 +406,21 @@ class Chats(private val backend: ChatBackend, private val parent: CoroutineScope
     private fun answered(c: Conversation, p: Pending): Exchange? =
         c.exchanges.firstOrNull { it.turnId > p.after && it.message == p.message }
 
-    private suspend fun land(to: Long?, reply: ChatReply) {
+    private suspend fun land(to: Long?, reply: ChatReply, pendingId: Long) {
+        landed = landed + (reply.exchange.turnId to pendingId)
         // Still looking at that conversation (or the new one it became): show the answer there, once.
         if (openId == to && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
             exchanges = exchanges + reply.exchange
+        }
+        // The reply doesn't say which model answered; the stored turn does.
+        if (reply.exchange.model == null) {
+            launch {
+                val stored = backend.conversation(reply.conversationId).exchanges.firstOrNull { it.turnId == reply.exchange.turnId } ?: return@launch
+                if (openId == reply.conversationId) {
+                    exchanges = exchanges.map { if (it.turnId == stored.turnId) it.copy(model = stored.model, costUsd = stored.costUsd) else it }
+                }
+            }
         }
         // A new conversation is named by the server from its first message.
         val chats = runCatching { fetchList() }.getOrNull()
