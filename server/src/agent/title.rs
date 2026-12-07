@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use super::Agent;
-use crate::gateway::{ChatRequest, Message, Usage};
+use crate::gateway::{ChatRequest, Message, Reasoning, Usage};
 
 /// The system prompt of every title request (`prompts/titlePrompt.md`,
 /// compiled in).
@@ -17,6 +17,9 @@ pub const TITLE_INSTRUCTIONS: &str = include_str!("prompts/titlePrompt.md");
 const MAX_INPUT_CHARS: usize = 2000;
 /// Room for a few words, plus some for models that think before answering.
 const MAX_TOKENS: u32 = 200;
+/// With a reasoning level set, room to think first: OpenRouter turns the
+/// level into a share of the limit, and some models need 1024 or more.
+const MAX_TOKENS_REASONING: u32 = 4000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_TITLE_CHARS: usize = 80;
 
@@ -34,12 +37,19 @@ impl Agent {
     /// nothing usable (its cost still counts).
     pub async fn title(&self, first_message: &str) -> Option<Title> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
+        let thinking = !matches!(self.cfg.title_reasoning.as_deref(), None | Some("none"));
         let request = ChatRequest {
             model: self.title_model_id().to_string(),
             messages: vec![Message::system(TITLE_INSTRUCTIONS), Message::user(input)],
             tools: vec![],
-            max_tokens: Some(MAX_TOKENS),
-            temperature: Some(0.2),
+            max_tokens: Some(if thinking {
+                MAX_TOKENS_REASONING
+            } else {
+                MAX_TOKENS
+            }),
+            // Some providers refuse a temperature while the model thinks.
+            temperature: (!thinking).then_some(0.2),
+            reasoning: Reasoning::effort(self.cfg.title_reasoning.as_deref()),
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
             Ok(Ok(r)) => r,
@@ -157,6 +167,30 @@ mod tests {
             MAX_INPUT_CHARS
         );
         assert!(seen[0].tools.is_empty());
+        assert_eq!(seen[0].max_tokens, Some(MAX_TOKENS));
+        assert!(seen[0].reasoning.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reasoning_level_gets_room_to_think() {
+        let fake = Arc::new(Fake(Mutex::default()));
+        for (level, max) in [("low", MAX_TOKENS_REASONING), ("none", MAX_TOKENS)] {
+            let agent = Agent::new(
+                fake.clone(),
+                "big".into(),
+                Registry::new(),
+                AgentConfig {
+                    title_reasoning: Some(level.into()),
+                    ..AgentConfig::default()
+                },
+            );
+            agent.title("hi").await.unwrap();
+            let seen = fake.0.lock().unwrap();
+            let last = seen.last().unwrap();
+            assert_eq!(last.max_tokens, Some(max));
+            assert_eq!(last.temperature.is_none(), level != "none");
+            assert_eq!(last.reasoning.as_ref().unwrap().effort, level);
+        }
     }
 
     #[test]

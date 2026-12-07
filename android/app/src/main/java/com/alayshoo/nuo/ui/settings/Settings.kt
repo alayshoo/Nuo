@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.ModelsState
 import com.alayshoo.nuo.server.Provider
+import com.alayshoo.nuo.server.ReasoningLevels
+import com.alayshoo.nuo.server.effortLabel
 import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.ui.components.NuoButton
 import com.alayshoo.nuo.ui.components.NuoField
@@ -44,7 +46,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel }
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel, ChatReasoning, TitleReasoning }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -81,6 +83,10 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                 SettingsRoute.Server -> ServerPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, forTitles = false, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleModel -> ModelPicker(session, forTitles = true, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.ChatReasoning ->
+                    ReasoningPicker(session, forTitles = false, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
+                SettingsRoute.TitleReasoning ->
+                    ReasoningPicker(session, forTitles = true, levels = session.levelsOf(session.settings?.let { it.titleModel ?: it.chatModel }), onDone = { route = SettingsRoute.Root })
             }
             NuoTopBar(
                 title = when (r) {
@@ -88,6 +94,8 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                     SettingsRoute.Server -> "Server"
                     SettingsRoute.ChatModel -> "Chat model"
                     SettingsRoute.TitleModel -> "Title model"
+                    SettingsRoute.ChatReasoning -> "Chat reasoning"
+                    SettingsRoute.TitleReasoning -> "Title reasoning"
                 },
                 onOpenMenu = back, icon = R.drawable.ic_back, iconDescription = "Back",
             )
@@ -118,6 +126,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     leading = { ProviderBadge(chat?.let { Provider.of(it) }) },
                     onClick = { onOpen(SettingsRoute.ChatModel) },
                 )
+                ReasoningLine("Chat reasoning", session.levelsOf(chat), settings?.chatReasoning) { onOpen(SettingsRoute.ChatReasoning) }
                 val title = settings?.titleModel
                 Line(
                     "Title model",
@@ -129,6 +138,7 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     leading = { ProviderBadge((title ?: chat)?.let { Provider.of(it) }) },
                     onClick = { onOpen(SettingsRoute.TitleModel) },
                 )
+                ReasoningLine("Title reasoning", session.levelsOf(title ?: chat), settings?.titleReasoning) { onOpen(SettingsRoute.TitleReasoning) }
             }
         }
         item {
@@ -176,6 +186,25 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
             }
         }
     }
+}
+
+/**
+ * The reasoning level of the model above it, shown only when that model can
+ * reason (or a level is set, so it can be cleared).
+ */
+@Composable
+private fun ReasoningLine(title: String, levels: ReasoningLevels?, level: String?, onClick: () -> Unit) {
+    if (levels == null && level == null) return
+    Line(
+        title,
+        when {
+            level != null -> effortLabel(level)
+            levels?.default != null -> "Model default (${effortLabel(levels.default).lowercase()})"
+            else -> "Model default"
+        },
+        leading = { IconBadge(R.drawable.ic_reasoning) },
+        onClick = onClick,
+    )
 }
 
 /** The server itself: where it is, locking it, and forgetting it. */

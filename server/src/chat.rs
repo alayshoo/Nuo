@@ -143,6 +143,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             content: r.get(1)?,
             tool_calls: tool_calls_column(2, tool_calls)?,
             tool_call_id: r.get(3)?,
+            reasoning_details: None,
         })
     })?
     .collect()
@@ -403,6 +404,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                     content: r.get(3)?,
                     tool_calls: tool_calls_column(4, tool_calls)?,
                     tool_call_id: r.get(5)?,
+                    reasoning_details: None,
                 },
                 created_at: r.get(6)?,
             })
@@ -550,6 +552,7 @@ mod tests {
                         },
                     }]),
                     tool_call_id: None,
+                    reasoning_details: None,
                 },
                 Message::tool_result("c1", "{\"stdout\":\"42\"}"),
                 Message {
@@ -557,6 +560,7 @@ mod tests {
                     content: Some(reply.into()),
                     tool_calls: None,
                     tool_call_id: None,
+                    reasoning_details: None,
                 },
             ],
             reply: Some(reply.into()),

@@ -1,5 +1,5 @@
-//! Settings the phone sets: the OpenRouter API key and the models the agent
-//! uses. They live in their own vault, so the key is encrypted at rest and
+//! Settings the phone sets: the OpenRouter API key, the models the agent
+//! uses and how hard each reasons. They live in their own vault, so the key is encrypted at rest and
 //! in memory only while the vaults are unlocked. The server's config file
 //! sets neither.
 
@@ -16,6 +16,14 @@ pub const MIGRATIONS: &[&str] = &["CREATE TABLE settings (
 const OPENROUTER_API_KEY: &str = "openrouter_api_key";
 const CHAT_MODEL: &str = "chat_model";
 const TITLE_MODEL: &str = "title_model";
+const CHAT_REASONING: &str = "chat_reasoning";
+const TITLE_REASONING: &str = "title_reasoning";
+
+/// OpenRouter's reasoning effort levels, highest first. `none` turns
+/// reasoning off where the model allows it. The app offers only the levels
+/// the chosen model lists.
+pub const REASONING_EFFORTS: &[&str] =
+    &["max", "xhigh", "high", "medium", "low", "minimal", "none"];
 
 /// Everything stored, the key included: for building the agent, never sent.
 #[derive(Debug, Default, Clone)]
@@ -25,6 +33,10 @@ pub struct Settings {
     pub chat_model: Option<String>,
     /// The model that names new conversations; the chat model if unset.
     pub title_model: Option<String>,
+    /// Reasoning effort for each model (one of [`REASONING_EFFORTS`]); the
+    /// model's own default if unset.
+    pub chat_reasoning: Option<String>,
+    pub title_reasoning: Option<String>,
 }
 
 /// What the phone sees: whether a key is set, never the key.
@@ -33,6 +45,8 @@ pub struct SettingsView {
     pub openrouter_api_key_set: bool,
     pub chat_model: Option<String>,
     pub title_model: Option<String>,
+    pub chat_reasoning: Option<String>,
+    pub title_reasoning: Option<String>,
 }
 
 impl Settings {
@@ -41,11 +55,17 @@ impl Settings {
             openrouter_api_key_set: self.openrouter_api_key.is_some(),
             chat_model: self.chat_model.clone(),
             title_model: self.title_model.clone(),
+            chat_reasoning: self.chat_reasoning.clone(),
+            title_reasoning: self.title_reasoning.clone(),
         }
     }
 }
 
 /// A change from the phone. A field left out stays as it is; `null` clears it.
+/// Changing a model also clears its reasoning level, unless the same change
+/// sets one: a level the old model took may be one the new model refuses.
+/// With no title model set, changing the chat model changes the title model
+/// too, so it clears the title level as well.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsChange {
@@ -55,6 +75,10 @@ pub struct SettingsChange {
     pub chat_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub title_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub chat_reasoning: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub title_reasoning: Option<Option<String>>,
 }
 
 /// Tells a field set to `null` (Some(None)) from one left out (None).
@@ -78,6 +102,8 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         openrouter_api_key: get(conn, OPENROUTER_API_KEY)?.map(SecretString::from),
         chat_model: get(conn, CHAT_MODEL)?,
         title_model: get(conn, TITLE_MODEL)?,
+        chat_reasoning: get(conn, CHAT_REASONING)?,
+        title_reasoning: get(conn, TITLE_REASONING)?,
     })
 }
 
@@ -85,10 +111,27 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
 /// changes nothing.
 pub fn apply(
     conn: &Connection,
-    change: SettingsChange,
+    mut change: SettingsChange,
     now: i64,
 ) -> Result<Settings, SettingsError> {
     use secrecy::ExposeSecret;
+    // A model counts as changed only if it differs from the stored one, so
+    // choosing the same model again keeps its level. Titles use the chat
+    // model when no title model is set, so then a new chat model is a new
+    // title model too.
+    let trimmed = |v: &Option<Option<String>>| v.clone().map(|m| m.map(|m| m.trim().to_string()));
+    let (chat_before, title_before) = (get(conn, CHAT_MODEL)?, get(conn, TITLE_MODEL)?);
+    let chat_after = trimmed(&change.chat_model).unwrap_or_else(|| chat_before.clone());
+    let title_after = trimmed(&change.title_model).unwrap_or_else(|| title_before.clone());
+    if chat_after != chat_before && change.chat_reasoning.is_none() {
+        change.chat_reasoning = Some(None);
+    }
+    if title_after.as_ref().or(chat_after.as_ref())
+        != title_before.as_ref().or(chat_before.as_ref())
+        && change.title_reasoning.is_none()
+    {
+        change.title_reasoning = Some(None);
+    }
     let mut writes: Vec<(&str, Option<String>)> = Vec::new();
     if let Some(key) = change.openrouter_api_key {
         let key = key.map(|k| k.expose_secret().trim().to_string());
@@ -116,6 +159,27 @@ pub fn apply(
         if let Some(v) = value {
             let v = v.map(|m| m.trim().to_string());
             if v.as_deref().is_some_and(|m| !valid_model_id(m)) {
+                return Err(SettingsError::Invalid(what));
+            }
+            writes.push((name, v));
+        }
+    }
+    for (name, value, what) in [
+        (
+            CHAT_REASONING,
+            change.chat_reasoning,
+            "chat_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
+        ),
+        (
+            TITLE_REASONING,
+            change.title_reasoning,
+            "title_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
+        ),
+    ] {
+        if let Some(v) = value {
+            if v.as_deref()
+                .is_some_and(|e| !REASONING_EFFORTS.contains(&e))
+            {
                 return Err(SettingsError::Invalid(what));
             }
             writes.push((name, v));
@@ -195,6 +259,8 @@ mod tests {
                 openrouter_api_key_set: true,
                 chat_model: Some("provider/big".into()),
                 title_model: None,
+                chat_reasoning: None,
+                title_reasoning: None,
             }
         );
         let s = apply(
@@ -218,6 +284,8 @@ mod tests {
             serde_json::json!({"chat_model": "ok/model", "openrouter_api_key": ""}),
             serde_json::json!({"chat_model": "ok/model", "title_model": "no spaces/allowed here"}),
             serde_json::json!({"chat_model": ""}),
+            serde_json::json!({"chat_model": "ok/model", "chat_reasoning": "High"}),
+            serde_json::json!({"title_reasoning": "extreme"}),
         ] {
             assert!(
                 matches!(
@@ -231,6 +299,50 @@ mod tests {
         assert!(
             serde_json::from_value::<SettingsChange>(serde_json::json!({"model": "x"})).is_err()
         );
+    }
+
+    #[test]
+    fn a_new_model_starts_at_its_default_reasoning() {
+        let c = db();
+        apply(
+            &c,
+            change(serde_json::json!({
+                "chat_model": "a/thinker", "chat_reasoning": "xhigh",
+                "title_model": "a/small", "title_reasoning": "none",
+            })),
+            0,
+        )
+        .unwrap();
+        // Changing the level alone keeps the model; changing the model
+        // alone resets its level; both together keep the new level.
+        let s = apply(&c, change(serde_json::json!({"chat_reasoning": "low"})), 1).unwrap();
+        assert_eq!(s.chat_reasoning.as_deref(), Some("low"));
+        // Choosing the same model again keeps it.
+        let s = apply(
+            &c,
+            change(serde_json::json!({"chat_model": "a/thinker"})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.chat_reasoning.as_deref(), Some("low"));
+        let s = apply(&c, change(serde_json::json!({"chat_model": "b/other"})), 2).unwrap();
+        assert_eq!(s.chat_reasoning, None);
+        assert_eq!(s.title_reasoning.as_deref(), Some("none"));
+        let s = apply(
+            &c,
+            change(serde_json::json!({"title_model": "b/tiny", "title_reasoning": "minimal"})),
+            3,
+        )
+        .unwrap();
+        assert_eq!(s.title_reasoning.as_deref(), Some("minimal"));
+        // Clearing the title model (back to the chat model) clears its level.
+        let s = apply(&c, change(serde_json::json!({"title_model": null})), 4).unwrap();
+        assert_eq!(s.title_reasoning, None);
+        // Titles now follow the chat model, so a new chat model resets both.
+        let s = apply(&c, change(serde_json::json!({"title_reasoning": "low"})), 5).unwrap();
+        assert_eq!(s.title_reasoning.as_deref(), Some("low"));
+        let s = apply(&c, change(serde_json::json!({"chat_model": "c/new"})), 6).unwrap();
+        assert_eq!(s.title_reasoning, None);
     }
 
     #[test]
