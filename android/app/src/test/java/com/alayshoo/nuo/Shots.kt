@@ -16,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -493,9 +492,14 @@ class Shots {
         advance(1_500)
         save("holdings_edit_product")
         // The form scrolls: its delete button sits below the fold.
-        compose.onNodeWithText("Delete product").performScrollTo().performClick()
+        // performScrollTo needs the clock running, so a swipe instead.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 40f, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithText("Delete product").performClick()
         advance(500)
-        compose.onNodeWithText("Delete Vanguard FTSE All-World and its history? Tap again to delete").performScrollTo().performClick()
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 40f, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithText("Delete Vanguard FTSE All-World and its history? Tap again to delete").performClick()
         advance(2_000)
         // Gone, and its page with it: back on the institution.
         compose.onNodeWithTag("institution-3").assertExists()
