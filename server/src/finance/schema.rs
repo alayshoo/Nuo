@@ -9,6 +9,7 @@ pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     LEDGER,
     GOALS,
+    VIEWS,
 ];
 
 const LEDGER: &str = "
@@ -143,6 +144,47 @@ CREATE TABLE goals (
     series TEXT NOT NULL CHECK (series IN ('teal','saffron','magenta','violet','jade','cobalt','lime','coral')),
     created_at INTEGER NOT NULL
 );
+";
+
+/// Joins the model would otherwise write again and again (and sometimes
+/// get wrong), for its read-only queries. Nothing in the server reads them.
+const VIEWS: &str = "
+CREATE VIEW v_categories AS
+SELECT c.id, c.name, c.kind, coalesce(c.series, p.series) AS series,
+       c.parent_id, p.name AS parent_name,
+       CASE WHEN p.id IS NULL THEN c.name ELSE p.name || ' › ' || c.name END AS full_name
+FROM categories c LEFT JOIN categories p ON p.id = c.parent_id;
+
+CREATE VIEW v_products AS
+SELECT p.id, p.name, p.institution_id, i.name AS institution, i.type AS institution_type,
+       p.asset_class_id, a.name AS asset_class, a.is_liability,
+       p.currency, p.identifier, p.archived, p.record_id
+FROM products p
+JOIN institutions i ON i.id = p.institution_id
+JOIN asset_classes a ON a.id = p.asset_class_id;
+
+CREATE VIEW v_transactions AS
+SELECT t.id, t.date, t.amount, t.description, t.counterparty, t.kind,
+       t.product_id, p.name AS product, i.name AS institution, p.currency,
+       t.category_id, c.name AS category, pc.name AS parent_category,
+       coalesce(pc.id, c.id) AS top_category_id, coalesce(pc.name, c.name) AS top_category,
+       t.transfer_group, t.quantity, t.fx_rate, t.record_id
+FROM transactions t
+JOIN products p ON p.id = t.product_id
+JOIN institutions i ON i.id = p.institution_id
+LEFT JOIN categories c ON c.id = t.category_id
+LEFT JOIN categories pc ON pc.id = c.parent_id;
+
+CREATE VIEW v_latest_snapshots AS
+SELECT s.product_id, vp.name AS product, vp.institution, vp.asset_class, vp.is_liability,
+       vp.currency, vp.archived, s.date, s.value,
+       CASE WHEN vp.is_liability = 0 THEN s.value
+            WHEN substr(s.value, 1, 1) = '-' THEN substr(s.value, 2)
+            ELSE '-' || s.value END AS signed_value,
+       s.quantity, s.unit_price
+FROM snapshots s
+JOIN v_products vp ON vp.id = s.product_id
+WHERE s.date = (SELECT max(date) FROM snapshots s2 WHERE s2.product_id = s.product_id);
 ";
 
 /// Ledger tables in an order that respects foreign keys when inserting

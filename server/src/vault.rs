@@ -389,6 +389,19 @@ impl Vaults {
         Ok(f(conn)?)
     }
 
+    /// Like [`Vaults::with_conn`], with the connection mutable: for work
+    /// that sets hooks (an authorizer, a progress handler) for a moment.
+    /// Whatever `f` sets, it must clear before returning.
+    pub fn with_conn_mut<R, E: From<VaultError>>(
+        &self,
+        domain: Domain,
+        f: impl FnOnce(&mut Connection) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut held = self.open[&domain].conn.lock().unwrap();
+        let conn = held.as_mut().ok_or(VaultError::Locked)?;
+        f(conn)
+    }
+
     /// Like [`Vaults::with_conn`] for work with its own error type.
     pub fn with_conn_try<R, E: From<VaultError>>(
         &self,

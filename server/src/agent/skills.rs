@@ -1,0 +1,228 @@
+//! Skills: instructions and tools the model loads only when it needs them.
+//!
+//! Each skill is a Markdown file in `skills/`, compiled in. A header names
+//! it, says in one line when it is useful (that line is all the system
+//! prompt carries) and lists the tools it adds; the rest is what the model
+//! reads when it loads the skill:
+//!
+//! ```text
+//! ---
+//! name: finance
+//! description: The user's accounts, transactions, balances and goals.
+//! tools: finance_query
+//! ---
+//! Instructions...
+//! ```
+//!
+//! Loading is per conversation and stays: the skills a conversation loaded
+//! are stored with it (`chat::loaded_skills`), and their tools are sent with
+//! every later model call.
+
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+use serde_json::json;
+
+use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
+
+#[derive(Debug, PartialEq)]
+pub struct Skill {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub tools: Vec<&'static str>,
+    pub instructions: &'static str,
+}
+
+const SOURCES: &[(&str, &str)] = &[("finance.md", include_str!("skills/finance.md"))];
+
+static CATALOG: LazyLock<Vec<Skill>> = LazyLock::new(|| {
+    SOURCES
+        .iter()
+        .map(|(file, src)| parse(src).unwrap_or_else(|e| panic!("skills/{file}: {e}")))
+        .collect()
+});
+
+/// Every skill there is, whether or not its tools are available here.
+pub fn catalog() -> &'static [Skill] {
+    &CATALOG
+}
+
+fn parse(src: &'static str) -> Result<Skill, String> {
+    let rest = src
+        .strip_prefix("---\n")
+        .ok_or("must start with a --- header")?;
+    let (header, body) = rest
+        .split_once("\n---\n")
+        .ok_or("header not closed by ---")?;
+    let (mut name, mut description, mut tools) = (None, None, None);
+    for line in header.lines().filter(|l| !l.trim().is_empty()) {
+        let (key, value) = line
+            .split_once(':')
+            .ok_or_else(|| format!("bad header line {line:?}"))?;
+        let value = value.trim();
+        match key.trim() {
+            "name" => name = Some(value),
+            "description" => description = Some(value),
+            "tools" => {
+                tools = Some(
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .collect(),
+                )
+            }
+            k => return Err(format!("unknown header key {k:?}")),
+        }
+    }
+    let skill = Skill {
+        name: name.filter(|n| !n.is_empty()).ok_or("no name")?,
+        description: description
+            .filter(|d| !d.is_empty())
+            .ok_or("no description")?,
+        tools: tools.unwrap_or_default(),
+        instructions: body.trim(),
+    };
+    if !skill
+        .name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(format!(
+            "name {:?}: lowercase letters, digits, _",
+            skill.name
+        ));
+    }
+    Ok(skill)
+}
+
+/// `load_skill`: gives the model a skill's instructions and, from its next
+/// call on, the skill's tools.
+pub struct LoadSkill {
+    skills: Vec<&'static Skill>,
+}
+
+impl LoadSkill {
+    pub const NAME: &'static str = "load_skill";
+
+    pub fn new(skills: Vec<&'static Skill>) -> Self {
+        Self { skills }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    name: String,
+}
+
+impl Tool for LoadSkill {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn description(&self) -> String {
+        "Load one of the skills listed in the system prompt: returns its instructions, \
+         and its tools are available from your next step for the rest of the conversation. \
+         Load a skill before working in its area; a skill stays loaded, so load it once."
+            .into()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "enum": self.skills.iter().map(|s| s.name).collect::<Vec<_>>(),
+                    "description": "The skill's name."
+                }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        args: serde_json::Value,
+    ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
+        Box::pin(async move {
+            let Args { name } = parse_args(args)?;
+            let skill = self.skills.iter().find(|s| s.name == name).ok_or_else(|| {
+                ToolError::InvalidArguments(format!(
+                    "no skill {name:?}; there are: {}",
+                    self.skills
+                        .iter()
+                        .map(|s| s.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            if !ctx.skills.insert(skill.name.to_owned()) {
+                return Ok(format!(
+                    "The {} skill is already loaded; its instructions are earlier in this conversation.",
+                    skill.name
+                )
+                .into());
+            }
+            ctx.skills_loaded.push(skill.name.to_owned());
+            let tools = if skill.tools.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nTools now available: {}.", skill.tools.join(", "))
+            };
+            Ok(format!("{}{tools}", skill.instructions).into())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_skill_file_parses_with_a_unique_name() {
+        let names: std::collections::BTreeSet<_> = catalog().iter().map(|s| s.name).collect();
+        assert_eq!(names.len(), catalog().len());
+        assert!(catalog().iter().all(|s| !s.instructions.is_empty()));
+    }
+
+    #[test]
+    fn parses_the_header() {
+        let s =
+            parse("---\nname: x_1\ndescription: When.\ntools: a, b\n---\n\nDo this.\n").unwrap();
+        assert_eq!(
+            s,
+            Skill {
+                name: "x_1",
+                description: "When.",
+                tools: vec!["a", "b"],
+                instructions: "Do this.",
+            }
+        );
+        assert!(parse("name: x\n---\nbody").is_err());
+        assert!(parse("---\nname: X\ndescription: d\n---\nb").is_err());
+        assert!(parse("---\nname: x\n---\nb").is_err());
+        assert!(parse("---\nname: x\ndescription: d\nfoo: 1\n---\nb").is_err());
+    }
+
+    #[tokio::test]
+    async fn loading_twice_returns_the_instructions_once() {
+        let skill: &'static Skill = Box::leak(Box::new(
+            parse("---\nname: s\ndescription: d\ntools: t\n---\nRead me.").unwrap(),
+        ));
+        let tool = LoadSkill::new(vec![skill]);
+        let mut ctx = TurnContext::default();
+        let first = tool.call(&mut ctx, json!({"name": "s"})).await.unwrap();
+        assert_eq!(first, "Read me.\n\nTools now available: t.");
+        let again = tool.call(&mut ctx, json!({"name": "s"})).await.unwrap();
+        assert!(again.as_str().unwrap().contains("already loaded"));
+        assert_eq!(ctx.skills_loaded, ["s"]);
+        assert!(matches!(
+            tool.call(&mut ctx, json!({"name": "nope"})).await,
+            Err(ToolError::InvalidArguments(_))
+        ));
+    }
+}

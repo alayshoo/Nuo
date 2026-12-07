@@ -24,6 +24,13 @@ pub const MIGRATIONS: &[&str] = &[
     CONVERSATIONS,
     // The model's reasoning in words, for the app; never replayed to the model.
     "ALTER TABLE messages ADD COLUMN reasoning TEXT",
+    // Skills each conversation loaded: their tools stay offered in it.
+    "CREATE TABLE conversation_skills (
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        skill TEXT NOT NULL,
+        turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        PRIMARY KEY (conversation_id, skill)
+    )",
 ];
 
 const CONVERSATIONS: &str = "
@@ -151,6 +158,16 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         })
     })?
     .collect()
+}
+
+/// The skills a conversation has loaded.
+pub fn loaded_skills(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    conn.prepare("SELECT skill FROM conversation_skills WHERE conversation_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect()
 }
 
 /// The conversation's files for the next turn: the newest version of each
@@ -283,6 +300,14 @@ pub fn save_turn(
         ])?;
     }
     drop(insert);
+
+    for skill in &turn.skills_loaded {
+        tx.execute(
+            "INSERT OR IGNORE INTO conversation_skills (conversation_id, skill, turn_id)
+             VALUES (?1, ?2, ?3)",
+            params![conversation_id, skill, turn_id],
+        )?;
+    }
 
     let mut file_ids = Vec::with_capacity(turn.files.len());
     for f in &turn.files {
@@ -590,6 +615,7 @@ mod tests {
                 cost_usd: 0.01,
             },
             files,
+            skills_loaded: vec![],
         }
     }
 
@@ -598,6 +624,28 @@ mod tests {
             name: name.into(),
             bytes: bytes.to_vec(),
         }
+    }
+
+    #[test]
+    fn loaded_skills_stay_with_their_conversation() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.skills_loaded = vec!["finance".into()];
+        let id = save_turn(&c, None, "hi", None, "m", 0, &t)
+            .unwrap()
+            .conversation_id;
+        // Loading it again later changes nothing.
+        save_turn(&c, Some(id), "again", None, "m", 1, &t).unwrap();
+        let other = save_turn(&c, None, "x", None, "m", 0, &turn("ok", vec![]))
+            .unwrap()
+            .conversation_id;
+        assert_eq!(
+            loaded_skills(&c, id).unwrap(),
+            ["finance".to_string()].into()
+        );
+        assert!(loaded_skills(&c, other).unwrap().is_empty());
+        assert!(delete(&c, id).unwrap());
+        assert!(loaded_skills(&c, id).unwrap().is_empty());
     }
 
     #[test]

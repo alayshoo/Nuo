@@ -24,7 +24,10 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage, tools::Workspace},
+    agent::{
+        Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
+        tools::{TurnContext, Workspace},
+    },
     auth::DeviceAuth,
     chat,
     finance::{
@@ -179,6 +182,8 @@ struct AgentStatus {
     model: String,
     title_model: String,
     tools: Vec<&'static str>,
+    /// Skills the model can load (their tools are in `tools` too).
+    skills: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -201,6 +206,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
             model: a.model_id().into(),
             title_model: a.title_model_id().into(),
             tools: a.tool_names(),
+            skills: a.skill_names(),
         }),
     })
 }
@@ -691,8 +697,8 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, files) = match body.conversation_id {
-            None => (Vec::new(), Workspace::default()),
+        let (mut history, mut ctx) = match body.conversation_id {
+            None => (Vec::new(), TurnContext::default()),
             Some(id) => chat_db(&state, move |c| {
                 if !chat::exists(c, id)? {
                     return Ok(None);
@@ -701,12 +707,17 @@ async fn start_turn(
                     chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
                 Ok(Some((
                     chat::history(c, id)?,
-                    Workspace::seeded(files, left_out),
+                    TurnContext {
+                        workspace: Workspace::seeded(files, left_out),
+                        skills: chat::loaded_skills(c, id)?,
+                        ..TurnContext::default()
+                    },
                 )))
             })
             .await?
             .ok_or(ApiError::ConversationNotFound)?,
         };
+        ctx.vaults = Some(state.vaults.clone());
         history.push(Message::user(message.clone()));
 
         let started_at = chrono::Utc::now().timestamp_millis();
@@ -714,7 +725,7 @@ async fn start_turn(
         let (turn, title) = match body.conversation_id {
             None => {
                 let (turn, title) = tokio::join!(
-                    agent.run_turn_live(history, files, events),
+                    agent.run_turn_live(history, ctx, events),
                     agent.title(&message)
                 );
                 if let (Err(_), Some(u)) = (&turn, title.as_ref().and_then(|t| t.usage.as_ref())) {
@@ -727,7 +738,7 @@ async fn start_turn(
                 }
                 (turn?, title)
             }
-            Some(_) => (agent.run_turn_live(history, files, events).await?, None),
+            Some(_) => (agent.run_turn_live(history, ctx, events).await?, None),
         };
         let mut turn = turn;
         let title = title.and_then(|t| {

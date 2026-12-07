@@ -2,23 +2,28 @@
 //! `prompts/systemPrompt.md`, compiled into the binary; it is filled in per
 //! turn with today's date and the tools actually available.
 //!
-//! The template knows three markers, each on a line of its own for the
-//! blocks:
+//! The template knows these markers, the blocks and `{{skills}}` each on a
+//! line of its own:
 //!
 //! - `{{today}}`: the date, e.g. `Saturday 2026-12-05`.
-//! - `{{#if tool:NAME}}` … `{{/if}}`: kept only when tool NAME is available.
+//! - `{{#if tool:NAME}}` … `{{/if}}`: kept only when tool NAME is available
+//!   from the start (not one a skill adds).
 //! - `{{#if no_tools}}` … `{{/if}}`: kept only when no tool is.
+//! - `{{#if skills}}` … `{{/if}}`: kept only when there are skills to load.
+//! - `{{skills}}`: one line per skill, `- name: description`.
 
-use super::tools::Registry;
+use super::skills::Skill;
 
 const SYSTEM_PROMPT: &str = include_str!("prompts/systemPrompt.md");
 
-pub fn system_prompt(tools: &Registry) -> String {
+/// `tools`: the tools available from the start; `skills`: those the model
+/// can load.
+pub fn system_prompt(tools: &[&str], skills: &[&Skill]) -> String {
     let today = chrono::Local::now().format("%A %Y-%m-%d").to_string();
-    render(SYSTEM_PROMPT, &today, tools)
+    render(SYSTEM_PROMPT, &today, tools, skills)
 }
 
-fn render(template: &str, today: &str, tools: &Registry) -> String {
+fn render(template: &str, today: &str, tools: &[&str], skills: &[&Skill]) -> String {
     let mut out = String::with_capacity(template.len());
     // Whether the lines being read are kept: false inside a block whose
     // condition doesn't hold. Blocks don't nest.
@@ -31,8 +36,9 @@ fn render(template: &str, today: &str, tools: &Registry) -> String {
         {
             keep = match cond.trim() {
                 "no_tools" => tools.is_empty(),
+                "skills" => !skills.is_empty(),
                 c => match c.strip_prefix("tool:") {
-                    Some(name) => tools.get(name.trim()).is_some(),
+                    Some(name) => tools.contains(&name.trim()),
                     None => panic!("systemPrompt.md: unknown condition {c:?}"),
                 },
             };
@@ -42,60 +48,57 @@ fn render(template: &str, today: &str, tools: &Registry) -> String {
             keep = true;
             continue;
         }
-        if keep {
-            out.push_str(&line.replace("{{today}}", today));
-            out.push('\n');
+        if !keep {
+            continue;
         }
+        if marker == "{{skills}}" {
+            for s in skills {
+                out.push_str(&format!("- {}: {}\n", s.name, s.description));
+            }
+            continue;
+        }
+        out.push_str(&line.replace("{{today}}", today));
+        out.push('\n');
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::agent::tools::{BoxFuture, Tool, ToolError, TurnContext};
 
-    struct Named(&'static str);
-
-    impl Tool for Named {
-        fn name(&self) -> &'static str {
-            self.0
-        }
-        fn description(&self) -> String {
-            String::new()
-        }
-        fn parameters(&self) -> serde_json::Value {
-            serde_json::json!({})
-        }
-        fn call<'a>(
-            &'a self,
-            _: &'a mut TurnContext,
-            _: serde_json::Value,
-        ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
-            Box::pin(async { Ok(serde_json::Value::Null) })
+    fn skill() -> Skill {
+        Skill {
+            name: "finance",
+            description: "Money.",
+            tools: vec!["finance_query"],
+            instructions: "",
         }
     }
 
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&Registry::new());
+        let p = system_prompt(&[], &[]);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
     #[test]
     fn keeps_only_the_blocks_for_the_tools_there_are() {
-        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &Registry::new());
+        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[]);
         assert!(none.contains("Today is Saturday 2026-12-05.\n"));
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
         assert!(!none.contains("{{"), "{none}");
 
-        let mut tools = Registry::new();
-        tools.register(Arc::new(Named("run_python")));
-        let with = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &tools);
+        let s = skill();
+        let with = render(
+            SYSTEM_PROMPT,
+            "Saturday 2026-12-05",
+            &["run_python", "load_skill"],
+            &[&s],
+        );
         assert!(with.contains("run_python"));
+        assert!(with.contains("- finance: Money.\n"), "{with}");
         assert!(!with.contains("no tools"));
         assert!(!with.contains("{{"), "{with}");
     }
@@ -115,15 +118,18 @@ mod tests {
                         {{#if no_tools}}\n\
                         - No tools.\n\
                         {{/if}}\n\
+                        {{#if skills}}\n\
+                        Skills:\n\
+                        {{skills}}\n\
+                        {{/if}}\n\
                         Bye.\n";
-        let mut tools = Registry::new();
-        tools.register(Arc::new(Named("run_python")));
+        let s = skill();
         assert_eq!(
-            render(template, "Saturday 2026-12-05", &tools),
-            "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nBye.\n"
+            render(template, "Saturday 2026-12-05", &["run_python"], &[&s]),
+            "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nSkills:\n- finance: Money.\nBye.\n"
         );
         assert_eq!(
-            render(template, "x", &Registry::new()),
+            render(template, "x", &[], &[]),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
@@ -134,6 +140,6 @@ mod tests {
     fn the_template_is_well_formed() {
         let opens = SYSTEM_PROMPT.matches("{{#if ").count();
         assert_eq!(opens, SYSTEM_PROMPT.matches("{{/if}}").count());
-        render(SYSTEM_PROMPT, "x", &Registry::new());
+        render(SYSTEM_PROMPT, "x", &[], &[]);
     }
 }

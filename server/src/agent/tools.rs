@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     gateway::{FunctionSpec, ToolSpec},
     python::File,
+    vault::Vaults,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -47,9 +48,26 @@ pub fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, Too
 }
 
 /// State that lives for one turn and that tools share.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TurnContext {
     pub workspace: Workspace,
+    /// The vaults, for tools that read the user's data. None in tests that
+    /// don't need them; such tools then say the data isn't available.
+    pub vaults: Option<Arc<Vaults>>,
+    /// Skills loaded in this conversation, earlier turns included: their
+    /// tools are offered to the model.
+    pub skills: BTreeSet<String>,
+    /// Those loaded during this turn, in order: stored with the turn.
+    pub skills_loaded: Vec<String>,
+}
+
+impl From<Workspace> for TurnContext {
+    fn from(workspace: Workspace) -> Self {
+        Self {
+            workspace,
+            ..Self::default()
+        }
+    }
 }
 
 /// Files produced during a turn (charts, CSVs, data tools' extracts). Python
@@ -165,9 +183,11 @@ impl Registry {
         self.tools.is_empty()
     }
 
-    pub fn specs(&self) -> Vec<ToolSpec> {
+    /// Definitions of the tools `offer` accepts, for the model.
+    pub fn specs(&self, offer: impl Fn(&str) -> bool) -> Vec<ToolSpec> {
         self.tools
             .values()
+            .filter(|t| offer(t.name()))
             .map(|t| ToolSpec {
                 kind: "function",
                 function: FunctionSpec {

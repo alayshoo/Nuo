@@ -3,7 +3,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nuo_server::{
-    agent::{Agent, AgentConfig, python_tool::RunPython, tools::Registry},
+    agent::{
+        Agent, AgentConfig, finance_tools::FinanceQuery, python_tool::RunPython, tools::Registry,
+    },
     api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
     config::Config,
@@ -149,6 +151,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
 /// off with a warning rather than stopping the server.
 async fn agent_builder(config: &Config) -> AgentBuilder {
     let mut tools = Registry::new();
+    tools.register(Arc::new(FinanceQuery));
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
         Ok(sandbox) => match sandbox.probe().await {

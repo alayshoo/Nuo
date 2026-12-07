@@ -8,8 +8,10 @@
 //!
 //! Logs carry tool names, timings and counts, never arguments or results.
 
+pub mod finance_tools;
 pub mod prompt;
 pub mod python_tool;
+pub mod skills;
 pub mod title;
 pub mod tools;
 
@@ -210,6 +212,9 @@ pub struct Turn {
     /// Files written during this turn.
     #[serde(skip)]
     pub files: Vec<File>,
+    /// Skills loaded during this turn, stored with the conversation.
+    #[serde(skip)]
+    pub skills_loaded: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -225,20 +230,57 @@ pub struct Agent {
     model_id: String,
     tools: Registry,
     cfg: AgentConfig,
+    /// Skills whose tools are all here, so the model can load them.
+    skills: Vec<&'static skills::Skill>,
 }
 
 impl Agent {
     pub fn new(
         model: Arc<dyn ChatModel>,
         model_id: String,
-        tools: Registry,
+        mut tools: Registry,
         cfg: AgentConfig,
     ) -> Self {
+        let skills: Vec<&'static skills::Skill> = skills::catalog()
+            .iter()
+            .filter(|s| {
+                let missing: Vec<_> = s.tools.iter().filter(|t| tools.get(t).is_none()).collect();
+                if !missing.is_empty() {
+                    tracing::warn!(
+                        skill = s.name,
+                        ?missing,
+                        "skill disabled: its tools aren't here"
+                    );
+                }
+                missing.is_empty()
+            })
+            .collect();
+        if !skills.is_empty() {
+            tools.register(Arc::new(skills::LoadSkill::new(skills.clone())));
+        }
         Self {
             model,
             model_id,
             tools,
             cfg,
+            skills,
+        }
+    }
+
+    /// The skill a tool belongs to, if any: such a tool is offered only
+    /// once its skill is loaded.
+    fn skill_of(tool: &str) -> Option<&'static str> {
+        skills::catalog()
+            .iter()
+            .find(|s| s.tools.contains(&tool))
+            .map(|s| s.name)
+    }
+
+    /// Whether the model may call `tool` now, with `loaded` skills.
+    fn offered(&self, tool: &str, loaded: &std::collections::BTreeSet<String>) -> bool {
+        match Self::skill_of(tool) {
+            None => true,
+            Some(skill) => loaded.contains(skill),
         }
     }
 
@@ -265,6 +307,11 @@ impl Agent {
         self.tools.names()
     }
 
+    /// The skills the model can load here.
+    pub fn skill_names(&self) -> Vec<&'static str> {
+        self.skills.iter().map(|s| s.name).collect()
+    }
+
     /// Run one turn. `history` is the conversation so far, ending with the
     /// user's new message; the system prompt is the server's, never the
     /// caller's. `workspace` holds the conversation's files so far, which
@@ -272,9 +319,9 @@ impl Agent {
     pub async fn run_turn(
         &self,
         history: Vec<Message>,
-        workspace: tools::Workspace,
+        ctx: impl Into<TurnContext>,
     ) -> Result<Turn, AgentError> {
-        self.run_turn_live(history, workspace, None).await
+        self.run_turn_live(history, ctx, None).await
     }
 
     /// [`Agent::run_turn`], telling `events` what happens as it happens:
@@ -282,9 +329,14 @@ impl Agent {
     pub async fn run_turn_live(
         &self,
         history: Vec<Message>,
-        workspace: tools::Workspace,
+        ctx: impl Into<TurnContext>,
         events: Option<EventSink>,
     ) -> Result<Turn, AgentError> {
+        let mut ctx: TurnContext = ctx.into();
+        // Skills stored with the conversation that this server no longer
+        // has are dropped: their tools can't be offered.
+        ctx.skills
+            .retain(|s| self.skills.iter().any(|k| k.name == s));
         let emit = |e: TurnEvent| {
             if let Some(sink) = &events {
                 sink(e)
@@ -293,12 +345,16 @@ impl Agent {
         validate_history(&history)?;
         let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
         let mut messages = Vec::with_capacity(history.len() + 8);
-        messages.push(Message::system(prompt::system_prompt(&self.tools)));
-        messages.extend(self.replayable(history));
+        let base: Vec<&str> = self
+            .tools
+            .names()
+            .into_iter()
+            .filter(|t| Self::skill_of(t).is_none())
+            .collect();
+        messages.push(Message::system(prompt::system_prompt(&base, &self.skills)));
+        messages.extend(self.replayable(history, &ctx.skills));
         let first_new = messages.len();
 
-        let specs = self.tools.specs();
-        let mut ctx = TurnContext { workspace };
         let mut trace = Vec::new();
         let mut usage = TurnUsage::default();
         let mut round = 0;
@@ -311,7 +367,8 @@ impl Agent {
             let request = ChatRequest {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
-                tools: specs.clone(),
+                // Again each round: a skill loaded in the last one adds its tools.
+                tools: self.tools.specs(|t| self.offered(t, &ctx.skills)),
                 max_tokens: Some(self.max_tokens()),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
@@ -430,6 +487,7 @@ impl Agent {
             trace,
             usage,
             files: ctx.workspace.into_changed(),
+            skills_loaded: ctx.skills_loaded,
         })
     }
 
@@ -438,11 +496,18 @@ impl Agent {
     /// providers reject the request outright when it carries tool calls but
     /// no definitions, so every exchange between the user's messages is
     /// folded into one plain assistant message instead.
-    fn replayable(&self, history: Vec<Message>) -> Vec<Message> {
+    fn replayable(
+        &self,
+        history: Vec<Message>,
+        loaded: &std::collections::BTreeSet<String>,
+    ) -> Vec<Message> {
         let missing = history
             .iter()
             .flat_map(|m| m.tool_calls.iter().flatten())
-            .any(|c| self.tools.get(&c.function.name).is_none());
+            .any(|c| {
+                self.tools.get(&c.function.name).is_none()
+                    || !self.offered(&c.function.name, loaded)
+            });
         if !missing {
             return history;
         }
@@ -502,11 +567,20 @@ impl Agent {
         } else {
             serde_json::from_str(raw)
         };
-        let outcome = match (self.tools.get(&call.function.name), &parsed) {
+        let name = call.function.name.as_str();
+        let outcome = match (self.tools.get(name), &parsed) {
+            (Some(_), _) if !self.offered(name, &ctx.skills) => Err(ToolError::Failed(format!(
+                "{name} belongs to the {} skill: call load_skill first",
+                Self::skill_of(name).unwrap_or_default()
+            ))),
             (None, _) => Err(ToolError::Failed(format!(
-                "unknown tool {:?}; available: {}",
-                call.function.name,
-                self.tools.names().join(", ")
+                "unknown tool {name:?}; available: {}",
+                self.tools
+                    .names()
+                    .into_iter()
+                    .filter(|t| self.offered(t, &ctx.skills))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))),
             (_, Err(e)) => Err(ToolError::InvalidArguments(format!(
                 "arguments are not valid JSON: {e}"
@@ -526,6 +600,9 @@ impl Agent {
             "tool call"
         );
         let (ok, error, body) = match outcome {
+            // Text (a skill's instructions) goes to the model as it is,
+            // not as a JSON string full of escapes.
+            Ok(serde_json::Value::String(text)) => (true, None, text),
             Ok(v) => (true, None, v.to_string()),
             Err(e) => {
                 let msg = e.to_string();
@@ -798,6 +875,98 @@ mod tests {
         let mut tools = Registry::new();
         tools.register(Arc::new(Add));
         Agent::new(model, "m".into(), tools, cfg)
+    }
+
+    fn tool_names(r: &ChatRequest) -> Vec<String> {
+        r.tools.iter().map(|t| t.function.name.clone()).collect()
+    }
+
+    fn finance_agent(model: Arc<Scripted>) -> Agent {
+        let mut tools = Registry::new();
+        tools.register(Arc::new(Add));
+        tools.register(Arc::new(finance_tools::FinanceQuery));
+        Agent::new(model, "m".into(), tools, AgentConfig::default())
+    }
+
+    #[tokio::test]
+    async fn a_skill_adds_its_tools_once_loaded() {
+        let model = Scripted::new(vec![
+            calls(&[("c1", "finance_query", r#"{"sql":"SELECT 1"}"#)]),
+            calls(&[("c2", "load_skill", r#"{"name":"finance"}"#)]),
+            calls(&[("c3", "finance_query", r#"{"sql":"SELECT 1"}"#)]),
+            answer("done"),
+        ]);
+        let agent = finance_agent(model.clone());
+        let turn = agent
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.skills_loaded, ["finance"]);
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(tool_names(&seen[0]), ["add", "load_skill"]);
+        assert_eq!(tool_names(&seen[2]), ["add", "finance_query", "load_skill"]);
+        assert!(
+            seen[0].messages[0]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("- finance: ")
+        );
+        // Called before loading: refused, with what to do.
+        assert!(
+            turn.trace[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("load_skill first")
+        );
+        // The instructions come back as plain text.
+        assert!(
+            turn.messages[3]
+                .content
+                .as_deref()
+                .unwrap()
+                .starts_with("# Finance")
+        );
+        // Loaded: it runs (and says the data isn't there, in this test).
+        assert_eq!(
+            turn.trace[2].error.as_deref(),
+            Some("the finance data isn't available right now")
+        );
+    }
+
+    #[tokio::test]
+    async fn skills_loaded_earlier_are_offered_from_the_start() {
+        let model = Scripted::new(vec![answer("ok")]);
+        let agent = finance_agent(model.clone());
+        let ctx = TurnContext {
+            skills: ["finance".to_string(), "gone".to_string()].into(),
+            ..TurnContext::default()
+        };
+        let turn = agent.run_turn(history(), ctx).await.unwrap();
+        assert!(turn.skills_loaded.is_empty());
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(tool_names(&seen[0]), ["add", "finance_query", "load_skill"]);
+    }
+
+    #[tokio::test]
+    async fn no_skills_without_their_tools() {
+        let model = Scripted::new(vec![answer("ok")]);
+        let agent = agent(model.clone(), AgentConfig::default());
+        assert!(agent.skill_names().is_empty());
+        agent
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(tool_names(&seen[0]), ["add"]);
+        assert!(
+            !seen[0].messages[0]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("load_skill")
+        );
     }
 
     fn history() -> Vec<Message> {

@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use nuo_server::{
     agent::{
         Agent, AgentConfig, ChatModel,
+        finance_tools::FinanceQuery,
         python_tool::RunPython,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
@@ -593,6 +594,12 @@ fn python_call(id: &str, code: &str) -> Value {
             "function": {"name": "run_python", "arguments": json!({"code": code}).to_string()}}]}}]})
 }
 
+fn tool_call(id: &str, name: &str, args: Value) -> Value {
+    json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": null,
+        "tool_calls": [{"id": id, "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}}]}}]})
+}
+
 fn say(text: &str) -> Value {
     json!({"message": text})
 }
@@ -625,7 +632,7 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "title_model": "test/model", "tools": []})
+        json!({"model": "test/model", "title_model": "test/model", "tools": [], "skills": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
     assert_eq!(status_body["vaults"][3]["domain"], "settings");
@@ -1307,4 +1314,63 @@ async fn wrong_keys_from_one_address_dont_hold_up_another() {
         .call_from(phone, "POST", "/v1/pair", None, Some(right))
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_loaded_skill_reads_the_finance_vault_and_stays_loaded() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call(
+            "c2",
+            "finance_query",
+            json!({"sql": "SELECT count(*) AS n FROM v_transactions"}),
+        ),
+        answer("You have no transactions yet."),
+        answer("Still none."),
+    ]);
+    let mut tools = Registry::new();
+    tools.register(Arc::new(FinanceQuery));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, status) = h.authed("GET", "/v1/status", None).await;
+    assert_eq!(status["agent"]["skills"], json!(["finance"]));
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("How much did I spend?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["ok"] == true),
+        "{body}"
+    );
+    assert_eq!(
+        body["messages"][3]["content"],
+        r#"{"columns":["n"],"row_count":1,"rows":[[0]]}"#
+    );
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "And now?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = model.seen.lock().unwrap();
+    let names = |i: usize| -> Vec<String> {
+        seen[i]
+            .tools
+            .iter()
+            .map(|t| t.function.name.clone())
+            .collect()
+    };
+    assert_eq!(names(0), ["load_skill"]);
+    assert_eq!(names(1), ["finance_query", "load_skill"]);
+    // The next turn offers the skill's tools from its first call.
+    assert_eq!(names(3), ["finance_query", "load_skill"]);
 }
