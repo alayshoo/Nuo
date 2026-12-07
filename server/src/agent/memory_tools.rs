@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
+
+use super::lenient;
 use serde_json::json;
 
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
@@ -69,6 +71,7 @@ fn now() -> i64 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdArgs {
+    #[serde(deserialize_with = "lenient::int")]
     id: i64,
 }
 
@@ -109,13 +112,13 @@ impl Tool for ReadMemory {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WriteArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_int")]
     id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_text")]
     text: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_text")]
     summary: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
     pinned: Option<bool>,
 }
 

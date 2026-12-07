@@ -9,6 +9,7 @@
 //! Logs carry tool names, timings and counts, never arguments or results.
 
 pub mod finance_tools;
+pub mod lenient;
 pub mod memory_tools;
 pub mod prompt;
 pub mod python_tool;
@@ -575,11 +576,7 @@ impl Agent {
     ) -> (TraceStep, String) {
         let started = std::time::Instant::now();
         let raw = call.function.arguments.trim();
-        let parsed: Result<serde_json::Value, _> = if raw.is_empty() {
-            Ok(json!({}))
-        } else {
-            serde_json::from_str(raw)
-        };
+        let parsed = lenient::raw_arguments(raw);
         let name = call.function.name.as_str();
         let outcome = match (self.tools.get(name), &parsed) {
             (Some(_), _) if !self.offered(name, &ctx.skills) => Err(ToolError::Failed(format!(
@@ -595,8 +592,13 @@ impl Agent {
                     .collect::<Vec<_>>()
                     .join(", ")
             ))),
-            (_, Err(e)) => Err(ToolError::InvalidArguments(format!(
-                "arguments are not valid JSON: {e}"
+            (Some(tool), Err(e)) => Err(ToolError::InvalidArguments(format!(
+                "the arguments aren't valid JSON ({e}); send one JSON object{}",
+                tool.parameters()["properties"]
+                    .as_object()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| format!(" with {}", p.keys().cloned().collect::<Vec<_>>().join(", ")))
+                    .unwrap_or_default()
             ))),
             (Some(tool), Ok(args)) => {
                 ctx.call_id = call.id.clone();
@@ -1100,6 +1102,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sloppy_arguments_still_reach_the_tool() {
+        let model = Scripted::new(vec![
+            calls(&[
+                ("c1", "add", "```json\n{\"a\": 1, \"b\": 2}\n```"),
+                ("c2", "add", r#""{\"a\": 1, \"b\": 2, \"sleep_ms\": null}""#),
+                ("c3", "add", r#"{"a": 1, "b": 2} and then some"#),
+                ("c4", "add", "null"),
+            ]),
+            answer("done"),
+        ]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let ok: Vec<bool> = turn.trace.iter().map(|s| s.ok).collect();
+        assert_eq!(ok, [true, true, true, false]);
+        // No arguments at all is read as {}, and the error names what's missing.
+        assert!(
+            turn.trace[3]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("missing field `a`")
+        );
+    }
+
+    #[tokio::test]
     async fn bad_calls_become_errors_the_model_can_fix() {
         let model = Scripted::new(vec![
             calls(&[
@@ -1126,12 +1155,7 @@ mod tests {
                 .unwrap()
                 .contains("unknown tool")
         );
-        assert!(
-            results[1]["error"]
-                .as_str()
-                .unwrap()
-                .contains("not valid JSON")
-        );
+        assert!(results[1]["error"].as_str().unwrap().contains("valid JSON"));
         assert!(
             results[2]["error"]
                 .as_str()
