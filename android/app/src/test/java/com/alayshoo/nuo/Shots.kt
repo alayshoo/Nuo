@@ -273,7 +273,7 @@ class Shots {
         advance(1_500)
         row("To savings").performClick()
         advance(1_500)
-        compose.onNodeWithText("Only spending and income go in a category. This one is transfer.", substring = true).assertExists()
+        compose.onNodeWithText("Only spending and income go in a category. This one is a transfer.", substring = true).assertExists()
         save("txn_transfer")
         // Tapped above the sheet, it closes.
         compose.onRoot().performTouchInput { click(Offset(centerX, 200f)) }

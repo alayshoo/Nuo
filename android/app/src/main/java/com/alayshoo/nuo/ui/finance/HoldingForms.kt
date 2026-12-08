@@ -301,7 +301,15 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
         // Up here, where it's seen: the list below can run past the screen.
         Errors()
         if (kind == null) {
-            Note("Only spending and income go in a category. This one is ${t.kind.label.lowercase()}.")
+            val what = when (t.kind) {
+                TxKind.Transfer -> "a transfer"
+                TxKind.Trade -> "a trade"
+                TxKind.Dividend -> "a dividend"
+                TxKind.Interest -> "interest"
+                TxKind.Fee -> "a fee"
+                else -> t.kind.label.lowercase()
+            }
+            Note("Only spending and income go in a category. This one is $what.")
             return@Sheet
         }
         val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
