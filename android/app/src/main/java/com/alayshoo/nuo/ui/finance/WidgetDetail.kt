@@ -90,12 +90,14 @@ fun WidgetDetail(
     modifier: Modifier = Modifier,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
+    // A transaction opened from the list, to change its category.
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(onBack = { if (editing) editing = false else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
     Box(modifier.fillMaxSize().testTag("detail-${widget.id}")) {
         val range: @Composable () -> Unit = { PeriodToggle(period, { period = it }) }
-        Page {
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenTransaction provides { t -> form = Form.Tx(t.id).code }) { Page {
             when (val kind = widget.kind) {
                 is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range)
                 is WidgetKind.Line -> metrics(kind.metrics, data, range)
@@ -105,7 +107,7 @@ fun WidgetDetail(
                 is WidgetKind.Rows -> rows(kind.list, data, range)
                 is WidgetKind.Goal -> goal(kind.id, ledger)
             }
-        }
+        } }
         NuoTopBar(
             title = ledger.title(widget.kind), onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
             actions = {
@@ -116,6 +118,7 @@ fun WidgetDetail(
         EditPopover(editing, onDismiss = { editing = false }) {
             DashboardChoice(widget, ledger, initialPeriod) { onChange(it); editing = false }
         }
+        HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -636,9 +639,13 @@ private fun LazyListScope.txSection(txs: List<Transaction>, data: Analytics) {
     item(key = "tx") { Card { txs.take(ListLimit).forEach { TxLine(it, data.ledger) } } }
 }
 
-/** A transaction as on the Transactions page. */
+/** Opens a transaction listed on a page, to change its category; nothing where none is provided. */
+internal val LocalOpenTransaction = androidx.compose.runtime.staticCompositionLocalOf<((Transaction) -> Unit)?> { null }
+
+/** A transaction as on the Transactions page; tapping it opens it, where the page allows. */
 @Composable
 internal fun TxLine(t: Transaction, ledger: Ledger) {
+    val open = LocalOpenTransaction.current
     val top = ledger.topCategory(t.categoryId)
     Line(
         title = t.description,
@@ -648,5 +655,6 @@ internal fun TxLine(t: Transaction, ledger: Ledger) {
             if (top != null) HueBadge(top.series.color, 32.dp)
             else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 32.dp)
         },
+        onClick = open?.let { { it(t) } },
     )
 }

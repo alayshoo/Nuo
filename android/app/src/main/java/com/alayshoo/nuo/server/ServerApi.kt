@@ -190,6 +190,10 @@ class ServerApi(address: String, var token: String? = null) {
     private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
         (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
 
+    /** Puts a transaction in [categoryId], or leaves it uncategorised when null: the category it now has. */
+    suspend fun setTransactionCategory(id: Long, categoryId: Long?): Long? =
+        save("transactions", id, buildJsonObject { put("category_id", categoryId) }).longOrNull("category_id")
+
     /** [kind] is `asset_classes`, `categories`, `institutions`, `products` or `snapshots`. */
     suspend fun deleteHolding(kind: String, id: Long) {
         request("DELETE", "/v1/finance/$kind/$id")

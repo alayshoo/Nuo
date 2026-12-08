@@ -105,6 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
+        "txn_sheet", "txn_picked", "txn_saved", "txn_transfer", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -240,6 +241,70 @@ class Shots {
             compose.onNodeWithContentDescription("New chat").performClick()
             advance(1_500)
         }
+    }
+
+    /** A transaction put in another category, from the Transactions page and from a widget's list; a transfer, which takes none. */
+    @Test
+    fun recategorize() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Transactions")[0].performClick()
+        advance(1_500)
+        val search = androidx.compose.ui.test.hasSetTextAction()
+        fun row(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text) and androidx.compose.ui.test.hasClickAction() and !search)[0]
+        compose.onNode(search).performTextInput("Netflix")
+        advance(1_500)
+        row("Netflix").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Leisure, in general").assertExists()
+        save("txn_sheet")
+        compose.onNodeWithText("Going out").performClick()
+        advance(500)
+        save("txn_picked")
+        compose.onNodeWithText("Save").performClick()
+        advance(2_000)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure › Going out", substring = true)).assertCountEquals(1)
+        save("txn_saved")
+
+        // A transfer opens, but has no category to choose.
+        compose.onNode(search).performTextReplacement("To savings")
+        advance(1_500)
+        row("To savings").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Only spending and income go in a category. This one is transfer.", substring = true).assertExists()
+        save("txn_transfer")
+        // Tapped above the sheet, it closes.
+        compose.onRoot().performTouchInput { click(Offset(centerX, 200f)) }
+        advance(1_000)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // From a widget's list: Rent, moved to Utilities.
+        repeat(8) {
+            val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
+            val card = compose.onNodeWithTag("widget-largest").fetchSemanticsNode().boundsInRoot
+            val by = (card.center.y - page.center.y).coerceIn(-page.height * 0.6f, page.height * 0.6f)
+            if (kotlin.math.abs(by) < page.height * 0.2f) return@repeat
+            compose.onNodeWithTag("finance").performTouchInput {
+                val x = width * 0.02f
+                swipe(Offset(x, centerY + by / 2), Offset(x, centerY - by / 2), durationMillis = 600)
+            }
+            advance(1_500)
+        }
+        compose.onNodeWithTag("widget-largest").performClick()
+        advance(1_500)
+        row("Rent").performClick()
+        advance(1_500)
+        save("txn_widget_sheet")
+        compose.onNodeWithText("Utilities").performClick()
+        advance(300)
+        compose.onNodeWithText("Save").performClick()
+        advance(2_000)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Home › Utilities", substring = true)).fetchSemanticsNodes().let { assert(it.isNotEmpty()) }
+        save("txn_widget_saved")
     }
 
     /** A web search in a past answer, folded and opened with its sources; one running; and its model in Settings. */

@@ -85,7 +85,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
     Box(modifier.fillMaxSize()) {
         when (page) {
             FinancePage.Holdings -> {}
-            FinancePage.Transactions -> TransactionsPage(ledger)
+            FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
             FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
             FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
@@ -95,7 +95,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
             actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
         )
         if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
-        if (page == FinancePage.Setup) HoldingForm(form, ledger, onCode = { form = it })
+        if (page == FinancePage.Setup || page == FinancePage.Transactions) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -179,9 +179,9 @@ private enum class TxFilter(val label: String, val kinds: Set<TxKind>) {
 
 private val MonthHeader = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.UK)
 
-/** Every transaction, newest first, by month; searchable and filtered by kind. */
+/** Every transaction, newest first, by month; searchable and filtered by kind. Tapping one opens it, to change its category. */
 @Composable
-private fun TransactionsPage(ledger: Ledger) {
+private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(TxFilter.All) }
@@ -235,6 +235,7 @@ private fun TransactionsPage(ledger: Ledger) {
                                 if (top != null) HueBadge(top.series.color, 36.dp)
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
                             },
+                            onClick = { onForm(Form.Tx(t.id).code) },
                         )
                     }
                 }

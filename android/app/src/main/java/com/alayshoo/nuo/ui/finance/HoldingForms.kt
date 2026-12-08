@@ -63,6 +63,9 @@ import com.alayshoo.nuo.finance.InstitutionType
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
+import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.ui.theme.Series
 import java.time.Instant
@@ -89,6 +92,8 @@ internal sealed interface Form {
     data class Cat(override val id: Long, val parentId: Long = 0, val kind: FlowKind = FlowKind.Expense) : Form {
         override val code = "${if (kind == FlowKind.Income) "fn" else "fk"}$id.$parentId"
     }
+    /** A transaction, to put in another category. */
+    data class Tx(override val id: Long) : Form { override val code = "ft$id" }
 
     companion object {
         fun of(code: String): Form? {
@@ -100,6 +105,7 @@ internal sealed interface Form {
                 "fs" -> Snap(a, b)
                 "fk" -> Cat(a, b, FlowKind.Expense)
                 "fn" -> Cat(a, b, FlowKind.Income)
+                "ft" -> Tx(a)
                 else -> null
             }
         }
@@ -171,6 +177,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                         is Form.Prod -> ProductForm(ledger, row as Product?, f.institutionId, onDismiss, onOpen)
                         is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
                         is Form.Cat -> CategoryForm(ledger, row as Category?, f.parentId, f.kind, onDismiss)
+                        is Form.Tx -> TransactionForm(ledger, row as Transaction, onDismiss, onOpen)
                     }
                 }
             }
@@ -192,6 +199,7 @@ private fun Form.row(ledger: Ledger): Any? = when (this) {
     is Form.Prod -> ledger.products.firstOrNull { it.id == id }
     is Form.Snap -> ledger.snapshots.firstOrNull { it.id == id }
     is Form.Cat -> ledger.categories.firstOrNull { it.id == id }
+    is Form.Tx -> ledger.transactions.firstOrNull { it.id == id }
 }
 
 // The forms.
@@ -248,6 +256,62 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
         if (old != null) {
             if (used > 0) Note("To delete it, first move the ${count(used, "product")} in it to another class.")
             else DeleteButton("Delete asset class", "Delete ${old.name}?") { session.deleteAssetClass(old.id) { onDone() } }
+        }
+    }
+}
+
+/**
+ * A transaction and its category: spending picks among the spending
+ * categories, income among the income ones, top-level or sub; or none.
+ * Other kinds (transfers, trades, investment flows) take no category.
+ */
+@Composable
+private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
+    val session = LocalSession.current
+    val colors = MaterialTheme.colorScheme
+    val kind = when (t.kind) {
+        TxKind.Expense -> FlowKind.Expense
+        TxKind.Income -> FlowKind.Income
+        else -> null
+    }
+    // 0 is uncategorised.
+    var choice by rememberSaveable { mutableStateOf(t.categoryId ?: 0L) }
+    // Deleted meanwhile: what it has now instead.
+    val picked = if (choice == 0L || ledger.categories.any { it.id == choice }) choice else t.categoryId ?: 0L
+    val product = ledger.products.firstOrNull { it.id == t.productId }
+    val where = product?.let { p -> listOfNotNull(ledger.institutions.firstOrNull { it.id == p.institutionId }?.name, p.name).distinct().joinToString(", ") }
+    Sheet(if (kind == null) "Transaction" else "Category") {
+        Text(t.description, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.padding(start = 4.dp))
+        Text(
+            listOfNotNull(
+                (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+                DateLabel.format(t.date),
+                where,
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+        )
+        if (kind == null) {
+            Note("Only spending and income go in a category. This one is ${t.kind.label.lowercase()}.")
+            return@Sheet
+        }
+        val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
+        tops.forEach { top ->
+            Label(top.name)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // The top-level category itself, for what fits none of its sub-categories.
+                Chip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, picked == top.id) { choice = top.id }
+                ledger.categories.filter { it.parentId == top.id }.forEach { s -> Chip(s.name, picked == s.id) { choice = s.id } }
+            }
+        }
+        Label("Or")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Uncategorised", picked == 0L) { choice = 0L }
+            Chip(if (kind == FlowKind.Income) "New income category" else "New spending category", false) { onOpen(Form.Cat(0, kind = kind).code) }
+        }
+        Errors()
+        SaveButton(creating = false, ready = picked != (t.categoryId ?: 0L)) {
+            session.setCategory(t, picked.takeIf { it != 0L }) { onDone() }
         }
     }
 }
