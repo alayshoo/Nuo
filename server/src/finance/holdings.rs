@@ -669,7 +669,9 @@ pub fn update_transaction(
     id: i64,
     change: TransactionChange,
 ) -> Result<Transaction> {
-    let mut t = transaction(conn, id)?.ok_or(HoldingError::NotFound)?;
+    // The checks and the update in one transaction: another writer (an import) can't slip between them.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let mut t = transaction(&tx, id)?.ok_or(HoldingError::NotFound)?;
     if let Some(category) = change.category_id {
         if let Some(cid) = category {
             if t.kind != "expense" && t.kind != "income" {
@@ -677,7 +679,7 @@ pub fn update_transaction(
                     "only spending and income can have a category".into(),
                 ));
             }
-            let kind: String = conn
+            let kind: String = tx
                 .query_row("SELECT kind FROM categories WHERE id = ?1", [cid], |r| {
                     r.get(0)
                 })
@@ -691,12 +693,13 @@ pub fn update_transaction(
                 }));
             }
         }
-        conn.execute(
+        tx.execute(
             "UPDATE transactions SET category_id = ?2 WHERE id = ?1",
             params![id, category],
         )?;
         t.category_id = category;
     }
+    tx.commit()?;
     Ok(t)
 }
 

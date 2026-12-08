@@ -243,7 +243,7 @@ class Shots {
         }
     }
 
-    /** A transaction put in another category, from the Transactions page and from a widget's list; a transfer, which takes none. */
+    /** A transaction put in another category from the Transactions page; a transfer, which takes none. */
     @Test
     fun recategorize() {
         compose.mainClock.autoAdvance = false
@@ -284,21 +284,21 @@ class Shots {
     @Test
     fun recategorizeFromWidget() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
-        advance(2_000)
-        repeat(8) {
-            val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
-            val card = compose.onNodeWithTag("widget-largest").fetchSemanticsNode().boundsInRoot
-            val by = (card.center.y - page.center.y).coerceIn(-page.height * 0.6f, page.height * 0.6f)
-            if (kotlin.math.abs(by) < page.height * 0.2f) return@repeat
-            compose.onNodeWithTag("finance").performTouchInput {
-                val x = width * 0.02f
-                swipe(Offset(x, centerY + by / 2), Offset(x, centerY - by / 2), durationMillis = 600)
+        val session = demo()
+        // The list widget's page on its own, over the session's ledger as it changes.
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.CompositionLocalProvider(com.alayshoo.nuo.server.LocalSession provides session) {
+                    val ledger = (session.finance as com.alayshoo.nuo.server.FinanceState.Loaded).ledger
+                    com.alayshoo.nuo.ui.finance.WidgetDetail(
+                        com.alayshoo.nuo.ui.finance.DemoWidgets.first { it.id == "largest" }, ledger,
+                        initialPeriod = com.alayshoo.nuo.finance.Period.Year, onBack = {},
+                        modifier = androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface),
+                    )
+                }
             }
-            advance(1_500)
         }
-        compose.onNodeWithTag("widget-largest").performClick()
-        advance(1_500)
+        advance(2_000)
         save("txn_widget_list")
         // The list leaves rent and bills out: the first expense it has.
         compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasText("›", substring = true))[0].performClick()

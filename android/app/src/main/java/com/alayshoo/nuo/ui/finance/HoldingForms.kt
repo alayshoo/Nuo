@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.width
 import com.alayshoo.nuo.R
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Icon
 import androidx.compose.ui.platform.testTag
@@ -273,7 +274,9 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
  * take no category.
  */
 @Composable
-private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
+private fun TransactionForm(ledger: Ledger, opened: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
+    // As it is now: a refresh or an approved change may have moved it since the sheet opened.
+    val t = ledger.transactions.firstOrNull { it.id == opened.id } ?: opened
     val session = LocalSession.current
     val colors = MaterialTheme.colorScheme
     val kind = when (t.kind) {
@@ -282,13 +285,14 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
         else -> null
     }
     // 0 is uncategorised. Tapping one saves it straight away and closes; tapping the one it has closes.
-    var choice by rememberSaveable { mutableStateOf(t.categoryId ?: 0L) }
-    // Deleted meanwhile: what it has now instead.
-    val picked = if (choice == 0L || ledger.categories.any { it.id == choice }) choice else t.categoryId ?: 0L
+    // The tapped one shows as picked only while it saves: if that fails, it's back to what is stored.
+    var choice by rememberSaveable { mutableStateOf<Long?>(null) }
+    val current = t.categoryId ?: 0L
+    val picked = choice?.takeIf { session.busy && (it == 0L || ledger.categories.any { c -> c.id == it }) } ?: current
     fun pick(id: Long) {
         if (session.busy) return
+        if (id == current) return onDone()
         choice = id
-        if (id == (t.categoryId ?: 0L)) return onDone()
         session.setCategory(t, id.takeIf { it != 0L }) { onDone() }
     }
     val product = ledger.products.firstOrNull { it.id == t.productId }
@@ -327,7 +331,7 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
                 Spacer(Modifier.width(8.dp))
                 Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The top-level category itself, for what fits none of its sub-categories.
                 HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
                 ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
@@ -335,8 +339,9 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
         }
         Label("Or")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("Uncategorised", picked == 0L) { pick(0L) }
-            Chip(if (kind == FlowKind.Income) "New income category" else "New spending category", false) { onOpen(Form.Cat(0, kind = kind).code) }
+            Box(Modifier.selectableGroup()) { HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { pick(0L) } }
+            // An action, not a choice: it opens the form for a new one.
+            Chip("+ " + (if (kind == FlowKind.Income) "New income category" else "New spending category"), false) { onOpen(Form.Cat(0, kind = kind).code) }
         }
     }
 }
@@ -348,11 +353,11 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
 @Composable
 private fun HueChip(label: String, hue: Color, selected: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val ink = if (hue.luminance() > 0.3f) Color(0xFF1A1C1C) else Color.White
+    val (fill, ink) = remember(hue) { filled(hue) }
     Row(
         Modifier
             .clip(CircleShape)
-            .background(if (selected) hue else hue.copy(alpha = 0.14f))
+            .background(if (selected) fill else hue.copy(alpha = 0.14f))
             .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -363,6 +368,25 @@ private fun HueChip(label: String, hue: Color, selected: Boolean, onClick: () ->
         }
         Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) ink else colors.onSurface)
     }
+}
+
+/**
+ * A filled chip's colour and the text on it: dark or white, whichever reads
+ * better; where neither reaches 4.5:1, the colour is darkened under white.
+ */
+private fun filled(hue: Color): Pair<Color, Color> {
+    val dark = Color(0xFF1A1C1C)
+    fun contrast(a: Color, b: Color): Float {
+        val (hi, lo) = listOf(a.luminance(), b.luminance()).sortedDescending()
+        return (hi + 0.05f) / (lo + 0.05f)
+    }
+    if (contrast(hue, dark) >= 4.5f && contrast(hue, dark) >= contrast(hue, Color.White)) return hue to dark
+    var fill = hue
+    var step = 0
+    while (contrast(fill, Color.White) < 4.5f && step < 10) {
+        fill = androidx.compose.ui.graphics.lerp(hue, Color.Black, 0.06f * ++step)
+    }
+    return fill to Color.White
 }
 
 @Composable
