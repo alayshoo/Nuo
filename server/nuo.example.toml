@@ -31,6 +31,12 @@ data_dir = "/var/lib/nuo"
 # search_engine = "exa"
 # search_max_results = 5  (1 to 15)
 
+[fx]
+# Exchange rates (the ECB's daily reference rates, from Frankfurter), fetched
+# while the vaults are unlocked. Requests carry only dates.
+# enabled = true
+# url = "https://api.frankfurter.dev/v1"
+
 [python]
 # The agent's run_python tool. Needs bubblewrap and the venv from
 # python/requirements.txt (see server/README.md). Off by default.

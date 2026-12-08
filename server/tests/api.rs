@@ -51,6 +51,14 @@ fn harness_with(init: bool, agent: Option<Agent>) -> Harness {
 }
 
 fn harness_built(init: bool, build: AgentBuilder) -> Harness {
+    harness_full(init, build, None)
+}
+
+fn harness_full(
+    init: bool,
+    build: AgentBuilder,
+    fx: Option<Arc<nuo_server::finance::fx::FxSync>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let auth = DeviceAuth::new(dir.path());
     let token = auth.pair().unwrap().to_string();
@@ -60,7 +68,10 @@ fn harness_built(init: bool, build: AgentBuilder) -> Harness {
             .init(PASSPHRASE.as_bytes(), KdfParams::with_costs(64, 1, 1))
             .unwrap();
     }
-    let state = AppState::new(vaults.clone(), auth, build);
+    let mut state = AppState::new(vaults.clone(), auth, build);
+    if let Some(fx) = fx {
+        state = state.with_fx(fx);
+    }
     Harness {
         app: router(state),
         vaults,
@@ -457,18 +468,93 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
         )
     );
     let id = g["id"].as_i64().unwrap();
-    let (status, g) = h
+    // Saved isn't typed in: it comes from the products feeding the goal.
+    let (status, b) = h
         .authed(
             "PATCH",
             &format!("/v1/finance/goals/{id}"),
             Some(json!({"saved": "60"})),
         )
         .await;
-    assert_eq!((status, &g["saved"]), (StatusCode::OK, &json!("60")));
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_goal"))
+    );
+    // A euro product that isn't a debt feeds it.
+    let classes = l["asset_classes"].as_array().unwrap();
+    let asset = l["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| {
+            p["currency"] == "EUR"
+                && classes
+                    .iter()
+                    .any(|c| c["id"] == p["asset_class_id"] && c["is_liability"] == false)
+        })
+        .unwrap();
+    let pid = asset["id"].as_i64().unwrap();
+    let source_uri = format!("/v1/finance/goals/{id}/sources/{pid}");
+    let (status, g) = h
+        .authed("PUT", &source_uri, Some(json!({"amount": "60.00"})))
+        .await;
+    assert_eq!((status, &g["saved"]), (StatusCode::OK, &json!("60")), "{g}");
+    assert_eq!(
+        g["sources"],
+        json!([{"id": g["sources"][0]["id"], "product_id": pid, "amount": "60", "currency": "EUR",
+                "amount_in_goal_currency": "60", "over_committed": false}])
+    );
+    for (bad, code) in [
+        (json!({"amount": "-1"}), "invalid_goal"),
+        (json!({"amount": 5}), "invalid_goal"),
+        (json!({}), "invalid_goal"),
+    ] {
+        let (status, b) = h.authed("PUT", &source_uri, Some(bad.clone())).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some(code)),
+            "{bad}"
+        );
+    }
+    let (status, b) = h
+        .authed(
+            "PUT",
+            &format!("/v1/finance/goals/{id}/sources/9999"),
+            Some(json!({"amount": "1"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["detail"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("there is no such product")
+        )
+    );
+    let (status, b) = h
+        .authed(
+            "PUT",
+            &format!("/v1/finance/goals/999/sources/{pid}"),
+            Some(json!({"amount": "1"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("goal_not_found"))
+    );
     let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
     assert_eq!(list, json!([g]));
     let (_, l) = h.authed("GET", "/v1/finance/ledger", None).await;
     assert_eq!(l["goals"], json!([g]));
+    assert_eq!(l["commitments"][0]["product_id"], pid);
+    assert_eq!(l["commitments"][0]["committed"], "60");
+    assert_eq!(l["fx"]["base"], "EUR");
+    assert_eq!(l["fx"]["latest"], json!({"EUR": "1"}));
+    // Removed with DELETE (or an amount of 0), and put back.
+    let (status, g) = h.authed("DELETE", &source_uri, None).await;
+    assert_eq!((status, &g["sources"]), (StatusCode::OK, &json!([])));
+    let (_, g) = h
+        .authed("PUT", &source_uri, Some(json!({"amount": "60"})))
+        .await;
 
     // Every bad body gets the API's error shape, whether the value or the
     // JSON itself is wrong.
@@ -492,21 +578,23 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
         assert!(b["detail"].is_string(), "{b}");
     }
     let (status, b) = h
-        .authed(
-            "PATCH",
-            "/v1/finance/goals/abc",
-            Some(json!({"saved": "1"})),
-        )
+        .authed("PATCH", "/v1/finance/goals/abc", Some(json!({"name": "x"})))
         .await;
     assert_eq!(
         (status, b["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("goal_not_found"))
     );
 
-    // A Strata re-import replaces the ledger but keeps goals.
+    // A Strata re-import replaces the ledger but keeps goals; the
+    // products that fed them are gone, and so are their sources.
+    assert_eq!(g["saved"], "60");
     import_fixture(&h, true);
     let (_, list) = h.authed("GET", "/v1/finance/goals", None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&list[0]["sources"], &list[0]["saved"]),
+        (&json!([]), &json!("0"))
+    );
 
     let uri = format!("/v1/finance/goals/{id}");
     assert_eq!(
@@ -518,7 +606,7 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
         (status, b["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("goal_not_found"))
     );
-    let (status, b) = h.authed("PATCH", &uri, Some(json!({"saved": "1"}))).await;
+    let (status, b) = h.authed("PATCH", &uri, Some(json!({"name": "x"}))).await;
     assert_eq!(
         (status, b["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("goal_not_found"))
@@ -1149,7 +1237,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
-               "search_reasoning": null})
+               "search_reasoning": null, "currency": "EUR"})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1160,7 +1248,7 @@ async fn the_phone_sets_the_key_and_models() {
             "/v1/settings",
             Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small",
                         "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
-                        "search_reasoning": "low"})),
+                        "search_reasoning": "low", "currency": "gbp"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
@@ -1168,7 +1256,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
-               "search_reasoning": "low"})
+               "search_reasoning": "low", "currency": "GBP"})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
@@ -1702,7 +1790,7 @@ async fn a_proposal_is_refused_if_its_rows_changed_meanwhile() {
         .authed(
             "PATCH",
             "/v1/finance/goals/1",
-            Some(json!({"saved": "100"})),
+            Some(json!({"target": "100"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -1841,4 +1929,129 @@ async fn memories_are_kept_across_conversations_and_the_user_can_undo_them() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = h.authed("GET", "/v1/memories/1", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A stand-in for Frankfurter: every range gets the same two days of rates.
+async fn fake_frankfurter() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    let app = Router::new().route(
+        "/v1/{range}",
+        axum::routing::get(
+            move |axum::extract::Path(range): axum::extract::Path<String>| {
+                let log = log.clone();
+                async move {
+                    log.lock().unwrap().push(range);
+                    axum::Json(json!({"amount": 1.0, "base": "EUR",
+                    "rates": {"2026-12-04": {"USD": 1.25, "GBP": 0.8},
+                              "2026-12-07": {"USD": 1.2, "GBP": 0.8}}}))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/v1"), asked)
+}
+
+#[tokio::test]
+async fn exchange_rates_are_fetched_and_convert_goals() {
+    // Without rate fetching, the rates are only EUR and sync says so.
+    let h = harness(true);
+    h.unlock().await;
+    let (status, b) = h.authed("GET", "/v1/finance/fx", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        b,
+        json!({"base": "EUR", "as_of": null, "latest": {"EUR": "1"}, "enabled": false,
+               "synced_at": null, "error": null})
+    );
+    let (status, b) = h.authed("POST", "/v1/finance/fx/sync", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("fx_unavailable"))
+    );
+
+    let (url, asked) = fake_frankfurter().await;
+    let fx = nuo_server::finance::fx::FxSync::new(&url).unwrap();
+    let h = harness_full(true, Arc::new(|_: &Settings| None), Some(fx));
+    // Locked: nothing to store them in.
+    let (status, _) = h.authed("POST", "/v1/finance/fx/sync", None).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    h.unlock().await;
+    let (status, b) = h.authed("POST", "/v1/finance/fx/sync", None).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(
+        (&b["as_of"], &b["latest"], &b["enabled"], &b["error"]),
+        (
+            &json!("2026-12-07"),
+            &json!({"EUR": "1", "GBP": "0.8", "USD": "1.2"}),
+            &json!(true),
+            &Value::Null
+        )
+    );
+    assert!(b["synced_at"].is_i64());
+    // An empty ledger asks for the last two weeks.
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    // A dollar account feeds a euro goal at the latest rate.
+    let post = |uri: &'static str, body: Value| {
+        let h = &h;
+        async move { h.authed("POST", uri, Some(body)).await.1 }
+    };
+    let class = post(
+        "/v1/finance/asset_classes",
+        json!({"name": "Cash", "series": "teal"}),
+    )
+    .await;
+    let bank = post(
+        "/v1/finance/institutions",
+        json!({"name": "Bank", "type": "bank"}),
+    )
+    .await;
+    let account = post(
+        "/v1/finance/products",
+        json!({"institution_id": bank["id"], "asset_class_id": class["id"], "name": "Dollars", "currency": "USD"}),
+    )
+    .await;
+    post(
+        "/v1/finance/snapshots",
+        json!({"product_id": account["id"], "date": "2026-12-04", "value": "1000"}),
+    )
+    .await;
+    let goal = post(
+        "/v1/finance/goals",
+        json!({"name": "Trip", "target": "2000", "series": "lime"}),
+    )
+    .await;
+    let uri = format!("/v1/finance/goals/{}/sources/{}", goal["id"], account["id"]);
+    let (_, g) = h.authed("PUT", &uri, Some(json!({"amount": "600"}))).await;
+    assert_eq!(
+        (
+            &g["saved"],
+            &g["sources"][0]["amount_in_goal_currency"],
+            &g["missing_rates"]
+        ),
+        (&json!("500"), &json!("500"), &json!(false))
+    );
+    // More than the account holds: allowed, and flagged.
+    let (_, g) = h.authed("PUT", &uri, Some(json!({"amount": "1500"}))).await;
+    assert_eq!(g["sources"][0]["over_committed"], true);
+
+    // The ledger carries the rate history of the currencies in use and the
+    // main currency (GBP here), from the first snapshot on.
+    h.authed("PATCH", "/v1/settings", Some(json!({"currency": "GBP"})))
+        .await;
+    let (_, l) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(
+        l["fx"]["history"],
+        json!({"GBP": {"2026-12-04": "0.8", "2026-12-07": "0.8"},
+               "USD": {"2026-12-04": "1.25", "2026-12-07": "1.2"}})
+    );
+    assert_eq!(
+        l["commitments"],
+        json!([{"product_id": account["id"], "currency": "USD", "committed": "1500",
+                "value": "1000", "value_date": "2026-12-04", "over_by": "500"}])
+    );
 }

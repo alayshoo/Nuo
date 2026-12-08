@@ -14,7 +14,10 @@ use nuo_server::{
     api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
     config::Config,
-    finance::strata::{self, ImportError},
+    finance::{
+        fx::FxSync,
+        strata::{self, ImportError},
+    },
     gateway::{Gateway, RetryPolicy},
     hardening,
     python::Sandbox,
@@ -132,7 +135,17 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
-    let app = api::router(AppState::new(vaults.clone(), auth, build));
+    let mut state = AppState::new(vaults.clone(), auth, build);
+    if config.fx.enabled {
+        match FxSync::new(&config.fx.url) {
+            Ok(fx) => {
+                tokio::spawn(fx.clone().run(vaults.clone()));
+                state = state.with_fx(fx);
+            }
+            Err(e) => tracing::warn!(error = %e, "exchange rates off: client could not start"),
+        }
+    }
+    let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -218,6 +231,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 search_model: settings.search_model.clone(),
                 chat_reasoning: settings.chat_reasoning.clone(),
                 title_reasoning: settings.title_reasoning.clone(),
+                currency: settings.currency().to_string(),
                 ..agent_config.clone()
             },
         )))

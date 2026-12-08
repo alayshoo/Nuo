@@ -2,7 +2,7 @@
 //!
 //! The model never writes SQL to change data. It sends a list of changes to
 //! ledger items (create, update or delete an institution, asset class,
-//! category, product, snapshot, transaction or goal), and nothing happens
+//! category, product, snapshot, transaction, goal or goal source), and nothing happens
 //! until the user approves them:
 //!
 //! 1. [`parse`] checks each change on its own: known fields, the right types,
@@ -56,6 +56,7 @@ pub enum Entity {
     Snapshot,
     Transaction,
     Goal,
+    GoalSource,
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +67,6 @@ enum Kind {
     Text(usize),
     Decimal,
     Positive,
-    NonNegative,
     Date,
     Currency,
     Bool,
@@ -178,13 +178,17 @@ const TRANSACTION: &[Field] = &[
 const GOAL: &[Field] = &[
     f("name", "name", NAME, true),
     f("target", "target", Kind::Positive, true),
-    f("saved", "saved", Kind::NonNegative, false),
     f("currency", "currency", Kind::Currency, false),
     f("series", "series", Kind::Enum(series), true),
 ];
+const GOAL_SOURCE: &[Field] = &[
+    f("goal", "goal_id", Kind::Ref(Entity::Goal), true),
+    f("product", "product_id", Kind::Ref(Entity::Product), true),
+    f("amount", "amount", Kind::Positive, true),
+];
 
 impl Entity {
-    pub const ALL: [Entity; 7] = [
+    pub const ALL: [Entity; 8] = [
         Entity::Institution,
         Entity::AssetClass,
         Entity::Category,
@@ -192,6 +196,7 @@ impl Entity {
         Entity::Snapshot,
         Entity::Transaction,
         Entity::Goal,
+        Entity::GoalSource,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -203,6 +208,7 @@ impl Entity {
             Entity::Snapshot => "snapshot",
             Entity::Transaction => "transaction",
             Entity::Goal => "goal",
+            Entity::GoalSource => "goal_source",
         }
     }
 
@@ -238,6 +244,7 @@ impl Entity {
             Entity::Snapshot => "snapshots",
             Entity::Transaction => "transactions",
             Entity::Goal => "goals",
+            Entity::GoalSource => "goal_sources",
         }
     }
 
@@ -250,6 +257,7 @@ impl Entity {
             Entity::Snapshot => SNAPSHOT,
             Entity::Transaction => TRANSACTION,
             Entity::Goal => GOAL,
+            Entity::GoalSource => GOAL_SOURCE,
         }
     }
 
@@ -279,8 +287,10 @@ impl Entity {
             Entity::Product => &[
                 ("transactions", "product_id", "transactions"),
                 ("snapshots", "product_id", "snapshots"),
+                ("goal_sources", "product_id", "goal sources"),
             ],
-            Entity::Snapshot | Entity::Transaction | Entity::Goal => &[],
+            Entity::Goal => &[("goal_sources", "goal_id", "goal sources")],
+            Entity::Snapshot | Entity::Transaction | Entity::GoalSource => &[],
         }
     }
 
@@ -309,7 +319,11 @@ impl Entity {
                         institution, category, parent_category, transfer_group, quantity, fx_rate
                  FROM v_transactions WHERE id = ?1"
             }
-            Entity::Goal => "SELECT id, name, target, saved, currency, series FROM goals WHERE id = ?1",
+            Entity::Goal => "SELECT id, name, target, currency, series FROM goals WHERE id = ?1",
+            Entity::GoalSource => {
+                "SELECT id, goal, goal_currency, product, institution, currency, amount
+                 FROM v_goal_sources WHERE id = ?1"
+            }
         }
     }
 }
@@ -593,6 +607,11 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
                 if v.is_null() {
                     continue;
                 }
+                if c.entity == Entity::Goal && k == "saved" {
+                    return Err(at(
+                        "a goal has no saved field: what it has saved comes from its goal_source rows (how much each product feeds it)".into(),
+                    ));
+                }
                 return Err(at(format!(
                     "no field {k:?}; {} has {}",
                     c.entity.as_str(),
@@ -620,10 +639,25 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
         if c.op == Op::Update && given.is_empty() {
             return Err(at("nothing to change".into()));
         }
+        // A goal source set to 0 no longer feeds the goal: it is removed.
+        let mut op = c.op;
+        if c.entity == Entity::GoalSource
+            && op == Op::Update
+            && given.get("amount").is_some_and(|v| {
+                let text = match v {
+                    Value::Number(n) => n.to_string(),
+                    v => lenient::text_of(v).unwrap_or_default(),
+                };
+                decimal(text.trim()).is_some_and(|d| d.is_zero())
+            })
+        {
+            op = Op::Delete;
+            given.clear();
+        }
         let mut values = BTreeMap::new();
         for field in fields {
             match given.get(field.name) {
-                None if c.op == Op::Create && field.required => {
+                None if op == Op::Create && field.required => {
                     return Err(at(format!("{} is required", field.name)));
                 }
                 None => {}
@@ -635,7 +669,7 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
             }
         }
         out.push(Change {
-            op: c.op,
+            op,
             entity: c.entity,
             id: c.id,
             reference: c.reference,
@@ -688,7 +722,7 @@ fn value(field: &Field, v: &Value, refs: &HashMap<String, Entity>) -> Result<Val
             }
             s.into()
         }
-        Kind::Decimal | Kind::Positive | Kind::NonNegative => {
+        Kind::Decimal | Kind::Positive => {
             // A number is accepted too, but only as written, never via floats.
             let s = match v {
                 Value::Number(n) => n.to_string(),
@@ -707,7 +741,6 @@ fn value(field: &Field, v: &Value, refs: &HashMap<String, Entity>) -> Result<Val
             let d = decimal(&s).ok_or("must be a plain decimal, like \"-12.50\"")?;
             match field.kind {
                 Kind::Positive if d <= Decimal::ZERO => return Err("must be above 0".into()),
-                Kind::NonNegative if d < Decimal::ZERO => return Err("can't be negative".into()),
                 _ => {}
             }
             s.into()
@@ -1021,7 +1054,7 @@ fn run(
                 (id, Some(current), shown)
             }
         };
-        if let Some(msg) = semantic_check(conn, entity, id)? {
+        if let Some(msg) = semantic_check(conn, entity, change.op, id)? {
             return Err(at(msg));
         }
         let after = row(conn, table, id)?;
@@ -1201,7 +1234,30 @@ fn still_used(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Op
 }
 
 /// Rules the schema doesn't enforce, checked on the row as it now is.
-fn semantic_check(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Option<String>> {
+fn semantic_check(
+    conn: &Connection,
+    entity: Entity,
+    op: Op,
+    id: i64,
+) -> rusqlite::Result<Option<String>> {
+    if entity == Entity::GoalSource && op != Op::Delete {
+        let product: Option<(bool, bool)> = conn
+            .query_row(
+                "SELECT p.archived, a.is_liability
+                 FROM goal_sources gs JOIN products p ON p.id = gs.product_id
+                 JOIN asset_classes a ON a.id = p.asset_class_id WHERE gs.id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        return Ok(match product {
+            Some((_, true)) => Some("a debt (a liability product) can't feed a goal".into()),
+            Some((true, _)) if op == Op::Create => {
+                Some("an archived product can't start feeding a goal".into())
+            }
+            _ => None,
+        });
+    }
     if entity == Entity::Category {
         let n: i64 = conn.query_row(
             "SELECT count(*) FROM transactions t JOIN categories c ON c.id = t.category_id
@@ -1239,7 +1295,9 @@ fn constraint(e: rusqlite::Error, at: impl Fn(String) -> ApplyError) -> ApplyErr
             if f.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
             let msg = msg.unwrap_or_else(|| "a ledger rule was broken".into());
-            at(if msg.contains("UNIQUE") {
+            at(if msg.contains("goal_sources") {
+                "that product already feeds that goal: update its goal_source (see v_goal_sources) instead".into()
+            } else if msg.contains("UNIQUE") {
                 format!("one with that name already exists ({msg})")
             } else if msg.contains("categories_name") {
                 "a category with that name and parent already exists".into()
@@ -1353,7 +1411,8 @@ pub fn revert(conn: &Connection, record_id: i64, now: i64) -> Result<(), RevertE
     // The ledger may have moved on since: each row put back must still fit
     // it (a category's kind, say). Checked once all are back.
     for (entity, id) in restored {
-        if let Some(msg) = semantic_check(conn, entity, id)? {
+        // Put back as it was: an archived product's source may stay.
+        if let Some(msg) = semantic_check(conn, entity, Op::Update, id)? {
             return Err(RevertError::Conflict(format!(
                 "{} {id} can't be put back: {msg}",
                 entity.as_str()
@@ -1657,7 +1716,7 @@ mod tests {
             .unwrap();
         assert_eq!(tagged, 1);
         // The ledger reads the record's counts.
-        let l = crate::finance::ledger::read(&c).unwrap();
+        let l = crate::finance::ledger::read(&c, &[]).unwrap();
         let r = l.records.iter().find(|r| r.id == record).unwrap();
         assert_eq!((r.added, r.edited, r.removed), (4, 1, 0));
 
@@ -1703,6 +1762,89 @@ mod tests {
     }
 
     #[test]
+    fn goal_sources_are_proposed_changed_removed_and_reverted() {
+        let c = db();
+        let (batch, view) = preview(
+            &c,
+            "Holiday",
+            changes(json!([
+                {"op": "create", "entity": "goal", "ref": "g", "fields": {"name": "Holiday", "target": "3000", "series": "lime"}},
+                {"op": "create", "entity": "goal_source", "fields": {"goal": "g", "product": 1, "amount": "1500"}},
+            ])),
+        )
+        .unwrap();
+        let after = &view["changes"][1]["after"];
+        assert_eq!(
+            (&after["goal"], &after["product"], &after["amount"]),
+            (&json!("Holiday"), &json!("Current"), &json!("1500"))
+        );
+        let record = apply(&c, 1, None, "Holiday", &batch, 0).unwrap();
+        let source: i64 = c
+            .query_row("SELECT id FROM goal_sources", [], |r| r.get(0))
+            .unwrap();
+
+        // The same pair again is refused, pointing at the update.
+        preview(&c, "x", changes(json!([{"op": "update", "entity": "goal_source", "id": source, "fields": {"amount": "1000"}}]))).unwrap();
+        let err = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "create", "entity": "goal_source", "fields": {"goal": 1, "product": 1, "amount": "5"}}])),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("already feeds"), "{err}");
+        // A goal can't be deleted from under its sources, nor a product.
+        let err = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "delete", "entity": "goal", "id": 1}])),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("goal sources"), "{err}");
+        // saved isn't a goal's field any more, and says where it went.
+        let err = parse_err(
+            json!([{"op": "update", "entity": "goal", "id": 1, "fields": {"saved": "5"}}]),
+        );
+        assert!(err.contains("goal_source"), "{err}");
+
+        // Set to 0, it goes.
+        let zero = changes(
+            json!([{"op": "update", "entity": "goal_source", "id": source, "fields": {"amount": 0}}]),
+        );
+        assert_eq!(zero[0].op, Op::Delete);
+        let (zero, _) = preview(&c, "x", zero).unwrap();
+        apply(&c, 2, None, "x", &zero, 0).unwrap();
+        assert_eq!(count(&c, "goal_sources"), 0);
+
+        // A debt can't feed a goal; an archived product can't start to.
+        c.execute_batch(
+            "INSERT INTO asset_classes (id, name, series, is_liability) VALUES (2, 'Debt', 'coral', 1);
+             INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (2, 1, 2, 'Loan', 'EUR', 0);
+             INSERT INTO products (id, institution_id, asset_class_id, name, currency, archived, created_at)
+               VALUES (3, 1, 1, 'Closed', 'EUR', 1, 0);",
+        )
+        .unwrap();
+        for product in [2, 3] {
+            let err = preview(
+                &c,
+                "x",
+                changes(json!([{"op": "create", "entity": "goal_source", "fields": {"goal": 1, "product": product, "amount": "5"}}])),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("can't"), "{err}");
+        }
+
+        // The first record can't be reverted: a later one removed its source.
+        assert!(matches!(
+            revert(&c, record, 0),
+            Err(RevertError::Conflict(_))
+        ));
+    }
+
+    #[test]
     fn a_reused_id_is_not_mistaken_for_the_row_that_was_proposed() {
         let c = db();
         c.execute_batch(
@@ -1715,7 +1857,7 @@ mod tests {
             "x",
             changes(json!([
                 {"op": "create", "entity": "goal", "fields": {"name": "Trip", "target": "900", "series": "lime"}},
-                {"op": "update", "entity": "goal", "id": 5, "fields": {"saved": "1"}},
+                {"op": "update", "entity": "goal", "id": 5, "fields": {"target": "11"}},
             ])),
         )
         .unwrap();

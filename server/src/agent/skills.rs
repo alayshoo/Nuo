@@ -14,6 +14,8 @@
 //! Instructions...
 //! ```
 //!
+//! `{{currency}}` in a skill's instructions is the user's main currency.
+//!
 //! Loading is per conversation and stays: the skills a conversation loaded
 //! are stored with it (`chat::loaded_skills`), and their tools are sent with
 //! every later model call.
@@ -103,13 +105,23 @@ fn parse(src: &'static str) -> Result<Skill, String> {
 /// call on, the skill's tools.
 pub struct LoadSkill {
     skills: Vec<&'static Skill>,
+    currency: String,
 }
 
 impl LoadSkill {
     pub const NAME: &'static str = "load_skill";
 
     pub fn new(skills: Vec<&'static Skill>) -> Self {
-        Self { skills }
+        Self {
+            skills,
+            currency: crate::settings::DEFAULT_CURRENCY.into(),
+        }
+    }
+
+    /// The main currency the instructions name.
+    pub fn with_currency(mut self, currency: &str) -> Self {
+        self.currency = currency.to_string();
+        self
     }
 }
 
@@ -179,7 +191,8 @@ impl Tool for LoadSkill {
             } else {
                 format!("\n\nTools now available: {}.", skill.tools.join(", "))
             };
-            Ok(format!("{}{tools}", skill.instructions).into())
+            let instructions = skill.instructions.replace("{{currency}}", &self.currency);
+            Ok(format!("{instructions}{tools}").into())
         })
     }
 }
@@ -212,6 +225,24 @@ mod tests {
         assert!(parse("---\nname: X\ndescription: d\n---\nb").is_err());
         assert!(parse("---\nname: x\n---\nb").is_err());
         assert!(parse("---\nname: x\ndescription: d\nfoo: 1\n---\nb").is_err());
+    }
+
+    #[tokio::test]
+    async fn the_main_currency_is_filled_in() {
+        let skill: &'static Skill = Box::leak(Box::new(
+            parse("---\nname: s\ndescription: d\n---\nIn {{currency}}.").unwrap(),
+        ));
+        let mut ctx = TurnContext::default();
+        let tool = LoadSkill::new(vec![skill]);
+        assert_eq!(
+            tool.call(&mut ctx, json!({"name": "s"})).await.unwrap(),
+            "In EUR."
+        );
+        let tool = LoadSkill::new(vec![skill]).with_currency("GBP");
+        assert_eq!(
+            tool.call(&mut ctx, json!({"name": "s"})).await.unwrap(),
+            "In GBP."
+        );
     }
 
     #[tokio::test]
