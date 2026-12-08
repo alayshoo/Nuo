@@ -266,7 +266,7 @@ class Shots {
         fun row(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text) and androidx.compose.ui.test.hasClickAction() and !search)[0]
         val inForm = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))
         fun field(i: Int) = compose.onAllNodes(search and inForm)[i]
-        fun inSheet(text: String) = compose.onNode(androidx.compose.ui.test.hasText(text) and inForm)
+        fun inSheet(text: String) = compose.onNode(androidx.compose.ui.test.hasText(text) and inForm, useUnmergedTree = true)
         compose.onNode(search).performTextInput("Netflix")
         advance(1_500)
         row("Netflix").performClick()
