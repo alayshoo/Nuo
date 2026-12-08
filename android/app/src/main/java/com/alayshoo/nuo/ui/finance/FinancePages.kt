@@ -140,12 +140,14 @@ internal fun Line(
     trailingSub: String? = null,
     leading: (@Composable () -> Unit)?,
     onClick: (() -> Unit)? = null,
+    /** What tapping does, for TalkBack ("Change category"). */
+    onClickLabel: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -236,6 +238,7 @@ private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
                             },
                             onClick = { onForm(Form.Tx(t.id).code) },
+                            onClickLabel = if (t.kind == TxKind.Expense || t.kind == TxKind.Income) "Change category" else "Open",
                         )
                     }
                 }

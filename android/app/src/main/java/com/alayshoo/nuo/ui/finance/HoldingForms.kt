@@ -287,6 +287,8 @@ private fun TransactionForm(ledger: Ledger, opened: Transaction, onDone: () -> U
     // 0 is uncategorised. Tapping one saves it straight away and closes; tapping the one it has closes.
     // The tapped one shows as picked only while it saves: if that fails, it's back to what is stored.
     var choice by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Forgotten once a save ends, so another save later can't show it again.
+    LaunchedEffect(session.busy) { if (!session.busy) choice = null }
     val current = t.categoryId ?: 0L
     val picked = choice?.takeIf { session.busy && (it == 0L || ledger.categories.any { c -> c.id == it }) } ?: current
     fun pick(id: Long) {
@@ -323,26 +325,28 @@ private fun TransactionForm(ledger: Ledger, opened: Transaction, onDone: () -> U
             return@Sheet
         }
         val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
-        tops.forEach { top ->
-            val hue = top.series.color
-            // Each group in its category's colour, as on the charts.
-            Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
-                Spacer(Modifier.width(8.dp))
-                Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+        // One choice across every group: at most one is picked.
+        Column(Modifier.selectableGroup()) {
+            tops.forEach { top ->
+                val hue = top.series.color
+                // Each group in its category's colour, as on the charts.
+                Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
+                    Spacer(Modifier.width(8.dp))
+                    Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // The top-level category itself, for what fits none of its sub-categories.
+                    HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
+                    ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
+                }
             }
-            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // The top-level category itself, for what fits none of its sub-categories.
-                HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
-                ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
-            }
+            Label("Or")
+            HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { pick(0L) }
         }
-        Label("Or")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.selectableGroup()) { HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { pick(0L) } }
-            // An action, not a choice: it opens the form for a new one.
-            Chip("+ " + (if (kind == FlowKind.Income) "New income category" else "New spending category"), false) { onOpen(Form.Cat(0, kind = kind).code) }
-        }
+        // An action, not a choice: it opens the form for a new one.
+        Spacer(Modifier.height(6.dp))
+        Chip("+ " + (if (kind == FlowKind.Income) "New income category" else "New spending category"), false) { onOpen(Form.Cat(0, kind = kind).code) }
     }
 }
 

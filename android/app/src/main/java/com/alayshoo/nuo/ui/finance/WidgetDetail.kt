@@ -60,6 +60,7 @@ import com.alayshoo.nuo.finance.Metric
 import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.Slice
 import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.monthLabel
@@ -656,5 +657,6 @@ internal fun TxLine(t: Transaction, ledger: Ledger) {
             else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 32.dp)
         },
         onClick = open?.let { { it(t) } },
+        onClickLabel = if (t.kind == TxKind.Expense || t.kind == TxKind.Income) "Change category" else "Open",
     )
 }
