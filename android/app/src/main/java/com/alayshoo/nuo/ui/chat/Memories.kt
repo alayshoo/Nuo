@@ -213,9 +213,15 @@ private fun MemoryPage(chats: Chats, id: Long?, onDone: () -> Unit) {
         chats.memoryHistory(id).onSuccess { history = it; loadError = null }.onFailure { loadError = Chats.describe(it) }
     }
     val m = history?.memory
-    var summary by rememberSaveable(m?.updatedAt) { mutableStateOf(m?.summary.orEmpty()) }
-    var text by rememberSaveable(m?.updatedAt) { mutableStateOf(m?.text.orEmpty()) }
-    var pinned by rememberSaveable(m?.updatedAt) { mutableStateOf(m?.pinned ?: false) }
+    var summary by rememberSaveable(id) { mutableStateOf("") }
+    var text by rememberSaveable(id) { mutableStateOf("") }
+    var pinned by rememberSaveable(id) { mutableStateOf(false) }
+    // The fields take the memory as it loads, and again after each save; an edit in progress survives rotation.
+    var seeded by rememberSaveable(id) { mutableStateOf<Long?>(null) }
+    if (m != null && seeded != m.updatedAt) {
+        seeded = m.updatedAt
+        summary = m.summary; text = m.text; pinned = m.pinned
+    }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val gone = m?.deletedAt != null

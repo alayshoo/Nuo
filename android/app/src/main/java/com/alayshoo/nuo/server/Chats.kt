@@ -412,39 +412,52 @@ class Chats(
     }
 
     /** The proposal as the server has it now, for a review opened later. */
-    suspend fun proposal(id: Long): Result<Proposal> = attempt { backend.proposal(id).also(::keepProposal) }
+    suspend fun proposal(id: Long): Result<Proposal> = attempt { fetchProposal(id) }
 
     /** Approves or rejects a proposal; the conversation shows the outcome. */
     suspend fun decide(p: Proposal, approve: Boolean, note: String? = null): Result<Proposal> {
-        val r = attempt { if (approve) backend.approve(p.id) else backend.reject(p.id, note?.trim()?.ifEmpty { null }) }
-        r.onSuccess {
-            keepProposal(it)
-            if (it.status == Proposal.Status.Applied) onLedgerChanged()
+        // All of it in this scope: the review closing midway still leaves the chat and the ledger right.
+        return attempt {
+            orRecheck(p.id) { if (approve) backend.approve(p.id) else backend.reject(p.id, note?.trim()?.ifEmpty { null }) }
+                .also { keepProposal(it); if (it.status == Proposal.Status.Applied) onLedgerChanged() }
         }
-        // Decided elsewhere, out of date, or lost on the way: show where it stands now.
-        if (r.isFailure) recheck(p.id)
-        return r
     }
 
     /** Undoes an applied proposal's changes to the ledger. */
     suspend fun revert(p: Proposal): Result<Proposal> {
         val record = p.recordId ?: return Result.failure(ServerError(422, "not_revertable", null))
-        val r = attempt {
-            try {
-                backend.revertRecord(record)
-            } catch (e: ServerError) {
-                if (e.code != "already_reverted") throw e
+        return attempt {
+            orRecheck(p.id) {
+                try {
+                    backend.revertRecord(record)
+                } catch (e: ServerError) {
+                    if (e.code != "already_reverted") throw e
+                }
             }
-            quietly { backend.proposal(p.id) } ?: p.copy(status = Proposal.Status.Reverted)
+            onLedgerChanged()
+            quietly { backend.proposal(p.id) }?.also(::keepProposal) ?: p.copy(status = Proposal.Status.Reverted).also(::keepProposal)
         }
-        r.onSuccess { keepProposal(it); onLedgerChanged() }
-        if (r.isFailure) recheck(p.id)
-        return r
     }
 
-    /** Fetches [id] again and shows it as it is now; a failure leaves things as they were. */
-    private suspend fun recheck(id: Long) {
-        attempt { backend.proposal(id) }.onSuccess { keepProposal(it); if (it.status == Proposal.Status.Applied) onLedgerChanged() }
+    /** Runs [block]; if it fails (decided elsewhere, out of date, lost on the way), shows the proposal as it is now, then fails. */
+    private suspend fun <T> orRecheck(id: Long, block: suspend () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        quietly { fetchProposal(id) }
+        throw e
+    }
+
+    /** The proposal from the server, shown in the chat; the ledger follows when it was applied or undone since. */
+    private suspend fun fetchProposal(id: Long): Proposal {
+        val gen = generation
+        val p = backend.proposal(id)
+        if (gen != generation) return p
+        val was = exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } }?.status
+        keepProposal(p)
+        if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) onLedgerChanged()
+        return p
     }
 
     /** Puts [p] in the exchange it came from, in place of what was there. */

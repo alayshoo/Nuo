@@ -153,9 +153,11 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     var memoriesOpen by rememberSaveable { mutableStateOf(false) }
     // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
     var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
-    val review = remember { Animatable(if (reviewing != null) 1f else 0f) }
     // Whether the review is meant to be open: only setReview changes it, so a drag or back gesture in progress keeps it.
-    var reviewShown by rememberSaveable { mutableStateOf(reviewing != null) }
+    var reviewShown by rememberSaveable { mutableStateOf(false) }
+    // Restored midway through closing: it is closed.
+    if (!reviewShown && reviewing != null) reviewing = null
+    val review = remember { Animatable(if (reviewShown) 1f else 0f) }
     val context = LocalContext.current
     val widgetStore = remember { WidgetStore(context, defaultWidgets) }
     var arranged by remember { mutableStateOf(widgetStore.load()) }
