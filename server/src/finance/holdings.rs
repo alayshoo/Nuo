@@ -279,7 +279,7 @@ pub fn category(conn: &Connection, id: i64) -> rusqlite::Result<Option<Category>
     .optional()
 }
 
-const CATEGORY_TAKEN: &str = "a category with that name already exists there";
+const CATEGORY_TAKEN: &str = "a category with that name already exists";
 
 /// The top-level category a sub-category goes under.
 fn parent(conn: &Connection, id: i64) -> Result<Category> {
@@ -288,7 +288,8 @@ fn parent(conn: &Connection, id: i64) -> Result<Category> {
         Some(_) => Err(HoldingError::Invalid(
             "sub-categories go one level deep: pick a top-level category".into(),
         )),
-        None => Err(HoldingError::Invalid("there is no such category".into())),
+        // Gone since the app last looked: not found, so it fetches the ledger again.
+        None => Err(HoldingError::NotFound),
     }
 }
 
@@ -374,8 +375,10 @@ pub fn update_category(conn: &Connection, id: i64, change: CategoryChange) -> Re
 /// A category with sub-categories is refused. A sub-category's transactions
 /// move up to its parent; a top-level one's are left uncategorised.
 pub fn delete_category(conn: &Connection, id: i64) -> Result<()> {
-    let c = category(conn, id)?.ok_or(HoldingError::NotFound)?;
-    let subs: i64 = conn.query_row(
+    // The checks and the delete in one transaction, so a sub-category added meanwhile is a conflict, not a failure.
+    let tx = conn.unchecked_transaction()?;
+    let c = category(&tx, id)?.ok_or(HoldingError::NotFound)?;
+    let subs: i64 = tx.query_row(
         "SELECT count(*) FROM categories WHERE parent_id = ?1",
         [id],
         |r| r.get(0),
@@ -385,7 +388,6 @@ pub fn delete_category(conn: &Connection, id: i64) -> Result<()> {
             "it has sub-categories: delete them first".into(),
         ));
     }
-    let tx = conn.unchecked_transaction()?;
     if let Some(pid) = c.parent_id {
         tx.execute(
             "UPDATE transactions SET category_id = ?2 WHERE category_id = ?1",

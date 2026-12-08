@@ -372,11 +372,10 @@ class Session(
         onDone(saved)
     }
 
-    /** Only one that holds no products; the server says so otherwise. */
     /** A new colour on a top-level category is its sub-categories' too. */
     fun saveCategory(c: Category, onDone: (Category) -> Unit = {}) = run {
         val saved = if (demoMode) {
-            demoCheck(ledgerNow.categories.none { it.id != c.id && it.parentId == c.parentId && it.name == c.name }, "a category with that name already exists there")
+            demoCheck(ledgerNow.categories.none { it.id != c.id && it.parentId == c.parentId && it.name == c.name }, "a category with that name already exists")
             val parent = c.parentId?.let { p -> ledgerNow.categories.first { it.id == p } }
             val placed = if (parent != null) c.copy(kind = parent.kind, series = parent.series) else c
             if (c.id != 0L) placed else placed.copy(id = nextId(ledgerNow.categories.map { it.id }))
@@ -403,6 +402,7 @@ class Session(
         onDone()
     }
 
+    /** Only one that holds no products; the server says so otherwise. */
     fun deleteInstitution(id: Long, onDone: () -> Unit = {}) = run {
         if (demoMode) demoCheck(ledgerNow.products.none { it.institutionId == id }, "it still holds products: move or delete them first")
         else holding(id) { it.deleteHolding("institutions", id) }
