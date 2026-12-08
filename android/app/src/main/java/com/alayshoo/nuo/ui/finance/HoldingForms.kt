@@ -323,7 +323,21 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
     }
     val ready = description.isNotBlank() && size != null && size.signum() != 0 && account != null &&
         (kind != TxKind.Trade || quantity.isBlank() || units != null)
-    Sheet(if (old == null) "New transaction" else "Transaction") {
+    fun save() {
+        val signed = if (out) size!!.negate() else size!!
+        session.saveTransaction(
+            Transaction(
+                id = old?.id ?: 0, productId = product, date = LocalDate.parse(date), amount = signed,
+                description = description.trim(), kind = kind, counterparty = counterparty.trim(),
+                categoryId = fitting, transferGroup = old?.transferGroup,
+                quantity = if (kind == TxKind.Trade) units else old?.quantity,
+            ),
+        ) { onDone() }
+    }
+    // Up top, in reach however far the sheet scrolls: picking a category doesn't save on its own.
+    Sheet(if (old == null) "New transaction" else "Transaction", action = { ConfirmButton(old == null, ready, ::save) }) {
+        // Here, by the button: an error from saving shows where the eye is.
+        Errors()
         Label("Description")
         Field(description, { description = it }, "Like Pingo Doce or Salary", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
         Label("Amount" + if (account == null || account.currency == "EUR") "" else ", in ${account.currency}")
@@ -378,18 +392,6 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
                     (if (there != null) "The other side, in $there, " else "The other side ") +
                     "doesn't change with it.",
             )
-        }
-        Errors()
-        SaveButton(old == null, ready) {
-            val signed = if (out) size!!.negate() else size!!
-            session.saveTransaction(
-                Transaction(
-                    id = old?.id ?: 0, productId = product, date = LocalDate.parse(date), amount = signed,
-                    description = description.trim(), kind = kind, counterparty = counterparty.trim(),
-                    categoryId = fitting, transferGroup = old?.transferGroup,
-                    quantity = if (kind == TxKind.Trade) units else old?.quantity,
-                ),
-            ) { onDone() }
         }
         if (old != null) DeleteButton("Delete transaction", "Delete ${old.description}?") { session.deleteTransaction(old.id) { onDone() } }
     }
@@ -713,7 +715,7 @@ private fun decimalInput(v: String, signed: Boolean = true): String {
 // Pieces of a form.
 
 @Composable
-private fun Sheet(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun Sheet(title: String, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     val session = LocalSession.current
     LaunchedEffect(Unit) { session.clearError() }
@@ -732,7 +734,10 @@ private fun Sheet(title: String, content: @Composable ColumnScope.() -> Unit) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
         ) {
-            Text(title, style = SheetTitle, color = colors.primary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = SheetTitle, color = colors.primary, modifier = Modifier.weight(1f))
+                action?.invoke()
+            }
             content()
         }
     }
@@ -784,6 +789,31 @@ private fun SaveButton(creating: Boolean, ready: Boolean, onClick: () -> Unit) {
             .clickable(enabled = ready && !session.busy, onClick = onClick)
             .padding(vertical = 15.dp),
     )
+}
+
+/** Save, small, beside a sheet's title: a check and the word, filled once there is something to save. */
+@Composable
+private fun ConfirmButton(creating: Boolean, ready: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val session = LocalSession.current
+    val label = when {
+        session.busy -> "Saving…"
+        creating -> "Add"
+        else -> "Save"
+    }
+    Row(
+        Modifier
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .background(if (ready) colors.primary else colors.surfaceContainer)
+            .clickable(enabled = ready && !session.busy, onClick = onClick)
+            .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_check), null, tint = if (ready) colors.onPrimary else colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (ready) colors.onPrimary else colors.onSurfaceVariant)
+    }
 }
 
 /** Asks once more before deleting: the first tap turns it into the question. */
