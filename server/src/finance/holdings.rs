@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer};
 
 use super::goals::decimal;
-use super::ledger::{AssetClass, Institution, Product, Snapshot};
-use super::model::{InstitutionType, Series};
+use super::ledger::{AssetClass, Category, Institution, Product, Snapshot};
+use super::model::{FlowKind, InstitutionType, Series};
 
 /// Why an edit was refused; safe to show (names the field, not the value).
 #[derive(Debug, thiserror::Error)]
@@ -232,6 +232,168 @@ pub fn delete_asset_class(conn: &Connection, id: i64) -> Result<()> {
         ));
     }
     conn.execute("DELETE FROM asset_classes WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// Categories
+
+/// A top-level category takes a kind and a colour; a sub-category takes its
+/// parent's, so it sends neither.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewCategory {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<FlowKind>,
+    #[serde(default)]
+    pub series: Option<Series>,
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+}
+
+/// A colour only for a top-level category; a new parent only for a
+/// sub-category, and one of the same kind.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CategoryChange {
+    pub name: Option<String>,
+    pub series: Option<Series>,
+    pub parent_id: Option<i64>,
+}
+
+pub fn category(conn: &Connection, id: i64) -> rusqlite::Result<Option<Category>> {
+    conn.query_row(
+        "SELECT c.id, c.name, c.kind, coalesce(c.series, p.series), c.parent_id
+         FROM categories c LEFT JOIN categories p ON p.id = c.parent_id WHERE c.id = ?1",
+        [id],
+        |r| {
+            Ok(Category {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                series: r.get(3)?,
+                parent_id: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+}
+
+const CATEGORY_TAKEN: &str = "a category with that name already exists there";
+
+/// The top-level category a sub-category goes under.
+fn parent(conn: &Connection, id: i64) -> Result<Category> {
+    match category(conn, id)? {
+        Some(p) if p.parent_id.is_none() => Ok(p),
+        Some(_) => Err(HoldingError::Invalid(
+            "sub-categories go one level deep: pick a top-level category".into(),
+        )),
+        None => Err(HoldingError::Invalid("there is no such category".into())),
+    }
+}
+
+pub fn create_category(conn: &Connection, new: NewCategory) -> Result<Category> {
+    let name = name(&new.name)?;
+    let (kind, series) = match new.parent_id {
+        Some(pid) => {
+            let p = parent(conn, pid)?;
+            if new.kind.is_some_and(|k| k.as_str() != p.kind) {
+                return Err(HoldingError::Invalid(
+                    "a sub-category has its parent's kind".into(),
+                ));
+            }
+            if new.series.is_some() {
+                return Err(HoldingError::Invalid(
+                    "a sub-category takes its parent's colour".into(),
+                ));
+            }
+            (p.kind, None)
+        }
+        None => {
+            let kind = new
+                .kind
+                .ok_or_else(|| HoldingError::Invalid("a top-level category needs a kind".into()))?;
+            let series = new.series.ok_or_else(|| {
+                HoldingError::Invalid("a top-level category needs a colour".into())
+            })?;
+            (kind.as_str().to_string(), Some(series.as_str()))
+        }
+    };
+    conn.execute(
+        "INSERT INTO categories (name, kind, series, parent_id) VALUES (?1, ?2, ?3, ?4)",
+        params![name, kind, series, new.parent_id],
+    )
+    .map_err(taken(CATEGORY_TAKEN))?;
+    Ok(category(conn, conn.last_insert_rowid())?.expect("just inserted"))
+}
+
+pub fn update_category(conn: &Connection, id: i64, change: CategoryChange) -> Result<Category> {
+    let mut c = category(conn, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(n) = &change.name {
+        c.name = name(n)?;
+    }
+    let mut own_series: Option<String> = None;
+    match c.parent_id {
+        None => {
+            if change.parent_id.is_some() {
+                return Err(HoldingError::Invalid(
+                    "a top-level category stays top-level".into(),
+                ));
+            }
+            if let Some(s) = change.series {
+                c.series = s.as_str().to_string();
+            }
+            own_series = Some(c.series.clone());
+        }
+        Some(_) => {
+            if change.series.is_some() {
+                return Err(HoldingError::Invalid(
+                    "a sub-category takes its parent's colour".into(),
+                ));
+            }
+            if let Some(pid) = change.parent_id {
+                let p = parent(conn, pid)?;
+                if p.kind != c.kind {
+                    return Err(HoldingError::Invalid(
+                        "a sub-category moves only under a category of its kind".into(),
+                    ));
+                }
+                c.parent_id = Some(pid);
+                c.series = p.series;
+            }
+        }
+    }
+    conn.execute(
+        "UPDATE categories SET name = ?2, series = ?3, parent_id = ?4 WHERE id = ?1",
+        params![id, c.name, own_series, c.parent_id],
+    )
+    .map_err(taken(CATEGORY_TAKEN))?;
+    Ok(c)
+}
+
+/// A category with sub-categories is refused. A sub-category's transactions
+/// move up to its parent; a top-level one's are left uncategorised.
+pub fn delete_category(conn: &Connection, id: i64) -> Result<()> {
+    let c = category(conn, id)?.ok_or(HoldingError::NotFound)?;
+    let subs: i64 = conn.query_row(
+        "SELECT count(*) FROM categories WHERE parent_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if subs > 0 {
+        return Err(HoldingError::Conflict(
+            "it has sub-categories: delete them first".into(),
+        ));
+    }
+    let tx = conn.unchecked_transaction()?;
+    if let Some(pid) = c.parent_id {
+        tx.execute(
+            "UPDATE transactions SET category_id = ?2 WHERE category_id = ?1",
+            params![id, pid],
+        )?;
+    }
+    tx.execute("DELETE FROM categories WHERE id = ?1", [id])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -831,5 +993,172 @@ mod tests {
         )
         .unwrap();
         assert_eq!(moved.unit_price, None);
+    }
+
+    fn top(c: &Connection, name: &str) -> Category {
+        create_category(
+            c,
+            NewCategory {
+                name: name.into(),
+                kind: Some(FlowKind::Expense),
+                series: Some(Series::Saffron),
+                parent_id: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn sub(c: &Connection, name: &str, parent_id: i64) -> Category {
+        create_category(
+            c,
+            NewCategory {
+                name: name.into(),
+                kind: None,
+                series: None,
+                parent_id: Some(parent_id),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn categories_nest_one_level_and_share_their_parents_colour() {
+        let c = db();
+        let food = top(&c, " Food ");
+        assert_eq!(
+            (food.name.as_str(), food.series.as_str(), food.kind.as_str()),
+            ("Food", "saffron", "expense")
+        );
+        let groceries = sub(&c, "Groceries", food.id);
+        assert_eq!(
+            (groceries.series.as_str(), groceries.parent_id),
+            ("saffron", Some(food.id))
+        );
+
+        // Not two levels deep, no colour of its own, no clashing names under one parent.
+        let deeper = NewCategory {
+            name: "Fruit".into(),
+            kind: None,
+            series: None,
+            parent_id: Some(groceries.id),
+        };
+        assert!(matches!(
+            create_category(&c, deeper),
+            Err(HoldingError::Invalid(_))
+        ));
+        let coloured = NewCategory {
+            name: "Fruit".into(),
+            kind: None,
+            series: Some(Series::Teal),
+            parent_id: Some(food.id),
+        };
+        assert!(matches!(
+            create_category(&c, coloured),
+            Err(HoldingError::Invalid(_))
+        ));
+        let again = NewCategory {
+            name: "Groceries".into(),
+            kind: None,
+            series: None,
+            parent_id: Some(food.id),
+        };
+        assert!(matches!(
+            create_category(&c, again),
+            Err(HoldingError::Conflict(_))
+        ));
+        let bare = NewCategory {
+            name: "Health".into(),
+            kind: Some(FlowKind::Expense),
+            series: None,
+            parent_id: None,
+        };
+        assert!(matches!(
+            create_category(&c, bare),
+            Err(HoldingError::Invalid(_))
+        ));
+
+        // A new colour on the parent is the sub-category's too.
+        let food = update_category(
+            &c,
+            food.id,
+            CategoryChange {
+                name: Some("Food & drink".into()),
+                series: Some(Series::Coral),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (food.name.as_str(), food.series.as_str()),
+            ("Food & drink", "coral")
+        );
+        assert_eq!(category(&c, groceries.id).unwrap().unwrap().series, "coral");
+        let recoloured = CategoryChange {
+            series: Some(Series::Teal),
+            ..Default::default()
+        };
+        assert!(matches!(
+            update_category(&c, groceries.id, recoloured),
+            Err(HoldingError::Invalid(_))
+        ));
+
+        // A sub-category moves under another parent and takes its colour.
+        let home = top(&c, "Home");
+        let moved = update_category(
+            &c,
+            groceries.id,
+            CategoryChange {
+                parent_id: Some(home.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (moved.parent_id, moved.series.as_str()),
+            (Some(home.id), "saffron")
+        );
+        let promoted = CategoryChange {
+            parent_id: Some(food.id),
+            ..Default::default()
+        };
+        assert!(matches!(
+            update_category(&c, home.id, promoted),
+            Err(HoldingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn deleting_a_sub_category_moves_its_transactions_up() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let product = create_product(&c, new_product(bank.id), 1).unwrap();
+        let food = top(&c, "Food");
+        let groceries = sub(&c, "Groceries", food.id);
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, category_id, created_at)
+             VALUES (?1, '2026-11-03', '-42.10', 'Pingo Doce', 'expense', ?2, 1)",
+            params![product.id, groceries.id],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            delete_category(&c, food.id),
+            Err(HoldingError::Conflict(_))
+        ));
+        delete_category(&c, groceries.id).unwrap();
+        let cat: Option<i64> = c
+            .query_row("SELECT category_id FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cat, Some(food.id));
+
+        delete_category(&c, food.id).unwrap();
+        let cat: Option<i64> = c
+            .query_row("SELECT category_id FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cat, None);
+        assert!(matches!(
+            delete_category(&c, food.id),
+            Err(HoldingError::NotFound)
+        ));
     }
 }

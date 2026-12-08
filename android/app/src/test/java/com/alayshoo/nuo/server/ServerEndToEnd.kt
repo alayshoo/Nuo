@@ -117,6 +117,21 @@ class ServerEndToEnd {
         assertTrue(api.ledger().snapshots.none { it.id == snap.id })
         api.deleteHolding("institutions", bank.id)
         api.deleteHolding("asset_classes", cls.id)
+
+        // Categories: a top-level one and a sub-category in its colour; a new colour reaches both.
+        val top = api.saveCategory(com.alayshoo.nuo.finance.Category(0, "E2E food", com.alayshoo.nuo.finance.FlowKind.Expense, Series.Saffron))
+        val sub = api.saveCategory(com.alayshoo.nuo.finance.Category(0, "E2E groceries", com.alayshoo.nuo.finance.FlowKind.Expense, Series.Teal, parentId = top.id))
+        assertEquals(Series.Saffron, sub.series)
+        api.saveCategory(top.copy(name = "E2E food and drink", series = Series.Coral))
+        val cats = api.ledger().categories
+        assertEquals("E2E food and drink", cats.single { it.id == top.id }.name)
+        assertEquals(Series.Coral, cats.single { it.id == sub.id }.series)
+        assertEquals("E2E fresh", api.saveCategory(sub.copy(name = "E2E fresh")).name)
+        val parent = try { api.deleteHolding("categories", top.id); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_conflict", parent)
+        api.deleteHolding("categories", sub.id)
+        api.deleteHolding("categories", top.id)
+        assertTrue(api.ledger().categories.none { it.id == top.id || it.id == sub.id })
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 

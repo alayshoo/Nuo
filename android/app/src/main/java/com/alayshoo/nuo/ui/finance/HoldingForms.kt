@@ -57,6 +57,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.finance.AssetClass
 import com.alayshoo.nuo.finance.Institution
+import com.alayshoo.nuo.finance.Category
+import com.alayshoo.nuo.finance.FlowKind
 import com.alayshoo.nuo.finance.InstitutionType
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Product
@@ -83,6 +85,10 @@ internal sealed interface Form {
     data class Class(override val id: Long) : Form { override val code = "fc$id" }
     data class Prod(override val id: Long, val institutionId: Long = 0) : Form { override val code = "fp$id.$institutionId" }
     data class Snap(override val id: Long, val productId: Long = 0) : Form { override val code = "fs$id.$productId" }
+    /** A category; a new one is a sub-category of [parentId], or top-level of [kind] when that is 0. */
+    data class Cat(override val id: Long, val parentId: Long = 0, val kind: FlowKind = FlowKind.Expense) : Form {
+        override val code = "${if (kind == FlowKind.Income) "fn" else "fk"}$id.$parentId"
+    }
 
     companion object {
         fun of(code: String): Form? {
@@ -92,6 +98,8 @@ internal sealed interface Form {
                 "fc" -> Class(a)
                 "fp" -> Prod(a, b)
                 "fs" -> Snap(a, b)
+                "fk" -> Cat(a, b, FlowKind.Expense)
+                "fn" -> Cat(a, b, FlowKind.Income)
                 else -> null
             }
         }
@@ -162,6 +170,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                         is Form.Class -> AssetClassForm(ledger, row as AssetClass?, onDismiss)
                         is Form.Prod -> ProductForm(ledger, row as Product?, f.institutionId, onDismiss, onOpen)
                         is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
+                        is Form.Cat -> CategoryForm(ledger, row as Category?, f.parentId, f.kind, onDismiss)
                     }
                 }
             }
@@ -173,6 +182,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
 private fun Form.parentThere(ledger: Ledger): Boolean = when (this) {
     is Form.Snap -> id != 0L || ledger.products.any { it.id == productId }
     is Form.Prod -> id != 0L || ledger.institutions.any { it.id == institutionId }
+    is Form.Cat -> id != 0L || parentId == 0L || ledger.categories.any { it.id == parentId }
     else -> true
 }
 
@@ -181,6 +191,7 @@ private fun Form.row(ledger: Ledger): Any? = when (this) {
     is Form.Class -> ledger.assetClasses.firstOrNull { it.id == id }
     is Form.Prod -> ledger.products.firstOrNull { it.id == id }
     is Form.Snap -> ledger.snapshots.firstOrNull { it.id == id }
+    is Form.Cat -> ledger.categories.firstOrNull { it.id == id }
 }
 
 // The forms.
@@ -237,6 +248,57 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
         if (old != null) {
             if (used > 0) Note("To delete it, first move the ${count(used, "product")} in it to another class.")
             else DeleteButton("Delete asset class", "Delete ${old.name}?") { session.deleteAssetClass(old.id) { onDone() } }
+        }
+    }
+}
+
+@Composable
+private fun CategoryForm(ledger: Ledger, old: Category?, parentId: Long, kind: FlowKind, onDone: () -> Unit) {
+    val session = LocalSession.current
+    var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
+    // A sub-category: one being edited, or a new one under [parentId].
+    var parent by rememberSaveable { mutableStateOf(old?.parentId ?: parentId.takeIf { it != 0L }) }
+    val sub = parent != null
+    val ownKind = old?.kind ?: ledger.categories.firstOrNull { it.id == parent }?.kind ?: kind
+    val tops = ledger.categories.filter { it.parentId == null && it.kind == ownKind }
+    val unused = Series.entries.firstOrNull { s -> tops.none { it.series == s } } ?: Series.Teal
+    var series by rememberSaveable { mutableStateOf(old?.series ?: unused) }
+    val under = ledger.categories.firstOrNull { it.id == parent }
+    val title = when {
+        old == null && sub -> "New sub-category"
+        old == null -> "New category"
+        sub -> "Edit sub-category"
+        else -> "Edit category"
+    }
+    Sheet(title) {
+        if (old == null && under != null) Note("Under ${under.name}, in its colour.")
+        Label("Name")
+        Field(name, { name = it }, if (sub) "Like Groceries or Fuel" else "Like Food or Transport", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+        if (!sub) {
+            Label("Colour")
+            SeriesRow(series) { series = it }
+        } else if (old != null) {
+            // Moving it is a correction, so only an existing sub-category offers it.
+            Label("Under")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                tops.forEach { t -> Chip(t.name, t.id == parent) { parent = t.id } }
+            }
+        }
+        Errors()
+        SaveButton(old == null, ready = name.isNotBlank() && (!sub || under != null)) {
+            session.saveCategory(Category(old?.id ?: 0, name.trim(), ownKind, under?.series ?: series, parent)) { onDone() }
+        }
+        if (old != null) {
+            val subs = ledger.subcategories(old.id).size
+            val used = ledger.transactions.count { it.categoryId == old.id }
+            val oldParent = ledger.categories.firstOrNull { it.id == old.parentId }
+            val its = if (used == 1) "Its one transaction" else "Its $used transactions"
+            when {
+                subs > 0 -> Note("To delete it, first delete its ${if (subs == 1) "sub-category" else "$subs sub-categories"}.")
+                used > 0 && oldParent != null -> Note("Deleting it: $its ${if (used == 1) "moves" else "move"} to ${oldParent.name}.")
+                used > 0 -> Note("Deleting it: $its ${if (used == 1) "becomes" else "become"} uncategorised.")
+            }
+            if (subs == 0) DeleteButton(if (sub) "Delete sub-category" else "Delete category", "Delete ${old.name}?") { session.deleteCategory(old.id) { onDone() } }
         }
     }
 }

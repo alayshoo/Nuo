@@ -77,6 +77,9 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | POST | `/v1/finance/asset_classes` | `{"name": "Cash", "series": "teal", "is_liability": false, "sort_order": 0}` (the last two optional; the order defaults to after the last class) | 201 and the class as the ledger has it |
 | PATCH | `/v1/finance/asset_classes/{id}` | any of `name`, `series`, `is_liability`, `sort_order` | the class as changed |
 | DELETE | `/v1/finance/asset_classes/{id}` | | 204; `holding_conflict` 409 while a product is in it |
+| POST | `/v1/finance/categories` | top-level: `{"name": "Food", "kind": "expense", "series": "saffron"}`; sub-category: `{"name": "Groceries", "parent_id": 3}` (it takes its parent's kind and colour) | 201 and the category as the ledger has it |
+| PATCH | `/v1/finance/categories/{id}` | any of `name`, `series` (top-level only), `parent_id` (sub-categories only, to a top-level category of the same kind) | the category as changed |
+| DELETE | `/v1/finance/categories/{id}` | | 204: a sub-category's transactions move to its parent, a top-level one's become uncategorised; `holding_conflict` 409 while it has sub-categories |
 | POST | `/v1/finance/institutions` | `{"name": "Millennium", "type": "bank", "notes": ""}` (`notes` optional) | 201 and the institution |
 | PATCH | `/v1/finance/institutions/{id}` | any of `name`, `type`, `notes` | the institution as changed |
 | DELETE | `/v1/finance/institutions/{id}` | | 204; `holding_conflict` 409 while it holds products |

@@ -105,6 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
+        "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
 
@@ -654,6 +655,49 @@ class Shots {
         advance(2_000)
         save("proposal_chat_after")
         compose.onAllNodesWithTag("proposal-card").assertCountEquals(0)
+    }
+
+    /** Categories on the Setup page: each one opens its form, and a sub-category is added, then deleted. */
+    @Test
+    fun categories() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Setup")[0].performClick()
+        advance(1_500)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("setup_categories")
+        val outside = { compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }; advance(1_000) }
+
+        compose.onNodeWithText("Food").performClick()
+        advance(1_500)
+        save("setup_edit_category")
+        outside()
+        compose.onNodeWithText("Groceries").performClick()
+        advance(1_500)
+        save("setup_edit_subcategory")
+        outside()
+
+        // A new one under Food, the second category.
+        compose.onAllNodesWithText("Sub-category")[1].performClick()
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form")))[0]
+            .performTextReplacement("Bakery")
+        advance(500)
+        save("setup_new_subcategory")
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        save("setup_subcategory_added")
+        compose.onNodeWithText("Bakery").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Delete sub-category").performClick()
+        advance(500)
+        compose.onNodeWithText("Delete Bakery? Tap again to delete").performClick()
+        advance(2_000)
+        compose.onAllNodesWithText("Bakery").assertCountEquals(0)
     }
 
     /** The Finance menu and each page behind it, in both themes. */
