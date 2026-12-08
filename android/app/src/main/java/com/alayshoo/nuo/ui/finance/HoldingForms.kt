@@ -300,11 +300,14 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
     var product by rememberSaveable { mutableStateOf(old?.productId ?: usual) }
     var counterparty by rememberSaveable { mutableStateOf(old?.counterparty.orEmpty()) }
     var quantity by rememberSaveable { mutableStateOf(old?.quantity?.let(::plain).orEmpty()) }
-    // A category made from here ("New category") is the one meant: pick it once it lands.
-    var known by rememberSaveable { mutableStateOf<List<Long>?>(null) }
-    LaunchedEffect(ledger.categories) {
-        val waited = known ?: return@LaunchedEffect
-        ledger.categories.filter { it.id !in waited }.maxByOrNull { it.id }?.let { category = it.id; known = null }
+    // A category made from here ("New category") is the one meant: pick it once it lands. Only one the
+    // user made: a category a refresh brings, or none at all if they backed out, picks nothing.
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val made = session.createdCategory
+    var before by rememberSaveable { mutableStateOf(made) }
+    LaunchedEffect(made) {
+        if (asked && made != null && made != before) { category = made; asked = false }
+        before = made
     }
     val flow = when (kind) {
         TxKind.Expense -> FlowKind.Expense
@@ -316,32 +319,35 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
     val account = ledger.products.firstOrNull { it.id == product }
     // Untouched, a prefilled figure is the stored one: "1234.567" must not be read back as thousands.
     val size = if (old != null && value == cents(old.amount.abs())) old.amount.abs() else number(value, money = true)?.abs()
+    // A trade's units, or any the row already has (shares moved between accounts): shown, so never kept unseen.
+    val showUnits = kind == TxKind.Trade || old?.quantity != null
     val units = when {
-        kind != TxKind.Trade || quantity.isBlank() -> null
+        !showUnits || quantity.isBlank() -> null
         old?.quantity != null && quantity == plain(old.quantity) -> old.quantity
         else -> number(quantity)
     }
-    val ready = description.isNotBlank() && size != null && size.signum() != 0 && account != null &&
-        (kind != TxKind.Trade || quantity.isBlank() || units != null)
+    // An imported row may have no description; left as it was, it doesn't block a save.
+    val described = description.isNotBlank() || (old != null && description == old.description)
+    val ready = described && size != null && size.signum() != 0 && account != null &&
+        (!showUnits || quantity.isBlank() || units != null)
     fun save() {
         val signed = if (out) size!!.negate() else size!!
         session.saveTransaction(
             Transaction(
                 id = old?.id ?: 0, productId = product, date = LocalDate.parse(date), amount = signed,
-                description = description.trim(), kind = kind, counterparty = counterparty.trim(),
-                categoryId = fitting, transferGroup = old?.transferGroup,
-                quantity = if (kind == TxKind.Trade) units else old?.quantity,
+                description = if (old != null && description == old.description) old.description else description.trim(),
+                kind = kind, counterparty = if (old != null && counterparty == old.counterparty) old.counterparty else counterparty.trim(),
+                categoryId = fitting, transferGroup = old?.transferGroup, quantity = units,
             ),
+            was = old,
         ) { onDone() }
     }
     // Up top, in reach however far the sheet scrolls: picking a category doesn't save on its own.
     Sheet(if (old == null) "New transaction" else "Transaction", action = { ConfirmButton(old == null, ready, ::save) }) {
-        // Here, by the button: an error from saving shows where the eye is.
-        Errors()
         Label("Description")
         Field(description, { description = it }, "Like Pingo Doce or Salary", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
         Label("Amount" + if (account == null || account.currency == "EUR") "" else ", in ${account.currency}")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("Money out", out) { out = true }
             Chip("Money in", !out) { out = false }
         }
@@ -351,7 +357,7 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
             prefix = if (account == null || account.currency == "EUR") "€" else null,
         )
         Label("Kind")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             TxKind.entries.forEach { k ->
                 Chip(k.shown, k == kind) {
                     kind = k
@@ -365,20 +371,20 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
             CategoryPicker(ledger, flow, fitting ?: 0L) { category = it }
             Spacer(Modifier.height(6.dp))
             Chip("+ " + (if (flow == FlowKind.Income) "New income category" else "New spending category"), false) {
-                known = ledger.categories.map { it.id }
+                asked = true
                 onOpen(Form.Cat(0, kind = flow).code)
             }
         }
         Label("Date")
         DateField(date) { date = it }
         Label("Account")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ledger.products.filter { !it.archived || it.id == product }.forEach { p ->
                 val at = ledger.institutions.firstOrNull { it.id == p.institutionId }?.name
                 Chip(if (at == null || at == p.name) p.name else "$at · ${p.name}", p.id == product) { product = p.id }
             }
         }
-        if (kind == TxKind.Trade) {
+        if (showUnits) {
             Label("Units bought, or sold with a minus")
             Field(quantity, { v -> quantity = decimalInput(v) }, "Like 12.5 shares", KeyboardOptions(keyboardType = KeyboardType.Decimal))
         }
@@ -731,13 +737,20 @@ private fun Sheet(title: String, action: (@Composable () -> Unit)? = null, conte
             .testTag("holding-form"),
     ) {
         Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 14.dp).size(36.dp, 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.4f)))
+        // With its own button, the title stays put over what scrolls, and so do errors from saving.
+        if (action != null) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = SheetTitle, color = colors.primary, modifier = Modifier.weight(1f))
+                    action()
+                }
+                Errors()
+            }
+        }
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = SheetTitle, color = colors.primary, modifier = Modifier.weight(1f))
-                action?.invoke()
-            }
+            if (action == null) Text(title, style = SheetTitle, color = colors.primary)
             content()
         }
     }
@@ -806,7 +819,7 @@ private fun ConfirmButton(creating: Boolean, ready: Boolean, onClick: () -> Unit
             .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(if (ready) colors.primary else colors.surfaceContainer)
-            .clickable(enabled = ready && !session.busy, onClick = onClick)
+            .clickable(enabled = ready && !session.busy, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
             .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -66,6 +66,10 @@ class Session(
         private set
     var busy by mutableStateOf(false)
         private set
+
+    /** The last category made here, by the user, so a form that asked for one can pick it. */
+    var createdCategory: Long? by mutableStateOf(null)
+        private set
     /** What went wrong with the last action, in words for the user. */
     var error: String? by mutableStateOf(null)
         private set
@@ -404,17 +408,18 @@ class Session(
                 .map { if (saved.parentId == null && it.parentId == saved.id) it.copy(series = saved.series) else it }
             l.copy(categories = cats.sortedWith(compareBy({ it.kind }, { it.name }, { it.id })))
         }
+        if (c.id == 0L) createdCategory = saved.id
         onDone(saved)
     }
 
     /** A category only for spending or income, and of its own kind; id 0 makes a new one. */
-    fun saveTransaction(t: Transaction, onDone: (Transaction) -> Unit = {}) = run {
+    fun saveTransaction(t: Transaction, was: Transaction? = null, onDone: (Transaction) -> Unit = {}) = run {
         val saved = if (demoMode) {
             val kind = t.categoryId?.let { id -> ledgerNow.categories.firstOrNull { it.id == id }?.kind }
             demoCheck(t.categoryId == null || (kind != null && kind.name == t.kind.name), "that category doesn't fit this transaction")
             demoCheck(t.amount.signum() != 0, "amount can't be zero")
             if (t.id != 0L) t else t.copy(id = nextId(ledgerNow.transactions.map { it.id }))
-        } else holding(t.id) { it.saveTransaction(t) }
+        } else holding(t.id) { it.saveTransaction(t, was) }
         updateLedger { l -> l.copy(transactions = l.transactions.upsert(saved) { it.id }) }
         onDone(saved)
     }

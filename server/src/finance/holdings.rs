@@ -34,6 +34,9 @@ type Result<T> = std::result::Result<T, HoldingError>;
 
 pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_TEXT_CHARS: usize = 2000;
+/// As Nuo's own changes allow (`changes.rs`).
+pub const MAX_DESCRIPTION_CHARS: usize = 300;
+pub const MAX_COUNTERPARTY_CHARS: usize = 200;
 
 /// A field that may be sent as `null` to clear it: absent is `None`, `null`
 /// is `Some(None)`.
@@ -701,11 +704,19 @@ pub fn create_transaction(conn: &Connection, new: NewTransaction, now: i64) -> R
     exists(&tx, "products", new.product_id, "product")?;
     let date = date(&new.date)?;
     let amount = tx_amount(&new.amount)?;
-    let description = description(&new.description)?;
-    let counterparty = text("counterparty", new.counterparty.as_deref().unwrap_or(""))?;
+    let description = line("description", &new.description, MAX_DESCRIPTION_CHARS, true)?;
+    let counterparty = line(
+        "counterparty",
+        new.counterparty.as_deref().unwrap_or(""),
+        MAX_COUNTERPARTY_CHARS,
+        false,
+    )?;
     let kind = tx_kind(&new.kind)?;
     if let Some(c) = new.category_id {
-        fits(&tx, &kind, c)?;
+        fits(&tx, &kind, c).map_err(|e| match e {
+            HoldingError::NotFound => HoldingError::Invalid("there is no such category".into()),
+            e => e,
+        })?;
     }
     let quantity = new
         .quantity
@@ -771,14 +782,24 @@ pub fn update_transaction(
             t.amount = a;
         }
     }
-    if let Some(d) = &change.description {
-        t.description = description(d)?;
+    // Checked only when changed: an import may have stored text these checks would refuse.
+    if let Some(d) = &change.description
+        && d.trim() != t.description
+    {
+        t.description = line("description", d, MAX_DESCRIPTION_CHARS, true)?;
     }
-    if let Some(c) = &change.counterparty {
-        t.counterparty = text("counterparty", c)?;
+    if let Some(c) = &change.counterparty
+        && c.trim() != t.counterparty
+    {
+        t.counterparty = line("counterparty", c, MAX_COUNTERPARTY_CHARS, false)?;
     }
+    let was = t.kind.clone();
     if let Some(k) = &change.kind {
         t.kind = tx_kind(k)?;
+    }
+    // Units bought or sold belong to a trade: no longer one, and none sent, they go.
+    if was == "trade" && t.kind != "trade" && change.quantity.is_none() {
+        t.quantity = None;
     }
     if let Some(q) = &change.quantity {
         let q = q
@@ -796,10 +817,12 @@ pub fn update_transaction(
         }
         Some(None) => t.category_id = None,
         None => {
-            if let Some(c) = t.category_id
-                && fits(&tx, &t.kind, c).is_err()
-            {
-                t.category_id = None;
+            if let Some(c) = t.category_id {
+                match fits(&tx, &t.kind, c) {
+                    Ok(()) => {}
+                    Err(HoldingError::Invalid(_) | HoldingError::NotFound) => t.category_id = None,
+                    Err(e) => return Err(e),
+                }
             }
         }
     }
@@ -873,18 +896,19 @@ fn tx_amount(raw: &str) -> Result<String> {
     Ok(a)
 }
 
-/// One line, required: what the bank or the user calls it.
-fn description(raw: &str) -> Result<String> {
+/// One line of text, as the bank or the user writes it; [required] refuses an empty one.
+fn line(field: &str, raw: &str, max: usize, required: bool) -> Result<String> {
     let d = raw.trim();
-    if d.is_empty() || d.chars().count() > MAX_TEXT_CHARS {
+    if (required && d.is_empty()) || d.chars().count() > max {
+        let least = if required { 1 } else { 0 };
         return Err(HoldingError::Invalid(format!(
-            "description must be 1 to {MAX_TEXT_CHARS} characters"
+            "{field} must be {least} to {max} characters"
         )));
     }
     if d.chars().any(char::is_control) {
-        return Err(HoldingError::Invalid(
-            "description must not contain control characters".into(),
-        ));
+        return Err(HoldingError::Invalid(format!(
+            "{field} must not contain control characters"
+        )));
     }
     Ok(d.to_string())
 }
@@ -1623,6 +1647,49 @@ mod tests {
                     ..Default::default()
                 },
             ),
+            Err(HoldingError::Invalid(_))
+        ));
+
+        // A trade turned into something else loses its units, unless they're sent.
+        let units = create_transaction(
+            &c,
+            NewTransaction {
+                quantity: Some("3".into()),
+                ..new("-300", "trade", None)
+            },
+            7,
+        )
+        .unwrap();
+        let changed = update_transaction(
+            &c,
+            units.id,
+            TransactionChange {
+                kind: Some("transfer".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(changed.quantity, None);
+        // An imported description these checks would refuse stays editable, untouched.
+        c.execute(
+            "UPDATE transactions SET description = 'Line one\nline two' WHERE id = ?1",
+            [units.id],
+        )
+        .unwrap();
+        let kept = update_transaction(
+            &c,
+            units.id,
+            TransactionChange {
+                description: Some("Line one\nline two".into()),
+                date: Some("2026-11-06".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(kept.description, "Line one\nline two");
+        // A missing category on a new one is a bad body, as a missing product is.
+        assert!(matches!(
+            create_transaction(&c, new("-1", "expense", Some(999)), 7),
             Err(HoldingError::Invalid(_))
         ));
 
