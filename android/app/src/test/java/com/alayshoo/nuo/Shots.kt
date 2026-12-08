@@ -123,6 +123,14 @@ class Shots {
      * state written by a touch reaches composition through a looper post, which
      * the clock alone does not run while nothing on screen is animating.
      */
+    /** Scrolled into view: scrolling runs on frames, so the clock runs while it does. */
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.scrolled(): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val was = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        try { performScrollTo() } finally { compose.mainClock.autoAdvance = was }
+        return this
+    }
+
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
@@ -267,11 +275,11 @@ class Shots {
         save("txn_sheet")
         // Every field: a new description and category, then Save, further down.
         field(0).performTextReplacement("Netflix Premium")
-        inSheet("Going out").performScrollTo().performClick()
-        inSheet("Who with").performScrollTo()
+        inSheet("Going out").scrolled().performClick()
+        inSheet("Who with").scrolled()
         advance(500)
         save("txn_sheet_end")
-        inSheet("Save").performScrollTo().performClick()
+        inSheet("Save").scrolled().performClick()
         advance(2_000)
         compose.onAllNodes(inForm).assertCountEquals(0)
         compose.onNode(search).performTextReplacement("Netflix")
@@ -287,7 +295,7 @@ class Shots {
         advance(1_500)
         compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure, in general") and inForm).assertCountEquals(0)
         inSheet("Category").assertDoesNotExist()
-        inSheet("Who with").performScrollTo()
+        inSheet("Who with").scrolled()
         advance(500)
         save("txn_transfer")
         // Tapped above the sheet, it closes.
@@ -301,10 +309,10 @@ class Shots {
         advance(1_500)
         field(0).performTextInput("Bakery")
         field(1).performTextInput("3,20")
-        inSheet("Going out").performScrollTo().performClick()
+        inSheet("Going out").scrolled().performClick()
         advance(500)
         save("txn_new")
-        inSheet("Add").performScrollTo().performClick()
+        inSheet("Add").scrolled().performClick()
         advance(2_000)
         compose.onAllNodes(inForm).assertCountEquals(0)
         compose.onNode(search).performTextInput("Bakery")
@@ -314,7 +322,7 @@ class Shots {
         // And deleted, asked once more.
         row("Bakery").performClick()
         advance(1_500)
-        inSheet("Delete transaction").performScrollTo().performClick()
+        inSheet("Delete transaction").scrolled().performClick()
         advance(500)
         compose.onNode(androidx.compose.ui.test.hasText("Tap again to delete", substring = true)).performClick()
         advance(2_000)
@@ -347,8 +355,8 @@ class Shots {
         first.performClick()
         advance(1_500)
         save("txn_widget_sheet")
-        compose.onNodeWithText("Utilities").performScrollTo().performClick()
-        compose.onNode(androidx.compose.ui.test.hasText("Save") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))).performScrollTo().performClick()
+        compose.onNodeWithText("Utilities").scrolled().performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Save") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))).scrolled().performClick()
         advance(2_000)
         // That row, by its name, now reads Utilities.
         compose.onAllNodes(androidx.compose.ui.test.hasText(name) and androidx.compose.ui.test.hasText("Home › Utilities", substring = true))
