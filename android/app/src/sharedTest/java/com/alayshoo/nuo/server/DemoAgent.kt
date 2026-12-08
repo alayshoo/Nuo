@@ -118,7 +118,7 @@ class DemoAgent(private val now: Long) {
                 listOf(
                     create("product", mapOf(
                         "name" to s("Revolut card"), "institution" to s("Revolut"), "asset_class" to s("Cash"),
-                        "is_liability" to JsonPrimitive(false), "currency" to s("EUR"), "identifier" to s("···· 3318"), "archived" to JsonPrimitive(false),
+                        "is_liability" to JsonPrimitive(0), "currency" to s("EUR"), "identifier" to s("···· 3318"), "archived" to JsonPrimitive(0),
                     )),
                     create("transaction", tx("2026-11-03", "-42.10", "Pingo Doce", "Revolut card", "Revolut", "Groceries", "Food")),
                     create("transaction", tx("2026-11-07", "-12.40", "Uber", "Revolut card", "Revolut", "Public transport", "Transport")),

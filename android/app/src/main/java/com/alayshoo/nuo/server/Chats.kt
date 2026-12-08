@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -358,9 +359,20 @@ class Chats(
     }
 
     private suspend fun fetchMemories() {
+        val gen = generation
         val live = backend.memories()
-        val deleted = runCatching { backend.memories(deleted = true) }.getOrDefault(emptyList())
+        val deleted = quietly { backend.memories(deleted = true) } ?: emptyList()
+        if (gen != generation) return
         memories = MemoriesState.Loaded(live, deleted.sortedByDescending { it.deletedAt ?: it.updatedAt })
+    }
+
+    /** [block]'s value, or null if it failed; cancellation still cancels. */
+    private suspend fun <T> quietly(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /** A memory with every state it has been in. */
@@ -369,18 +381,18 @@ class Chats(
     /** Saves a memory written or edited by the person: a new one when [id] is null. */
     suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean): Result<Memory> = attempt {
         (if (id == null) backend.createMemory(text, summary, pinned) else backend.editMemory(id, text, summary, pinned))
-            .also { runCatching { fetchMemories() } }
+            .also { quietly { fetchMemories() } }
     }
 
     suspend fun deleteMemory(id: Long): Result<Unit> = attempt {
         backend.deleteMemory(id)
-        runCatching { fetchMemories() }
+        quietly { fetchMemories() }
         Unit
     }
 
     /** Puts a memory back as one of its versions left it; a deleted version deletes it. */
     suspend fun restoreMemory(id: Long, versionId: Long): Result<Memory> = attempt {
-        backend.restoreMemory(id, versionId).also { runCatching { fetchMemories() } }
+        backend.restoreMemory(id, versionId).also { quietly { fetchMemories() } }
     }
 
     /**
@@ -395,7 +407,7 @@ class Chats(
             val before = versions.lastOrNull { it.id < change.versionId } ?: throw ServerError(404, "memory_not_found", null)
             backend.restoreMemory(change.memoryId, before.id)
         }
-        runCatching { fetchMemories() }
+        quietly { fetchMemories() }
         Unit
     }
 
@@ -409,8 +421,8 @@ class Chats(
             keepProposal(it)
             if (it.status == Proposal.Status.Applied) onLedgerChanged()
         }
-        // Decided elsewhere, or out of date: show where it stands now.
-        r.onFailure { e -> if (e is ServerError && e.status == 409) runCatching { keepProposal(backend.proposal(p.id)) } }
+        // Decided elsewhere, out of date, or lost on the way: show where it stands now.
+        if (r.isFailure) recheck(p.id)
         return r
     }
 
@@ -423,10 +435,16 @@ class Chats(
             } catch (e: ServerError) {
                 if (e.code != "already_reverted") throw e
             }
-            onLedgerChanged()
-            runCatching { backend.proposal(p.id) }.getOrElse { p.copy(status = Proposal.Status.Reverted) }.also(::keepProposal)
+            quietly { backend.proposal(p.id) } ?: p.copy(status = Proposal.Status.Reverted)
         }
+        r.onSuccess { keepProposal(it); onLedgerChanged() }
+        if (r.isFailure) recheck(p.id)
         return r
+    }
+
+    /** Fetches [id] again and shows it as it is now; a failure leaves things as they were. */
+    private suspend fun recheck(id: Long) {
+        attempt { backend.proposal(id) }.onSuccess { keepProposal(it); if (it.status == Proposal.Status.Applied) onLedgerChanged() }
     }
 
     /** Puts [p] in the exchange it came from, in place of what was there. */
@@ -437,14 +455,19 @@ class Chats(
         }
     }
 
-    /** Runs [block] for a screen that waits on it: a failure comes back as its words. Gone once the app locks. */
+    /**
+     * Runs [block] for a screen that waits on it: a failure comes back as its words. It runs in this
+     * scope, so a screen closing midway doesn't stop a change half made. Gone once the app locks.
+     */
     private suspend fun <T> attempt(block: suspend () -> T): Result<T> {
         val gen = generation
         return try {
-            val v = block()
+            val v = scope.async { block() }.await()
             if (gen != generation) Result.failure(CancellationException("locked")) else Result.success(v)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: Unreachable) {
+            Result.failure(if (e.maybeSent) Uncertain(e) else e)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -577,6 +600,9 @@ class Chats(
             return fetched + local.filter { it.turnId > newest }
         }
 
+        /** A change sent to the server whose answer never came back. */
+        class Uncertain(cause: Throwable) : Exception(cause)
+
         const val Lost = "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
 
         /** A chat failure, in words for the user. */
@@ -589,7 +615,9 @@ class Chats(
             e is ServerError && e.code in setOf("invalid_memory", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
-            e is ServerError && e.code == "proposal_decided" -> "This was already decided" + (e.detail?.let { ": $it." } ?: ".")
+            e is ServerError && e.code == "proposal_decided" -> "This was already decided."
+            e is ServerError && e.code == "record_not_found" -> "These changes aren't on the server any more."
+            e is Uncertain -> "Lost touch with the server, so this may or may not have gone through. Check again in a moment."
             e is ServerError && e.code == "memory_not_found" -> "That memory isn't on the server any more."
             e is ServerError && e.code == "proposal_not_found" -> "That proposal isn't on the server any more."
             e is ServerError && e.code == "already_reverted" -> "These changes were already undone."

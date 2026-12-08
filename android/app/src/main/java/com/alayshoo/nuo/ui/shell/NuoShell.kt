@@ -154,6 +154,8 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
     var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
     val review = remember { Animatable(if (reviewing != null) 1f else 0f) }
+    // Whether the review is meant to be open: only setReview changes it, so a drag or back gesture in progress keeps it.
+    var reviewShown by rememberSaveable { mutableStateOf(reviewing != null) }
     val context = LocalContext.current
     val widgetStore = remember { WidgetStore(context, defaultWidgets) }
     var arranged by remember { mutableStateOf(widgetStore.load()) }
@@ -186,13 +188,14 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     fun setReview(id: Long?, velocity: Float = 0f) {
         if (id != null) focus.clearFocus()
         if (id != null) reviewing = id
+        reviewShown = id != null
         scope.launch {
             review.animateTo(if (id != null) 1f else 0f, if (id != null) openSpec else closeSpec, velocity)
             // Closed: forget it only once it has slid away, so it leaves with its content.
-            if (id == null && review.value == 0f) reviewing = null
+            if (!reviewShown && review.value == 0f) reviewing = null
         }
     }
-    val reviewOpen = reviewing != null && review.targetValue == 1f
+    val reviewOpen = reviewing != null && reviewShown
     // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
     val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
     androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {

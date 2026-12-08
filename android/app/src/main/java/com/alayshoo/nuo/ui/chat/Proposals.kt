@@ -106,6 +106,16 @@ private fun Proposal.Status.words(): String = when (this) {
     Proposal.Status.Reverted -> "Undone"
 }
 
+/** How the chip in the chat names where a proposal stands. */
+private fun Proposal.Status.chipWords(): String = when (this) {
+    Proposal.Status.Pending -> "Proposed"
+    Proposal.Status.Applying -> "Being applied"
+    Proposal.Status.Applied -> "Changes applied"
+    Proposal.Status.Rejected -> "Changes rejected"
+    Proposal.Status.Failed -> "Couldn't be applied"
+    Proposal.Status.Reverted -> "Changes undone"
+}
+
 // In the chat.
 
 /**
@@ -193,7 +203,7 @@ internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
         Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) {
-                    append(if (p.status == Proposal.Status.Pending) "Proposed" else "Changes ${p.status.words().replaceFirstChar { it.lowercase() }}")
+                    append(p.status.chipWords())
                 }
                 withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  ${p.summary}") }
             },
@@ -214,7 +224,7 @@ internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
 fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember(p.id) { mutableStateOf(false) }
     var error by remember(p.id) { mutableStateOf<String?>(null) }
     var rejecting by rememberSaveable(p.id) { mutableStateOf(false) }
     var note by rememberSaveable(p.id) { mutableStateOf("") }
@@ -296,6 +306,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
             onReject = { if (!rejecting) rejecting = true else act { chats.decide(p, approve = false, note = note) } },
             onCancelReject = { rejecting = false },
             onRevert = { act { chats.revert(p) } },
+            onRecheck = { act { chats.proposal(p.id) } },
             onClose = onClose,
         )
     }
@@ -493,7 +504,7 @@ private fun FieldEdit(label: String, old: String, new: String) {
 @Composable
 private fun Footer(
     p: Proposal, busy: Boolean, error: String?, rejecting: Boolean, note: String, onNote: (String) -> Unit,
-    onApprove: () -> Unit, onReject: () -> Unit, onCancelReject: () -> Unit, onRevert: () -> Unit, onClose: () -> Unit,
+    onApprove: () -> Unit, onReject: () -> Unit, onCancelReject: () -> Unit, onRevert: () -> Unit, onRecheck: () -> Unit, onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val surface = colors.surface
@@ -530,9 +541,12 @@ private fun Footer(
                     "Applied ${p.decidedAt?.let(::moment) ?: ""}. Your finances have these changes now.".replace("  ", " "),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
                 )
-                if (p.recordId != null) ConfirmPill(if (busy) "Undoing…" else "Undo these changes", "Exactly these changes are undone.", enabled = !busy, onConfirm = onRevert)
+                if (p.recordId != null) ConfirmPill(if (busy) "Undoing…" else "Undo these changes", "Only these changes are undone.", enabled = !busy, onConfirm = onRevert)
             }
-            Proposal.Status.Applying -> Text("Being applied now.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(4.dp))
+            Proposal.Status.Applying -> {
+                Text("Being applied now.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+                ActionPill(if (busy) "Checking…" else "Check again", primary = false, enabled = !busy, onClick = onRecheck)
+            }
             Proposal.Status.Rejected -> ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
             Proposal.Status.Reverted -> {
                 Text("Applied, then undone. Your finances are as they were before.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
@@ -575,9 +589,9 @@ private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.J
     *when (entity) {
         "transaction" -> arrayOf(path(r.text("parent_category"), r.text("category")) ?: r.text("kind")?.let(::plainWord), r.text("product"), r.text("date")?.let(::day))
         "snapshot" -> arrayOf(r.text("institution"), r.text("date")?.let(::day), r.text("quantity")?.let { "$it units" })
-        "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (r.text("is_liability") == "true") "Liability" else null)
+        "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (truthy(r.text("is_liability"))) "Liability" else null)
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
-        "asset_class" -> arrayOf(if (r.text("is_liability") == "true") "Liability" else "Asset", r.text("series"))
+        "asset_class" -> arrayOf(if (truthy(r.text("is_liability"))) "Liability" else "Asset", r.text("series"))
         "category" -> arrayOf(r.text("parent")?.let { "Under $it" } ?: "Top level", r.text("kind")?.let(::plainWord))
         "goal" -> arrayOf(r.text("saved")?.let { "${money(it.toBigDecimalOrNull(), r.text("currency"))} saved" })
         else -> emptyArray()
@@ -617,7 +631,7 @@ private fun value(field: String, r: Map<String, kotlinx.serialization.json.JsonE
     return when (field) {
         "amount", "value", "target", "saved", "unit_price" -> v.toBigDecimalOrNull()?.let { money(it, r.text("currency")) } ?: v
         "date" -> day(v)
-        "is_liability", "archived" -> if (v == "true") "Yes" else "No"
+        "is_liability", "archived" -> if (truthy(v)) "Yes" else "No"
         "kind", "type" -> plainWord(v)
         else -> v
     }
@@ -653,3 +667,6 @@ internal fun money(v: BigDecimal?, currency: String?): String {
     val c = currency.orEmpty()
     return Symbols[c]?.let { sign + it + n } ?: (sign + n + if (c.isNotEmpty()) " $c" else "")
 }
+
+/** SQLite booleans arrive as 0/1; accept true too. */
+private fun truthy(v: String?): Boolean = v == "1" || v == "true"

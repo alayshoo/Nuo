@@ -332,6 +332,13 @@ internal fun MemoryChange.label(): String = when (action) {
     MemoryChange.Action.Deleted -> "Forgot"
 }
 
+/** Who did it, said the way a byline reads: "Updated by Nuo". */
+private fun MemoryChange.byline(): String = when (action) {
+    MemoryChange.Action.Created -> "Remembered"
+    MemoryChange.Action.Updated -> "Updated"
+    MemoryChange.Action.Deleted -> "Forgotten"
+} + " by " + (if (author == "agent") "Nuo" else "you")
+
 /** A quiet line in Nuo's answer: the brain, what happened, and to which memory. Opens the details. */
 @Composable
 internal fun MemoryChip(change: MemoryChange, onClick: () -> Unit) {
@@ -433,7 +440,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
         Column(Modifier.weight(1f)) {
             Text(change.summary, style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.label()} by ${if (change.author == "agent") "Nuo" else "you"} · ${moment(change.at)}",
+                "${change.byline()} · ${moment(change.at)}",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }
@@ -512,7 +519,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
     }
     val undoLabel = when (change.action) {
         MemoryChange.Action.Created -> "Forget this memory"
-        MemoryChange.Action.Updated -> "Put back the earlier wording"
+        MemoryChange.Action.Updated -> if (memory?.deletedAt != null) "Bring back the earlier wording" else "Put back the earlier wording"
         MemoryChange.Action.Deleted -> "Bring it back"
     }
     if (memory?.deletedAt == null) {
@@ -520,7 +527,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
         Spacer(Modifier.height(8.dp))
     }
     if (undone) {
-        Text("Undone", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
+        Text(if (change.action == MemoryChange.Action.Created) "Already forgotten" else "Undone", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
     } else {
         ActionPill(if (busy) "Undoing…" else undoLabel, primary = change.action == MemoryChange.Action.Deleted, enabled = !busy) {
             busy = true; error = null
