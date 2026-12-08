@@ -664,6 +664,8 @@ class Session(
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
                 "locked" -> "The server is locked."
+                // No error code: the server has no such route, so it's older than the app.
+                "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
                 else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
             }
             else -> e.message ?: "Something went wrong."
