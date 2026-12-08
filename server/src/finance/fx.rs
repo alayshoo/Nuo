@@ -73,11 +73,11 @@ impl Latest {
         self.rates.get(currency).copied()
     }
 
-    /// `amount` of `from` in `to`, rounded to cents (as it is, in its own
-    /// currency); None without a rate for both.
+    /// `amount` of `from` in `to`, rounded to cents; None without a rate
+    /// for both.
     pub fn convert(&self, amount: Decimal, from: &str, to: &str) -> Option<Decimal> {
         if from == to {
-            return Some(amount);
+            return Some(cents(amount));
         }
         let (f, t) = (self.rate(from)?, self.rate(to)?);
         let converted = amount.checked_div(f)?.checked_mul(t)?;
@@ -156,11 +156,7 @@ pub struct Rate {
 /// day again, as it may have changed), then back to the start of the year
 /// of the oldest date the ledger needs (its first snapshot or transaction).
 /// `forward`: whether to look for new rates at all.
-pub fn plan(
-    conn: &Connection,
-    today: NaiveDate,
-    forward: bool,
-) -> rusqlite::Result<Vec<(NaiveDate, NaiveDate)>> {
+pub fn plan(conn: &Connection, today: NaiveDate, forward: bool) -> rusqlite::Result<Vec<Span>> {
     let day = |s: Option<String>| s.and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
     let needed = day(conn.query_row(
         "SELECT min(d) FROM (SELECT min(date) AS d FROM snapshots
@@ -173,7 +169,9 @@ pub fn plan(
     .with_day(1)
     .and_then(|d| d.with_month(1))
     .unwrap_or(FIRST_DAY)
-    .clamp(FIRST_DAY, today);
+    // Not clamp: a clock set before 1999 would make it panic.
+    .max(FIRST_DAY)
+    .min(today);
     let (oldest, newest): (Option<String>, Option<String>) = conn
         .query_row("SELECT min(date), max(date) FROM fx_rates", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -185,15 +183,36 @@ pub fn plan(
         (Some(oldest), Some(newest)) => {
             // New rates first: a backfill that fails doesn't hold them up.
             if forward && newest < today {
-                ranges.push((newest, today));
+                ranges.push(Span {
+                    from: newest,
+                    to: today,
+                    backfill: false,
+                });
             }
             if needed < oldest {
-                ranges.push((needed, oldest.pred_opt().unwrap_or(oldest)));
+                ranges.push(Span {
+                    from: needed,
+                    to: oldest.pred_opt().unwrap_or(oldest),
+                    backfill: true,
+                });
             }
         }
-        _ => ranges.push((needed, today)),
+        _ => ranges.push(Span {
+            from: needed,
+            to: today,
+            backfill: false,
+        }),
     }
     Ok(ranges)
+}
+
+/// Dates to fetch. A backfill reaches back from the oldest rate stored;
+/// anything else goes on from the newest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub backfill: bool,
 }
 
 /// Read a Frankfurter time series: `{"rates": {"2026-12-07": {"USD": 1.0865, ...}}}`.
@@ -239,6 +258,8 @@ pub struct FxSync {
     /// Frankfurter's v1 API, e.g. `https://api.frankfurter.dev/v1`.
     base_url: String,
     status: Mutex<SyncStatus>,
+    /// When new rates were last fetched (not a backfill); None to fetch soon.
+    forward_at: Mutex<Option<tokio::time::Instant>>,
     /// Woken to sync now (after an unlock).
     wake: tokio::sync::Notify,
     /// One sync at a time.
@@ -274,6 +295,7 @@ impl FxSync {
                 .build()?,
             base_url: base_url.trim_end_matches('/').to_string(),
             status: Mutex::default(),
+            forward_at: Mutex::default(),
             wake: tokio::sync::Notify::new(),
             running: tokio::sync::Mutex::new(()),
         }))
@@ -290,19 +312,20 @@ impl FxSync {
 
     /// Sync whenever woken, and every hour check whether one is due.
     pub async fn run(self: Arc<Self>, vaults: Arc<Vaults>) {
-        let mut forward_at: Option<tokio::time::Instant> = None;
         loop {
-            let forward = forward_at.is_none_or(|t| t.elapsed() >= FORWARD_EVERY);
+            let forward = self
+                .forward_at
+                .lock()
+                .unwrap()
+                .is_none_or(|t| t.elapsed() >= FORWARD_EVERY);
             match self.sync(&vaults, forward).await {
-                Ok(_) if forward => forward_at = Some(tokio::time::Instant::now()),
-                Ok(_) => {}
-                Err(SyncError::Locked) => {}
+                Ok(_) | Err(SyncError::Locked) => {}
                 Err(e) => tracing::warn!(error = %e, "exchange rates not updated"),
             }
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {}
                 _ = self.wake.notified() => {
-                    forward_at = None;
+                    *self.forward_at.lock().unwrap() = None;
                     // Not at the moment of the unlock: a request then would
                     // tell Frankfurter when the user opens the app.
                     tokio::time::sleep(unlock_delay()).await;
@@ -333,9 +356,14 @@ impl FxSync {
         let mut stored = 0;
         // Each range on its own: one that fails doesn't stop the others.
         let mut result: Result<(), SyncError> = Ok(());
-        for (from, to) in ranges {
-            match self.fetch_and_store(vaults, from, to).await {
-                Ok(n) => stored += n,
+        for span in ranges {
+            match self.fetch_and_store(vaults, span).await {
+                Ok(n) => {
+                    stored += n;
+                    if !span.backfill {
+                        *self.forward_at.lock().unwrap() = Some(tokio::time::Instant::now());
+                    }
+                }
                 Err(SyncError::Locked) => {
                     result = Err(SyncError::Locked);
                     break;
@@ -368,18 +396,12 @@ impl FxSync {
     }
 
     /// Stored a few thousand at a time, so the vault isn't held for long.
-    async fn fetch_and_store(
-        &self,
-        vaults: &Arc<Vaults>,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> Result<usize, SyncError> {
-        let mut rates = self.fetch(from, to).await?;
+    async fn fetch_and_store(&self, vaults: &Arc<Vaults>, span: Span) -> Result<usize, SyncError> {
+        let mut rates = self.fetch(span.from, span.to).await?;
         // Kept contiguous with what is stored if this stops halfway: a
-        // backfill (ending before today) newest first, so the oldest date
-        // stored marks how far it got; new rates oldest first, so the
-        // newest does.
-        if to < Utc::now().date_naive() {
+        // backfill newest first, so the oldest date stored marks how far
+        // it got; new rates oldest first, so the newest does.
+        if span.backfill {
             rates.reverse();
         }
         let mut stored = 0;
@@ -438,6 +460,10 @@ mod tests {
             currency: currency.into(),
             rate: rate.into(),
         }
+    }
+
+    fn spans(r: rusqlite::Result<Vec<Span>>) -> Vec<(NaiveDate, NaiveDate)> {
+        r.unwrap().into_iter().map(|s| (s.from, s.to)).collect()
     }
 
     fn d(s: &str) -> NaiveDate {
@@ -515,7 +541,7 @@ mod tests {
         let c = db();
         let today = d("2026-12-08");
         // Nothing yet: the last two weeks, from the start of the year.
-        assert_eq!(plan(&c, today, true).unwrap(), [(d("2026-01-01"), today)]);
+        assert_eq!(spans(plan(&c, today, true)), [(d("2026-01-01"), today)]);
         c.execute_batch(
             "INSERT INTO institutions (id, name, type, created_at) VALUES (1, 'B', 'bank', 0);
              INSERT INTO asset_classes (id, name, series) VALUES (1, 'Cash', 'teal');
@@ -526,7 +552,7 @@ mod tests {
                VALUES (1, '2025-06-01', '-1', 'x', 'expense', 0);",
         )
         .unwrap();
-        assert_eq!(plan(&c, today, true).unwrap(), [(d("2025-01-01"), today)]);
+        assert_eq!(spans(plan(&c, today, true)), [(d("2025-01-01"), today)]);
         store(
             &c,
             &[
@@ -536,11 +562,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            plan(&c, today, true).unwrap(),
+            spans(plan(&c, today, true)),
             [(d("2026-12-04"), today), (d("2025-01-01"), d("2025-08-31"))]
         );
         assert_eq!(
-            plan(&c, today, false).unwrap(),
+            spans(plan(&c, today, false)),
             [(d("2025-01-01"), d("2025-08-31"))]
         );
         store(
@@ -551,7 +577,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(plan(&c, today, true).unwrap().is_empty());
+        assert!(spans(plan(&c, today, true)).is_empty());
     }
 
     /// Against the real Frankfurter: `cargo test -- --ignored live_frankfurter`.

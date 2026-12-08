@@ -32,7 +32,7 @@ use crate::{
     chat,
     finance::{
         changes::{self, ApplyError, RevertError},
-        fx::{FxSync, SyncError},
+        fx::{self, FxSync, Latest, SyncError},
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         holdings::{
             self, AssetClassChange, CategoryChange, HoldingError, InstitutionChange, NewAssetClass,
@@ -591,12 +591,12 @@ struct FxStatus {
 }
 
 async fn fx_status(state: &AppState) -> Result<FxStatus, ApiError> {
-    let fx = finance_db(state, |c| Ok(ledger::Fx::read(c, &[])?)).await?;
+    let latest = finance_db(state, |c| Ok(Latest::load(c)?)).await?;
     let sync = state.fx.as_ref().map(|f| f.status()).unwrap_or_default();
     Ok(FxStatus {
-        base: fx.base,
-        as_of: fx.as_of,
-        latest: fx.latest,
+        base: fx::BASE,
+        as_of: latest.as_of.clone(),
+        latest: latest.all(),
         enabled: state.fx.is_some(),
         synced_at: sync.synced_at,
         error: sync.error,

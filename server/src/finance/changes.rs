@@ -1052,17 +1052,6 @@ fn run(
                         .chain(values.iter().map(|(_, v)| v.clone()));
                     conn.execute(&sql, params_from_iter(params))
                         .map_err(|e| constraint(e, at))?;
-                    // A source's amount is in its product's currency.
-                    if entity == Entity::Product
-                        && change.values.contains_key("currency")
-                        && row(conn, table, id)?.and_then(|r| r.get("currency").cloned())
-                            != current.get("currency").cloned()
-                        && feeds_goals(conn, id)?
-                    {
-                        return Err(at(format!(
-                            "product {id} feeds goals in its currency: delete its goal sources before changing it"
-                        )));
-                    }
                 } else {
                     if let Some(msg) = still_used(conn, entity, id)? {
                         return Err(at(msg));
@@ -1349,7 +1338,7 @@ fn constraint(e: rusqlite::Error, at: impl Fn(String) -> ApplyError) -> ApplyErr
             if f.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
             let msg = msg.unwrap_or_else(|| "a ledger rule was broken".into());
-            at(if msg.contains("goal_sources") {
+            at(if msg.contains("UNIQUE constraint failed: goal_sources") {
                 "that product already feeds that goal: update its goal_source (see v_goal_sources) instead".into()
             } else if msg.contains("UNIQUE") {
                 format!("one with that name already exists ({msg})")
@@ -1964,6 +1953,53 @@ mod tests {
             assert!(err.contains("goal sources"), "{change} -> {err}");
         }
         preview(&c, "x", changes(json!([{"op": "update", "entity": "product", "id": 1, "fields": {"currency": "EUR", "name": "Main"}}]))).unwrap();
+    }
+
+    #[test]
+    fn a_revert_cant_put_a_source_on_a_product_in_another_currency() {
+        let c = db();
+        c.execute(
+            "INSERT INTO goals (id, name, target, series, created_at) VALUES (1, 'G', '10', 'lime', 0)",
+            [],
+        )
+        .unwrap();
+        // A: the product's currency changed by a record, then a source added.
+        let (b, _) = preview(&c, "x", changes(json!([{"op": "update", "entity": "product", "id": 1, "fields": {"currency": "USD"}}]))).unwrap();
+        let usd = apply(&c, 1, None, "x", &b, 0).unwrap();
+        c.execute(
+            "INSERT INTO goal_sources (goal_id, product_id, amount) VALUES (1, 1, '1000')",
+            [],
+        )
+        .unwrap();
+        let currency: String = c
+            .query_row("SELECT currency FROM goal_sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(currency, "USD");
+        assert!(matches!(revert(&c, usd, 1), Err(RevertError::Conflict(_))));
+
+        // B: a source deleted by a record, the currency changed, then the
+        // record reverted.
+        let (b, _) = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "delete", "entity": "goal_source", "id": 1}])),
+        )
+        .unwrap();
+        let gone = apply(&c, 2, None, "x", &b, 0).unwrap();
+        c.execute("UPDATE products SET currency = 'JPY' WHERE id = 1", [])
+            .unwrap();
+        assert!(matches!(revert(&c, gone, 1), Err(RevertError::Conflict(_))));
+        assert_eq!(count(&c, "goal_sources"), 0);
+        // In the same currency again, it comes back.
+        c.execute("UPDATE products SET currency = 'USD' WHERE id = 1", [])
+            .unwrap();
+        revert(&c, gone, 2).unwrap();
+        assert_eq!(count(&c, "goal_sources"), 1);
+        // And the product's currency is held while it feeds the goal.
+        assert!(
+            c.execute("UPDATE products SET currency = 'EUR' WHERE id = 1", [])
+                .is_err()
+        );
     }
 
     #[test]

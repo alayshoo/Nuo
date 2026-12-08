@@ -205,9 +205,36 @@ CREATE TABLE goal_sources (
     goal_id INTEGER NOT NULL REFERENCES goals (id) ON DELETE CASCADE,
     product_id INTEGER NOT NULL REFERENCES products (id) ON DELETE CASCADE,
     amount TEXT NOT NULL,
+    -- The product's currency, which `amount` is in: filled in when written,
+    -- so a row put back (reverting a record) can't land on a product whose
+    -- currency has changed since.
+    currency TEXT,
     UNIQUE (goal_id, product_id)
 );
 CREATE INDEX goal_sources_product ON goal_sources (product_id);
+
+CREATE TRIGGER goal_sources_currency_check BEFORE INSERT ON goal_sources
+WHEN NEW.currency IS NOT NULL
+     AND NEW.currency IS NOT (SELECT currency FROM products WHERE id = NEW.product_id) BEGIN
+    SELECT RAISE(ABORT, 'this goal source was in another currency than its product is now');
+END;
+CREATE TRIGGER goal_sources_currency_fill AFTER INSERT ON goal_sources
+WHEN NEW.currency IS NULL BEGIN
+    UPDATE goal_sources SET currency = (SELECT currency FROM products WHERE id = NEW.product_id)
+    WHERE id = NEW.id;
+END;
+CREATE TRIGGER goal_sources_currency_fixed BEFORE UPDATE OF product_id, currency ON goal_sources
+WHEN NEW.product_id IS NOT OLD.product_id
+     OR (OLD.currency IS NOT NULL AND NEW.currency IS NOT OLD.currency) BEGIN
+    SELECT RAISE(ABORT, 'a goal source keeps its product and currency');
+END;
+-- A source's amount is in its product's currency, so that can't change
+-- under it.
+CREATE TRIGGER products_currency_feeds_goals BEFORE UPDATE OF currency ON products
+WHEN NEW.currency IS NOT OLD.currency
+     AND EXISTS (SELECT 1 FROM goal_sources WHERE product_id = NEW.id) BEGIN
+    SELECT RAISE(ABORT, 'a product that feeds goals keeps its currency: delete its goal sources first');
+END;
 
 -- Units of `currency` per 1 EUR on `date` (a working day; none on weekends
 -- and holidays, when the last one before holds). From Frankfurter.

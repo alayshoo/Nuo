@@ -33,9 +33,9 @@ pub enum HoldingError {
 type Result<T> = std::result::Result<T, HoldingError>;
 
 pub const MAX_NAME_CHARS: usize = 100;
+pub const MAX_TEXT_CHARS: usize = 2000;
 
 const DEBT_FEEDS: &str = "a debt can't feed goals: remove the goal sources of its products first";
-pub const MAX_TEXT_CHARS: usize = 2000;
 
 /// A field that may be sent as `null` to clear it: absent is `None`, `null`
 /// is `Some(None)`.
