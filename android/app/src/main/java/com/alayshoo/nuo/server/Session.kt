@@ -9,6 +9,8 @@ import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.CoroutineScope
@@ -403,6 +405,17 @@ class Session(
             l.copy(categories = cats.sortedWith(compareBy({ it.kind }, { it.name }, { it.id })))
         }
         onDone(saved)
+    }
+
+    /** Puts [t] in [categoryId], a category of its own kind, or leaves it uncategorised when null. */
+    fun setCategory(t: Transaction, categoryId: Long?, onDone: () -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            val kind = categoryId?.let { id -> ledgerNow.categories.firstOrNull { it.id == id }?.kind }
+            demoCheck(categoryId == null || (kind != null && kind.name == t.kind.name), "that category doesn't fit this transaction")
+            categoryId
+        } else holding(t.id) { it.setTransactionCategory(t.id, categoryId) }
+        updateLedger { l -> l.copy(transactions = l.transactions.map { if (it.id == t.id) it.copy(categoryId = saved) else it }) }
+        onDone()
     }
 
     /** A sub-category's transactions move up to its parent; a top-level one's become uncategorised. */

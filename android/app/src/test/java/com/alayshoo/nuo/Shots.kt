@@ -105,6 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
+        "txn_sheet", "txn_saved", "txn_transfer", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -240,6 +241,78 @@ class Shots {
             compose.onNodeWithContentDescription("New chat").performClick()
             advance(1_500)
         }
+    }
+
+    /** A transaction put in another category from the Transactions page; a transfer, which takes none. */
+    @Test
+    fun recategorize() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Transactions")[0].performClick()
+        advance(1_500)
+        val search = androidx.compose.ui.test.hasSetTextAction()
+        fun row(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text) and androidx.compose.ui.test.hasClickAction() and !search)[0]
+        compose.onNode(search).performTextInput("Netflix")
+        advance(1_500)
+        row("Netflix").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Leisure, in general").assertExists()
+        save("txn_sheet")
+        // Tapped, it's saved and the sheet closes.
+        compose.onNodeWithText("Going out").performClick()
+        advance(2_000)
+        compose.onAllNodesWithText("Leisure, in general").assertCountEquals(0)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure › Going out", substring = true)).assertCountEquals(1)
+        save("txn_saved")
+
+        // A transfer opens, but has no category to choose.
+        compose.onNode(search).performTextReplacement("To savings")
+        advance(1_500)
+        row("To savings").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Only spending and income go in a category. This one is a transfer.", substring = true).assertExists()
+        save("txn_transfer")
+        // Tapped above the sheet, it closes.
+        compose.onRoot().performTouchInput { click(Offset(centerX, 200f)) }
+        advance(1_000)
+        compose.onAllNodesWithText("Only spending and income go in a category", substring = true).assertCountEquals(0)
+    }
+
+    /** The same from a list widget's page: its first expense, put under Utilities. */
+    @Test
+    fun recategorizeFromWidget() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        // The list widget's page on its own, over the session's ledger as it changes.
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.CompositionLocalProvider(com.alayshoo.nuo.server.LocalSession provides session) {
+                    val ledger = (session.finance as com.alayshoo.nuo.server.FinanceState.Loaded).ledger
+                    com.alayshoo.nuo.ui.finance.WidgetDetail(
+                        com.alayshoo.nuo.ui.finance.DemoWidgets.first { it.id == "largest" }, ledger,
+                        initialPeriod = com.alayshoo.nuo.finance.Period.Year, onBack = {},
+                        modifier = androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface),
+                    )
+                }
+            }
+        }
+        advance(2_000)
+        save("txn_widget_list")
+        // The list leaves rent and bills out: the first expense it has, by its name.
+        val first = compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasText("›", substring = true))[0]
+        val name = first.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text
+        first.performClick()
+        advance(1_500)
+        save("txn_widget_sheet")
+        compose.onNodeWithText("Utilities").performClick()
+        advance(2_000)
+        // That row, by its name, now reads Utilities.
+        compose.onAllNodes(androidx.compose.ui.test.hasText(name) and androidx.compose.ui.test.hasText("Home › Utilities", substring = true))
+            .fetchSemanticsNodes().let { check(it.isNotEmpty()) { "$name wasn't moved to Utilities" } }
+        save("txn_widget_saved")
     }
 
     /** A web search in a past answer, folded and opened with its sources; one running; and its model in Settings. */

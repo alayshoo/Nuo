@@ -107,7 +107,7 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
     BackHandler(onBack = { if (form != null) form = null else back() })
 
     Box(Modifier.fillMaxSize()) {
-        AnimatedContent(
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenTransaction provides { t -> form = Form.Tx(t.id).code }) { AnimatedContent(
             here,
             transitionSpec = {
                 val forward = targetState !is Spot.All && (initialState is Spot.All || (initialState is Spot.Inst && targetState is Spot.Prod))
@@ -121,7 +121,7 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
                 is Spot.Inst -> InstitutionPage(ledger, spot.id, onProduct = { open(Spot.Prod(it)) }, onForm = { form = it })
                 is Spot.Prod -> ProductPage(ledger, spot.id, onForm = { form = it })
             }
-        }
+        } }
         val title = when (here) {
             Spot.All -> "Holdings"
             is Spot.Inst -> ledger.institutions.firstOrNull { it.id == here.id }?.name.orEmpty()

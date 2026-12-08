@@ -37,8 +37,9 @@ use crate::{
         holdings::{
             self, AssetClassChange, CategoryChange, HoldingError, InstitutionChange, NewAssetClass,
             NewCategory, NewInstitution, NewProduct, NewSnapshot, ProductChange, SnapshotChange,
+            TransactionChange,
         },
-        ledger::{self, AssetClass, Category, Institution, Ledger, Product, Snapshot},
+        ledger::{self, AssetClass, Category, Institution, Ledger, Product, Snapshot, Transaction},
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
@@ -172,6 +173,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/finance/snapshots/{id}",
             patch(update_snapshot).delete(delete_snapshot),
         )
+        .route("/v1/finance/transactions/{id}", patch(update_transaction))
         .route(
             "/v1/chat",
             post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
@@ -861,6 +863,21 @@ async fn update_snapshot(
     let body = holding_body(body)?;
     Ok(Json(
         finance_db(&state, move |c| Ok(holdings::update_snapshot(c, id, body)?)).await?,
+    ))
+}
+
+async fn update_transaction(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<TransactionChange>, JsonRejection>,
+) -> Result<Json<Transaction>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| {
+            Ok(holdings::update_transaction(c, id, body)?)
+        })
+        .await?,
     ))
 }
 

@@ -50,6 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.width
+import com.alayshoo.nuo.R
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Icon
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,6 +70,9 @@ import com.alayshoo.nuo.finance.InstitutionType
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
+import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.ui.theme.Series
 import java.time.Instant
@@ -89,6 +99,8 @@ internal sealed interface Form {
     data class Cat(override val id: Long, val parentId: Long = 0, val kind: FlowKind = FlowKind.Expense) : Form {
         override val code = "${if (kind == FlowKind.Income) "fn" else "fk"}$id.$parentId"
     }
+    /** A transaction, to put in another category. */
+    data class Tx(override val id: Long) : Form { override val code = "ft$id" }
 
     companion object {
         fun of(code: String): Form? {
@@ -100,6 +112,7 @@ internal sealed interface Form {
                 "fs" -> Snap(a, b)
                 "fk" -> Cat(a, b, FlowKind.Expense)
                 "fn" -> Cat(a, b, FlowKind.Income)
+                "ft" -> Tx(a)
                 else -> null
             }
         }
@@ -171,6 +184,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                         is Form.Prod -> ProductForm(ledger, row as Product?, f.institutionId, onDismiss, onOpen)
                         is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
                         is Form.Cat -> CategoryForm(ledger, row as Category?, f.parentId, f.kind, onDismiss)
+                        is Form.Tx -> TransactionForm(ledger, row as Transaction, onDismiss, onOpen)
                     }
                 }
             }
@@ -192,6 +206,7 @@ private fun Form.row(ledger: Ledger): Any? = when (this) {
     is Form.Prod -> ledger.products.firstOrNull { it.id == id }
     is Form.Snap -> ledger.snapshots.firstOrNull { it.id == id }
     is Form.Cat -> ledger.categories.firstOrNull { it.id == id }
+    is Form.Tx -> ledger.transactions.firstOrNull { it.id == id }
 }
 
 // The forms.
@@ -250,6 +265,132 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
             else DeleteButton("Delete asset class", "Delete ${old.name}?") { session.deleteAssetClass(old.id) { onDone() } }
         }
     }
+}
+
+/**
+ * A transaction and its category: spending picks among the spending
+ * categories, income among the income ones, top-level or sub; or none.
+ * Tapping one saves it. Other kinds (transfers, trades, investment flows)
+ * take no category.
+ */
+@Composable
+private fun TransactionForm(ledger: Ledger, opened: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
+    // As it is now: a refresh or an approved change may have moved it since the sheet opened.
+    val t = ledger.transactions.firstOrNull { it.id == opened.id } ?: opened
+    val session = LocalSession.current
+    val colors = MaterialTheme.colorScheme
+    val kind = when (t.kind) {
+        TxKind.Expense -> FlowKind.Expense
+        TxKind.Income -> FlowKind.Income
+        else -> null
+    }
+    // 0 is uncategorised. Tapping one saves it straight away and closes; tapping the one it has closes.
+    // The tapped one shows as picked only while it saves: if that fails, it's back to what is stored.
+    var choice by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Forgotten once a save ends, so another save later can't show it again.
+    LaunchedEffect(session.busy) { if (!session.busy) choice = null }
+    val current = t.categoryId ?: 0L
+    val picked = choice?.takeIf { session.busy && (it == 0L || ledger.categories.any { c -> c.id == it }) } ?: current
+    fun pick(id: Long) {
+        if (session.busy) return
+        if (id == current) return onDone()
+        choice = id
+        session.setCategory(t, id.takeIf { it != 0L }) { onDone() }
+    }
+    val product = ledger.products.firstOrNull { it.id == t.productId }
+    val where = product?.let { p -> listOfNotNull(ledger.institutions.firstOrNull { it.id == p.institutionId }?.name, p.name).distinct().joinToString(", ") }
+    Sheet(if (kind == null) "Transaction" else "Category") {
+        Text(t.description, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.padding(start = 4.dp))
+        Text(
+            listOfNotNull(
+                (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+                DateLabel.format(t.date),
+                where,
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+        )
+        // Up here, where it's seen: the list below can run past the screen.
+        Errors()
+        if (kind == null) {
+            val what = when (t.kind) {
+                TxKind.Transfer -> "a transfer"
+                TxKind.Trade -> "a trade"
+                TxKind.Dividend -> "a dividend"
+                TxKind.Interest -> "interest"
+                TxKind.Fee -> "a fee"
+                else -> t.kind.label.lowercase()
+            }
+            Note("Only spending and income go in a category. This one is $what.")
+            return@Sheet
+        }
+        val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
+        // One choice across every group: at most one is picked.
+        Column(Modifier.selectableGroup()) {
+            tops.forEach { top ->
+                val hue = top.series.color
+                // Each group in its category's colour, as on the charts.
+                Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
+                    Spacer(Modifier.width(8.dp))
+                    Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // The top-level category itself, for what fits none of its sub-categories.
+                    HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
+                    ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
+                }
+            }
+            Label("Or")
+            HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { pick(0L) }
+        }
+        // An action, not a choice: it opens the form for a new one.
+        Spacer(Modifier.height(6.dp))
+        Chip("+ " + (if (kind == FlowKind.Income) "New income category" else "New spending category"), false) { onOpen(Form.Cat(0, kind = kind).code) }
+    }
+}
+
+/**
+ * A category to pick, tinted in its colour; picked, it fills with it. Text on
+ * a filled chip is dark or white, whichever reads on that colour.
+ */
+@Composable
+private fun HueChip(label: String, hue: Color, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val (fill, ink) = remember(hue) { filled(hue) }
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(if (selected) fill else hue.copy(alpha = 0.14f))
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) ink else colors.onSurface)
+    }
+}
+
+/**
+ * A filled chip's colour and the text on it: dark or white, whichever reads
+ * better; where neither reaches 4.5:1, the colour is darkened under white.
+ */
+private fun filled(hue: Color): Pair<Color, Color> {
+    val dark = Color(0xFF1A1C1C)
+    fun contrast(a: Color, b: Color): Float {
+        val (hi, lo) = listOf(a.luminance(), b.luminance()).sortedDescending()
+        return (hi + 0.05f) / (lo + 0.05f)
+    }
+    if (contrast(hue, dark) >= 4.5f && contrast(hue, dark) >= contrast(hue, Color.White)) return hue to dark
+    var fill = hue
+    var step = 0
+    while (contrast(fill, Color.White) < 4.5f && step < 10) {
+        fill = androidx.compose.ui.graphics.lerp(hue, Color.Black, 0.06f * ++step)
+    }
+    return fill to Color.White
 }
 
 @Composable
