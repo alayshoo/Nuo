@@ -36,8 +36,8 @@ use crate::{
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         holdings::{
             self, AssetClassChange, CategoryChange, HoldingError, InstitutionChange, NewAssetClass,
-            NewCategory, NewInstitution, NewProduct, NewSnapshot, ProductChange, SnapshotChange,
-            TransactionChange,
+            NewCategory, NewInstitution, NewProduct, NewSnapshot, NewTransaction, ProductChange,
+            SnapshotChange, TransactionChange,
         },
         ledger::{self, AssetClass, Category, Institution, Ledger, Product, Snapshot, Transaction},
     },
@@ -173,7 +173,11 @@ pub fn router(state: AppState) -> Router {
             "/v1/finance/snapshots/{id}",
             patch(update_snapshot).delete(delete_snapshot),
         )
-        .route("/v1/finance/transactions/{id}", patch(update_transaction))
+        .route("/v1/finance/transactions", post(create_transaction))
+        .route(
+            "/v1/finance/transactions/{id}",
+            patch(update_transaction).delete(delete_transaction),
+        )
         .route(
             "/v1/chat",
             post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
@@ -882,6 +886,28 @@ async fn update_transaction(
         })
         .await?,
     ))
+}
+
+async fn create_transaction(
+    State(state): State<AppState>,
+    body: Result<Json<NewTransaction>, JsonRejection>,
+) -> Result<(StatusCode, Json<Transaction>), ApiError> {
+    let body = holding_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let row = finance_db(&state, move |c| {
+        Ok(holdings::create_transaction(c, body, now)?)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn delete_transaction(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_transaction(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_snapshot(

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
@@ -105,7 +106,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
-        "txn_sheet", "txn_saved", "txn_transfer", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
+        "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -122,6 +123,14 @@ class Shots {
      * state written by a touch reaches composition through a looper post, which
      * the clock alone does not run while nothing on screen is animating.
      */
+    /** Scrolled into view: scrolling runs on frames, so the clock runs while it does. */
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.scrolled(): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val was = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        try { performScrollTo() } finally { compose.mainClock.autoAdvance = was }
+        return this
+    }
+
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
@@ -255,30 +264,69 @@ class Shots {
         advance(1_500)
         val search = androidx.compose.ui.test.hasSetTextAction()
         fun row(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text) and androidx.compose.ui.test.hasClickAction() and !search)[0]
+        val inForm = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))
+        fun field(i: Int) = compose.onAllNodes(search and inForm)[i]
+        fun inSheet(text: String) = compose.onNode(androidx.compose.ui.test.hasText(text) and inForm, useUnmergedTree = true)
         compose.onNode(search).performTextInput("Netflix")
         advance(1_500)
         row("Netflix").performClick()
         advance(1_500)
         compose.onNodeWithText("Leisure, in general").assertExists()
         save("txn_sheet")
-        // Tapped, it's saved and the sheet closes.
-        compose.onNodeWithText("Going out").performClick()
+        // Every field: a new description and category, then Save, further down.
+        field(0).performTextReplacement("Netflix Premium")
+        inSheet("Going out").scrolled().performClick()
+        inSheet("Who with").scrolled()
+        advance(500)
+        save("txn_sheet_end")
+        inSheet("Save").performClick()
         advance(2_000)
-        compose.onAllNodesWithText("Leisure, in general").assertCountEquals(0)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+        compose.onNode(search).performTextReplacement("Netflix")
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Netflix Premium") and androidx.compose.ui.test.hasClickAction()).assertCountEquals(1)
         compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure › Going out", substring = true)).assertCountEquals(1)
         save("txn_saved")
 
-        // A transfer opens, but has no category to choose.
+        // A transfer opens too, with no category to choose.
         compose.onNode(search).performTextReplacement("To savings")
         advance(1_500)
         row("To savings").performClick()
         advance(1_500)
-        compose.onNodeWithText("Only spending and income go in a category. This one is a transfer.", substring = true).assertExists()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure, in general") and inForm).assertCountEquals(0)
+        inSheet("Category").assertDoesNotExist()
+        inSheet("Who with").scrolled()
+        advance(500)
         save("txn_transfer")
         // Tapped above the sheet, it closes.
         compose.onRoot().performTouchInput { click(Offset(centerX, 200f)) }
         advance(1_000)
-        compose.onAllNodesWithText("Only spending and income go in a category", substring = true).assertCountEquals(0)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+
+        // A new one, from the bar: spending by default, in the account used most.
+        compose.onNode(search).performTextReplacement("")
+        compose.onNodeWithContentDescription("New transaction").performClick()
+        advance(1_500)
+        field(0).performTextInput("Bakery")
+        field(1).performTextInput("3,20")
+        inSheet("Going out").scrolled().performClick()
+        advance(500)
+        save("txn_new")
+        inSheet("Add").performClick()
+        advance(2_000)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+        compose.onNode(search).performTextInput("Bakery")
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("−€3.20", substring = true)).fetchSemanticsNodes().let { check(it.isNotEmpty()) { "Bakery wasn't added as −€3.20" } }
+        save("txn_added")
+        // And deleted, asked once more.
+        row("Bakery").performClick()
+        advance(1_500)
+        inSheet("Delete transaction").scrolled().performClick()
+        advance(500)
+        compose.onNode(androidx.compose.ui.test.hasText("Tap again to delete", substring = true)).performClick()
+        advance(2_000)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Bakery") and androidx.compose.ui.test.hasClickAction() and !search).assertCountEquals(0)
     }
 
     /** The same from a list widget's page: its first expense, put under Utilities. */
@@ -307,7 +355,8 @@ class Shots {
         first.performClick()
         advance(1_500)
         save("txn_widget_sheet")
-        compose.onNodeWithText("Utilities").performClick()
+        compose.onNodeWithText("Utilities").scrolled().performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Save") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))).performClick()
         advance(2_000)
         // That row, by its name, now reads Utilities.
         compose.onAllNodes(androidx.compose.ui.test.hasText(name) and androidx.compose.ui.test.hasText("Home › Utilities", substring = true))

@@ -6,6 +6,7 @@ import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.Dispatchers
@@ -190,11 +191,29 @@ class ServerApi(address: String, var token: String? = null) {
     private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
         (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
 
-    /** Puts a transaction in [categoryId], or leaves it uncategorised when null: the category it now has. */
-    suspend fun setTransactionCategory(id: Long, categoryId: Long?): Long? =
-        save("transactions", id, buildJsonObject { put("category_id", categoryId) }).longOrNull("category_id")
+    /**
+     * A new transaction sends every field; an edit only what differs from [was],
+     * so what changed elsewhere meanwhile stays, and an imported row's untouched
+     * text isn't checked again. The server keeps the transfer group and exchange rate.
+     */
+    suspend fun saveTransaction(t: Transaction, was: Transaction? = null): Transaction = LedgerJson.transaction(
+        save("transactions", t.id, buildJsonObject {
+            val all = t.id == 0L || was == null
+            if (all || t.productId != was!!.productId) put("product_id", t.productId)
+            if (all || t.date != was!!.date) put("date", t.date.toString())
+            if (all || t.amount.compareTo(was!!.amount) != 0) put("amount", t.amount.toPlainString())
+            if (all || t.description != was!!.description) put("description", t.description)
+            if (all || t.counterparty != was!!.counterparty) put("counterparty", t.counterparty)
+            if (all || t.kind != was!!.kind) put("kind", t.kind.name.lowercase())
+            if (all || t.categoryId != was!!.categoryId) put("category_id", t.categoryId)
+            val units = t.quantity
+            if (all || (units == null) != (was!!.quantity == null) || (units != null && units.compareTo(was.quantity) != 0)) {
+                put("quantity", units?.toPlainString()?.let(::JsonPrimitive) ?: JsonNull)
+            }
+        }),
+    )
 
-    /** [kind] is `asset_classes`, `categories`, `institutions`, `products` or `snapshots`. */
+    /** [kind] is `asset_classes`, `categories`, `institutions`, `products`, `snapshots` or `transactions`. */
     suspend fun deleteHolding(kind: String, id: Long) {
         request("DELETE", "/v1/finance/$kind/$id")
     }

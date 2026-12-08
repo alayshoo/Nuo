@@ -36,14 +36,7 @@ object LedgerJson {
             categories = list("categories").map(::category),
             products = list("products").map(::product),
             snapshots = list("snapshots").map(::snapshot),
-            transactions = list("transactions").map {
-                Transaction(
-                    it.long("id"), it.long("product_id"), LocalDate.parse(it.str("date")), BigDecimal(it.str("amount")),
-                    it.str("description"), enumOf(it.str("kind"), TxKind.Expense), it.strOrNull("counterparty").orEmpty(),
-                    it.longOrNull("category_id"), it.strOrNull("transfer_group"),
-                    quantity = it.strOrNull("quantity")?.let(::BigDecimal),
-                )
-            },
+            transactions = list("transactions").map(::transaction),
             records = list("records").map {
                 Record(
                     it.long("id"), LocalDateTime.ofInstant(Instant.ofEpochMilli(it.long("at")), zone), it.str("summary"),
@@ -73,6 +66,13 @@ object LedgerJson {
     fun snapshot(o: JsonObject) = Snapshot(
         o.long("product_id"), LocalDate.parse(o.str("date")), BigDecimal(o.str("value")), o.strOrNull("quantity")?.let(::BigDecimal),
         id = o.longOrNull("id") ?: 0, note = o.strOrNull("note").orEmpty(),
+    )
+
+    fun transaction(o: JsonObject) = Transaction(
+        o.long("id"), o.long("product_id"), LocalDate.parse(o.str("date")), BigDecimal(o.str("amount")),
+        o.str("description"), enumOf(o.str("kind"), TxKind.Expense), o.strOrNull("counterparty").orEmpty(),
+        o.longOrNull("category_id"), o.strOrNull("transfer_group"),
+        quantity = o.strOrNull("quantity")?.let(::BigDecimal),
     )
 
     fun goal(o: JsonObject) = Goal(o.long("id"), o.str("name"), BigDecimal(o.str("target")), BigDecimal(o.str("saved")), series(o.str("series")))
