@@ -127,9 +127,9 @@ pub struct AgentConfig {
     #[serde(skip)]
     pub search_model: Option<String>,
     /// The engine OpenRouter's web search uses: `exa` (default), `auto`,
-    /// `native`, `parallel`, `perplexity` or `firecrawl`.
+    /// `native`, `parallel` or `perplexity`.
     pub search_engine: String,
-    /// Results per search (1 to 25).
+    /// Results per search (1 to 15).
     pub search_max_results: u32,
     /// Model calls per turn.
     pub max_rounds: u32,
@@ -461,17 +461,29 @@ impl Agent {
             }
 
             // Cost when the provider reports it; tokens as a backstop when
-            // it doesn't (a missing cost counts as 0).
-            if usage.cost_usd >= self.cfg.max_cost_usd
-                || usage.prompt_tokens + usage.completion_tokens >= self.cfg.max_turn_tokens
-            {
+            // it doesn't (a missing cost counts as 0). Checked again before
+            // each tool, as some (a web search) cost money themselves.
+            let over_budget = |u: &TurnUsage| {
+                u.cost_usd >= self.cfg.max_cost_usd
+                    || u.prompt_tokens + u.completion_tokens >= self.cfg.max_turn_tokens
+            };
+            if over_budget(&usage) {
                 self.answer_unrun(&mut messages, &calls, "turn budget spent");
                 break StopReason::Budget;
             }
-            let mut timed_out = false;
+            let (mut timed_out, mut spent) = (false, false);
             for call in &calls {
                 if timed_out {
                     self.answer_unrun(&mut messages, std::slice::from_ref(call), "turn time limit");
+                    continue;
+                }
+                if spent || over_budget(&usage) {
+                    spent = true;
+                    self.answer_unrun(
+                        &mut messages,
+                        std::slice::from_ref(call),
+                        "turn budget spent",
+                    );
                     continue;
                 }
                 emit(TurnEvent::ToolStart {
@@ -495,6 +507,9 @@ impl Agent {
             }
             if timed_out {
                 break StopReason::Timeout;
+            }
+            if spent {
+                break StopReason::Budget;
             }
         };
 
@@ -1011,6 +1026,55 @@ mod tests {
         assert_eq!(turn.usage.model_calls, 3);
         assert!((turn.usage.cost_usd - 0.04).abs() < 1e-9);
         assert_eq!(turn.usage.prompt_tokens, 520);
+    }
+
+    #[tokio::test]
+    async fn a_search_that_spends_the_budget_stops_the_next_one() {
+        let model = Scripted::new(vec![
+            calls(&[
+                ("c1", "web_search", r#"{"query": "one"}"#),
+                ("c2", "web_search", r#"{"query": "two"}"#),
+            ]),
+            json!({"model": "s", "choices": [{"message": {"role": "assistant", "content": "x"}}],
+                   "usage": {"prompt_tokens": 500, "completion_tokens": 20, "cost": 0.05}}),
+        ]);
+        let mut tools = Registry::new();
+        tools.register(Arc::new(web_search::WebSearch::new(
+            model.clone(),
+            web_search::SearchConfig {
+                model: "s".into(),
+                reasoning: None,
+                engine: "exa".into(),
+                max_results: 5,
+            },
+        )));
+        let agent = Agent::new(
+            model.clone(),
+            "m".into(),
+            tools,
+            AgentConfig {
+                max_cost_usd: 0.05,
+                ..AgentConfig::default()
+            },
+        );
+        let ctx = TurnContext {
+            skills: ["web".to_string()].into(),
+            ..TurnContext::default()
+        };
+        let turn = agent.run_turn(history(), ctx).await.unwrap();
+        assert_eq!(turn.stop, StopReason::Budget);
+        // One search ran; the second was answered without running.
+        assert_eq!(turn.trace.len(), 1);
+        assert_eq!(model.seen.lock().unwrap().len(), 2);
+        assert_valid_history(&turn.messages);
+        let last = turn.messages.last().unwrap();
+        assert_eq!(last.tool_call_id.as_deref(), Some("c2"));
+        assert!(
+            last.content
+                .as_deref()
+                .unwrap()
+                .contains("turn budget spent")
+        );
     }
 
     #[tokio::test]

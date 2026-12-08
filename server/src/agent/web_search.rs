@@ -7,7 +7,7 @@
 //! conversation or the user's data. The search's cost counts with the turn
 //! (`TurnContext::model_calls`).
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,12 +22,15 @@ use crate::gateway::{ChatRequest, Message, Reasoning, ToolSpec};
 pub const SEARCH_INSTRUCTIONS: &str = include_str!("prompts/searchPrompt.md");
 
 const MAX_QUERY_CHARS: usize = 500;
-/// The answer stays short; reasoning models get room to think first.
-const MAX_TOKENS: u32 = 2000;
-const MAX_TOKENS_REASONING: u32 = 6000;
-const TIMEOUT: Duration = Duration::from_secs(90);
+/// The answer stays short, but many models reason by default (a search
+/// model with no level set runs at its default), and reasoning counts
+/// against this: room for both.
+const MAX_TOKENS: u32 = 6000;
 /// Searches one request may run, and results across them: bounds its cost.
-const MAX_TOTAL_RESULTS: u32 = 15;
+/// `max_uses` is honoured by Exa, Parallel, Perplexity and Anthropic's own
+/// search; `max_total_results` by the non-native engines.
+const MAX_USES: u32 = 3;
+pub const MAX_TOTAL_RESULTS: u32 = 15;
 const MAX_SOURCES: usize = 15;
 
 /// How searches run: the engine and results per search come from the
@@ -53,7 +56,6 @@ impl WebSearch {
     }
 
     fn request(&self, query: &str) -> ChatRequest {
-        let thinking = !matches!(self.cfg.reasoning.as_deref(), None | Some("none"));
         ChatRequest {
             model: self.cfg.model.clone(),
             messages: vec![
@@ -65,14 +67,11 @@ impl WebSearch {
                 json!({
                     "engine": self.cfg.engine,
                     "max_results": self.cfg.max_results,
+                    "max_uses": MAX_USES,
                     "max_total_results": MAX_TOTAL_RESULTS,
                 }),
             )],
-            max_tokens: Some(if thinking {
-                MAX_TOKENS_REASONING
-            } else {
-                MAX_TOKENS
-            }),
+            max_tokens: Some(MAX_TOKENS),
             temperature: None,
             reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
         }
@@ -132,36 +131,56 @@ impl Tool for WebSearch {
                 )));
             }
             let request = self.request(&query);
-            let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => {
+            // No time limit of its own: the turn's bounds it, and a search
+            // cut off early may be billed without being counted.
+            let response = match self.model.chat(&request).await {
+                Ok(r) => r,
+                Err(e) => {
                     tracing::warn!(error = %e, "web search failed");
                     return Err(ToolError::Failed(format!("the search failed: {e}")));
                 }
-                Err(_) => return Err(ToolError::Failed("the search took too long".into())),
             };
             ctx.model_calls
                 .push(response.usage.clone().unwrap_or_default());
-            let message = response.choices.into_iter().next().map(|c| c.message);
-            let answer = message
+            let choice = response.choices.into_iter().next();
+            let cut = choice
+                .as_ref()
+                .is_some_and(|c| c.finish_reason.as_deref() == Some("length"));
+            let message = choice.map(|c| c.message);
+            let mut answer = message
                 .as_ref()
                 .and_then(|m| m.content.as_deref())
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
-                .ok_or_else(|| ToolError::Failed("the search came back empty".into()))?
+                .ok_or_else(|| {
+                    ToolError::Failed(if cut {
+                        "the search model ran out of room before answering".into()
+                    } else {
+                        "the search came back empty".into()
+                    })
+                })?
                 .to_string();
+            if cut {
+                answer.push_str("\n\n[The answer was cut short.]");
+            }
             let sources = sources(message.as_ref().and_then(|m| m.annotations.as_ref()));
             Ok(json!({ "answer": answer, "sources": sources }))
         })
     }
 }
 
-/// The pages an answer cites, once each, from `url_citation` annotations:
-/// `{"type": "url_citation", "url_citation": {"url", "title", ...}}`.
+/// The pages an answer cites, once each, from its annotations:
+/// `{"type": "url_citation", "url_citation": {"url", "title", ...}}`, or
+/// `web_search_citation` (Anthropic's own search) in the same shape.
 fn sources(annotations: Option<&Value>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for a in annotations.and_then(Value::as_array).into_iter().flatten() {
-        let c = a.get("url_citation").unwrap_or(a);
+        let Some(c) = a
+            .get("url_citation")
+            .or_else(|| a.get("web_search_citation"))
+        else {
+            continue;
+        };
         let Some(url) = c.get("url").and_then(Value::as_str) else {
             continue;
         };
@@ -226,7 +245,9 @@ mod tests {
         let (fake, tool) = tool(json!({
             "model": "small/searcher",
             "choices": [{"message": {"role": "assistant", "content": " ECB rate is 2% (ecb.europa.eu). ",
-                "annotations": [cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://news.example/x", "News")]}}],
+                "annotations": [cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://news.example/x", "News"),
+                    {"type": "web_search_citation", "web_search_citation": {"url": "https://other.example/y", "title": null, "cited_text": "..."}},
+                    {"type": "file", "file": {"name": "x"}}]}}],
             "usage": {"prompt_tokens": 900, "completion_tokens": 40, "cost": 0.009}
         }));
         let mut ctx = TurnContext::default();
@@ -239,7 +260,8 @@ mod tests {
             out["sources"],
             json!([
                 {"title": "Key rates", "url": "https://ecb.europa.eu/rates"},
-                {"title": "News", "url": "https://news.example/x"}
+                {"title": "News", "url": "https://news.example/x"},
+                {"title": "", "url": "https://other.example/y"}
             ])
         );
         // The search's cost goes to the turn.
@@ -251,7 +273,7 @@ mod tests {
         assert_eq!(
             sent["tools"],
             json!([{"type": "openrouter:web_search", "parameters":
-                {"engine": "exa", "max_results": 5, "max_total_results": 15}}])
+                {"engine": "exa", "max_results": 5, "max_uses": 3, "max_total_results": 15}}])
         );
         // The system prompt and the query, nothing else.
         let msgs = sent["messages"].as_array().unwrap();
@@ -273,6 +295,11 @@ mod tests {
         assert_eq!(e, ToolError::Failed("the search came back empty".into()));
         // An empty answer was still paid for.
         assert_eq!(ctx.model_calls.len(), 1);
+        // An answer cut short says so.
+        let (_, cut) = self::tool(json!({"model": "m", "choices": [{"finish_reason": "length",
+            "message": {"role": "assistant", "content": "Partial"}}]}));
+        let out = cut.call(&mut ctx, json!({"query": "x"})).await.unwrap();
+        assert_eq!(out["answer"], "Partial\n\n[The answer was cut short.]");
         for bad in [
             json!({"query": "  "}),
             json!({}),

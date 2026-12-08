@@ -25,9 +25,11 @@ data_dir = "/var/lib/nuo"
 # max_turn_tokens = 500000
 # max_tokens = 4096  (at least 16000 while a reasoning level is set)
 # Web search (the web skill): OpenRouter's engine, and results per search.
-# exa (about $0.007 a search), auto, native, parallel, perplexity, firecrawl.
+# exa (about $0.007 a search), auto, native, parallel or perplexity. The
+# query goes to that engine (or the model provider's own search, for native),
+# which keeps it under its own retention policy: ZDR covers the model only.
 # search_engine = "exa"
-# search_max_results = 5
+# search_max_results = 5  (1 to 15)
 
 [python]
 # The agent's run_python tool. Needs bubblewrap and the venv from

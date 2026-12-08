@@ -168,14 +168,8 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     }
     let openrouter = config.openrouter.clone();
     let mut agent_config = config.agent.clone();
-    const ENGINES: &[&str] = &[
-        "exa",
-        "auto",
-        "native",
-        "parallel",
-        "perplexity",
-        "firecrawl",
-    ];
+    // Not firecrawl: OpenRouter refuses it under ZDR, and it costs the most.
+    const ENGINES: &[&str] = &["exa", "auto", "native", "parallel", "perplexity"];
     if !ENGINES.contains(&agent_config.search_engine.as_str()) {
         tracing::warn!(
             engine = %agent_config.search_engine,
@@ -184,7 +178,9 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         );
         agent_config.search_engine = "exa".into();
     }
-    agent_config.search_max_results = agent_config.search_max_results.clamp(1, 25);
+    agent_config.search_max_results = agent_config
+        .search_max_results
+        .clamp(1, nuo_server::agent::web_search::MAX_TOTAL_RESULTS);
     Arc::new(move |settings: &Settings| {
         let key = settings.openrouter_api_key.clone()?;
         let model = settings.chat_model.clone()?;
