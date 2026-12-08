@@ -34,10 +34,10 @@ use crate::{
         changes::{self, ApplyError, RevertError},
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         holdings::{
-            self, AssetClassChange, HoldingError, InstitutionChange, NewAssetClass, NewInstitution,
-            NewProduct, NewSnapshot, ProductChange, SnapshotChange,
+            self, AssetClassChange, CategoryChange, HoldingError, InstitutionChange, NewAssetClass,
+            NewCategory, NewInstitution, NewProduct, NewSnapshot, ProductChange, SnapshotChange,
         },
-        ledger::{self, AssetClass, Institution, Ledger, Product, Snapshot},
+        ledger::{self, AssetClass, Category, Institution, Ledger, Product, Snapshot},
     },
     gateway::{GatewayError, Message},
     keys::KdfParams,
@@ -140,6 +140,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/finance/asset_classes/{id}",
             patch(update_asset_class).delete(delete_asset_class),
+        )
+        .route("/v1/finance/categories", post(create_category))
+        .route(
+            "/v1/finance/categories/{id}",
+            patch(update_category).delete(delete_category),
         )
         .route("/v1/finance/products", post(create_product))
         .route(
@@ -670,6 +675,36 @@ async fn delete_asset_class(
 ) -> Result<StatusCode, ApiError> {
     let id = holding_id(id)?;
     finance_db(&state, move |c| Ok(holdings::delete_asset_class(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    body: Result<Json<NewCategory>, JsonRejection>,
+) -> Result<(StatusCode, Json<Category>), ApiError> {
+    let body = holding_body(body)?;
+    let row = finance_db(&state, move |c| Ok(holdings::create_category(c, body)?)).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_category(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<CategoryChange>, JsonRejection>,
+) -> Result<Json<Category>, ApiError> {
+    let id = holding_id(id)?;
+    let body = holding_body(body)?;
+    Ok(Json(
+        finance_db(&state, move |c| Ok(holdings::update_category(c, id, body)?)).await?,
+    ))
+}
+
+async fn delete_category(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = holding_id(id)?;
+    finance_db(&state, move |c| Ok(holdings::delete_category(c, id)?)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.alayshoo.nuo.finance.AssetClass
+import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
@@ -369,6 +370,36 @@ class Session(
         } else holding(snap.id) { it.saveSnapshot(snap) }
         updateLedger { l -> l.copy(snapshots = l.snapshots.upsert(saved) { it.id }.sortedWith(compareBy({ it.date }, { it.productId }))) }
         onDone(saved)
+    }
+
+    /** A new colour on a top-level category is its sub-categories' too. */
+    fun saveCategory(c: Category, onDone: (Category) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            demoCheck(ledgerNow.categories.none { it.id != c.id && it.parentId == c.parentId && it.name == c.name }, "a category with that name already exists")
+            val parent = c.parentId?.let { p -> ledgerNow.categories.first { it.id == p } }
+            val placed = if (parent != null) c.copy(kind = parent.kind, series = parent.series) else c
+            if (c.id != 0L) placed else placed.copy(id = nextId(ledgerNow.categories.map { it.id }))
+        } else holding(c.id) { it.saveCategory(c) }
+        updateLedger { l ->
+            val cats = l.categories.upsert(saved) { it.id }
+                .map { if (saved.parentId == null && it.parentId == saved.id) it.copy(series = saved.series) else it }
+            l.copy(categories = cats.sortedWith(compareBy({ it.kind }, { it.name }, { it.id })))
+        }
+        onDone(saved)
+    }
+
+    /** A sub-category's transactions move up to its parent; a top-level one's become uncategorised. */
+    fun deleteCategory(id: Long, onDone: () -> Unit = {}) = run {
+        if (demoMode) demoCheck(ledgerNow.categories.none { it.parentId == id }, "it has sub-categories: delete them first")
+        else holding(id) { it.deleteHolding("categories", id) }
+        updateLedger { l ->
+            val parent = l.categories.firstOrNull { it.id == id }?.parentId
+            l.copy(
+                categories = l.categories.filter { it.id != id },
+                transactions = l.transactions.map { if (it.categoryId == id) it.copy(categoryId = parent) else it },
+            )
+        }
+        onDone()
     }
 
     /** Only one that holds no products; the server says so otherwise. */

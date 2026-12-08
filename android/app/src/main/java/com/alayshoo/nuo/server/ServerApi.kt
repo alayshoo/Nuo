@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.server
 
 import com.alayshoo.nuo.finance.AssetClass
+import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
@@ -144,6 +145,19 @@ class ServerApi(address: String, var token: String? = null) {
         }),
     )
 
+    /** A top-level category sends its kind and colour; a sub-category its parent, whose kind and colour it takes. */
+    suspend fun saveCategory(c: Category): Category = LedgerJson.category(
+        save("categories", c.id, buildJsonObject {
+            put("name", c.name)
+            if (c.parentId == null) {
+                if (c.id == 0L) put("kind", c.kind.name.lowercase())
+                put("series", c.series.name.lowercase())
+            } else {
+                put("parent_id", c.parentId)
+            }
+        }),
+    )
+
     suspend fun saveInstitution(i: Institution): Institution = LedgerJson.institution(
         save("institutions", i.id, buildJsonObject { put("name", i.name); put("type", i.type.name.lowercase()); put("notes", i.notes) }),
     )
@@ -168,7 +182,7 @@ class ServerApi(address: String, var token: String? = null) {
     private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
         (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
 
-    /** [kind] is `asset_classes`, `institutions`, `products` or `snapshots`. */
+    /** [kind] is `asset_classes`, `categories`, `institutions`, `products` or `snapshots`. */
     suspend fun deleteHolding(kind: String, id: Long) {
         request("DELETE", "/v1/finance/$kind/$id")
     }

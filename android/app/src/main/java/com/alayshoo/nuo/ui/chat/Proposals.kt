@@ -591,7 +591,7 @@ private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.J
         "snapshot" -> arrayOf(r.text("institution"), r.text("date")?.let(::day), r.text("quantity")?.let { "$it units" })
         "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (truthy(r.text("is_liability"))) "Liability" else null)
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
-        "asset_class" -> arrayOf(if (truthy(r.text("is_liability"))) "Liability" else "Asset", r.text("series"))
+        "asset_class" -> arrayOf(if (truthy(r.text("is_liability"))) "Liability" else "Asset", r.text("series")?.let(::seriesName))
         "category" -> arrayOf(r.text("parent")?.let { "Under $it" } ?: "Top level", r.text("kind")?.let(::plainWord))
         "goal" -> arrayOf(r.text("saved")?.let { "${money(it.toBigDecimalOrNull(), r.text("currency"))} saved" })
         else -> emptyArray()
@@ -633,9 +633,14 @@ private fun value(field: String, r: Map<String, kotlinx.serialization.json.JsonE
         "date" -> day(v)
         "is_liability", "archived" -> if (truthy(v)) "Yes" else "No"
         "kind", "type" -> plainWord(v)
+        "series" -> seriesName(v)
         else -> v
     }
 }
+
+/** A stored colour by the name it shows as: "lime" is turquoise now. */
+private fun seriesName(v: String): String =
+    com.alayshoo.nuo.ui.theme.Series.entries.firstOrNull { it.name.equals(v, ignoreCase = true) }?.label ?: v
 
 private fun fieldName(f: String): String = when (f) {
     "parent_category" -> "Category group"

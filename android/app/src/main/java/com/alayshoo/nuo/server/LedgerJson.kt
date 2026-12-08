@@ -33,9 +33,7 @@ object LedgerJson {
         return Ledger(
             institutions = list("institutions").map(::institution),
             assetClasses = list("asset_classes").map(::assetClass),
-            categories = list("categories").map {
-                Category(it.long("id"), it.str("name"), enumOf(it.str("kind"), FlowKind.Expense), series(it.str("series")), it.longOrNull("parent_id"))
-            },
+            categories = list("categories").map(::category),
             products = list("products").map(::product),
             snapshots = list("snapshots").map(::snapshot),
             transactions = list("transactions").map {
@@ -60,6 +58,9 @@ object LedgerJson {
 
     fun institution(o: JsonObject) =
         Institution(o.long("id"), o.str("name"), enumOf(o.str("type"), InstitutionType.Other), o.strOrNull("notes").orEmpty())
+
+    fun category(o: JsonObject) =
+        Category(o.long("id"), o.str("name"), enumOf(o.str("kind"), FlowKind.Expense), series(o.str("series")), o.longOrNull("parent_id"))
 
     fun assetClass(o: JsonObject) =
         AssetClass(o.long("id"), o.str("name"), series(o.str("series")), o.bool("is_liability"), o.long("sort_order").toInt())

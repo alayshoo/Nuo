@@ -66,4 +66,4 @@ Fields per entity (`*` required when creating):
 - **transaction**: product*, date*, amount*, description*, kind*, counterparty, category (only for expense and income, of the same kind), transfer_group, quantity, fx_rate
 - **goal**: name*, target* (above 0), series*, saved, currency (default EUR)
 
-Colours (`series`): teal, saffron, magenta, violet, jade, cobalt, lime, coral.
+Colours (`series`): teal, saffron, magenta, violet, jade, cobalt, lime (shown as turquoise), coral.
