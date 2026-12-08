@@ -555,8 +555,19 @@ class Session(
             override suspend fun rename(id: Long, title: String) = server { it.renameConversation(id, title) }
             override suspend fun delete(id: Long) = server { it.deleteConversation(id) }
             override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }
+            override suspend fun memories(deleted: Boolean) = server { it.memories(deleted) }
+            override suspend fun memory(id: Long) = server { it.memory(id) }
+            override suspend fun createMemory(text: String, summary: String, pinned: Boolean) = server { it.createMemory(text, summary, pinned) }
+            override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = server { it.editMemory(id, text, summary, pinned) }
+            override suspend fun deleteMemory(id: Long) = server { it.deleteMemory(id) }
+            override suspend fun restoreMemory(id: Long, versionId: Long) = server { it.restoreMemory(id, versionId) }
+            override suspend fun proposal(id: Long) = server { it.proposal(id) }
+            override suspend fun approve(id: Long) = server { it.approveProposal(id) }
+            override suspend fun reject(id: Long, note: String?) = server { it.rejectProposal(id, note) }
+            override suspend fun revertRecord(id: Long) = server { it.revertRecord(id) }
         },
         scope,
+        onLedgerChanged = { refresh() },
     )
         private set
 

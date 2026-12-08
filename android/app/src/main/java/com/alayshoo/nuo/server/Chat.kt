@@ -61,6 +61,10 @@ data class Exchange(
     val costUsd: Double,
     val model: String?,
     val steps: List<ExchangeStep> = thoughts.map(ExchangeStep::Thought) + tools.map(ExchangeStep::Tool),
+    /** What the turn did to Nuo's memories. */
+    val memoryChanges: List<MemoryChange> = emptyList(),
+    /** Ledger changes the turn proposed, as they stand now. */
+    val proposals: List<Proposal> = emptyList(),
 )
 
 /** A whole conversation, as stored on the server. */
@@ -99,6 +103,8 @@ object ChatJson {
         val messages = o["messages"]?.jsonArray.orEmpty().map { it.jsonObject }
         val turns = o["turns"]?.jsonArray.orEmpty().map { it.jsonObject }.associateBy { it.long("id") }
         val files = o["files"]?.jsonArray.orEmpty().map { it.jsonObject }.groupBy { it.long("turn_id") }
+        val memories = AgentJson.memoryChanges(o["memory_changes"]).groupBy { it.turnId }
+        val proposals = AgentJson.proposals(o["proposals"]).groupBy { it.turnId }
         // Messages come oldest first, each tagged with its turn: one exchange per turn, in that order.
         val exchanges = messages.groupBy { it.long("turn_id") }.map { (turnId, ms) ->
             val turn = turns[turnId]
@@ -112,7 +118,7 @@ object ChatJson {
                 costUsd = turn?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = turn?.strOrNull("model"),
                 reply = null,
-            )
+            ).copy(memoryChanges = memories[turnId].orEmpty(), proposals = proposals[turnId].orEmpty())
         }
         return Conversation(o.long("id"), o.str("title"), exchanges)
     }
@@ -132,7 +138,7 @@ object ChatJson {
                 costUsd = usage?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = null,
                 reply = o.strOrNull("reply"),
-            ),
+            ).copy(memoryChanges = AgentJson.memoryChanges(o["memory_changes"]), proposals = AgentJson.proposals(o["proposals"])),
         )
     }
 

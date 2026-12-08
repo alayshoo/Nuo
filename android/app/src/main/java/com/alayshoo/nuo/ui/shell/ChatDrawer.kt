@@ -110,6 +110,10 @@ fun ChatDrawer(
     notice: String? = null,
     /** Today, for grouping; a fixed day in screenshots. */
     today: LocalDate = LocalDate.now(),
+    /** Opens what Nuo remembers. */
+    onMemories: () -> Unit = {},
+    /** How many memories there are, once known. */
+    memoryCount: Int? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
@@ -126,6 +130,7 @@ fun ChatDrawer(
             .imePadding(),
     ) {
         TopRow(query, { query = it }, onSettings, onNewChat)
+        MemoriesRow(memoryCount, onMemories)
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -181,6 +186,32 @@ fun ChatDrawer(
                 }
             }
         }
+    }
+}
+
+/** What Nuo remembers, above the chats: one row, with how many there are. */
+@Composable
+private fun MemoriesRow(count: Int?, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp)
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(CircleShape)
+            .background(colors.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_brain), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(
+            "Memories",
+            style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
+            color = colors.onSurface, modifier = Modifier.weight(1f),
+        )
+        if (count != null) Text("$count", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
     }
 }
 

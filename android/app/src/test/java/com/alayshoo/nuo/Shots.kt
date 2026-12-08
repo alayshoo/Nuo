@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -100,6 +101,10 @@ class Shots {
         "touch_stacked_picked", "rate_capped_detail",
         "holdings_overview", "holdings_institution", "holdings_product", "holdings_snapshots",
         "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution", "holdings_new_product",
+        "memories_list", "memories_page", "memories_history", "memories_new",
+        "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
+        "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
+        "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
 
@@ -528,6 +533,127 @@ class Shots {
         compose.onAllNodesWithText("Add").onLast().performClick()
         advance(1_500)
         compose.onNodeWithText("Euro bonds").assertExists()
+    }
+
+    /** Whether a node tagged [tag] is in view, clear of the top bar and the typing box. */
+    private fun inView(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { it.boundsInRoot.top > 250f && it.boundsInRoot.bottom < 1950f }
+
+    /** Swipes the conversation down (towards its start) until [tag] is on screen. */
+    private fun findUp(tag: String) {
+        repeat(10) {
+            if (inView(tag)) return
+            compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 250f, endY = top + 750f, durationMillis = 300) }
+            advance(1_200)
+        }
+    }
+
+    /**
+     * Nuo's memories and proposals: the memories page and one memory with its
+     * history; the lines an answer leaves when it changes a memory, and their
+     * details; a proposal at the end of the chat, reviewed beside it, rejected
+     * with a note and then approved.
+     */
+    @Test
+    fun agent() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+
+        // The memories page, from the top of the chat menu.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Memories").performClick()
+        advance(2_000)
+        save("memories_list")
+        compose.onNodeWithText("Groceries budget").performClick()
+        advance(2_000)
+        save("memories_page")
+        compose.onNodeWithTag("memory").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(1_500)
+        save("memories_history")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("New memory").performClick()
+        advance(1_500)
+        // Set, not typed: with the clock held, typing goes to whichever field had focus first.
+        compose.onNodeWithTag("memory-summary").performTextReplacement("Saving for a flat")
+        advance(300)
+        compose.onNodeWithTag("memory-text").performTextReplacement("Saving €400 a month towards a deposit on a flat in Lisbon, aiming for 2028.")
+        advance(800)
+        save("memories_new")
+        compose.onNodeWithText("Add memory").performClick()
+        advance(2_000)
+        compose.onNodeWithText("Saving for a flat").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // A memory Nuo changed, in the answer that changed it, and the change in detail.
+        openConversation()
+        findUp("memory-change")
+        save("chat_memory_updated")
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
+        advance(2_000)
+        save("memory_change_updated")
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+
+        // A conversation that proposed changes: the one waiting is at the end.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Revolut spending")[0].performClick()
+        advance(3_000)
+        save("proposal_card")
+        findUp("proposal-chip")
+        save("proposal_chips")
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
+        advance(2_000)
+        save("memory_change_created")
+        compose.onNodeWithText("Edit memory").performClick()
+        advance(1_500)
+        save("memory_change_edit")
+        compose.onNodeWithText("Cancel").performClick()
+        advance(800)
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+
+        // Reviewing it: the chat slides left and the review comes in beside it.
+        repeat(6) {
+            if (inView("proposal-card")) return@repeat
+            compose.onNodeWithTag("conversation").performTouchInput { swipeUp(startY = bottom - 300f, endY = top + 100f, durationMillis = 300) }
+            advance(1_200)
+        }
+        compose.onNodeWithTag("proposal-card").performClick()
+        advance(2_000)
+        save("proposal_review")
+        dark = true
+        advance(1_500)
+        save("proposal_review_dark")
+        dark = false
+        advance(1_500)
+        compose.onNodeWithTag("proposal-review").performTouchInput { swipeUp(startY = bottom * 0.75f, endY = top + 150f, durationMillis = 400) }
+        advance(1_500)
+        save("proposal_review_changes")
+        compose.onNodeWithTag("proposal-review").performTouchInput { swipeUp(startY = bottom * 0.75f, endY = top + 150f, durationMillis = 400) }
+        advance(1_500)
+        save("proposal_review_end")
+        compose.onNodeWithText("Reject").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("reject-note").performTextReplacement("The Uber was a work trip, leave it out.")
+        advance(800)
+        save("proposal_reject")
+        compose.onNodeWithText("Cancel").performClick()
+        advance(800)
+        compose.onNodeWithText("Approve").performClick()
+        advance(2_000)
+        save("proposal_approved")
+        compose.onNodeWithText("Applied").assertExists()
+        compose.onNodeWithContentDescription("Back to the chat").performClick()
+        advance(2_000)
+        save("proposal_chat_after")
+        compose.onAllNodesWithTag("proposal-card").assertCountEquals(0)
     }
 
     /** The Finance menu and each page behind it, in both themes. */

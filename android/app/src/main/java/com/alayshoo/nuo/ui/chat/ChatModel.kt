@@ -33,7 +33,14 @@ sealed interface Turn {
         val activity: String? = null,
         /** Under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
         val footer: String? = null,
+        /** What this answer did to Nuo's memories. */
+        val memoryChanges: List<com.alayshoo.nuo.server.MemoryChange> = emptyList(),
+        /** Changes this answer proposed that are decided; those still waiting are at the end of the chat. */
+        val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
     ) : Turn
+
+    /** Proposals waiting for the person, at the end of the conversation. */
+    data class Proposals(override val key: String, val proposals: List<com.alayshoo.nuo.server.Proposal>) : Turn
 
     /** A message that didn't go through. */
     /** A message that didn't go through; [waiting] while it may still be answered, when it can only be checked on. */
@@ -58,13 +65,22 @@ fun turns(
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
         add(Turn.User("u$key", e.message))
-        add(Turn.Nuo("n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName)))
+        add(
+            Turn.Nuo(
+                "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
+                memoryChanges = e.memoryChanges, decided = e.proposals.filterNot { it.open },
+            ),
+        )
     }
+
     if (pending != null) {
         add(Turn.User("up${pending.id}", pending.message))
         if (pending.error == null) add(working(live, "np${pending.id}"))
         else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost))
     }
+    // Waiting proposals sit at the very end, under everything, until they are decided.
+    val waiting = exchanges.flatMap { it.proposals }.filter { it.open }
+    if (waiting.isNotEmpty()) add(Turn.Proposals("proposals", waiting))
 }
 
 /** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
