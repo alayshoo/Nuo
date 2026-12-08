@@ -193,7 +193,9 @@ private const val WEB_SEARCH = "web_search"
  * came back with and its sources (`{"answer", "sources": [{"title", "url"}]}`).
  */
 private fun search(arguments: kotlinx.serialization.json.JsonElement?, done: Boolean, ok: Boolean, error: String?, result: String?): Step {
-    val query = ((arguments as? JsonObject)?.get("query") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+    // As the server reads it: `query`, or its aliases, on one line.
+    val query = listOf("query", "q", "search").firstNotNullOfOrNull { ((arguments as? JsonObject)?.get(it) as? JsonPrimitive)?.contentOrNull }
+        ?.split(Regex("\\s+"))?.filter(String::isNotEmpty)?.joinToString(" ")?.takeIf(String::isNotEmpty)
     val found = if (done && ok) result?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() } else null
     val answer = (found?.get("answer") as? JsonPrimitive)?.contentOrNull?.trim()
     val sources = (found?.get("sources") as? JsonArray).orEmpty().mapNotNull { e ->

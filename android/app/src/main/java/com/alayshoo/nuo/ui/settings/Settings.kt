@@ -161,6 +161,8 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     when {
                         settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
                         search != null -> nameOf(search)
+                        // Searching needs a model that can use tools; a title model may not.
+                        title != null && models.firstOrNull { it.id == title }?.tools == false -> "Same as the title model, which can't search"
                         title != null -> "Same as the title model"
                         else -> "Same as the chat model"
                     },

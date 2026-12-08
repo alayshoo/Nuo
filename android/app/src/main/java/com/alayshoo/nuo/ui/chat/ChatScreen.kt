@@ -502,12 +502,14 @@ private fun StepRow(step: Step, key: String) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
     val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
+    // A search still under way has nothing to show yet.
+    val openable = step.kind != Step.Kind.Search || step.detail.isNotEmpty() || step.sources.isNotEmpty()
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .toggleable(value = open, onValueChange = { open = it }, role = Role.Button)
+                .toggleable(value = open && openable, onValueChange = { open = it }, enabled = openable, role = Role.Button)
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -521,15 +523,17 @@ private fun StepRow(step: Step, key: String) {
                 color = colors.onSecondaryContainer,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(2.dp))
-            Icon(
-                painterResource(R.drawable.ic_chevron), contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
-            )
+            if (openable) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    painterResource(R.drawable.ic_chevron), contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
+                )
+            }
         }
         AnimatedVisibility(
-            visible = open,
+            visible = open && openable,
             enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(Settle),
             exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
@@ -557,7 +561,7 @@ private fun SearchDetail(step: Step) {
     Column(Modifier.padding(top = 2.dp, bottom = 4.dp)) {
         if (step.detail.isNotEmpty()) {
             Text(
-                text = inlineMarkdown(step.detail, code, link),
+                text = inlineMarkdown(plainBlocks(step.detail), code, link),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -592,6 +596,16 @@ private fun SearchDetail(step: Step) {
                 }
             }
         }
+    }
+}
+
+/** Block Markdown in a search answer, made plain for one small text: headings lose their marks, list items get bullets. */
+private fun plainBlocks(text: String): String = text.lines().joinToString("\n") { line ->
+    val t = line.trimStart()
+    when {
+        Regex("^#{1,6} ").containsMatchIn(t) -> t.trimStart('#').trim()
+        t.startsWith("- ") || t.startsWith("* ") || t.startsWith("+ ") -> "• " + t.drop(2)
+        else -> line
     }
 }
 

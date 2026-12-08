@@ -33,6 +33,12 @@ class SearchStepTest {
     }
 
     @Test
+    fun aQueryReadsAsTheServerReadsIt() {
+        val q = buildJsonObject { put("q", JsonPrimitive("  ECB\n deposit   rate ")) }
+        assertEquals("Searched “ECB deposit rate”", answered(ToolUse("web_search", q, null, true, null, 10)).steps.single().heading)
+    }
+
+    @Test
     fun aFailedSearchSaysWhy() {
         val step = answered(ToolUse("web_search", query, null, false, "the search failed: timeout", 10)).steps.single()
         assertEquals("Failed: the search failed: timeout", step.detail)

@@ -187,7 +187,7 @@ fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedStr
  */
 @Composable
 fun Markdown(source: String, modifier: Modifier = Modifier, bleed: Dp = 20.dp) {
-    // A link no app on the phone can open does nothing, rather than crash.
+    // Belt and braces: Compose already ignores a link no app can open; this also covers a refused one.
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     val safe = remember(uri) {
         object : androidx.compose.ui.platform.UriHandler {
