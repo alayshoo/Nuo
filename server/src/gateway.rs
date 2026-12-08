@@ -40,6 +40,10 @@ pub struct Message {
     /// never sent back to the model in later turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    /// Sources a server tool (web search) found, as OpenRouter returns
+    /// them (`url_citation`). Read, never stored or sent.
+    #[serde(default, skip_serializing)]
+    pub annotations: Option<serde_json::Value>,
 }
 
 impl Message {
@@ -51,6 +55,7 @@ impl Message {
     }
     pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
+            annotations: None,
             role: "tool".into(),
             content: Some(content.into()),
             tool_calls: None,
@@ -61,6 +66,7 @@ impl Message {
     }
     fn text(role: &str, text: impl Into<String>) -> Self {
         Self {
+            annotations: None,
             role: role.into(),
             content: Some(text.into()),
             tool_calls: None,
@@ -86,12 +92,40 @@ pub struct FunctionCall {
     pub arguments: String,
 }
 
-/// A tool the model may call, in OpenAI function-calling form.
+/// A tool the model may call: one of ours, in OpenAI function-calling
+/// form, or one OpenRouter runs itself (`openrouter:web_search`), with its
+/// parameters.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolSpec {
     #[serde(rename = "type")]
     pub kind: &'static str,
-    pub function: FunctionSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<FunctionSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+}
+
+impl ToolSpec {
+    pub fn function(function: FunctionSpec) -> Self {
+        Self {
+            kind: "function",
+            function: Some(function),
+            parameters: None,
+        }
+    }
+
+    pub fn server(kind: &'static str, parameters: serde_json::Value) -> Self {
+        Self {
+            kind,
+            function: None,
+            parameters: Some(parameters),
+        }
+    }
+
+    /// The function's name, or the server tool's type.
+    pub fn name(&self) -> &str {
+        self.function.as_ref().map_or(self.kind, |f| &f.name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -690,6 +724,7 @@ impl StreamAssembler {
             provider: self.provider,
             choices: vec![Choice {
                 message: Message {
+                    annotations: None,
                     role: "assistant".into(),
                     content: (!self.content.is_empty()).then_some(self.content),
                     tool_calls: (!calls.is_empty()).then_some(calls),

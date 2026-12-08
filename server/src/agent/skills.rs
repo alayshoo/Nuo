@@ -33,7 +33,10 @@ pub struct Skill {
     pub instructions: &'static str,
 }
 
-const SOURCES: &[(&str, &str)] = &[("finance.md", include_str!("skills/finance.md"))];
+const SOURCES: &[(&str, &str)] = &[
+    ("finance.md", include_str!("skills/finance.md")),
+    ("web.md", include_str!("skills/web.md")),
+];
 
 static CATALOG: LazyLock<Vec<Skill>> = LazyLock::new(|| {
     SOURCES

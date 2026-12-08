@@ -16,7 +16,7 @@ data_dir = "/var/lib/nuo"
 # max_retries = 5
 
 [agent]
-# The chat and title models are set from the app (/v1/settings).
+# The chat, title and search models are set from the app (/v1/settings).
 # Limits per chat turn: model calls, wall-clock seconds, cost in USD.
 # max_rounds = 10
 # max_turn_secs = 300
@@ -24,6 +24,12 @@ data_dir = "/var/lib/nuo"
 # Token backstop for providers that don't report cost.
 # max_turn_tokens = 500000
 # max_tokens = 4096  (at least 16000 while a reasoning level is set)
+# Web search (the web skill): OpenRouter's engine, and results per search.
+# exa (about $0.007 a search), auto, native, parallel or perplexity. The
+# query goes to that engine (or the model provider's own search, for native),
+# which keeps it under its own retention policy: ZDR covers the model only.
+# search_engine = "exa"
+# search_max_results = 5  (1 to 15)
 
 [python]
 # The agent's run_python tool. Needs bubblewrap and the venv from

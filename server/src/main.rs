@@ -4,11 +4,12 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nuo_server::{
     agent::{
-        Agent, AgentConfig,
+        Agent, AgentConfig, ChatModel,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
         tools::Registry,
+        web_search::{SearchConfig, WebSearch},
     },
     api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
@@ -166,7 +167,20 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         },
     }
     let openrouter = config.openrouter.clone();
-    let agent_config = config.agent.clone();
+    let mut agent_config = config.agent.clone();
+    // Not firecrawl: OpenRouter refuses it under ZDR, and it costs the most.
+    const ENGINES: &[&str] = &["exa", "auto", "native", "parallel", "perplexity"];
+    if !ENGINES.contains(&agent_config.search_engine.as_str()) {
+        tracing::warn!(
+            engine = %agent_config.search_engine,
+            "search_engine must be one of {}; using exa",
+            ENGINES.join(", ")
+        );
+        agent_config.search_engine = "exa".into();
+    }
+    agent_config.search_max_results = agent_config
+        .search_max_results
+        .clamp(1, nuo_server::agent::web_search::MAX_TOTAL_RESULTS);
     Arc::new(move |settings: &Settings| {
         let key = settings.openrouter_api_key.clone()?;
         let model = settings.chat_model.clone()?;
@@ -184,12 +198,24 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 return None;
             }
         };
+        let gateway: Arc<dyn ChatModel> = Arc::new(gateway);
+        let mut tools = tools.clone();
+        tools.register(Arc::new(WebSearch::new(
+            gateway.clone(),
+            SearchConfig {
+                model: settings.search_model_id().unwrap_or(&model).to_string(),
+                reasoning: settings.search_reasoning.clone(),
+                engine: agent_config.search_engine.clone(),
+                max_results: agent_config.search_max_results,
+            },
+        )));
         Some(Arc::new(Agent::new(
-            Arc::new(gateway),
+            gateway,
             model,
-            tools.clone(),
+            tools,
             AgentConfig {
                 title_model: settings.title_model.clone(),
+                search_model: settings.search_model.clone(),
                 chat_reasoning: settings.chat_reasoning.clone(),
                 title_reasoning: settings.title_reasoning.clone(),
                 ..agent_config.clone()
