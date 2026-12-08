@@ -14,6 +14,7 @@ pub const MIGRATIONS: &[&str] = &[
     // by the approval itself: ids can restart if the chat vault is made anew).
     "ALTER TABLE records ADD COLUMN proposal_id INTEGER;
      CREATE INDEX records_proposal ON records (proposal_id);",
+    GOAL_SOURCES_AND_FX,
 ];
 
 const LEDGER: &str = "
@@ -189,6 +190,105 @@ SELECT s.product_id, vp.name AS product, vp.institution, vp.asset_class, vp.is_l
 FROM snapshots s
 JOIN v_products vp ON vp.id = s.product_id
 WHERE s.date = (SELECT max(date) FROM snapshots s2 WHERE s2.product_id = s.product_id);
+";
+
+/// Goals fed by products instead of a typed-in `saved`, and the European
+/// Central Bank's daily exchange rates. A source's `amount` is in its
+/// product's currency; what a goal has saved is worked out on reading.
+const GOAL_SOURCES_AND_FX: &str = "
+ALTER TABLE goals DROP COLUMN saved;
+
+-- How much of a product is put towards a goal, as it stands now (no
+-- history): one row per goal and product, amount > 0 (checked on write).
+CREATE TABLE goal_sources (
+    id INTEGER PRIMARY KEY,
+    goal_id INTEGER NOT NULL REFERENCES goals (id) ON DELETE CASCADE,
+    product_id INTEGER NOT NULL REFERENCES products (id) ON DELETE CASCADE,
+    amount TEXT NOT NULL,
+    -- The product's currency, which `amount` is in: filled in when written,
+    -- so a row put back (reverting a record) can't land on a product whose
+    -- currency has changed since.
+    currency TEXT,
+    UNIQUE (goal_id, product_id)
+);
+CREATE INDEX goal_sources_product ON goal_sources (product_id);
+
+CREATE TRIGGER goal_sources_currency_check BEFORE INSERT ON goal_sources
+WHEN NEW.currency IS NOT NULL
+     AND EXISTS (SELECT 1 FROM products WHERE id = NEW.product_id)
+     AND NEW.currency IS NOT (SELECT currency FROM products WHERE id = NEW.product_id) BEGIN
+    SELECT RAISE(ABORT, 'this goal source was in another currency than its product is now');
+END;
+CREATE TRIGGER goal_sources_currency_fill AFTER INSERT ON goal_sources
+WHEN NEW.currency IS NULL BEGIN
+    UPDATE goal_sources SET currency = (SELECT currency FROM products WHERE id = NEW.product_id)
+    WHERE id = NEW.id;
+END;
+CREATE TRIGGER goal_sources_currency_fixed BEFORE UPDATE OF product_id, currency ON goal_sources
+WHEN NEW.product_id IS NOT OLD.product_id
+     OR (OLD.currency IS NOT NULL AND NEW.currency IS NOT OLD.currency) BEGIN
+    SELECT RAISE(ABORT, 'a goal source keeps its product and currency');
+END;
+-- A source's amount is in its product's currency, so that can't change
+-- under it.
+CREATE TRIGGER products_currency_feeds_goals BEFORE UPDATE OF currency ON products
+WHEN NEW.currency IS NOT OLD.currency
+     AND EXISTS (SELECT 1 FROM goal_sources WHERE product_id = NEW.id) BEGIN
+    SELECT RAISE(ABORT, 'a product that feeds goals keeps its currency: delete its goal sources first');
+END;
+
+-- Units of `currency` per 1 EUR on `date` (a working day; none on weekends
+-- and holidays, when the last one before holds). From Frankfurter.
+CREATE TABLE fx_rates (
+    date TEXT NOT NULL,
+    currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency = upper(currency)),
+    rate TEXT NOT NULL,
+    PRIMARY KEY (currency, date)
+) WITHOUT ROWID;
+
+-- The latest rate for each currency, EUR included (1).
+CREATE VIEW v_fx_latest AS
+SELECT f.currency, f.rate, f.date FROM fx_rates f
+WHERE f.date = (SELECT max(date) FROM fx_rates f2 WHERE f2.currency = f.currency)
+UNION ALL
+SELECT 'EUR', '1', (SELECT max(date) FROM fx_rates);
+
+DROP VIEW v_latest_snapshots;
+CREATE VIEW v_latest_snapshots AS
+SELECT s.product_id, vp.name AS product, vp.institution, vp.asset_class, vp.is_liability,
+       vp.currency, vp.archived, s.date, s.value,
+       CASE WHEN vp.is_liability = 0 OR CAST(s.value AS REAL) = 0 THEN s.value
+            WHEN substr(s.value, 1, 1) = '-' THEN substr(s.value, 2)
+            ELSE '-' || s.value END AS signed_value,
+       s.quantity, s.unit_price,
+       fx.rate AS eur_rate,
+       round((CASE WHEN vp.is_liability = 1 THEN -1 ELSE 1 END) * CAST(s.value AS REAL)
+             / CAST(fx.rate AS REAL), 2) AS signed_value_eur
+FROM snapshots s
+JOIN v_products vp ON vp.id = s.product_id
+LEFT JOIN v_fx_latest fx ON fx.currency = vp.currency
+WHERE s.date = (SELECT max(date) FROM snapshots s2 WHERE s2.product_id = s.product_id);
+
+CREATE VIEW v_goal_sources AS
+SELECT gs.id, gs.goal_id, g.name AS goal, g.currency AS goal_currency,
+       gs.product_id, vp.name AS product, vp.institution, vp.currency, gs.amount
+FROM goal_sources gs
+JOIN goals g ON g.id = gs.goal_id
+JOIN v_products vp ON vp.id = gs.product_id;
+
+-- Per product that feeds goals: what is committed against its latest value.
+CREATE VIEW v_commitments AS
+SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
+       count(*) AS goals, round(total(CAST(gs.amount AS REAL)), 2) AS committed,
+       ls.value AS value, ls.date AS value_date,
+       -- In cents, so floating-point sums don't flag an exact commitment.
+       ls.value IS NOT NULL
+         AND round(total(CAST(gs.amount AS REAL)) * 100) > round(CAST(ls.value AS REAL) * 100)
+         AS over_committed
+FROM goal_sources gs
+JOIN v_products vp ON vp.id = gs.product_id
+LEFT JOIN v_latest_snapshots ls ON ls.product_id = gs.product_id
+GROUP BY gs.product_id;
 ";
 
 /// Ledger tables in an order that respects foreign keys when inserting

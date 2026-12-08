@@ -24,6 +24,27 @@ pub struct Config {
     pub agent: AgentConfig,
     #[serde(default)]
     pub python: PythonConfig,
+    #[serde(default)]
+    pub fx: FxConfig,
+}
+
+/// Exchange rates, from Frankfurter (the European Central Bank's daily
+/// reference rates). Requests name only the dates wanted.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FxConfig {
+    pub enabled: bool,
+    /// Frankfurter's v1 API.
+    pub url: String,
+}
+
+impl Default for FxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://api.frankfurter.dev/v1".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

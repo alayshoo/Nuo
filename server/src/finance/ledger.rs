@@ -5,12 +5,13 @@
 //! epoch. Years of transactions are a few MB of JSON, so there is no paging
 //! and no sync of changes yet.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::goals::{self, Goal};
+use super::fx::{self, Latest};
+use super::goals::{self, Commitment, Goal};
 
 #[derive(Debug, Serialize)]
 pub struct Ledger {
@@ -22,6 +23,50 @@ pub struct Ledger {
     pub transactions: Vec<Transaction>,
     pub records: Vec<Record>,
     pub goals: Vec<Goal>,
+    /// Products that feed goals: what they commit against their value.
+    pub commitments: Vec<Commitment>,
+    pub fx: Fx,
+}
+
+/// Exchange rates: units of each currency per 1 EUR. To convert, divide by
+/// the rate of the currency converted from and multiply by the one
+/// converted to; a date takes the latest rate on or before it.
+#[derive(Debug, Serialize)]
+pub struct Fx {
+    /// Always EUR.
+    pub base: &'static str,
+    /// The newest rate's date; None before any rates are fetched.
+    pub as_of: Option<String>,
+    /// The latest rate of every currency there is one for (EUR at 1): the
+    /// currencies that can be converted.
+    pub latest: BTreeMap<String, String>,
+    /// Currency → date → rate, for the currencies the ledger uses (and any
+    /// asked for), from the rate in force on the first snapshot's or
+    /// transaction's date.
+    pub history: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Fx {
+    pub fn read(conn: &Connection, extra: &[String]) -> rusqlite::Result<Fx> {
+        let latest = Latest::load(conn)?;
+        let mut currencies: Vec<String> = conn
+            .prepare("SELECT currency FROM products UNION SELECT currency FROM goals")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        currencies.extend(extra.iter().cloned());
+        let from: Option<String> = conn.query_row(
+            "SELECT min(d) FROM (SELECT min(date) AS d FROM snapshots
+                                 UNION ALL SELECT min(date) FROM transactions)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Fx {
+            base: fx::BASE,
+            as_of: latest.as_of.clone(),
+            latest: latest.all(),
+            history: fx::history(conn, &currencies, from.as_deref())?,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -108,7 +153,9 @@ pub struct Record {
 }
 
 /// Read everything, in one read transaction so the parts agree.
-pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
+/// `currencies`: more currencies to give the rate history of (the user's
+/// main currency).
+pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger> {
     // Rolled back when dropped: it only reads.
     let tx = conn.unchecked_transaction()?;
     let conn = &*tx;
@@ -250,6 +297,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
         },
     )?;
 
+    let (goals, commitments) = goals::list_all(conn)?;
     Ok(Ledger {
         institutions,
         asset_classes,
@@ -258,7 +306,9 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Ledger> {
         snapshots,
         transactions,
         records,
-        goals: goals::list(conn)?,
+        goals,
+        commitments,
+        fx: Fx::read(conn, currencies)?,
     })
 }
 
@@ -326,7 +376,7 @@ mod tests {
         let (created_at, ledger) = strata::parse(&json).unwrap();
         strata::write(&c, &ledger, created_at, false).unwrap();
 
-        let l = read(&c).unwrap();
+        let l = read(&c, &[]).unwrap();
         assert_eq!(l.institutions.len(), 2);
         assert_eq!(l.asset_classes.len(), 4);
         assert_eq!(l.products.len(), 3);
@@ -357,7 +407,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let l = read(&c).unwrap();
+        let l = read(&c, &[]).unwrap();
         assert_eq!((l.records[0].edited, l.records[0].removed), (0, 0));
     }
 
@@ -369,7 +419,7 @@ mod tests {
              INSERT INTO categories (id, name, kind, parent_id) VALUES (2, 'Groceries', 'expense', 1);",
         )
         .unwrap();
-        let l = read(&c).unwrap();
+        let l = read(&c, &[]).unwrap();
         let groceries = l.categories.iter().find(|c| c.id == 2).unwrap();
         assert_eq!(
             (groceries.series.as_str(), groceries.parent_id),

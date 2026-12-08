@@ -15,7 +15,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use secrecy::{ExposeSecret, SecretString};
@@ -32,6 +32,7 @@ use crate::{
     chat,
     finance::{
         changes::{self, ApplyError, RevertError},
+        fx::{self, FxSync, Latest, SyncError},
         goals::{self, Goal, GoalChange, GoalError, NewGoal},
         holdings::{
             self, AssetClassChange, CategoryChange, HoldingError, InstitutionChange, NewAssetClass,
@@ -62,6 +63,8 @@ pub struct AppState {
     pairing: Arc<tokio::sync::Mutex<HashMap<Option<IpAddr>, PairingBackoff>>>,
     /// Conversations with a turn in flight.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
+    /// Keeps exchange rates current; None if the config turns it off.
+    fx: Option<Arc<FxSync>>,
 }
 
 /// The agent of the moment. Built at unlock and after every settings
@@ -90,7 +93,14 @@ impl AppState {
             }),
             pairing: Arc::default(),
             chat_busy: Arc::default(),
+            fx: None,
         }
+    }
+
+    /// Exchange rates are fetched by `fx`, woken at every unlock.
+    pub fn with_fx(mut self, fx: Arc<FxSync>) -> Self {
+        self.fx = Some(fx);
+        self
     }
 
     pub fn agent(&self) -> Option<Arc<Agent>> {
@@ -128,6 +138,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/settings", get(get_settings).patch(update_settings))
         .route("/v1/finance/ledger", get(get_ledger))
         .route("/v1/finance/goals", get(list_goals).post(create_goal))
+        .route(
+            "/v1/finance/goals/{id}/sources/{product_id}",
+            put(set_goal_source).delete(remove_goal_source),
+        )
+        .route("/v1/finance/fx", get(get_fx))
+        .route("/v1/finance/fx/sync", post(sync_fx))
         .route(
             "/v1/finance/goals/{id}",
             patch(update_goal).delete(delete_goal),
@@ -434,6 +450,9 @@ async fn unlock(
     // match what is open.
     state.rebuild_agent().await;
     unlocked?;
+    if let Some(fx) = &state.fx {
+        fx.wake();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -547,9 +566,92 @@ async fn vault_db<R: Send + 'static>(
         .map_err(|_| ApiError::Internal)?
 }
 
-/// Everything in the finance ledger, plus goals, in one response.
+/// Everything in the finance ledger, plus goals and exchange rates (with
+/// the main currency's history), in one response.
 async fn get_ledger(State(state): State<AppState>) -> Result<Json<Ledger>, ApiError> {
-    finance_db(&state, |c| Ok(Json(ledger::read(c)?))).await
+    let currency = main_currency(&state).await?;
+    finance_db(&state, move |c| Ok(Json(ledger::read(c, &[currency])?))).await
+}
+
+async fn main_currency(state: &AppState) -> Result<String, ApiError> {
+    let s = vault_db(state, Domain::Settings, |c| Ok(settings::load(c)?)).await?;
+    Ok(s.currency().to_string())
+}
+
+/// The latest exchange rates and how fetching them is going.
+#[derive(Serialize)]
+struct FxStatus {
+    base: &'static str,
+    as_of: Option<String>,
+    latest: std::collections::BTreeMap<String, String>,
+    /// Whether the server fetches rates at all.
+    enabled: bool,
+    synced_at: Option<i64>,
+    error: Option<String>,
+}
+
+async fn fx_status(state: &AppState) -> Result<FxStatus, ApiError> {
+    let latest = finance_db(state, |c| Ok(Latest::load(c)?)).await?;
+    let sync = state.fx.as_ref().map(|f| f.status()).unwrap_or_default();
+    Ok(FxStatus {
+        base: fx::BASE,
+        as_of: latest.as_of.clone(),
+        latest: latest.all(),
+        enabled: state.fx.is_some(),
+        synced_at: sync.synced_at,
+        error: sync.error,
+    })
+}
+
+async fn get_fx(State(state): State<AppState>) -> Result<Json<FxStatus>, ApiError> {
+    Ok(Json(fx_status(&state).await?))
+}
+
+/// Fetch new rates now rather than at the next scheduled time.
+async fn sync_fx(State(state): State<AppState>) -> Result<Json<FxStatus>, ApiError> {
+    let fx = state.fx.clone().ok_or(ApiError::FxUnavailable)?;
+    match fx.sync(&state.vaults, true).await {
+        Ok(_) => Ok(Json(fx_status(&state).await?)),
+        Err(SyncError::Locked) => Err(ApiError::Vault(VaultError::Locked)),
+        Err(SyncError::Failed(why)) => Err(ApiError::FxFailed(why)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceBody {
+    /// In the product's currency; "0" removes the source.
+    amount: String,
+}
+
+/// Set how much of a product feeds a goal (0 removes it); the goal as it now is.
+async fn set_goal_source(
+    State(state): State<AppState>,
+    ids: Result<Path<(i64, i64)>, PathRejection>,
+    body: Result<Json<SourceBody>, JsonRejection>,
+) -> Result<Json<Goal>, ApiError> {
+    let (id, product_id) = ids.map(|Path(p)| p).map_err(|_| ApiError::GoalNotFound)?;
+    let body = goal_body(body)?;
+    finance_db(&state, move |c| {
+        Ok(goals::set_source(c, id, product_id, &body.amount)?)
+    })
+    .await?
+    .map(Json)
+    .ok_or(ApiError::GoalNotFound)
+}
+
+/// Stop a product feeding a goal; the goal as it now is.
+async fn remove_goal_source(
+    State(state): State<AppState>,
+    ids: Result<Path<(i64, i64)>, PathRejection>,
+) -> Result<Json<Goal>, ApiError> {
+    let (id, product_id) = ids.map(|Path(p)| p).map_err(|_| ApiError::GoalNotFound)?;
+    finance_db(&state, move |c| {
+        Ok(goals::set_source(c, id, product_id, "0")?)
+    })
+    .await?
+    .map(Json)
+    .ok_or(ApiError::GoalNotFound)
 }
 
 async fn list_goals(State(state): State<AppState>) -> Result<Json<Vec<Goal>>, ApiError> {
@@ -572,7 +674,10 @@ async fn create_goal(
     State(state): State<AppState>,
     body: Result<Json<NewGoal>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Goal>), ApiError> {
-    let body = goal_body(body)?;
+    let mut body = goal_body(body)?;
+    if body.currency.is_none() {
+        body.currency = Some(main_currency(&state).await?);
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let goal = finance_db(&state, move |c| Ok(goals::create(c, body, now)?)).await?;
     Ok((StatusCode::CREATED, Json(goal)))
@@ -1492,6 +1597,10 @@ pub enum ApiError {
     HoldingConflict(String),
     InvalidSettings(String),
     InvalidKdf(String),
+    /// The server doesn't fetch exchange rates (turned off in its config).
+    FxUnavailable,
+    /// Fetching exchange rates failed: why.
+    FxFailed(String),
     /// Seconds until the next attempt.
     TooManyAttempts(u64),
     Internal,
@@ -1630,6 +1739,11 @@ impl ApiError {
                     other => other.to_string(),
                 });
                 (StatusCode::BAD_GATEWAY, "llm_error")
+            }
+            ApiError::FxUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "fx_unavailable"),
+            ApiError::FxFailed(why) => {
+                detail = Some(why.clone());
+                (StatusCode::BAD_GATEWAY, "fx_failed")
             }
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };

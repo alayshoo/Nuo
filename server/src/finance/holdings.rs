@@ -35,6 +35,8 @@ type Result<T> = std::result::Result<T, HoldingError>;
 pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_TEXT_CHARS: usize = 2000;
 
+const DEBT_FEEDS: &str = "a debt can't feed goals: remove the goal sources of its products first";
+
 /// A field that may be sent as `null` to clear it: absent is `None`, `null`
 /// is `Some(None)`.
 fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -205,6 +207,15 @@ pub fn update_asset_class(
         a.series = s.as_str().to_string();
     }
     if let Some(l) = change.is_liability {
+        let feeding: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM goal_sources gs JOIN products p ON p.id = gs.product_id
+                            WHERE p.asset_class_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if l && !a.is_liability && feeding {
+            return Err(HoldingError::Conflict(DEBT_FEEDS.into()));
+        }
         a.is_liability = l;
     }
     if let Some(o) = change.sort_order {
@@ -478,13 +489,27 @@ pub fn update_product(conn: &Connection, id: i64, change: ProductChange) -> Resu
     }
     if let Some(a) = change.asset_class_id {
         exists(conn, "asset_classes", a, "asset class")?;
+        let debt: bool = conn.query_row(
+            "SELECT is_liability FROM asset_classes WHERE id = ?1",
+            [a],
+            |r| r.get(0),
+        )?;
+        if debt && super::changes::feeds_goals(conn, id)? {
+            return Err(HoldingError::Conflict(DEBT_FEEDS.into()));
+        }
         p.asset_class_id = a;
     }
     if let Some(n) = &change.name {
         p.name = name(n)?;
     }
     if let Some(c) = &change.currency {
-        p.currency = currency(c)?;
+        let c = currency(c)?;
+        if c != p.currency && super::changes::feeds_goals(conn, id)? {
+            return Err(HoldingError::Conflict(
+                "it feeds goals in its currency: remove those goal sources first".into(),
+            ));
+        }
+        p.currency = c;
     }
     if let Some(i) = &change.identifier {
         p.identifier = text("identifier", i)?;

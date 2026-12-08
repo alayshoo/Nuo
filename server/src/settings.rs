@@ -1,5 +1,5 @@
 //! Settings the phone sets: the OpenRouter API key, the models the agent
-//! uses and how hard each reasons. They live in their own vault, so the key is encrypted at rest and
+//! uses and how hard each reasons, and the user's main currency. They live in their own vault, so the key is encrypted at rest and
 //! in memory only while the vaults are unlocked. The server's config file
 //! sets neither.
 
@@ -20,6 +20,10 @@ const CHAT_REASONING: &str = "chat_reasoning";
 const TITLE_REASONING: &str = "title_reasoning";
 const SEARCH_MODEL: &str = "search_model";
 const SEARCH_REASONING: &str = "search_reasoning";
+const CURRENCY: &str = "currency";
+
+/// The main currency when none is set.
+pub const DEFAULT_CURRENCY: &str = "EUR";
 
 /// OpenRouter's reasoning effort levels, highest first. `none` turns
 /// reasoning off where the model allows it. The app offers only the levels
@@ -43,9 +47,16 @@ pub struct Settings {
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
     pub search_reasoning: Option<String>,
+    /// The currency totals are shown and reported in; EUR if unset.
+    pub currency: Option<String>,
 }
 
 impl Settings {
+    /// The main currency: the one set, or EUR.
+    pub fn currency(&self) -> &str {
+        self.currency.as_deref().unwrap_or(DEFAULT_CURRENCY)
+    }
+
     /// The model web searches run on, falling back as [`Settings::search_model`] says.
     pub fn search_model_id(&self) -> Option<&str> {
         self.search_model
@@ -65,6 +76,8 @@ pub struct SettingsView {
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
     pub search_reasoning: Option<String>,
+    /// Always set: EUR unless the user chose another.
+    pub currency: String,
 }
 
 impl Settings {
@@ -77,6 +90,7 @@ impl Settings {
             chat_reasoning: self.chat_reasoning.clone(),
             title_reasoning: self.title_reasoning.clone(),
             search_reasoning: self.search_reasoning.clone(),
+            currency: self.currency().to_string(),
         }
     }
 }
@@ -104,6 +118,9 @@ pub struct SettingsChange {
     pub search_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub search_reasoning: Option<Option<String>>,
+    /// Three letters; `null` goes back to EUR.
+    #[serde(default, deserialize_with = "present")]
+    pub currency: Option<Option<String>>,
 }
 
 /// Tells a field set to `null` (Some(None)) from one left out (None).
@@ -131,6 +148,7 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         chat_reasoning: get(conn, CHAT_REASONING)?,
         title_reasoning: get(conn, TITLE_REASONING)?,
         search_reasoning: get(conn, SEARCH_REASONING)?,
+        currency: get(conn, CURRENCY)?,
     })
 }
 
@@ -236,6 +254,17 @@ pub fn apply(
             writes.push((name, v));
         }
     }
+    if let Some(c) = change.currency {
+        let c = c.map(|c| c.trim().to_ascii_uppercase());
+        if c.as_deref()
+            .is_some_and(|c| c.len() != 3 || !c.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            return Err(SettingsError::Invalid(
+                "currency must be three letters, such as EUR",
+            ));
+        }
+        writes.push((CURRENCY, c));
+    }
     let tx = conn.unchecked_transaction()?;
     for (name, value) in writes {
         match value {
@@ -287,6 +316,19 @@ mod tests {
     }
 
     #[test]
+    fn the_main_currency_defaults_to_euros() {
+        let c = db();
+        assert_eq!(load(&c).unwrap().view().currency, "EUR");
+        let s = apply(&c, change(serde_json::json!({"currency": " usd "})), 1).unwrap();
+        assert_eq!(s.currency(), "USD");
+        for bad in ["US", "U$D", "dollars"] {
+            assert!(apply(&c, change(serde_json::json!({"currency": bad})), 2).is_err());
+        }
+        let s = apply(&c, change(serde_json::json!({"currency": null})), 3).unwrap();
+        assert_eq!((s.currency.as_deref(), s.currency()), (None, "EUR"));
+    }
+
+    #[test]
     fn fields_left_out_stay_and_null_clears() {
         let c = db();
         let s = apply(
@@ -314,6 +356,7 @@ mod tests {
                 chat_reasoning: None,
                 title_reasoning: None,
                 search_reasoning: None,
+                currency: "EUR".into(),
             }
         );
         let s = apply(

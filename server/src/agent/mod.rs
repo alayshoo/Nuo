@@ -126,6 +126,9 @@ pub struct AgentConfig {
     /// chat model). Set from the phone.
     #[serde(skip)]
     pub search_model: Option<String>,
+    /// The user's main currency, for the finance skill. Set from the phone.
+    #[serde(skip, default = "default_currency")]
+    pub currency: String,
     /// The engine OpenRouter's web search uses: `exa` (default), `auto`,
     /// `native`, `parallel` or `perplexity`.
     pub search_engine: String,
@@ -146,6 +149,10 @@ pub struct AgentConfig {
     pub max_tool_result_chars: usize,
 }
 
+fn default_currency() -> String {
+    crate::settings::DEFAULT_CURRENCY.into()
+}
+
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
@@ -153,6 +160,7 @@ impl Default for AgentConfig {
             chat_reasoning: None,
             title_reasoning: None,
             search_model: None,
+            currency: default_currency(),
             search_engine: "exa".into(),
             search_max_results: 5,
             max_rounds: 10,
@@ -277,7 +285,9 @@ impl Agent {
             })
             .collect();
         if !skills.is_empty() {
-            tools.register(Arc::new(skills::LoadSkill::new(skills.clone())));
+            tools.register(Arc::new(
+                skills::LoadSkill::new(skills.clone()).with_currency(&cfg.currency),
+            ));
         }
         Self {
             model,
