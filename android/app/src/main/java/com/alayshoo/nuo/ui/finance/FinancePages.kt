@@ -85,7 +85,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
     Box(modifier.fillMaxSize()) {
         when (page) {
             FinancePage.Holdings -> {}
-            FinancePage.Transactions -> TransactionsPage(ledger)
+            FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
             FinancePage.Goals -> GoalsPage(ledger)
             FinancePage.Records -> RecordsPage(ledger)
             FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
@@ -95,7 +95,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
             actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
         )
         if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
-        if (page == FinancePage.Setup) HoldingForm(form, ledger, onCode = { form = it })
+        if (page == FinancePage.Setup || page == FinancePage.Transactions) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -140,12 +140,14 @@ internal fun Line(
     trailingSub: String? = null,
     leading: (@Composable () -> Unit)?,
     onClick: (() -> Unit)? = null,
+    /** What tapping does, for TalkBack ("Change category"). */
+    onClickLabel: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -179,9 +181,9 @@ private enum class TxFilter(val label: String, val kinds: Set<TxKind>) {
 
 private val MonthHeader = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.UK)
 
-/** Every transaction, newest first, by month; searchable and filtered by kind. */
+/** Every transaction, newest first, by month; searchable and filtered by kind. Tapping one opens it, to change its category. */
 @Composable
-private fun TransactionsPage(ledger: Ledger) {
+private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(TxFilter.All) }
@@ -235,6 +237,8 @@ private fun TransactionsPage(ledger: Ledger) {
                                 if (top != null) HueBadge(top.series.color, 36.dp)
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
                             },
+                            onClick = { onForm(Form.Tx(t.id).code) },
+                            onClickLabel = if (t.kind == TxKind.Expense || t.kind == TxKind.Income) "Change category" else "Open",
                         )
                     }
                 }

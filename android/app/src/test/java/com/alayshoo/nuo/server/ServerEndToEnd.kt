@@ -88,7 +88,20 @@ class ServerEndToEnd {
             // The charts can be worked out from it.
             val a = com.alayshoo.nuo.finance.Analytics(ledger, com.alayshoo.nuo.finance.Period.All)
             println("e2e: net worth ${a.netWorthNow}, ${ledger.transactions.size} transactions, ${a.buckets.size} buckets")
+            // A spending transaction moves to another spending category, then back; an income one is refused.
+            val spent = ledger.transactions.first { it.kind == com.alayshoo.nuo.finance.TxKind.Expense }
+            val other = ledger.categories.first { it.kind == com.alayshoo.nuo.finance.FlowKind.Expense && it.id != spent.categoryId }
+            assertEquals(other.id, api.setTransactionCategory(spent.id, other.id))
+            assertEquals(other.id, api.ledger().transactions.single { it.id == spent.id }.categoryId)
+            assertEquals(null, api.setTransactionCategory(spent.id, null))
+            assertEquals(spent.categoryId, api.setTransactionCategory(spent.id, spent.categoryId))
+            ledger.categories.firstOrNull { it.kind == com.alayshoo.nuo.finance.FlowKind.Income }?.let { income ->
+                val wrong = try { api.setTransactionCategory(spent.id, income.id); null } catch (e: ServerError) { e.code }
+                assertEquals("invalid_holding", wrong)
+            }
         }
+        val noTx = try { api.setTransactionCategory(999_999, null); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_not_found", noTx)
         api.deleteGoal(goal.id)
         assertTrue(api.ledger().goals.none { it.id == goal.id })
 

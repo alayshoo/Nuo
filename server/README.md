@@ -80,6 +80,7 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | POST | `/v1/finance/categories` | top-level: `{"name": "Food", "kind": "expense", "series": "saffron"}`; sub-category: `{"name": "Groceries", "parent_id": 3}` (it takes its parent's kind and colour) | 201 and the category as the ledger has it |
 | PATCH | `/v1/finance/categories/{id}` | any of `name`, `series` (top-level only), `parent_id` (sub-categories only, to a top-level category of the same kind) | the category as changed |
 | DELETE | `/v1/finance/categories/{id}` | | 204: a sub-category's transactions move to its parent, a top-level one's become uncategorised; `holding_conflict` 409 while it has sub-categories |
+| PATCH | `/v1/finance/transactions/{id}` | `{"category_id": 7}`, or `null` to leave it uncategorised. Spending takes a spending category and income an income one (top-level or sub); transfers, trades and investment flows take none (`invalid_holding` 422). Nothing else about a transaction is edited here | the transaction as the ledger has it; `holding_not_found` 404 for a missing transaction or category |
 | POST | `/v1/finance/institutions` | `{"name": "Millennium", "type": "bank", "notes": ""}` (`notes` optional) | 201 and the institution |
 | PATCH | `/v1/finance/institutions/{id}` | any of `name`, `type`, `notes` | the institution as changed |
 | DELETE | `/v1/finance/institutions/{id}` | | 204; `holding_conflict` 409 while it holds products |

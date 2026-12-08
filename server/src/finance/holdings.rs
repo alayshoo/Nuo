@@ -1,5 +1,6 @@
-//! Editing what the user holds: institutions, the products at them, and the
-//! snapshots that value those products over time. Rows come back in the
+//! Editing what the user holds: institutions, the products at them, the
+//! snapshots that value those products over time, the categories, and the
+//! category of a transaction. Rows come back in the
 //! ledger's shape (`ledger.rs`), so the app can put them straight in place.
 //!
 //! These are the user's own edits: they carry no record. A row a record added
@@ -11,7 +12,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer};
 
 use super::goals::decimal;
-use super::ledger::{AssetClass, Category, Institution, Product, Snapshot};
+use super::ledger::{AssetClass, Category, Institution, Product, Snapshot, Transaction};
 use super::model::{FlowKind, InstitutionType, Series};
 
 /// Why an edit was refused; safe to show (names the field, not the value).
@@ -623,6 +624,85 @@ pub fn delete_snapshot(conn: &Connection, id: i64) -> Result<()> {
     }
 }
 
+// Transactions
+
+/// What the user may change on a transaction: its category. The rest comes
+/// from the bank, or from a change Nuo proposed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransactionChange {
+    /// `null` leaves it uncategorised.
+    #[serde(default, deserialize_with = "nullable")]
+    pub category_id: Option<Option<i64>>,
+}
+
+pub fn transaction(conn: &Connection, id: i64) -> rusqlite::Result<Option<Transaction>> {
+    conn.query_row(
+        "SELECT id, product_id, date, amount, description, counterparty, kind, category_id,
+                transfer_group, quantity, fx_rate, record_id
+         FROM transactions WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Transaction {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                date: r.get(2)?,
+                amount: r.get(3)?,
+                description: r.get(4)?,
+                counterparty: r.get(5)?,
+                kind: r.get(6)?,
+                category_id: r.get(7)?,
+                transfer_group: r.get(8)?,
+                quantity: r.get(9)?,
+                fx_rate: r.get(10)?,
+                record_id: r.get(11)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Spending takes a spending category and income an income one, top-level
+/// or sub; transfers, trades and investment flows take none.
+pub fn update_transaction(
+    conn: &Connection,
+    id: i64,
+    change: TransactionChange,
+) -> Result<Transaction> {
+    // The checks and the update in one transaction: another writer (an import) can't slip between them.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let mut t = transaction(&tx, id)?.ok_or(HoldingError::NotFound)?;
+    if let Some(category) = change.category_id {
+        if let Some(cid) = category {
+            if t.kind != "expense" && t.kind != "income" {
+                return Err(HoldingError::Invalid(
+                    "only spending and income can have a category".into(),
+                ));
+            }
+            let kind: String = tx
+                .query_row("SELECT kind FROM categories WHERE id = ?1", [cid], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or(HoldingError::NotFound)?;
+            if kind != t.kind {
+                return Err(HoldingError::Invalid(if t.kind == "expense" {
+                    "spending needs a spending category".into()
+                } else {
+                    "income needs an income category".into()
+                }));
+            }
+        }
+        tx.execute(
+            "UPDATE transactions SET category_id = ?2 WHERE id = ?1",
+            params![id, category],
+        )?;
+        t.category_id = category;
+    }
+    tx.commit()?;
+    Ok(t)
+}
+
 // Checks
 
 /// Whether two stored decimals are the same number; absent only matches absent.
@@ -1162,5 +1242,70 @@ mod tests {
             delete_category(&c, food.id),
             Err(HoldingError::NotFound)
         ));
+    }
+
+    #[test]
+    fn a_transaction_takes_a_category_of_its_own_kind() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let product = create_product(&c, new_product(bank.id), 1).unwrap();
+        let food = top(&c, "Food");
+        let groceries = sub(&c, "Groceries", food.id);
+        let salary = create_category(
+            &c,
+            NewCategory {
+                name: "Salary".into(),
+                kind: Some(FlowKind::Income),
+                series: Some(Series::Saffron),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, created_at)
+             VALUES (?1, '2026-11-03', '-42.10', 'Pingo Doce', 'expense', 1),
+                    (?1, '2026-11-04', '-500', 'To savings', 'transfer', 1)",
+            params![product.id],
+        )
+        .unwrap();
+        let to = |id| TransactionChange {
+            category_id: Some(id),
+        };
+
+        let t = update_transaction(&c, 1, to(Some(groceries.id))).unwrap();
+        assert_eq!(t.category_id, Some(groceries.id));
+        assert_eq!(
+            transaction(&c, 1).unwrap().unwrap().category_id,
+            Some(groceries.id)
+        );
+        // Income categories don't fit spending; transfers take none.
+        assert!(matches!(
+            update_transaction(&c, 1, to(Some(salary.id))),
+            Err(HoldingError::Invalid(_))
+        ));
+        assert!(matches!(
+            update_transaction(&c, 2, to(Some(food.id))),
+            Err(HoldingError::Invalid(_))
+        ));
+        assert!(matches!(
+            update_transaction(&c, 1, to(Some(999))),
+            Err(HoldingError::NotFound)
+        ));
+        assert!(matches!(
+            update_transaction(&c, 9, to(None)),
+            Err(HoldingError::NotFound)
+        ));
+        // Left out, it stays; null clears it.
+        let same = update_transaction(&c, 1, TransactionChange { category_id: None }).unwrap();
+        assert_eq!(same.category_id, Some(groceries.id));
+        assert_eq!(
+            update_transaction(&c, 1, to(None)).unwrap().category_id,
+            None
+        );
+        // A transfer may be cleared, as it has nothing to clear.
+        assert_eq!(
+            update_transaction(&c, 2, to(None)).unwrap().category_id,
+            None
+        );
     }
 }
