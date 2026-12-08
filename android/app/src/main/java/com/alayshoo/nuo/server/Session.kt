@@ -111,8 +111,14 @@ class Session(
     /** Checks the address, then offers setup or pairing depending on whether the server has been set up. */
     fun connect(address: String) = run {
         val api = ServerApi(address)
-        api.healthy()
-        val kdf = api.kdf()
+        val kdf = try {
+            api.healthy()
+            api.kdf()
+        } catch (e: ServerError) {
+            // A bare "not found" here is some other web service at that address, not an older Nuo.
+            if (e.code == "http_404") throw IllegalStateException("That address doesn't look like a Nuo server. Check the address and port.")
+            throw e
+        }
         store.address = api.base
         phase = if (kdf == null) Phase.Setup(api.base) else Phase.Pair(api.base)
     }
@@ -660,6 +666,9 @@ class Session(
                 "wrong_passphrase" -> "That passphrase doesn't match this server."
                 "too_many_attempts" -> "Too many tries. Wait a moment, then try again."
                 "already_initialized" -> "This server was set up already. Go back and pair instead."
+                // An older server refuses settings it doesn't know.
+                "invalid_settings" if e.detail == "not a settings object" ->
+                    "Your server doesn't have this yet. Update it to the latest version, then try again."
                 "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."

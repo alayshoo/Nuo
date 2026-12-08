@@ -122,10 +122,16 @@ fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
                     item {
                         Card {
                             val title = use == ModelUse.Search && session.settings?.titleModel != null
+                            // Searching needs a model that can use tools; titles can come from one that can't.
+                            val cantSearch = title && state.models.firstOrNull { it.id == session.settings?.titleModel }?.tools == false
                             ModelRow(
                                 badge = { ProviderBadge(null) },
                                 title = if (title) "Same as the title model" else "Same as the chat model",
-                                subtitle = if (title) "The model that names conversations" else "One model for everything",
+                                subtitle = when {
+                                    cantSearch -> "It can't use tools, so searches would fail"
+                                    title -> "The model that names conversations"
+                                    else -> "One model for everything"
+                                },
                                 checked = selected == null || selected == "",
                             ) { choose(null) }
                         }

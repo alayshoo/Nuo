@@ -187,6 +187,18 @@ fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedStr
  */
 @Composable
 fun Markdown(source: String, modifier: Modifier = Modifier, bleed: Dp = 20.dp) {
+    // A link no app on the phone can open does nothing, rather than crash.
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val safe = remember(uri) {
+        object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri2: String) { runCatching { uri.openUri(uri2) } }
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides safe) { MarkdownBody(source, modifier, bleed) }
+}
+
+@Composable
+private fun MarkdownBody(source: String, modifier: Modifier, bleed: Dp) {
     val blocks = remember(source) { parseMarkdown(source) }
     val colors = MaterialTheme.colorScheme
     val code = SpanStyle(

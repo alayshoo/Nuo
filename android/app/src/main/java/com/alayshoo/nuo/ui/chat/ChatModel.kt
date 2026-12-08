@@ -32,7 +32,7 @@ data class Step(
 /** A page a web search's answer came from. */
 data class Source(val title: String, val url: String) {
     /** "ecb.europa.eu", for "https://www.ecb.europa.eu/press/…". */
-    val site: String get() = url.substringAfter("://").substringBefore('/').substringBefore('?').removePrefix("www.")
+    val site: String get() = (runCatching { java.net.URI(url).host }.getOrNull() ?: url).removePrefix("www.")
 }
 
 /** What the chat shows, turn by turn. */

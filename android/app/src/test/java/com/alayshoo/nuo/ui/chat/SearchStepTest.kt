@@ -29,6 +29,7 @@ class SearchStepTest {
         // Only web pages are offered to open.
         assertEquals(listOf(Source("ECB", "https://www.ecb.europa.eu/press/x?y=1")), step.sources)
         assertEquals("ecb.europa.eu", step.sources[0].site)
+        assertEquals("a.com", Source("", "https://user@www.a.com:8443/x#frag").site)
     }
 
     @Test

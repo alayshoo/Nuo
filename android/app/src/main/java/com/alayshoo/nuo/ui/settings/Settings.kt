@@ -155,7 +155,8 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 )
                 ReasoningLine("Title reasoning", session.levelsOf(title ?: chat), settings?.titleReasoning) { onOpen(SettingsRoute.TitleReasoning) }
                 val search = settings?.searchModel
-                Line(
+                // A server from before web search has nothing to set here.
+                if (settings?.searchSupported != false) Line(
                     "Search model",
                     when {
                         settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
@@ -166,7 +167,9 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     leading = { ProviderBadge(settings?.searchModelUsed?.let { Provider.of(it) }) },
                     onClick = { onOpen(SettingsRoute.SearchModel) },
                 )
-                ReasoningLine("Search reasoning", session.levelsOf(settings?.searchModelUsed), settings?.searchReasoning) { onOpen(SettingsRoute.SearchReasoning) }
+                if (settings?.searchSupported != false) {
+                    ReasoningLine("Search reasoning", session.levelsOf(settings?.searchModelUsed), settings?.searchReasoning) { onOpen(SettingsRoute.SearchReasoning) }
+                }
             }
         }
         item {
