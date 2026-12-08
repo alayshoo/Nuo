@@ -292,11 +292,11 @@ private fun CategoryForm(ledger: Ledger, old: Category?, parentId: Long, kind: F
             val subs = ledger.subcategories(old.id).size
             val used = ledger.transactions.count { it.categoryId == old.id }
             val oldParent = ledger.categories.firstOrNull { it.id == old.parentId }
-            val its = if (used == 1) "Its one transaction" else "Its $used transactions"
+            val its = if (used == 1) "its one transaction" else "its $used transactions"
             when {
                 subs > 0 -> Note("To delete it, first delete its ${if (subs == 1) "sub-category" else "$subs sub-categories"}.")
-                used > 0 && oldParent != null -> Note("Deleting it: $its ${if (used == 1) "moves" else "move"} to ${oldParent.name}.")
-                used > 0 -> Note("Deleting it: $its ${if (used == 1) "becomes" else "become"} uncategorised.")
+                used > 0 && oldParent != null -> Note("If you delete it, $its ${if (used == 1) "moves" else "move"} to ${oldParent.name}.")
+                used > 0 -> Note("If you delete it, $its ${if (used == 1) "becomes" else "become"} uncategorised.")
             }
             if (subs == 0) DeleteButton(if (sub) "Delete sub-category" else "Delete category", "Delete ${old.name}?") { session.deleteCategory(old.id) { onDone() } }
         }

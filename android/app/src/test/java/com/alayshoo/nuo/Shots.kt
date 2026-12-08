@@ -690,6 +690,11 @@ class Shots {
         save("setup_new_subcategory")
         compose.onAllNodesWithText("Add").onLast().performClick()
         advance(1_500)
+        // Saved, the list is in alphabetical order, as the server keeps it: Food comes first, above the fold.
+        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        advance(2_500)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.45f, durationMillis = 400) }
+        advance(2_500)
         save("setup_subcategory_added")
         compose.onNodeWithText("Bakery").performClick()
         advance(1_500)
