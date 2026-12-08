@@ -317,7 +317,7 @@ class Shots {
         compose.onAllNodes(inForm).assertCountEquals(0)
         compose.onNode(search).performTextInput("Bakery")
         advance(1_500)
-        compose.onAllNodes(androidx.compose.ui.test.hasText("-€3.20", substring = true)).fetchSemanticsNodes().let { check(it.isNotEmpty()) { "Bakery wasn't added as -€3.20" } }
+        compose.onAllNodes(androidx.compose.ui.test.hasText("−€3.20", substring = true)).fetchSemanticsNodes().let { check(it.isNotEmpty()) { "Bakery wasn't added as −€3.20" } }
         save("txn_added")
         // And deleted, asked once more.
         row("Bakery").performClick()
