@@ -236,7 +236,12 @@ pub fn commitments(conn: &Connection) -> rusqlite::Result<Vec<Commitment>> {
                 .as_deref()
                 .and_then(decimal)
                 .filter(|v| sum > *v)
-                .map(|v| (sum - v).normalize().to_string());
+                .map(|v| {
+                    sum.checked_sub(v)
+                        .unwrap_or(Decimal::MAX)
+                        .normalize()
+                        .to_string()
+                });
             c
         })
         .collect())
@@ -678,6 +683,63 @@ mod tests {
     }
 
     #[test]
+    fn a_feeding_product_keeps_its_currency_and_stays_an_asset() {
+        use crate::finance::holdings::{self, AssetClassChange, HoldingError, ProductChange};
+        let c = db();
+        holdings(&c);
+        let g = create(&c, new("Car", "10"), 0).unwrap();
+        set_source(&c, g.id, 1, "1").unwrap();
+        let usd = ProductChange {
+            currency: Some("USD".into()),
+            ..ProductChange::default()
+        };
+        assert!(matches!(
+            holdings::update_product(&c, 1, usd),
+            Err(HoldingError::Conflict(_))
+        ));
+        let to_debt = ProductChange {
+            asset_class_id: Some(2),
+            ..ProductChange::default()
+        };
+        assert!(matches!(
+            holdings::update_product(&c, 1, to_debt),
+            Err(HoldingError::Conflict(_))
+        ));
+        let debt = AssetClassChange {
+            is_liability: Some(true),
+            ..AssetClassChange::default()
+        };
+        assert!(matches!(
+            holdings::update_asset_class(&c, 1, debt),
+            Err(HoldingError::Conflict(_))
+        ));
+        // The same currency again is no change.
+        let eur = ProductChange {
+            currency: Some("EUR".into()),
+            ..ProductChange::default()
+        };
+        holdings::update_product(&c, 1, eur).unwrap();
+        // The view counts in cents: 0.1 + 0.2 is exactly 0.3.
+        let g2 = create(&c, new("Tiny", "1"), 0).unwrap();
+        set_source(&c, g.id, 1, "0.1").unwrap();
+        set_source(&c, g2.id, 1, "0.2").unwrap();
+        c.execute(
+            "INSERT INTO snapshots (product_id, date, value) VALUES (1, '2026-12-07', '0.3')",
+            [],
+        )
+        .unwrap();
+        let over: bool = c
+            .query_row(
+                "SELECT over_committed FROM v_commitments WHERE product_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!over);
+        assert_eq!(list_all(&c).unwrap().1[0].over_by, None);
+    }
+
+    #[test]
     fn amounts_too_large_to_add_up_do_not_panic() {
         let c = db();
         holdings(&c);
@@ -702,6 +764,14 @@ mod tests {
             let g = create(&c, new("B", "1"), 0).unwrap();
             set_source(&c, g.id, 1, huge).unwrap();
         }
+        let (_, commitments) = list_all(&c).unwrap();
+        assert!(commitments[0].over_by.is_some());
+        // And with the account overdrawn, the shortfall can't be subtracted.
+        c.execute(
+            "INSERT INTO snapshots (product_id, date, value) VALUES (1, '2026-12-06', '-5')",
+            [],
+        )
+        .unwrap();
         let (_, commitments) = list_all(&c).unwrap();
         assert!(commitments[0].over_by.is_some());
     }

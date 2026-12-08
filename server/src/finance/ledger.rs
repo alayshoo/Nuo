@@ -41,7 +41,8 @@ pub struct Fx {
     /// currencies that can be converted.
     pub latest: BTreeMap<String, String>,
     /// Currency → date → rate, for the currencies the ledger uses (and any
-    /// asked for), from the rate in force on the first snapshot's date.
+    /// asked for), from the rate in force on the first snapshot's or
+    /// transaction's date.
     pub history: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -53,8 +54,12 @@ impl Fx {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         currencies.extend(extra.iter().cloned());
-        let from: Option<String> =
-            conn.query_row("SELECT min(date) FROM snapshots", [], |r| r.get(0))?;
+        let from: Option<String> = conn.query_row(
+            "SELECT min(d) FROM (SELECT min(date) AS d FROM snapshots
+                                 UNION ALL SELECT min(date) FROM transactions)",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(Fx {
             base: fx::BASE,
             as_of: latest.as_of.clone(),

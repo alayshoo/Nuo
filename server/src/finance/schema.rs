@@ -251,9 +251,12 @@ JOIN v_products vp ON vp.id = gs.product_id;
 -- Per product that feeds goals: what is committed against its latest value.
 CREATE VIEW v_commitments AS
 SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
-       count(*) AS goals, total(CAST(gs.amount AS REAL)) AS committed,
+       count(*) AS goals, round(total(CAST(gs.amount AS REAL)), 2) AS committed,
        ls.value AS value, ls.date AS value_date,
-       ls.value IS NOT NULL AND total(CAST(gs.amount AS REAL)) > CAST(ls.value AS REAL) AS over_committed
+       -- In cents, so floating-point sums don't flag an exact commitment.
+       ls.value IS NOT NULL
+         AND round(total(CAST(gs.amount AS REAL)) * 100) > round(CAST(ls.value AS REAL) * 100)
+         AS over_committed
 FROM goal_sources gs
 JOIN v_products vp ON vp.id = gs.product_id
 LEFT JOIN v_latest_snapshots ls ON ls.product_id = gs.product_id

@@ -356,7 +356,13 @@ impl FxSync {
                 }
             }
             Err(SyncError::Locked) => {}
-            Err(e) => status.error = Some(e.to_string()),
+            Err(e) => {
+                // Some ranges may have been stored all the same.
+                if stored > 0 {
+                    status.synced_at = Some(Utc::now().timestamp_millis());
+                }
+                status.error = Some(e.to_string());
+            }
         }
         result.map(|()| stored)
     }
@@ -368,7 +374,14 @@ impl FxSync {
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<usize, SyncError> {
-        let rates = self.fetch(from, to).await?;
+        let mut rates = self.fetch(from, to).await?;
+        // Kept contiguous with what is stored if this stops halfway: a
+        // backfill (ending before today) newest first, so the oldest date
+        // stored marks how far it got; new rates oldest first, so the
+        // newest does.
+        if to < Utc::now().date_naive() {
+            rates.reverse();
+        }
         let mut stored = 0;
         for chunk in rates.chunks(5000) {
             let (v, chunk) = (vaults.clone(), chunk.to_vec());

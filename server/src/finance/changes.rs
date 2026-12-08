@@ -1052,6 +1052,17 @@ fn run(
                         .chain(values.iter().map(|(_, v)| v.clone()));
                     conn.execute(&sql, params_from_iter(params))
                         .map_err(|e| constraint(e, at))?;
+                    // A source's amount is in its product's currency.
+                    if entity == Entity::Product
+                        && change.values.contains_key("currency")
+                        && row(conn, table, id)?.and_then(|r| r.get("currency").cloned())
+                            != current.get("currency").cloned()
+                        && feeds_goals(conn, id)?
+                    {
+                        return Err(at(format!(
+                            "product {id} feeds goals in its currency: delete its goal sources before changing it"
+                        )));
+                    }
                 } else {
                     if let Some(msg) = still_used(conn, entity, id)? {
                         return Err(at(msg));
@@ -1223,6 +1234,15 @@ fn read_one(conn: &Connection, sql: &str, id: i64) -> rusqlite::Result<Option<Ma
     .optional()
 }
 
+/// Whether a product feeds any goal.
+pub(crate) fn feeds_goals(conn: &Connection, product_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM goal_sources WHERE product_id = ?1)",
+        [product_id],
+        |r| r.get(0),
+    )
+}
+
 /// A table's column names.
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
@@ -1255,6 +1275,25 @@ fn semantic_check(
     op: Op,
     id: i64,
 ) -> rusqlite::Result<Option<String>> {
+    // Debts can't feed goals, however a product becomes one.
+    if op == Op::Update && matches!(entity, Entity::Product | Entity::AssetClass) {
+        let column = if entity == Entity::Product {
+            "p.id"
+        } else {
+            "p.asset_class_id"
+        };
+        let n: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM goal_sources gs JOIN products p ON p.id = gs.product_id
+                 JOIN asset_classes a ON a.id = p.asset_class_id
+                 WHERE {column} = ?1 AND a.is_liability = 1"
+            ),
+            [id],
+            |r| r.get(0),
+        )?;
+        return Ok((n > 0)
+            .then(|| format!("this would make a debt feed {n} goal sources: delete them first")));
+    }
     if entity == Entity::GoalSource && op != Op::Delete {
         let product: Option<(bool, bool)> = conn
             .query_row(
@@ -1903,6 +1942,28 @@ mod tests {
         .unwrap();
         revert(&c, 50, 1).unwrap();
         assert_eq!(count(&c, "goals"), 0);
+    }
+
+    #[test]
+    fn a_product_feeding_goals_keeps_its_currency_and_stays_an_asset() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO goals (id, name, target, series, created_at) VALUES (1, 'G', '10', 'lime', 0);
+             INSERT INTO goal_sources (goal_id, product_id, amount) VALUES (1, 1, '5');
+             INSERT INTO asset_classes (id, name, series, is_liability) VALUES (2, 'Debt', 'coral', 1);",
+        )
+        .unwrap();
+        for change in [
+            json!({"op": "update", "entity": "product", "id": 1, "fields": {"currency": "USD"}}),
+            json!({"op": "update", "entity": "product", "id": 1, "fields": {"asset_class": 2}}),
+            json!({"op": "update", "entity": "asset_class", "id": 1, "fields": {"is_liability": true}}),
+        ] {
+            let err = preview(&c, "x", changes(json!([change.clone()])))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("goal sources"), "{change} -> {err}");
+        }
+        preview(&c, "x", changes(json!([{"op": "update", "entity": "product", "id": 1, "fields": {"currency": "EUR", "name": "Main"}}]))).unwrap();
     }
 
     #[test]
