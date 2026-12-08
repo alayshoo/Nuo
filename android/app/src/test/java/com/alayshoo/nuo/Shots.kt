@@ -281,7 +281,7 @@ class Shots {
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
 
-        // From a widget's list: Rent, moved to Utilities.
+        // From a widget's list.
         repeat(8) {
             val page = compose.onNodeWithTag("finance").fetchSemanticsNode().boundsInRoot
             val card = compose.onNodeWithTag("widget-largest").fetchSemanticsNode().boundsInRoot
@@ -295,7 +295,8 @@ class Shots {
         }
         compose.onNodeWithTag("widget-largest").performClick()
         advance(1_500)
-        row("Rent").performClick()
+        // The list leaves rent and bills out: the first expense it has, put under Utilities.
+        compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasText("›", substring = true))[0].performClick()
         advance(1_500)
         save("txn_widget_sheet")
         compose.onNodeWithText("Utilities").performClick()
