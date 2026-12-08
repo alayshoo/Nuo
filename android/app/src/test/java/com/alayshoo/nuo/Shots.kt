@@ -105,6 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
+        "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -239,6 +240,74 @@ class Shots {
             compose.onNodeWithContentDescription("New chat").performClick()
             advance(1_500)
         }
+    }
+
+    /** A web search in a past answer, folded and opened with its sources; one running; and its model in Settings. */
+    @Test
+    fun webSearch() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Fixed or variable mortgage")[0].performClick()
+        advance(3_000)
+        compose.onAllNodesWithText("Thought it through, searched the web, used 1 tool")[0].performClick()
+        advance(800)
+        save("search_steps")
+        compose.onAllNodesWithText("Searched “12-month Euribor November 2026”")[0].performClick()
+        advance(800)
+        compose.onAllNodesWithText("Euribor rates: 12 months").assertCountEquals(1)
+        compose.onAllNodesWithText("bportugal.pt").assertCountEquals(1)
+        save("search_open")
+        dark = true
+        advance(1_000)
+        save("search_dark_open")
+        dark = false
+        advance(1_000)
+
+        // A search under way: the turn says so while it runs.
+        demoChats.hold = kotlinx.coroutines.CompletableDeferred()
+        compose.onNodeWithTag("composer").performTextInput("Where is the Euribor today?")
+        advance(500)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_200)
+        compose.onAllNodesWithText("Searching the web").assertCountEquals(1)
+        save("search_working")
+        demoChats.hold?.complete(Unit)
+        advance(3_000)
+    }
+
+    /** The search model and its reasoning, in Settings. */
+    @Test
+    fun searchSettings() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        session.saveSettings(mapOf("chat_model" to "anthropic/claude-sonnet-5.5"))
+        var route by mutableStateOf(com.alayshoo.nuo.ui.settings.SettingsRoute.Root)
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.key(route) { com.alayshoo.nuo.ui.settings.SettingsScreen(session, onBack = {}, initial = route) }
+            }
+        }
+        advance(2_000)
+        compose.onAllNodesWithText("Search model").assertCountEquals(1)
+        compose.onAllNodesWithText("Same as the chat model").assertCountEquals(2)
+        save("search_settings")
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchModel
+        advance(2_000)
+        save("search_model")
+        compose.onAllNodesWithText("Claude Sonnet 5.5")[0].performClick()
+        advance(2_000)
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.Root
+        advance(2_000)
+        compose.onAllNodesWithText("Claude Sonnet 5.5").assertCountEquals(2)
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchReasoning
+        advance(2_000)
+        save("search_reasoning")
     }
 
     /** Chat without a model set up: the message stays, with the way to Settings; and a suggestion sent from a new chat. */

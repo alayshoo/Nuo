@@ -24,10 +24,14 @@ import com.alayshoo.nuo.ui.finance.Page
  * isn't in OpenRouter's list; then only the default and the level set are offered.
  */
 @Composable
-fun ReasoningPicker(session: Session, forTitles: Boolean, levels: ReasoningLevels?, onDone: () -> Unit) {
+fun ReasoningPicker(session: Session, use: ModelUse, levels: ReasoningLevels?, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val key = if (forTitles) "title_reasoning" else "chat_reasoning"
-    val current = if (forTitles) session.settings?.titleReasoning else session.settings?.chatReasoning
+    val key = use.reasoningKey
+    val current = when (use) {
+        ModelUse.Chat -> session.settings?.chatReasoning
+        ModelUse.Title -> session.settings?.titleReasoning
+        ModelUse.Search -> session.settings?.searchReasoning
+    }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = if (picked != null && session.busy) picked?.ifEmpty { null } else current
     LaunchedEffect(Unit) { session.clearError() }
@@ -40,8 +44,11 @@ fun ReasoningPicker(session: Session, forTitles: Boolean, levels: ReasoningLevel
     Page {
         item {
             Intro(
-                if (forTitles) "How much the title model thinks before naming a conversation. Off or low is plenty, and quicker."
-                else "How much the chat model thinks before answering. Higher is slower and costs more, since thinking is billed as output.",
+                when (use) {
+                    ModelUse.Title -> "How much the title model thinks before naming a conversation. Off or low is plenty, and quicker."
+                    ModelUse.Search -> "How much the search model thinks before summing up what it found. Off or low is plenty, and quicker."
+                    ModelUse.Chat -> "How much the chat model thinks before answering. Higher is slower and costs more, since thinking is billed as output."
+                },
             )
         }
         session.error?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp)) } }

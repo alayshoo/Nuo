@@ -128,6 +128,53 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             ),
         )
         summaries += ConversationSummary(20, "Revolut spending", daysAgo(1, 3), daysAgo(0, 2), 2, 0.013)
+        // A web search: what was searched for, the short answer and its sources.
+        val found = buildJsonObject {
+            put(
+                "answer",
+                JsonPrimitive(
+                    "The **12-month Euribor** averaged **2.31%** in November 2026, down from 2.38% in October " +
+                        "(Euribor-rates.eu). The ECB held its deposit rate at 2.00% at its December meeting " +
+                        "(ECB press release). Most forecasts expect rates to stay near this level through 2027.",
+                ),
+            )
+            put(
+                "sources",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(buildJsonObject { put("title", JsonPrimitive("Euribor rates: 12 months")); put("url", JsonPrimitive("https://www.euribor-rates.eu/en/current-euribor-rates/4/euribor-rate-12-months/")) })
+                    add(buildJsonObject { put("title", JsonPrimitive("Monetary policy decisions, December 2026")); put("url", JsonPrimitive("https://www.ecb.europa.eu/press/pr/date/2026/html/index.en.html")) })
+                    add(buildJsonObject { put("title", JsonPrimitive("")); put("url", JsonPrimitive("https://www.bportugal.pt/en/page/interest-rates")) })
+                },
+            )
+        }
+        conversations[30] = Conversation(
+            30, "Fixed or variable mortgage",
+            listOf(
+                Exchange(
+                    30, "Should I move my mortgage to a fixed rate? What are rates doing now?",
+                    thoughts = emptyList(),
+                    tools = listOf(
+                        ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select name, balance from v_products where kind = 'loan'")) }, "1 row", true, null, 60),
+                        ToolUse(WEB_SEARCH, buildJsonObject { put("query", JsonPrimitive("12-month Euribor November 2026")) }, found.toString(), true, null, 4_200),
+                    ),
+                    reply = """
+                        Rates have eased a little. The **12-month Euribor** averaged **2.31%** in November, down from 2.38% in October ([Euribor-rates.eu](https://www.euribor-rates.eu/en/current-euribor-rates/4/euribor-rate-12-months/)), and the ECB held its rate in December.
+
+                        With **€142,300** left on your mortgage, each 0.25 point is about **€30 a month**. A fixed rate is worth it if the bank's offer is within about half a point of what you pay now.
+                    """.trimIndent(),
+                    stop = Stop.Done, files = emptyList(), costUsd = 0.011, model = "anthropic/claude-sonnet-5.5",
+                ).let { e ->
+                    e.copy(
+                        steps = listOf(
+                            ExchangeStep.Reasoning("Find the mortgage balance, then search for where rates are now."),
+                            ExchangeStep.Tool(e.tools[0]),
+                            ExchangeStep.Tool(e.tools[1]),
+                        ),
+                    )
+                },
+            ),
+        )
+        summaries += ConversationSummary(30, "Fixed or variable mortgage", daysAgo(2), daysAgo(2), 1, 0.011)
         listOf(
             "Weekly budget check-in" to daysAgo(0, 5), "Electricity bill jump" to daysAgo(1), "Holiday savings plan" to daysAgo(3),
             "Subscriptions to cancel" to daysAgo(4), "Splitting the rent" to daysAgo(12), "Emergency fund target" to daysAgo(16),
@@ -162,6 +209,13 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
     override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
         onEvent(TurnEvent.Round(1))
+        if ("Euribor" in message) {
+            // A search still running while the reply is held: "Searching the web".
+            onEvent(TurnEvent.ToolStart(1, "search", WEB_SEARCH, buildJsonObject { put("query", JsonPrimitive("12-month Euribor today")) }))
+            hold?.await()
+            onEvent(TurnEvent.ToolEnd("search", true, null, """{"answer":"About 2.3%.","sources":[]}"""))
+            return chat(conversationId, message)
+        }
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
@@ -198,3 +252,5 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     override suspend fun file(conversationId: Long, fileId: Long): ByteArray = throw ServerError(404, "file_not_found", null)
 }
+
+private const val WEB_SEARCH = "web_search"
