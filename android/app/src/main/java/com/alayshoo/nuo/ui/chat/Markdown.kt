@@ -28,7 +28,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -160,7 +163,13 @@ fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedStr
                 append(inlineMarkdown(g[3].ifEmpty { g[4] }, code, link))
             }
             g[5].isNotEmpty() -> withStyle(code) { append(g[5]) }
-            g[6].isNotEmpty() -> withStyle(link) { append(g[6]) }
+            g[6].isNotEmpty() -> {
+                // Only web pages open; anything else is shown as text.
+                val url = g[7].trim().substringBefore(' ')
+                if (url.startsWith("https://") || url.startsWith("http://")) {
+                    withLink(LinkAnnotation.Url(url, TextLinkStyles(link))) { append(inlineMarkdown(g[6], code, link)) }
+                } else withStyle(link) { append(g[6]) }
+            }
         }
         last = m.range.last + 1
     }

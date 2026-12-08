@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -514,6 +515,7 @@ private fun StepRow(step: Step, key: String) {
                 text = when (step.kind) {
                     Step.Kind.Reasoning -> step.label
                     Step.Kind.Tool -> "Used ${step.label}"
+                    Step.Kind.Search -> step.heading ?: "Searched the web"
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSecondaryContainer,
@@ -531,7 +533,8 @@ private fun StepRow(step: Step, key: String) {
             enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(Settle),
             exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
-            Text(
+            if (step.kind == Step.Kind.Search) SearchDetail(step)
+            else Text(
                 text = step.detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -541,18 +544,70 @@ private fun StepRow(step: Step, key: String) {
     }
 }
 
+/**
+ * What a web search found: its short answer, then each page it came from,
+ * by title and site, opening in the browser when tapped.
+ */
+@Composable
+private fun SearchDetail(step: Step) {
+    val colors = MaterialTheme.colorScheme
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val code = androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, background = colors.surfaceContainerHigh)
+    val link = androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+    Column(Modifier.padding(top = 2.dp, bottom = 4.dp)) {
+        if (step.detail.isNotEmpty()) {
+            Text(
+                text = inlineMarkdown(step.detail, code, link),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (step.sources.isNotEmpty()) {
+            Text(
+                if (step.sources.size == 1) "Source" else "Sources",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSecondaryContainer,
+                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+            )
+            step.sources.forEach { source ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = "Open ${source.site}", role = Role.Button) { runCatching { uri.openUri(source.url) } }
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        source.title.ifEmpty { source.site },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (source.title.isNotEmpty()) {
+                        Text(source.site, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun summary(turn: Turn.Nuo): String {
     // While it works: what it is doing, when the server says; that it is, when it doesn't.
     if (turn.working) return turn.activity ?: "Working on it"
     val reasoned = turn.steps.any { it.kind == Step.Kind.Reasoning }
     if (turn.steps.isEmpty()) return ""
+    val searched = turn.steps.any { it.kind == Step.Kind.Search }
     val tools = turn.steps.count { it.kind == Step.Kind.Tool }
     val toolText = when (tools) {
         0 -> null
         1 -> "used 1 tool"
         else -> "used $tools tools"
     }
-    return listOfNotNull(if (reasoned) "Thought it through" else null, toolText)
+    return listOfNotNull(if (reasoned) "Thought it through" else null, if (searched) "searched the web" else null, toolText)
         .joinToString(", ")
         .replaceFirstChar { it.uppercase() }
 }

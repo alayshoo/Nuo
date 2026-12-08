@@ -56,7 +56,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel, ChatReasoning, TitleReasoning }
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ChatReasoning, TitleReasoning, SearchReasoning }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -91,12 +91,15 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
             when (r) {
                 SettingsRoute.Root -> SettingsRoot(session, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
-                SettingsRoute.ChatModel -> ModelPicker(session, forTitles = false, onDone = { route = SettingsRoute.Root })
-                SettingsRoute.TitleModel -> ModelPicker(session, forTitles = true, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.TitleModel -> ModelPicker(session, ModelUse.Title, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.SearchModel -> ModelPicker(session, ModelUse.Search, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ChatReasoning ->
-                    ReasoningPicker(session, forTitles = false, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
+                    ReasoningPicker(session, ModelUse.Chat, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleReasoning ->
-                    ReasoningPicker(session, forTitles = true, levels = session.levelsOf(session.settings?.let { it.titleModel ?: it.chatModel }), onDone = { route = SettingsRoute.Root })
+                    ReasoningPicker(session, ModelUse.Title, levels = session.levelsOf(session.settings?.let { it.titleModel ?: it.chatModel }), onDone = { route = SettingsRoute.Root })
+                SettingsRoute.SearchReasoning ->
+                    ReasoningPicker(session, ModelUse.Search, levels = session.levelsOf(session.settings?.searchModelUsed), onDone = { route = SettingsRoute.Root })
             }
             NuoTopBar(
                 title = when (r) {
@@ -104,8 +107,10 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                     SettingsRoute.Server -> "Server"
                     SettingsRoute.ChatModel -> "Chat model"
                     SettingsRoute.TitleModel -> "Title model"
+                    SettingsRoute.SearchModel -> "Search model"
                     SettingsRoute.ChatReasoning -> "Chat reasoning"
                     SettingsRoute.TitleReasoning -> "Title reasoning"
+                    SettingsRoute.SearchReasoning -> "Search reasoning"
                 },
                 onOpenMenu = back, icon = R.drawable.ic_back, iconDescription = "Back",
             )
@@ -149,6 +154,19 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     onClick = { onOpen(SettingsRoute.TitleModel) },
                 )
                 ReasoningLine("Title reasoning", session.levelsOf(title ?: chat), settings?.titleReasoning) { onOpen(SettingsRoute.TitleReasoning) }
+                val search = settings?.searchModel
+                Line(
+                    "Search model",
+                    when {
+                        settings == null -> if (session.settingsError != null) "Couldn't check" else "Checking…"
+                        search != null -> nameOf(search)
+                        title != null -> "Same as the title model"
+                        else -> "Same as the chat model"
+                    },
+                    leading = { ProviderBadge(settings?.searchModelUsed?.let { Provider.of(it) }) },
+                    onClick = { onOpen(SettingsRoute.SearchModel) },
+                )
+                ReasoningLine("Search reasoning", session.levelsOf(settings?.searchModelUsed), settings?.searchReasoning) { onOpen(SettingsRoute.SearchReasoning) }
             }
         }
         item {

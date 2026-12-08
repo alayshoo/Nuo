@@ -57,7 +57,13 @@ data class ServerSettings(
     /** Reasoning level for each model (see [ReasoningEfforts]); null is the model's own default. */
     val chatReasoning: String? = null,
     val titleReasoning: String? = null,
-)
+    /** The model web searches run on; the title model if null, then the chat model. */
+    val searchModel: String? = null,
+    val searchReasoning: String? = null,
+) {
+    /** The model searches actually run on, as the server falls back. */
+    val searchModelUsed: String? get() = searchModel ?: titleModel ?: chatModel
+}
 
 /**
  * The Nuo server's HTTP API (server/README.md). Plain HTTP over the tailnet,
@@ -307,6 +313,7 @@ class ServerApi(address: String, var token: String? = null) {
     private fun parseSettings(o: JsonObject) = ServerSettings(
         o.bool("openrouter_api_key_set"), o.strOrNull("chat_model"), o.strOrNull("title_model"),
         o.strOrNull("chat_reasoning"), o.strOrNull("title_reasoning"),
+        o.strOrNull("search_model"), o.strOrNull("search_reasoning"),
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =

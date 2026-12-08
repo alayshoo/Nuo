@@ -51,16 +51,28 @@ import com.alayshoo.nuo.ui.finance.SearchField
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 
+/** What a model is chosen for: each has its own model and reasoning level. */
+enum class ModelUse(val modelKey: String, val reasoningKey: String) {
+    Chat("chat_model", "chat_reasoning"),
+    Title("title_model", "title_reasoning"),
+    Search("search_model", "search_reasoning"),
+}
+
 /**
  * OpenRouter's models to pick from, by provider with their logos, searchable.
- * Chat needs a model that can call tools, so only those are offered for it;
- * titles can come from any model, or the chat model. Tapping one saves it.
+ * Chat and web searches need a model that can call tools, so only those are
+ * offered for them; titles can come from any model. Titles and searches can
+ * also use the model they fall back to. Tapping one saves it.
  */
 @Composable
-fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
+fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val key = if (forTitles) "title_model" else "chat_model"
-    val current = if (forTitles) session.settings?.titleModel else session.settings?.chatModel
+    val key = use.modelKey
+    val current = when (use) {
+        ModelUse.Chat -> session.settings?.chatModel
+        ModelUse.Title -> session.settings?.titleModel
+        ModelUse.Search -> session.settings?.searchModel
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -77,7 +89,7 @@ fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
         ModelsState.Loading -> Message(NuoMood.Working, "Fetching models", "From OpenRouter.")
         is ModelsState.Failed -> Message(NuoMood.Idle, "Couldn't get the models", state.message, "Try again") { session.loadModels(force = true) }
         is ModelsState.Loaded -> {
-            val offered = remember(state, forTitles) { state.models.filter { forTitles || it.tools } }
+            val offered = remember(state, use) { state.models.filter { use == ModelUse.Title || it.tools } }
             val providers = remember(offered) { offered.map { it.provider }.distinctBy { it.slug }.sortedWith(providerOrder) }
             val q = query.trim()
             val shown = offered.filter { m ->
@@ -89,8 +101,11 @@ fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
             Page {
                 item {
                     Intro(
-                        if (forTitles) "Names each new conversation from its first message. A small, quick model is plenty."
-                        else "Answers in chat. Only models that can use tools are here, since Nuo works through them. Prices are per million tokens.",
+                        when (use) {
+                            ModelUse.Title -> "Names each new conversation from its first message. A small, quick model is plenty."
+                            ModelUse.Search -> "Searches the web when Nuo needs current facts, and sums up what it found. A small, quick model is plenty. Each search also costs a little for the search itself."
+                            ModelUse.Chat -> "Answers in chat. Only models that can use tools are here, since Nuo works through them. Prices are per million tokens."
+                        },
                     )
                 }
                 item { SearchField(query, { query = it }, "Search models") }
@@ -103,12 +118,15 @@ fun ModelPicker(session: Session, forTitles: Boolean, onDone: () -> Unit) {
                     }
                 }
                 session.error?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp)) } }
-                if (forTitles && q.isEmpty() && provider == null) {
+                if (use != ModelUse.Chat && q.isEmpty() && provider == null) {
                     item {
                         Card {
+                            val title = use == ModelUse.Search && session.settings?.titleModel != null
                             ModelRow(
-                                badge = { ProviderBadge(null) }, title = "Same as the chat model",
-                                subtitle = "One model for everything", checked = selected == null || selected == "",
+                                badge = { ProviderBadge(null) },
+                                title = if (title) "Same as the title model" else "Same as the chat model",
+                                subtitle = if (title) "The model that names conversations" else "One model for everything",
+                                checked = selected == null || selected == "",
                             ) { choose(null) }
                         }
                     }

@@ -8,10 +8,31 @@ import com.alayshoo.nuo.server.Pending
 import com.alayshoo.nuo.server.Stop
 import com.alayshoo.nuo.server.ToolUse
 import com.alayshoo.nuo.server.argumentsText
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
-/** One thing Nuo did while answering. */
-data class Step(val kind: Kind, val label: String, val detail: String) {
-    enum class Kind { Reasoning, Tool }
+/**
+ * One thing Nuo did while answering. A web search has its own [heading]
+ * ("Searched “ECB deposit rate”"), an answer whose Markdown is shown, and
+ * the [sources] it came from.
+ */
+data class Step(
+    val kind: Kind,
+    val label: String,
+    val detail: String,
+    val heading: String? = null,
+    val sources: List<Source> = emptyList(),
+) {
+    enum class Kind { Reasoning, Tool, Search }
+}
+
+/** A page a web search's answer came from. */
+data class Source(val title: String, val url: String) {
+    /** "ecb.europa.eu", for "https://www.ecb.europa.eu/press/…". */
+    val site: String get() = url.substringAfter("://").substringBefore('/').substringBefore('?').removePrefix("www.")
 }
 
 /** What the chat shows, turn by turn. */
@@ -115,6 +136,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     }
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
+        running?.tool == WEB_SEARCH -> "Searching the web"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
@@ -125,8 +147,9 @@ private fun working(live: Live?, key: String): Turn.Nuo {
 }
 
 private fun step(t: LiveTool): Step {
+    if (t.tool == WEB_SEARCH) return search(t.arguments, t.done, t.ok, t.error, t.result)
     val args = t.arguments?.let { a ->
-        ((a as? kotlinx.serialization.json.JsonObject)?.get("code") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: a.toString()
+        ((a as? JsonObject)?.get("code") as? JsonPrimitive)?.content ?: a.toString()
     }?.trim()?.let(::clip)
     val out = when {
         !t.done -> null
@@ -136,7 +159,7 @@ private fun step(t: LiveTool): Step {
     return Step(Step.Kind.Tool, toolName(t.tool), listOfNotNull(args, out?.let { "→ $it" }).joinToString("\n\n"))
 }
 
-private fun clip(s: String) = if (s.length > 1_500) s.take(1_500) + "…" else s
+private fun clip(s: String, max: Int = 1_500) = if (s.length > max) s.take(max) + "…" else s
 
 private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
     when (s) {
@@ -147,6 +170,7 @@ private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
 }
 
 private fun step(t: ToolUse): Step {
+    if (t.tool == WEB_SEARCH) return search(t.arguments, done = true, t.ok, t.error, t.result)
     val args = t.argumentsText()?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }
     val out = when {
         !t.ok -> "Failed: ${t.error ?: t.result ?: "no reason given"}"
@@ -158,7 +182,38 @@ private fun step(t: ToolUse): Step {
 /** A tool's name as a person reads it. */
 fun toolName(tool: String): String = when (tool) {
     "run_python" -> "Python"
+    WEB_SEARCH -> "web search"
     else -> tool.replace('_', ' ')
+}
+
+private const val WEB_SEARCH = "web_search"
+
+/**
+ * A web search: what was searched for, then the short answer the search
+ * came back with and its sources (`{"answer", "sources": [{"title", "url"}]}`).
+ */
+private fun search(arguments: kotlinx.serialization.json.JsonElement?, done: Boolean, ok: Boolean, error: String?, result: String?): Step {
+    val query = ((arguments as? JsonObject)?.get("query") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+    val found = if (done && ok) result?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() } else null
+    val answer = (found?.get("answer") as? JsonPrimitive)?.contentOrNull?.trim()
+    val sources = (found?.get("sources") as? JsonArray).orEmpty().mapNotNull { e ->
+        val o = e as? JsonObject ?: return@mapNotNull null
+        val url = (o["url"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?: return@mapNotNull null
+        Source((o["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty(), url)
+    }
+    val detail = when {
+        !done -> ""
+        !ok -> "Failed: ${error ?: result ?: "no reason given"}"
+        answer != null -> clip(answer)
+        else -> result?.trim()?.let(::clip).orEmpty()
+    }
+    val heading = when {
+        query == null -> if (done) "Searched the web" else "Searching the web"
+        done -> "Searched “${clip(query, 120)}”"
+        else -> "Searching “${clip(query, 120)}”"
+    }
+    return Step(Step.Kind.Search, "web search", detail, heading, sources)
 }
 
 private fun note(e: Exchange): String? = when (e.stop) {

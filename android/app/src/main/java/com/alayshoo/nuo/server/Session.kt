@@ -290,7 +290,18 @@ class Session(
                     "title_model" in changes || ("chat_model" in changes && (if ("title_model" in changes) changes["title_model"] else s.titleModel) == null) -> null
                     else -> s.titleReasoning
                 },
-            )
+                searchModel = if ("search_model" in changes) changes["search_model"] else s.searchModel,
+            ).let { n ->
+                // Searches fall back to the title model, then the chat model: a new model
+                // to search on starts at its own default level.
+                n.copy(
+                    searchReasoning = when {
+                        "search_reasoning" in changes -> changes["search_reasoning"]
+                        n.searchModelUsed != s.searchModelUsed -> null
+                        else -> s.searchReasoning
+                    },
+                )
+            }
         } else server { it.updateSettings(changes) }
         onDone()
     }
