@@ -38,7 +38,7 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
 - **v_latest_snapshots**: each product's most recent snapshot, with `signed_value` (negative for liabilities) for net worth, and `eur_rate` / `signed_value_eur` at the latest rate (rounded, for overviews).
 - **v_fx_latest**: each currency's latest `rate` and its `date`, EUR included.
 - **v_goal_sources**: every goal source with `goal`, `goal_currency`, `product`, `institution`, `currency` and `amount`.
-- **v_commitments**: per product that feeds goals: `committed` across goals, its latest `value` and `value_date`, and `over_committed`.
+- **v_commitments**: per product that feeds goals: `committed` across goals, its latest `value` and `value_date`, and `over_committed` (compared in cents).
 - **v_categories**: every category with `parent_name`, `full_name` ("Food › Groceries") and its colour.
 
 To see a table's or view's columns: `SELECT sql FROM sqlite_schema WHERE name = 'transactions'`.

@@ -215,6 +215,7 @@ CREATE INDEX goal_sources_product ON goal_sources (product_id);
 
 CREATE TRIGGER goal_sources_currency_check BEFORE INSERT ON goal_sources
 WHEN NEW.currency IS NOT NULL
+     AND EXISTS (SELECT 1 FROM products WHERE id = NEW.product_id)
      AND NEW.currency IS NOT (SELECT currency FROM products WHERE id = NEW.product_id) BEGIN
     SELECT RAISE(ABORT, 'this goal source was in another currency than its product is now');
 END;

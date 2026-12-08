@@ -311,7 +311,7 @@ pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
 /// if there is no such goal.
 ///
 /// Debts can't feed goals, and an archived product can't start to (one that
-/// already does can still be lowered or removed). An amount above the
+/// already does can still be changed or removed). An amount above the
 /// product's value is allowed: the product shows as over-committed.
 pub fn set_source(
     conn: &Connection,
@@ -672,7 +672,7 @@ mod tests {
                 .sources
                 .is_empty()
         );
-        // An archived product that already feeds a goal can still be lowered.
+        // An archived product that already feeds a goal can still be changed.
         set_source(&c, g.id, 1, "100").unwrap();
         c.execute("UPDATE products SET archived = 1 WHERE id = 1", [])
             .unwrap();
