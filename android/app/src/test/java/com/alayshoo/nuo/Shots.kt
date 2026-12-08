@@ -105,7 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
-        "txn_sheet", "txn_picked", "txn_saved", "txn_transfer", "txn_widget_sheet", "txn_widget_saved",
+        "txn_sheet", "txn_saved", "txn_transfer", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -261,11 +261,10 @@ class Shots {
         advance(1_500)
         compose.onNodeWithText("Leisure, in general").assertExists()
         save("txn_sheet")
+        // Tapped, it's saved and the sheet closes.
         compose.onNodeWithText("Going out").performClick()
-        advance(500)
-        save("txn_picked")
-        compose.onNodeWithText("Save").performClick()
         advance(2_000)
+        compose.onAllNodesWithText("Leisure, in general").assertCountEquals(0)
         compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure › Going out", substring = true)).assertCountEquals(1)
         save("txn_saved")
 
@@ -300,8 +299,6 @@ class Shots {
         advance(1_500)
         save("txn_widget_sheet")
         compose.onNodeWithText("Utilities").performClick()
-        advance(300)
-        compose.onNodeWithText("Save").performClick()
         advance(2_000)
         compose.onAllNodes(androidx.compose.ui.test.hasText("Home › Utilities", substring = true)).fetchSemanticsNodes().let { assert(it.isNotEmpty()) }
         save("txn_widget_saved")

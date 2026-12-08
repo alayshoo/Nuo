@@ -263,7 +263,8 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
 /**
  * A transaction and its category: spending picks among the spending
  * categories, income among the income ones, top-level or sub; or none.
- * Other kinds (transfers, trades, investment flows) take no category.
+ * Tapping one saves it. Other kinds (transfers, trades, investment flows)
+ * take no category.
  */
 @Composable
 private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
@@ -274,10 +275,16 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
         TxKind.Income -> FlowKind.Income
         else -> null
     }
-    // 0 is uncategorised.
+    // 0 is uncategorised. Tapping one saves it straight away and closes; tapping the one it has closes.
     var choice by rememberSaveable { mutableStateOf(t.categoryId ?: 0L) }
     // Deleted meanwhile: what it has now instead.
     val picked = if (choice == 0L || ledger.categories.any { it.id == choice }) choice else t.categoryId ?: 0L
+    fun pick(id: Long) {
+        if (session.busy) return
+        choice = id
+        if (id == (t.categoryId ?: 0L)) return onDone()
+        session.setCategory(t, id.takeIf { it != 0L }) { onDone() }
+    }
     val product = ledger.products.firstOrNull { it.id == t.productId }
     val where = product?.let { p -> listOfNotNull(ledger.institutions.firstOrNull { it.id == p.institutionId }?.name, p.name).distinct().joinToString(", ") }
     Sheet(if (kind == null) "Transaction" else "Category") {
@@ -291,6 +298,8 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
             style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
             modifier = Modifier.padding(start = 4.dp, top = 2.dp),
         )
+        // Up here, where it's seen: the list below can run past the screen.
+        Errors()
         if (kind == null) {
             Note("Only spending and income go in a category. This one is ${t.kind.label.lowercase()}.")
             return@Sheet
@@ -300,18 +309,14 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
             Label(top.name)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The top-level category itself, for what fits none of its sub-categories.
-                Chip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, picked == top.id) { choice = top.id }
-                ledger.categories.filter { it.parentId == top.id }.forEach { s -> Chip(s.name, picked == s.id) { choice = s.id } }
+                Chip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, picked == top.id) { pick(top.id) }
+                ledger.categories.filter { it.parentId == top.id }.forEach { s -> Chip(s.name, picked == s.id) { pick(s.id) } }
             }
         }
         Label("Or")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("Uncategorised", picked == 0L) { choice = 0L }
+            Chip("Uncategorised", picked == 0L) { pick(0L) }
             Chip(if (kind == FlowKind.Income) "New income category" else "New spending category", false) { onOpen(Form.Cat(0, kind = kind).code) }
-        }
-        Errors()
-        SaveButton(creating = false, ready = picked != (t.categoryId ?: 0L)) {
-            session.setCategory(t, picked.takeIf { it != 0L }) { onDone() }
         }
     }
 }
