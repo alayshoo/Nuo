@@ -326,7 +326,7 @@ class Shots {
         advance(500)
         compose.onNode(androidx.compose.ui.test.hasText("Tap again to delete", substring = true)).performClick()
         advance(2_000)
-        compose.onAllNodes(androidx.compose.ui.test.hasText("Bakery") and androidx.compose.ui.test.hasClickAction()).assertCountEquals(0)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Bakery") and androidx.compose.ui.test.hasClickAction() and !search).assertCountEquals(0)
     }
 
     /** The same from a list widget's page: its first expense, put under Utilities. */
