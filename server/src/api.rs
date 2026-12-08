@@ -220,6 +220,7 @@ struct Status {
 struct AgentStatus {
     model: String,
     title_model: String,
+    search_model: String,
     tools: Vec<&'static str>,
     /// Skills the model can load (their tools are in `tools` too).
     skills: Vec<&'static str>,
@@ -244,6 +245,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         agent: state.agent().map(|a| AgentStatus {
             model: a.model_id().into(),
             title_model: a.title_model_id().into(),
+            search_model: a.search_model_id().into(),
             tools: a.tool_names(),
             skills: a.skill_names(),
         }),

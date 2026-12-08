@@ -16,6 +16,7 @@ pub mod python_tool;
 pub mod skills;
 pub mod title;
 pub mod tools;
+pub mod web_search;
 
 use std::{sync::Arc, time::Duration};
 
@@ -121,6 +122,15 @@ pub struct AgentConfig {
     pub chat_reasoning: Option<String>,
     #[serde(skip)]
     pub title_reasoning: Option<String>,
+    /// Model that runs web searches; the title model if None (then the
+    /// chat model). Set from the phone.
+    #[serde(skip)]
+    pub search_model: Option<String>,
+    /// The engine OpenRouter's web search uses: `exa` (default), `auto`,
+    /// `native`, `parallel`, `perplexity` or `firecrawl`.
+    pub search_engine: String,
+    /// Results per search (1 to 25).
+    pub search_max_results: u32,
     /// Model calls per turn.
     pub max_rounds: u32,
     pub max_turn_secs: u64,
@@ -142,6 +152,9 @@ impl Default for AgentConfig {
             title_model: None,
             chat_reasoning: None,
             title_reasoning: None,
+            search_model: None,
+            search_engine: "exa".into(),
+            search_max_results: 5,
             max_rounds: 10,
             max_turn_secs: 300,
             max_cost_usd: 0.50,
@@ -311,6 +324,14 @@ impl Agent {
         self.cfg.title_model.as_deref().unwrap_or(&self.model_id)
     }
 
+    /// The model that runs web searches.
+    pub fn search_model_id(&self) -> &str {
+        self.cfg
+            .search_model
+            .as_deref()
+            .unwrap_or_else(|| self.title_model_id())
+    }
+
     pub fn tool_names(&self) -> Vec<&'static str> {
         self.tools.names()
     }
@@ -461,6 +482,9 @@ impl Agent {
                         .unwrap_or_else(|_| json!(call.function.arguments)),
                 });
                 let (step, result) = self.run_tool(&mut ctx, round, call, deadline).await;
+                for u in ctx.model_calls.drain(..) {
+                    usage.add(Some(&u));
+                }
                 timed_out = step.error.as_deref() == Some(TOOL_TIMEOUT);
                 emit(TurnEvent::ToolEnd {
                     step: step.clone(),
@@ -530,6 +554,7 @@ impl Agent {
         let flush = |out: &mut Vec<Message>, parts: &mut Vec<String>| {
             if !parts.is_empty() {
                 out.push(Message {
+                    annotations: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: Some(parts.join("\n\n")),
@@ -816,6 +841,7 @@ mod tests {
             call,
             Message::tool_result("c1", r#"{"stdout":"42"}"#),
             Message {
+                annotations: None,
                 reasoning: None,
                 role: "assistant".into(),
                 content: Some("It's 42.".into()),
@@ -894,7 +920,7 @@ mod tests {
     }
 
     fn tool_names(r: &ChatRequest) -> Vec<String> {
-        r.tools.iter().map(|t| t.function.name.clone()).collect()
+        r.tools.iter().map(|t| t.name().to_string()).collect()
     }
 
     fn finance_agent(model: Arc<Scripted>) -> Agent {
@@ -953,6 +979,38 @@ mod tests {
             turn.trace[2].error.as_deref(),
             Some("the finance data isn't available right now")
         );
+    }
+
+    #[tokio::test]
+    async fn a_web_search_costs_the_turn() {
+        // One script for both: the agent's call, the search, the answer.
+        let model = Scripted::new(vec![
+            calls(&[("c1", "web_search", r#"{"query": "ECB rate"}"#)]),
+            json!({"model": "s", "choices": [{"message": {"role": "assistant", "content": "2%"}}],
+                   "usage": {"prompt_tokens": 500, "completion_tokens": 20, "cost": 0.02}}),
+            answer("It's 2%."),
+        ]);
+        let mut tools = Registry::new();
+        tools.register(Arc::new(web_search::WebSearch::new(
+            model.clone(),
+            web_search::SearchConfig {
+                model: "s".into(),
+                reasoning: None,
+                engine: "exa".into(),
+                max_results: 5,
+            },
+        )));
+        let agent = Agent::new(model.clone(), "m".into(), tools, AgentConfig::default());
+        let ctx = TurnContext {
+            skills: ["web".to_string()].into(),
+            ..TurnContext::default()
+        };
+        let turn = agent.run_turn(history(), ctx).await.unwrap();
+        assert_eq!(turn.reply.as_deref(), Some("It's 2%."));
+        assert!(turn.trace[0].ok);
+        assert_eq!(turn.usage.model_calls, 3);
+        assert!((turn.usage.cost_usd - 0.04).abs() < 1e-9);
+        assert_eq!(turn.usage.prompt_tokens, 520);
     }
 
     #[tokio::test]
@@ -1069,7 +1127,7 @@ mod tests {
         assert_eq!(turn.messages.len(), 1);
         let seen = model.seen.lock().unwrap();
         assert_eq!(seen[0].messages[0].role, "system");
-        assert_eq!(seen[0].tools[0].function.name, "add");
+        assert_eq!(seen[0].tools[0].name(), "add");
         assert_eq!(seen[0].model, "m");
     }
 

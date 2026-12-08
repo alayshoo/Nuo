@@ -1,0 +1,287 @@
+//! `web_search`: the agent searches the web through OpenRouter.
+//!
+//! Each search is a request of its own, on the search model the user chose
+//! (`Settings::search_model_id`), with OpenRouter's `openrouter:web_search`
+//! server tool: that model searches and answers from what it found, with
+//! its sources. Only the query the agent wrote goes into it, never the
+//! conversation or the user's data. The search's cost counts with the turn
+//! (`TurnContext::model_calls`).
+
+use std::{sync::Arc, time::Duration};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    ChatModel, lenient,
+    tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args},
+};
+use crate::gateway::{ChatRequest, Message, Reasoning, ToolSpec};
+
+/// The system prompt of every search request (`prompts/searchPrompt.md`).
+pub const SEARCH_INSTRUCTIONS: &str = include_str!("prompts/searchPrompt.md");
+
+const MAX_QUERY_CHARS: usize = 500;
+/// The answer stays short; reasoning models get room to think first.
+const MAX_TOKENS: u32 = 2000;
+const MAX_TOKENS_REASONING: u32 = 6000;
+const TIMEOUT: Duration = Duration::from_secs(90);
+/// Searches one request may run, and results across them: bounds its cost.
+const MAX_TOTAL_RESULTS: u32 = 15;
+const MAX_SOURCES: usize = 15;
+
+/// How searches run: the engine and results per search come from the
+/// server's config (`[agent]`), the model and its reasoning from the app.
+#[derive(Debug, Clone)]
+pub struct SearchConfig {
+    pub model: String,
+    pub reasoning: Option<String>,
+    pub engine: String,
+    pub max_results: u32,
+}
+
+pub struct WebSearch {
+    model: Arc<dyn ChatModel>,
+    cfg: SearchConfig,
+}
+
+impl WebSearch {
+    pub const NAME: &'static str = "web_search";
+
+    pub fn new(model: Arc<dyn ChatModel>, cfg: SearchConfig) -> Self {
+        Self { model, cfg }
+    }
+
+    fn request(&self, query: &str) -> ChatRequest {
+        let thinking = !matches!(self.cfg.reasoning.as_deref(), None | Some("none"));
+        ChatRequest {
+            model: self.cfg.model.clone(),
+            messages: vec![
+                Message::system(SEARCH_INSTRUCTIONS),
+                Message::user(query.to_string()),
+            ],
+            tools: vec![ToolSpec::server(
+                "openrouter:web_search",
+                json!({
+                    "engine": self.cfg.engine,
+                    "max_results": self.cfg.max_results,
+                    "max_total_results": MAX_TOTAL_RESULTS,
+                }),
+            )],
+            max_tokens: Some(if thinking {
+                MAX_TOKENS_REASONING
+            } else {
+                MAX_TOKENS
+            }),
+            temperature: None,
+            reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    #[serde(alias = "q", alias = "search", deserialize_with = "lenient::text")]
+    query: String,
+}
+
+impl Tool for WebSearch {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn description(&self) -> String {
+        "Search the web for current, public information and get back a short answer with its \
+         sources. Write the query as you would type it into a search engine. Never put the \
+         user's personal details in it (names, amounts, health data, where they live): \
+         only what the public web needs to answer."
+            .into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "What to search for, in a few words or a short question."
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        args: Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let Args { query } = parse_args(args)?;
+            let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+            if query.is_empty() {
+                return Err(ToolError::InvalidArguments(
+                    "query: say what to search for".into(),
+                ));
+            }
+            if query.chars().count() > MAX_QUERY_CHARS {
+                return Err(ToolError::InvalidArguments(format!(
+                    "query: at most {MAX_QUERY_CHARS} characters; search for less at once"
+                )));
+            }
+            let request = self.request(&query);
+            let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "web search failed");
+                    return Err(ToolError::Failed(format!("the search failed: {e}")));
+                }
+                Err(_) => return Err(ToolError::Failed("the search took too long".into())),
+            };
+            ctx.model_calls
+                .push(response.usage.clone().unwrap_or_default());
+            let message = response.choices.into_iter().next().map(|c| c.message);
+            let answer = message
+                .as_ref()
+                .and_then(|m| m.content.as_deref())
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| ToolError::Failed("the search came back empty".into()))?
+                .to_string();
+            let sources = sources(message.as_ref().and_then(|m| m.annotations.as_ref()));
+            Ok(json!({ "answer": answer, "sources": sources }))
+        })
+    }
+}
+
+/// The pages an answer cites, once each, from `url_citation` annotations:
+/// `{"type": "url_citation", "url_citation": {"url", "title", ...}}`.
+fn sources(annotations: Option<&Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for a in annotations.and_then(Value::as_array).into_iter().flatten() {
+        let c = a.get("url_citation").unwrap_or(a);
+        let Some(url) = c.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        if out.iter().any(|s| s["url"] == url) {
+            continue;
+        }
+        let title = c.get("title").and_then(Value::as_str).unwrap_or("");
+        out.push(json!({ "title": title, "url": url }));
+        if out.len() == MAX_SOURCES {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::gateway::{ChatResponse, GatewayError};
+
+    struct Fake {
+        reply: Value,
+        seen: Mutex<Vec<Value>>,
+    }
+
+    impl ChatModel for Fake {
+        fn chat<'a>(
+            &'a self,
+            request: &'a ChatRequest,
+        ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(request).unwrap());
+            let reply = self.reply.clone();
+            Box::pin(async move { Ok(serde_json::from_value(reply).unwrap()) })
+        }
+    }
+
+    fn tool(reply: Value) -> (Arc<Fake>, WebSearch) {
+        let fake = Arc::new(Fake {
+            reply,
+            seen: Mutex::default(),
+        });
+        let tool = WebSearch::new(
+            fake.clone(),
+            SearchConfig {
+                model: "small/searcher".into(),
+                reasoning: None,
+                engine: "exa".into(),
+                max_results: 5,
+            },
+        );
+        (fake, tool)
+    }
+
+    #[tokio::test]
+    async fn sends_only_the_query_and_returns_the_answer_with_its_sources() {
+        let cite = |url: &str, title: &str| json!({"type": "url_citation", "url_citation": {"url": url, "title": title, "content": "...", "start_index": 0, "end_index": 5}});
+        let (fake, tool) = tool(json!({
+            "model": "small/searcher",
+            "choices": [{"message": {"role": "assistant", "content": " ECB rate is 2% (ecb.europa.eu). ",
+                "annotations": [cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://ecb.europa.eu/rates", "Key rates"), cite("https://news.example/x", "News")]}}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 40, "cost": 0.009}
+        }));
+        let mut ctx = TurnContext::default();
+        let out = tool
+            .call(&mut ctx, json!({"query": "  ECB deposit rate\ntoday "}))
+            .await
+            .unwrap();
+        assert_eq!(out["answer"], "ECB rate is 2% (ecb.europa.eu).");
+        assert_eq!(
+            out["sources"],
+            json!([
+                {"title": "Key rates", "url": "https://ecb.europa.eu/rates"},
+                {"title": "News", "url": "https://news.example/x"}
+            ])
+        );
+        // The search's cost goes to the turn.
+        assert_eq!(ctx.model_calls.len(), 1);
+        assert_eq!(ctx.model_calls[0].cost, Some(0.009));
+
+        let sent = &fake.seen.lock().unwrap()[0];
+        assert_eq!(sent["model"], "small/searcher");
+        assert_eq!(
+            sent["tools"],
+            json!([{"type": "openrouter:web_search", "parameters":
+                {"engine": "exa", "max_results": 5, "max_total_results": 15}}])
+        );
+        // The system prompt and the query, nothing else.
+        let msgs = sent["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1]["content"], "ECB deposit rate today");
+        assert!(sent.get("reasoning").is_none());
+    }
+
+    #[tokio::test]
+    async fn says_what_went_wrong() {
+        let (_, tool) = tool(
+            json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": ""}}]}),
+        );
+        let mut ctx = TurnContext::default();
+        let e = tool
+            .call(&mut ctx, json!({"query": "x"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e, ToolError::Failed("the search came back empty".into()));
+        // An empty answer was still paid for.
+        assert_eq!(ctx.model_calls.len(), 1);
+        for bad in [
+            json!({"query": "  "}),
+            json!({}),
+            json!({"query": "x".repeat(501)}),
+        ] {
+            assert!(matches!(
+                tool.call(&mut ctx, bad).await,
+                Err(ToolError::InvalidArguments(_))
+            ));
+        }
+    }
+}

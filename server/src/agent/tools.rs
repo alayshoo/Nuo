@@ -75,6 +75,9 @@ pub struct TurnContext {
     pub memories: Vec<crate::memory::Memory>,
     /// Versions of memories written during this turn, tied to it when saved.
     pub memory_versions: Vec<i64>,
+    /// Model calls tools made themselves (a web search), counted with the
+    /// turn's usage and budget.
+    pub model_calls: Vec<crate::gateway::Usage>,
 }
 
 impl From<Workspace> for TurnContext {
@@ -204,13 +207,12 @@ impl Registry {
         self.tools
             .values()
             .filter(|t| offer(t.name()))
-            .map(|t| ToolSpec {
-                kind: "function",
-                function: FunctionSpec {
+            .map(|t| {
+                ToolSpec::function(FunctionSpec {
                     name: t.name().into(),
                     description: t.description(),
                     parameters: t.parameters(),
-                },
+                })
             })
             .collect()
     }

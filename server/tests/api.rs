@@ -741,7 +741,7 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "title_model": "test/model", "tools": [], "skills": []})
+        json!({"model": "test/model", "title_model": "test/model", "search_model": "test/model", "tools": [], "skills": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
     assert_eq!(status_body["vaults"][3]["domain"], "settings");
@@ -1128,6 +1128,7 @@ async fn the_phone_sets_the_key_and_models() {
                 Registry::new(),
                 AgentConfig {
                     title_model: s.title_model.clone(),
+                    search_model: s.search_model.clone(),
                     chat_reasoning: s.chat_reasoning.clone(),
                     title_reasoning: s.title_reasoning.clone(),
                     ..AgentConfig::default()
@@ -1147,7 +1148,8 @@ async fn the_phone_sets_the_key_and_models() {
     assert_eq!(
         b,
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
-               "chat_reasoning": null, "title_reasoning": null})
+               "search_model": null, "chat_reasoning": null, "title_reasoning": null,
+               "search_reasoning": null})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1157,18 +1159,21 @@ async fn the_phone_sets_the_key_and_models() {
             "PATCH",
             "/v1/settings",
             Some(json!({"openrouter_api_key": KEY, "chat_model": "provider/big", "title_model": "provider/small",
-                        "chat_reasoning": "high", "title_reasoning": "none"})),
+                        "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
+                        "search_reasoning": "low"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
     assert_eq!(
         b,
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
-               "chat_reasoning": "high", "title_reasoning": "none"})
+               "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
+               "search_reasoning": "low"})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
     assert_eq!(st["agent"]["title_model"], "provider/small");
+    assert_eq!(st["agent"]["search_model"], "provider/searcher");
     let (status, b) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::OK, "{b}");
     let chat = model.seen.lock().unwrap()[0].clone();
@@ -1469,13 +1474,8 @@ async fn a_loaded_skill_reads_the_finance_vault_and_stays_loaded() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let seen = model.seen.lock().unwrap();
-    let names = |i: usize| -> Vec<String> {
-        seen[i]
-            .tools
-            .iter()
-            .map(|t| t.function.name.clone())
-            .collect()
-    };
+    let names =
+        |i: usize| -> Vec<String> { seen[i].tools.iter().map(|t| t.name().to_string()).collect() };
     assert_eq!(names(0), ["load_skill"]);
     assert_eq!(names(1), ["finance_query", "load_skill", "propose_changes"]);
     // The next turn offers the skill's tools from its first call.
