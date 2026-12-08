@@ -33,7 +33,8 @@ data_dir = "/var/lib/nuo"
 
 [fx]
 # Exchange rates (the ECB's daily reference rates, from Frankfurter), fetched
-# while the vaults are unlocked. Requests carry only dates.
+# while the vaults are unlocked. Requests carry only dates; Frankfurter sees
+# this machine's IP, when rates are fetched and how far back the ledger goes.
 # enabled = true
 # url = "https://api.frankfurter.dev/v1"
 

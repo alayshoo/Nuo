@@ -639,6 +639,14 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
         if c.op == Op::Update && given.is_empty() {
             return Err(at("nothing to change".into()));
         }
+        if c.entity == Entity::GoalSource
+            && c.op == Op::Update
+            && (given.contains_key("goal") || given.contains_key("product"))
+        {
+            return Err(at(
+                "a goal source keeps its goal and product: only its amount changes; to move it, delete it and create another".into(),
+            ));
+        }
         // A goal source set to 0 no longer feeds the goal: it is removed.
         let mut op = c.op;
         if c.entity == Entity::GoalSource
@@ -1215,6 +1223,13 @@ fn read_one(conn: &Connection, sql: &str, id: i64) -> rusqlite::Result<Option<Ma
     .optional()
 }
 
+/// A table's column names.
+fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
 /// Why `id` can't be deleted yet: rows that still point at it.
 fn still_used(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Option<String>> {
     for (table, column, what) in entity.dependents() {
@@ -1307,6 +1322,16 @@ fn constraint(e: rusqlite::Error, at: impl Fn(String) -> ApplyError) -> ApplyErr
                 msg
             })
         }
+        // A proposal stored before the schema changed (a goal's `saved`):
+        // it fails like a stale one rather than as a server error.
+        rusqlite::Error::SqliteFailure(f, Some(msg))
+            if f.code == rusqlite::ErrorCode::Unknown
+                && (msg.contains("no column named") || msg.contains("no such column")) =>
+        {
+            at(format!(
+                "it was proposed for an older version of the ledger ({msg}); propose it again"
+            ))
+        }
         e => ApplyError::Db(e),
     }
 }
@@ -1355,11 +1380,21 @@ pub fn revert(conn: &Connection, record_id: i64, now: i64) -> Result<(), RevertE
             .find(|e| e.table() == c.table)
             .ok_or(RevertError::NotRevertable)?;
         let what = format!("{} {}", entity.as_str(), c.id);
+        // Rows as kept, less columns a later version dropped (a goal's `saved`).
+        let columns = columns(conn, &c.table)?;
+        let current_only = |m: &Option<Map<String, Value>>| {
+            m.clone().map(|m| {
+                m.into_iter()
+                    .filter(|(k, _)| columns.contains(k))
+                    .collect::<Map<_, _>>()
+            })
+        };
+        let (before, after) = (current_only(&c.before), current_only(&c.after));
         let current = row(conn, &c.table, c.id)?;
-        if current != c.after {
+        if current != after {
             return Err(RevertError::Conflict(format!("{what} changed since")));
         }
-        match (&c.before, &c.after) {
+        match (&before, &after) {
             (None, Some(_)) => {
                 if let Some(msg) = still_used(conn, entity, c.id)? {
                     return Err(RevertError::Conflict(msg));
@@ -1842,6 +1877,40 @@ mod tests {
             revert(&c, record, 0),
             Err(RevertError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn changes_from_before_goals_lost_saved_fail_cleanly_and_still_revert() {
+        let c = db();
+        // A proposal stored before the migration: a goal with `saved`.
+        let old: Vec<Change> = serde_json::from_value(json!([
+            {"op": "create", "entity": "goal", "values": {"name": "Old", "target": "10", "saved": "5", "series": "lime"}}
+        ]))
+        .unwrap();
+        assert!(matches!(
+            apply(&c, 1, None, "x", &old, 0),
+            Err(ApplyError::Invalid(m)) if m.contains("older version")
+        ));
+        // A record from then, whose rows still carry `saved`: reverting
+        // ignores the column that is gone.
+        c.execute_batch(
+            "INSERT INTO goals (id, name, target, series, created_at) VALUES (7, 'Kept', '10', 'lime', 0);
+             INSERT INTO records (id, at, summary, revert_json) VALUES (50, 0, 'old', '{\"changes\": [
+               {\"table\": \"goals\", \"id\": 7, \"before\": null,
+                \"after\": {\"id\": 7, \"name\": \"Kept\", \"target\": \"10\", \"saved\": \"3\",
+                            \"currency\": \"EUR\", \"series\": \"lime\", \"created_at\": 0}}]}');",
+        )
+        .unwrap();
+        revert(&c, 50, 1).unwrap();
+        assert_eq!(count(&c, "goals"), 0);
+    }
+
+    #[test]
+    fn a_goal_source_keeps_its_goal_and_product() {
+        let err = parse_err(
+            json!([{"op": "update", "entity": "goal_source", "id": 1, "fields": {"product": 3}}]),
+        );
+        assert!(err.contains("keeps its goal and product"), "{err}");
     }
 
     #[test]

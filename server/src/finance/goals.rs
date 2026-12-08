@@ -169,9 +169,13 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Goal>> {
 fn with_sources(mut goal: Goal, sources: Vec<(Source, Decimal)>, latest: &Latest) -> Goal {
     let mut saved = Decimal::ZERO;
     for (mut s, amount) in sources {
-        match latest.convert(amount, &s.currency, &goal.currency) {
-            Some(v) => {
-                saved += v;
+        // Too large to add up counts as unconverted, rather than a panic.
+        match latest
+            .convert(amount, &s.currency, &goal.currency)
+            .and_then(|v| Some((v, saved.checked_add(v)?)))
+        {
+            Some((v, sum)) => {
+                saved = sum;
                 s.amount_in_goal_currency = Some(v.normalize().to_string());
             }
             None => goal.missing_rates = true,
@@ -206,7 +210,10 @@ pub fn commitments(conn: &Connection) -> rusqlite::Result<Vec<Commitment>> {
         let (product_id, currency, amount, value, value_date) = row?;
         let amount = decimal(&amount).unwrap_or_default();
         match out.last_mut() {
-            Some((c, sum)) if c.product_id == product_id => *sum += amount,
+            // Saturating: a sum that large is over any value anyway.
+            Some((c, sum)) if c.product_id == product_id => {
+                *sum = sum.checked_add(amount).unwrap_or(Decimal::MAX)
+            }
             _ => out.push((
                 Commitment {
                     product_id,
@@ -668,6 +675,35 @@ mod tests {
             set_source(&c, g.id, 1, "50").unwrap().unwrap().sources[0].amount,
             "50"
         );
+    }
+
+    #[test]
+    fn amounts_too_large_to_add_up_do_not_panic() {
+        let c = db();
+        holdings(&c);
+        fx::store(
+            &c,
+            &[fx::Rate {
+                date: "2026-12-07".into(),
+                currency: "IDR".into(),
+                rate: "20000".into(),
+            }],
+        )
+        .unwrap();
+        let mut goal = new("A", "1");
+        goal.currency = Some("IDR".into());
+        let a = create(&c, goal, 0).unwrap();
+        let huge = "9000000000000000000000000000";
+        // Converted, a dollar source is beyond what a decimal holds.
+        let g = set_source(&c, a.id, 2, huge).unwrap().unwrap();
+        assert!(g.missing_rates);
+        // Nine goals' worth of one product is past what a decimal holds.
+        for _ in 0..9 {
+            let g = create(&c, new("B", "1"), 0).unwrap();
+            set_source(&c, g.id, 1, huge).unwrap();
+        }
+        let (_, commitments) = list_all(&c).unwrap();
+        assert!(commitments[0].over_by.is_some());
     }
 
     #[test]

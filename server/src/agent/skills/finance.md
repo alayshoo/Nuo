@@ -70,7 +70,7 @@ Fields per entity (`*` required when creating):
 - **product**: institution*, asset_class*, name*, currency*, identifier, archived (true/false)
 - **snapshot**: product*, date*, value*, quantity, unit_price, note
 - **transaction**: product*, date*, amount*, description*, kind*, counterparty, category (only for expense and income, of the same kind), transfer_group, quantity, fx_rate
-- **goal**: name*, target* (above 0), series*, currency (default EUR)
+- **goal**: name*, target* (above 0), series*, currency (give it, usually {{currency}}, the main currency; EUR if left out)
 - **goal_source**: goal*, product*, amount* (above 0, in the product's currency). One per goal and product: to change how much a product feeds a goal, update its amount; set it to 0 (or delete it) to stop. Debts can't feed goals, and archived products can't start to. Delete a goal's sources before the goal, and a product's before the product.
 
 Colours (`series`): teal, saffron, magenta, violet, jade, cobalt, lime (shown as turquoise), coral.

@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
@@ -73,7 +73,8 @@ impl Latest {
         self.rates.get(currency).copied()
     }
 
-    /// `amount` of `from` in `to`, rounded to cents; None without a rate for both.
+    /// `amount` of `from` in `to`, rounded to cents (as it is, in its own
+    /// currency); None without a rate for both.
     pub fn convert(&self, amount: Decimal, from: &str, to: &str) -> Option<Decimal> {
         if from == to {
             return Some(amount);
@@ -151,9 +152,10 @@ pub struct Rate {
     pub rate: String,
 }
 
-/// The date ranges still to fetch, oldest first: back to the oldest date the
-/// ledger needs, and on from the newest rate stored (that day again, as it
-/// may have changed). `forward`: whether to look for new rates at all.
+/// The date ranges still to fetch: on from the newest rate stored (that
+/// day again, as it may have changed), then back to the start of the year
+/// of the oldest date the ledger needs (its first snapshot or transaction).
+/// `forward`: whether to look for new rates at all.
 pub fn plan(
     conn: &Connection,
     today: NaiveDate,
@@ -167,6 +169,10 @@ pub fn plan(
         |r| r.get(0),
     )?)
     .unwrap_or(today - chrono::Days::new(EMPTY_LEDGER_DAYS))
+    // From the start of that year: requests say less about the ledger.
+    .with_day(1)
+    .and_then(|d| d.with_month(1))
+    .unwrap_or(FIRST_DAY)
     .clamp(FIRST_DAY, today);
     let (oldest, newest): (Option<String>, Option<String>) = conn
         .query_row("SELECT min(date), max(date) FROM fx_rates", [], |r| {
@@ -177,11 +183,12 @@ pub fn plan(
     let mut ranges = Vec::new();
     match (day(oldest), day(newest)) {
         (Some(oldest), Some(newest)) => {
-            if needed < oldest {
-                ranges.push((needed, oldest.pred_opt().unwrap_or(oldest)));
-            }
+            // New rates first: a backfill that fails doesn't hold them up.
             if forward && newest < today {
                 ranges.push((newest, today));
+            }
+            if needed < oldest {
+                ranges.push((needed, oldest.pred_opt().unwrap_or(oldest)));
             }
         }
         _ => ranges.push((needed, today)),
@@ -247,6 +254,13 @@ pub struct SyncStatus {
     pub error: Option<String>,
 }
 
+/// A random 30 s to 5 min.
+fn unlock_delay() -> Duration {
+    let mut b = [0u8; 2];
+    let r = getrandom::fill(&mut b).map_or(0, |()| u16::from_le_bytes(b));
+    Duration::from_secs(30 + u64::from(r) % 270)
+}
+
 /// New rates are looked for this often (the ECB publishes once a working day).
 const FORWARD_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// How often the loop wakes to see whether a sync is due.
@@ -257,7 +271,6 @@ impl FxSync {
         Ok(Arc::new(FxSync {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
-                .user_agent(concat!("nuo-server/", env!("CARGO_PKG_VERSION")))
                 .build()?,
             base_url: base_url.trim_end_matches('/').to_string(),
             status: Mutex::default(),
@@ -288,7 +301,12 @@ impl FxSync {
             }
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {}
-                _ = self.wake.notified() => forward_at = None,
+                _ = self.wake.notified() => {
+                    forward_at = None;
+                    // Not at the moment of the unlock: a request then would
+                    // tell Frankfurter when the user opens the app.
+                    tokio::time::sleep(unlock_delay()).await;
+                }
             }
         }
     }
@@ -313,23 +331,19 @@ impl FxSync {
             e => SyncError::Failed(e.to_string()),
         })?;
         let mut stored = 0;
-        let result: Result<(), SyncError> = async {
-            for (from, to) in ranges {
-                let rates = self.fetch(from, to).await?;
-                let v = vaults.clone();
-                stored += tokio::task::spawn_blocking(move || {
-                    v.with_conn_try(Domain::Finance, |c| Ok::<_, VaultError>(store(c, &rates)?))
-                })
-                .await
-                .map_err(|_| SyncError::Failed("sync task failed".into()))?
-                .map_err(|e| match e {
-                    VaultError::Locked => SyncError::Locked,
-                    e => SyncError::Failed(e.to_string()),
-                })?;
+        // Each range on its own: one that fails doesn't stop the others.
+        let mut result: Result<(), SyncError> = Ok(());
+        for (from, to) in ranges {
+            match self.fetch_and_store(vaults, from, to).await {
+                Ok(n) => stored += n,
+                Err(SyncError::Locked) => {
+                    result = Err(SyncError::Locked);
+                    break;
+                }
+                Err(e) if result.is_ok() => result = Err(e),
+                Err(_) => {}
             }
-            Ok(())
         }
-        .await;
         let mut status = self.status.lock().unwrap();
         match &result {
             Ok(()) => {
@@ -345,6 +359,30 @@ impl FxSync {
             Err(e) => status.error = Some(e.to_string()),
         }
         result.map(|()| stored)
+    }
+
+    /// Stored a few thousand at a time, so the vault isn't held for long.
+    async fn fetch_and_store(
+        &self,
+        vaults: &Arc<Vaults>,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<usize, SyncError> {
+        let rates = self.fetch(from, to).await?;
+        let mut stored = 0;
+        for chunk in rates.chunks(5000) {
+            let (v, chunk) = (vaults.clone(), chunk.to_vec());
+            stored += tokio::task::spawn_blocking(move || {
+                v.with_conn_try(Domain::Finance, |c| Ok::<_, VaultError>(store(c, &chunk)?))
+            })
+            .await
+            .map_err(|_| SyncError::Failed("sync task failed".into()))?
+            .map_err(|e| match e {
+                VaultError::Locked => SyncError::Locked,
+                e => SyncError::Failed(e.to_string()),
+            })?;
+        }
+        Ok(stored)
     }
 
     async fn fetch(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<Rate>, SyncError> {
@@ -463,8 +501,8 @@ mod tests {
     fn plans_back_to_the_ledger_and_on_to_today() {
         let c = db();
         let today = d("2026-12-08");
-        // Nothing yet: the last two weeks.
-        assert_eq!(plan(&c, today, true).unwrap(), [(d("2026-11-24"), today)]);
+        // Nothing yet: the last two weeks, from the start of the year.
+        assert_eq!(plan(&c, today, true).unwrap(), [(d("2026-01-01"), today)]);
         c.execute_batch(
             "INSERT INTO institutions (id, name, type, created_at) VALUES (1, 'B', 'bank', 0);
              INSERT INTO asset_classes (id, name, series) VALUES (1, 'Cash', 'teal');
@@ -475,7 +513,7 @@ mod tests {
                VALUES (1, '2025-06-01', '-1', 'x', 'expense', 0);",
         )
         .unwrap();
-        assert_eq!(plan(&c, today, true).unwrap(), [(d("2025-06-01"), today)]);
+        assert_eq!(plan(&c, today, true).unwrap(), [(d("2025-01-01"), today)]);
         store(
             &c,
             &[
@@ -486,16 +524,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             plan(&c, today, true).unwrap(),
-            [(d("2025-06-01"), d("2025-08-31")), (d("2026-12-04"), today)]
+            [(d("2026-12-04"), today), (d("2025-01-01"), d("2025-08-31"))]
         );
         assert_eq!(
             plan(&c, today, false).unwrap(),
-            [(d("2025-06-01"), d("2025-08-31"))]
+            [(d("2025-01-01"), d("2025-08-31"))]
         );
         store(
             &c,
             &[
-                rate("2025-05-30", "USD", "1.1"),
+                rate("2024-12-31", "USD", "1.1"),
                 rate("2026-12-08", "USD", "1.1"),
             ],
         )

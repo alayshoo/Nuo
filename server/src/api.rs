@@ -674,7 +674,10 @@ async fn create_goal(
     State(state): State<AppState>,
     body: Result<Json<NewGoal>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Goal>), ApiError> {
-    let body = goal_body(body)?;
+    let mut body = goal_body(body)?;
+    if body.currency.is_none() {
+        body.currency = Some(main_currency(&state).await?);
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let goal = finance_db(&state, move |c| Ok(goals::create(c, body, now)?)).await?;
     Ok((StatusCode::CREATED, Json(goal)))
