@@ -1,6 +1,6 @@
 //! Editing what the user holds: institutions, the products at them, the
 //! snapshots that value those products over time, the categories, and the
-//! category of a transaction. Rows come back in the
+//! transactions. Rows come back in the
 //! ledger's shape (`ledger.rs`), so the app can put them straight in place.
 //!
 //! These are the user's own edits: they carry no record. A row a record added
@@ -567,11 +567,11 @@ const SNAPSHOT_TAKEN: &str = "this product already has a snapshot on that date";
 pub fn create_snapshot(conn: &Connection, new: NewSnapshot) -> Result<Snapshot> {
     exists(conn, "products", new.product_id, "product")?;
     let date = date(&new.date)?;
-    let value = amount("value", &new.value)?;
+    let value = amount_field("value", &new.value)?;
     let quantity = new
         .quantity
         .as_deref()
-        .map(|q| amount("quantity", q))
+        .map(|q| amount_field("quantity", q))
         .transpose()?;
     let note = text("note", new.note.as_deref().unwrap_or(""))?;
     conn.execute(
@@ -592,14 +592,17 @@ pub fn update_snapshot(conn: &Connection, id: i64, change: SnapshotChange) -> Re
     // Compared as numbers: an import keeps "1250.50" as written, and the app
     // sends it back as "1250.5". The same number keeps its stored text.
     if let Some(v) = &change.value {
-        let v = amount("value", v)?;
+        let v = amount_field("value", v)?;
         if !same(Some(&v), Some(&s.value)) {
             s.unit_price = None;
             s.value = v;
         }
     }
     if let Some(q) = &change.quantity {
-        let q = q.as_deref().map(|q| amount("quantity", q)).transpose()?;
+        let q = q
+            .as_deref()
+            .map(|q| amount_field("quantity", q))
+            .transpose()?;
         if !same(q.as_deref(), s.quantity.as_deref()) {
             s.unit_price = None;
             s.quantity = q;
@@ -626,14 +629,45 @@ pub fn delete_snapshot(conn: &Connection, id: i64) -> Result<()> {
 
 // Transactions
 
-/// What the user may change on a transaction: its category. The rest comes
-/// from the bank, or from a change Nuo proposed.
+/// The kinds a transaction can be, as the schema has them.
+const TX_KINDS: [&str; 7] = [
+    "expense", "income", "transfer", "trade", "dividend", "interest", "fee",
+];
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct NewTransaction {
+    pub product_id: i64,
+    pub date: String,
+    /// Signed, from the product's point of view: money out is negative.
+    pub amount: String,
+    pub description: String,
+    pub kind: String,
+    #[serde(default)]
+    pub counterparty: Option<String>,
+    #[serde(default)]
+    pub category_id: Option<i64>,
+    #[serde(default)]
+    pub quantity: Option<String>,
+}
+
+/// What the user may change on a transaction; what is left out stays.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransactionChange {
-    /// `null` leaves it uncategorised.
+    pub product_id: Option<i64>,
+    pub date: Option<String>,
+    pub amount: Option<String>,
+    pub description: Option<String>,
+    pub counterparty: Option<String>,
+    pub kind: Option<String>,
+    /// `null` leaves it uncategorised. Left out, it stays where it still
+    /// fits the kind, and is cleared where it no longer does.
     #[serde(default, deserialize_with = "nullable")]
     pub category_id: Option<Option<i64>>,
+    /// `null` clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    pub quantity: Option<Option<String>>,
 }
 
 pub fn transaction(conn: &Connection, id: i64) -> rusqlite::Result<Option<Transaction>> {
@@ -662,8 +696,48 @@ pub fn transaction(conn: &Connection, id: i64) -> rusqlite::Result<Option<Transa
     .optional()
 }
 
+pub fn create_transaction(conn: &Connection, new: NewTransaction, now: i64) -> Result<Transaction> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    exists(&tx, "products", new.product_id, "product")?;
+    let date = date(&new.date)?;
+    let amount = tx_amount(&new.amount)?;
+    let description = description(&new.description)?;
+    let counterparty = text("counterparty", new.counterparty.as_deref().unwrap_or(""))?;
+    let kind = tx_kind(&new.kind)?;
+    if let Some(c) = new.category_id {
+        fits(&tx, &kind, c)?;
+    }
+    let quantity = new
+        .quantity
+        .as_deref()
+        .map(|q| amount_field("quantity", q))
+        .transpose()?;
+    tx.execute(
+        "INSERT INTO transactions (product_id, date, amount, description, counterparty, kind,
+                                   category_id, quantity, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            new.product_id,
+            date,
+            amount,
+            description,
+            counterparty,
+            kind,
+            new.category_id,
+            quantity,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(transaction(conn, id)?.expect("just inserted"))
+}
+
 /// Spending takes a spending category and income an income one, top-level
-/// or sub; transfers, trades and investment flows take none.
+/// or sub; transfers, trades and investment flows take none. Moving it to a
+/// product in another currency drops the exchange rate, which was for the
+/// old one. The other side of a transfer or trade is a row of its own, and
+/// stays as it is.
 pub fn update_transaction(
     conn: &Connection,
     id: i64,
@@ -672,35 +746,147 @@ pub fn update_transaction(
     // The checks and the update in one transaction: another writer (an import) can't slip between them.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let mut t = transaction(&tx, id)?.ok_or(HoldingError::NotFound)?;
-    if let Some(category) = change.category_id {
-        if let Some(cid) = category {
-            if t.kind != "expense" && t.kind != "income" {
-                return Err(HoldingError::Invalid(
-                    "only spending and income can have a category".into(),
-                ));
-            }
-            let kind: String = tx
-                .query_row("SELECT kind FROM categories WHERE id = ?1", [cid], |r| {
-                    r.get(0)
-                })
-                .optional()?
-                .ok_or(HoldingError::NotFound)?;
-            if kind != t.kind {
-                return Err(HoldingError::Invalid(if t.kind == "expense" {
-                    "spending needs a spending category".into()
-                } else {
-                    "income needs an income category".into()
-                }));
+    if let Some(p) = change.product_id
+        && p != t.product_id
+    {
+        exists(&tx, "products", p, "product")?;
+        let currencies: (String, String) = tx.query_row(
+            "SELECT (SELECT currency FROM products WHERE id = ?1),
+                    (SELECT currency FROM products WHERE id = ?2)",
+            params![t.product_id, p],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if currencies.0 != currencies.1 {
+            t.fx_rate = None;
+        }
+        t.product_id = p;
+    }
+    if let Some(d) = &change.date {
+        t.date = date(d)?;
+    }
+    // Compared as numbers, as snapshots are: the same number keeps its stored text.
+    if let Some(a) = &change.amount {
+        let a = tx_amount(a)?;
+        if !same(Some(&a), Some(&t.amount)) {
+            t.amount = a;
+        }
+    }
+    if let Some(d) = &change.description {
+        t.description = description(d)?;
+    }
+    if let Some(c) = &change.counterparty {
+        t.counterparty = text("counterparty", c)?;
+    }
+    if let Some(k) = &change.kind {
+        t.kind = tx_kind(k)?;
+    }
+    if let Some(q) = &change.quantity {
+        let q = q
+            .as_deref()
+            .map(|q| amount_field("quantity", q))
+            .transpose()?;
+        if !same(q.as_deref(), t.quantity.as_deref()) {
+            t.quantity = q;
+        }
+    }
+    match change.category_id {
+        Some(Some(c)) => {
+            fits(&tx, &t.kind, c)?;
+            t.category_id = Some(c);
+        }
+        Some(None) => t.category_id = None,
+        None => {
+            if let Some(c) = t.category_id
+                && fits(&tx, &t.kind, c).is_err()
+            {
+                t.category_id = None;
             }
         }
-        tx.execute(
-            "UPDATE transactions SET category_id = ?2 WHERE id = ?1",
-            params![id, category],
-        )?;
-        t.category_id = category;
     }
+    tx.execute(
+        "UPDATE transactions SET product_id = ?2, date = ?3, amount = ?4, description = ?5,
+         counterparty = ?6, kind = ?7, category_id = ?8, quantity = ?9, fx_rate = ?10
+         WHERE id = ?1",
+        params![
+            id,
+            t.product_id,
+            t.date,
+            t.amount,
+            t.description,
+            t.counterparty,
+            t.kind,
+            t.category_id,
+            t.quantity,
+            t.fx_rate
+        ],
+    )?;
     tx.commit()?;
     Ok(t)
+}
+
+/// Only this row: the other side of a transfer or trade stays.
+pub fn delete_transaction(conn: &Connection, id: i64) -> Result<()> {
+    match conn.execute("DELETE FROM transactions WHERE id = ?1", [id])? {
+        0 => Err(HoldingError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Whether category [id] can hold a transaction of [kind]; a missing one is not found.
+fn fits(conn: &Connection, kind: &str, id: i64) -> Result<()> {
+    if kind != "expense" && kind != "income" {
+        return Err(HoldingError::Invalid(
+            "only spending and income can have a category".into(),
+        ));
+    }
+    let of: String = conn
+        .query_row("SELECT kind FROM categories WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or(HoldingError::NotFound)?;
+    if of != kind {
+        return Err(HoldingError::Invalid(if kind == "expense" {
+            "spending needs a spending category".into()
+        } else {
+            "income needs an income category".into()
+        }));
+    }
+    Ok(())
+}
+
+fn tx_kind(raw: &str) -> Result<String> {
+    TX_KINDS
+        .iter()
+        .find(|k| **k == raw)
+        .map(|k| k.to_string())
+        .ok_or_else(|| {
+            HoldingError::Invalid(format!("kind must be one of {}", TX_KINDS.join(", ")))
+        })
+}
+
+fn tx_amount(raw: &str) -> Result<String> {
+    let a = amount_field("amount", raw)?;
+    if decimal(&a).is_some_and(|d: Decimal| d.is_zero()) {
+        return Err(HoldingError::Invalid("amount can't be zero".into()));
+    }
+    Ok(a)
+}
+
+/// One line, required: what the bank or the user calls it.
+fn description(raw: &str) -> Result<String> {
+    let d = raw.trim();
+    if d.is_empty() || d.chars().count() > MAX_TEXT_CHARS {
+        return Err(HoldingError::Invalid(format!(
+            "description must be 1 to {MAX_TEXT_CHARS} characters"
+        )));
+    }
+    if d.chars().any(char::is_control) {
+        return Err(HoldingError::Invalid(
+            "description must not contain control characters".into(),
+        ));
+    }
+    Ok(d.to_string())
 }
 
 // Checks
@@ -782,7 +968,7 @@ fn currency(raw: &str) -> Result<String> {
 }
 
 /// Any plain decimal, negative included (an overdrawn account, a short position).
-fn amount(field: &str, raw: &str) -> Result<String> {
+fn amount_field(field: &str, raw: &str) -> Result<String> {
     decimal(raw)
         .map(|d: Decimal| d.normalize().to_string())
         .ok_or_else(|| HoldingError::Invalid(format!("{field} must be a plain decimal")))
@@ -1270,6 +1456,7 @@ mod tests {
         .unwrap();
         let to = |id| TransactionChange {
             category_id: Some(id),
+            ..Default::default()
         };
 
         let t = update_transaction(&c, 1, to(Some(groceries.id))).unwrap();
@@ -1296,7 +1483,7 @@ mod tests {
             Err(HoldingError::NotFound)
         ));
         // Left out, it stays; null clears it.
-        let same = update_transaction(&c, 1, TransactionChange { category_id: None }).unwrap();
+        let same = update_transaction(&c, 1, TransactionChange::default()).unwrap();
         assert_eq!(same.category_id, Some(groceries.id));
         assert_eq!(
             update_transaction(&c, 1, to(None)).unwrap().category_id,
@@ -1307,5 +1494,143 @@ mod tests {
             update_transaction(&c, 2, to(None)).unwrap().category_id,
             None
         );
+    }
+
+    #[test]
+    fn a_transaction_is_made_edited_and_deleted() {
+        let c = db();
+        let (bank, _) = setup(&c);
+        let current = create_product(&c, new_product(bank.id), 1).unwrap();
+        let mut usd = new_product(bank.id);
+        usd.name = "Dollar account".into();
+        usd.currency = Some("USD".into());
+        let usd = create_product(&c, usd, 1).unwrap();
+        let food = top(&c, "Food");
+        let new = |amount: &str, kind: &str, category_id| NewTransaction {
+            product_id: current.id,
+            date: "2026-11-03".into(),
+            amount: amount.into(),
+            description: " Pingo Doce ".into(),
+            kind: kind.into(),
+            counterparty: None,
+            category_id,
+            quantity: None,
+        };
+
+        let t = create_transaction(&c, new("-42.10", "expense", Some(food.id)), 7).unwrap();
+        assert_eq!(
+            (t.description.as_str(), t.amount.as_str(), t.category_id),
+            ("Pingo Doce", "-42.1", Some(food.id))
+        );
+        // A category of another kind, a zero amount, an unknown kind or product: refused.
+        for bad in [
+            new("-1", "transfer", Some(food.id)),
+            new("0", "expense", None),
+            new("-1", "spending", None),
+            NewTransaction {
+                product_id: 99,
+                ..new("-1", "expense", None)
+            },
+            NewTransaction {
+                description: "  ".into(),
+                ..new("-1", "expense", None)
+            },
+        ] {
+            assert!(matches!(
+                create_transaction(&c, bad, 7),
+                Err(HoldingError::Invalid(_))
+            ));
+        }
+
+        // Every field at once; the same number keeps its stored text.
+        // As an import writes it: "-42.10".
+        c.execute(
+            "UPDATE transactions SET amount = '-42.10', fx_rate = '1.08' WHERE id = ?1",
+            [t.id],
+        )
+        .unwrap();
+        let edited = update_transaction(
+            &c,
+            t.id,
+            TransactionChange {
+                date: Some("2026-11-05".into()),
+                amount: Some("-42.1".into()),
+                description: Some("Continente".into()),
+                counterparty: Some("Continente Hipermercados".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.amount, "-42.10");
+        assert_eq!(edited.date, "2026-11-05");
+        assert_eq!(edited.counterparty, "Continente Hipermercados");
+        assert_eq!(edited.fx_rate.as_deref(), Some("1.08"));
+        assert_eq!(transaction(&c, t.id).unwrap().unwrap(), edited);
+
+        // Made a transfer, its category goes: it no longer fits.
+        let moved = update_transaction(
+            &c,
+            t.id,
+            TransactionChange {
+                kind: Some("transfer".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((moved.kind.as_str(), moved.category_id), ("transfer", None));
+        // Named with the kind, a category that doesn't fit is refused.
+        assert!(matches!(
+            update_transaction(
+                &c,
+                t.id,
+                TransactionChange {
+                    kind: Some("income".into()),
+                    category_id: Some(Some(food.id)),
+                    ..Default::default()
+                },
+            ),
+            Err(HoldingError::Invalid(_))
+        ));
+        // Back to spending, with a category, in one go.
+        let back = update_transaction(
+            &c,
+            t.id,
+            TransactionChange {
+                kind: Some("expense".into()),
+                category_id: Some(Some(food.id)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(back.category_id, Some(food.id));
+        // To an account in another currency: the rate was for the old one.
+        let abroad = update_transaction(
+            &c,
+            t.id,
+            TransactionChange {
+                product_id: Some(usd.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((abroad.product_id, abroad.fx_rate), (usd.id, None));
+        assert!(matches!(
+            update_transaction(
+                &c,
+                t.id,
+                TransactionChange {
+                    amount: Some("0.00".into()),
+                    ..Default::default()
+                },
+            ),
+            Err(HoldingError::Invalid(_))
+        ));
+
+        delete_transaction(&c, t.id).unwrap();
+        assert!(transaction(&c, t.id).unwrap().is_none());
+        assert!(matches!(
+            delete_transaction(&c, t.id),
+            Err(HoldingError::NotFound)
+        ));
     }
 }

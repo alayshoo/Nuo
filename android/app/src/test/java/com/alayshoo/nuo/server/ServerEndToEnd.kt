@@ -91,16 +91,16 @@ class ServerEndToEnd {
             // A spending transaction moves to another spending category, then back; an income one is refused.
             val spent = ledger.transactions.first { it.kind == com.alayshoo.nuo.finance.TxKind.Expense }
             val other = ledger.categories.first { it.kind == com.alayshoo.nuo.finance.FlowKind.Expense && it.id != spent.categoryId }
-            assertEquals(other.id, api.setTransactionCategory(spent.id, other.id))
+            assertEquals(other.id, api.saveTransaction(spent.copy(categoryId = other.id)).categoryId)
             assertEquals(other.id, api.ledger().transactions.single { it.id == spent.id }.categoryId)
-            assertEquals(null, api.setTransactionCategory(spent.id, null))
-            assertEquals(spent.categoryId, api.setTransactionCategory(spent.id, spent.categoryId))
+            assertEquals(null, api.saveTransaction(spent.copy(categoryId = null)).categoryId)
+            assertEquals(spent, api.saveTransaction(spent))
             ledger.categories.firstOrNull { it.kind == com.alayshoo.nuo.finance.FlowKind.Income }?.let { income ->
-                val wrong = try { api.setTransactionCategory(spent.id, income.id); null } catch (e: ServerError) { e.code }
+                val wrong = try { api.saveTransaction(spent.copy(categoryId = income.id)); null } catch (e: ServerError) { e.code }
                 assertEquals("invalid_holding", wrong)
             }
         }
-        val noTx = try { api.setTransactionCategory(999_999, null); null } catch (e: ServerError) { e.code }
+        val noTx = try { api.saveTransaction(com.alayshoo.nuo.finance.Transaction(999_999, 1, java.time.LocalDate.of(2026, 1, 1), BigDecimal.ONE, "Gone", com.alayshoo.nuo.finance.TxKind.Income)); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", noTx)
         api.deleteGoal(goal.id)
         assertTrue(api.ledger().goals.none { it.id == goal.id })
@@ -110,6 +110,16 @@ class ServerEndToEnd {
         val bank = api.saveInstitution(com.alayshoo.nuo.finance.Institution(0, "E2E bank", com.alayshoo.nuo.finance.InstitutionType.Bank))
         val acct = api.saveProduct(com.alayshoo.nuo.finance.Product(0, bank.id, cls.id, "E2E account"))
         val snap = api.saveSnapshot(com.alayshoo.nuo.finance.Snapshot(acct.id, java.time.LocalDate.of(2026, 11, 30), BigDecimal("1250.50"), note = "Statement"))
+        // A transaction made by hand, edited in every field, then deleted.
+        val lunch = api.saveTransaction(
+            com.alayshoo.nuo.finance.Transaction(0, acct.id, java.time.LocalDate.of(2026, 11, 28), BigDecimal("-12.40"), "Lunch", com.alayshoo.nuo.finance.TxKind.Expense),
+        )
+        assertTrue(lunch.id > 0)
+        val refund = lunch.copy(date = java.time.LocalDate.of(2026, 11, 29), amount = BigDecimal("12.40"), description = "Refund", kind = com.alayshoo.nuo.finance.TxKind.Income, counterparty = "Café")
+        assertEquals(refund, api.saveTransaction(refund).copy(amount = BigDecimal("12.40")))
+        assertEquals("Refund", api.ledger().transactions.single { it.id == lunch.id }.description)
+        api.deleteHolding("transactions", lunch.id)
+        assertTrue(api.ledger().transactions.none { it.id == lunch.id })
         assertEquals(BigDecimal("1250.5"), snap.value)
         assertEquals("Statement", snap.note)
         val moved = api.saveSnapshot(snap.copy(value = BigDecimal("1300"), quantity = BigDecimal("2")))

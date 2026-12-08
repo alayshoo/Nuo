@@ -91,7 +91,7 @@ fun WidgetDetail(
     modifier: Modifier = Modifier,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
-    // A transaction opened from the list, to change its category.
+    // A transaction opened from the list, to edit it.
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(onBack = { if (editing) editing = false else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
@@ -640,7 +640,7 @@ private fun LazyListScope.txSection(txs: List<Transaction>, data: Analytics) {
     item(key = "tx") { Card { txs.take(ListLimit).forEach { TxLine(it, data.ledger) } } }
 }
 
-/** Opens a transaction listed on a page, to change its category; nothing where none is provided. */
+/** Opens a transaction listed on a page, to edit it; nothing where none is provided. */
 internal val LocalOpenTransaction = androidx.compose.runtime.staticCompositionLocalOf<((Transaction) -> Unit)?> { null }
 
 /** A transaction as on the Transactions page; tapping it opens it, where the page allows. */
@@ -657,6 +657,6 @@ internal fun TxLine(t: Transaction, ledger: Ledger) {
             else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 32.dp)
         },
         onClick = open?.let { { it(t) } },
-        onClickLabel = if (t.kind == TxKind.Expense || t.kind == TxKind.Income) "Change category" else "Open",
+        onClickLabel = "Edit",
     )
 }

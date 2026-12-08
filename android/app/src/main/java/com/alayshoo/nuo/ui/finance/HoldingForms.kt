@@ -99,8 +99,8 @@ internal sealed interface Form {
     data class Cat(override val id: Long, val parentId: Long = 0, val kind: FlowKind = FlowKind.Expense) : Form {
         override val code = "${if (kind == FlowKind.Income) "fn" else "fk"}$id.$parentId"
     }
-    /** A transaction, to put in another category. */
-    data class Tx(override val id: Long) : Form { override val code = "ft$id" }
+    /** A transaction; a new one goes in [productId] when it isn't 0. */
+    data class Tx(override val id: Long, val productId: Long = 0) : Form { override val code = "ft$id.$productId" }
 
     companion object {
         fun of(code: String): Form? {
@@ -112,7 +112,7 @@ internal sealed interface Form {
                 "fs" -> Snap(a, b)
                 "fk" -> Cat(a, b, FlowKind.Expense)
                 "fn" -> Cat(a, b, FlowKind.Income)
-                "ft" -> Tx(a)
+                "ft" -> Tx(a, b)
                 else -> null
             }
         }
@@ -184,7 +184,7 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                         is Form.Prod -> ProductForm(ledger, row as Product?, f.institutionId, onDismiss, onOpen)
                         is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
                         is Form.Cat -> CategoryForm(ledger, row as Category?, f.parentId, f.kind, onDismiss)
-                        is Form.Tx -> TransactionForm(ledger, row as Transaction, onDismiss, onOpen)
+                        is Form.Tx -> TransactionForm(ledger, row as Transaction?, f.productId, onDismiss, onOpen)
                     }
                 }
             }
@@ -267,86 +267,195 @@ private fun AssetClassForm(ledger: Ledger, old: AssetClass?, onDone: () -> Unit)
     }
 }
 
+/** What each kind is called here: an expense is spending. */
+internal val TxKind.shown: String get() = if (this == TxKind.Expense) "Spending" else label
+
+/** Which way the money goes for a new transaction of this kind, until the user says otherwise. */
+private val TxKind.out: Boolean get() = this == TxKind.Expense || this == TxKind.Fee || this == TxKind.Transfer
+
 /**
- * A transaction and its category: spending picks among the spending
- * categories, income among the income ones, top-level or sub; or none.
- * Tapping one saves it. Other kinds (transfers, trades, investment flows)
- * take no category.
+ * A transaction, all of it: what it was, how much and which way, its kind,
+ * its category (spending and income only), when, in which account, and who
+ * with. A new one starts as spending, today, in [productId] or the account
+ * used most.
  */
 @Composable
-private fun TransactionForm(ledger: Ledger, opened: Transaction, onDone: () -> Unit, onOpen: (String) -> Unit) {
-    // As it is now: a refresh or an approved change may have moved it since the sheet opened.
-    val t = ledger.transactions.firstOrNull { it.id == opened.id } ?: opened
+private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, onDone: () -> Unit, onOpen: (String) -> Unit) {
     val session = LocalSession.current
     val colors = MaterialTheme.colorScheme
-    val kind = when (t.kind) {
+    val usual = remember {
+        productId.takeIf { id -> ledger.products.any { it.id == id } }
+            ?: ledger.transactions.groupingBy { it.productId }.eachCount()
+                .filterKeys { id -> ledger.products.any { it.id == id && !it.archived } }
+                .maxByOrNull { it.value }?.key
+            ?: ledger.products.firstOrNull { !it.archived }?.id ?: 0L
+    }
+    var description by rememberSaveable { mutableStateOf(old?.description.orEmpty()) }
+    var out by rememberSaveable { mutableStateOf(old?.let { it.amount.signum() < 0 } ?: true) }
+    var value by rememberSaveable { mutableStateOf(old?.amount?.abs()?.let(::cents).orEmpty()) }
+    var kind by rememberSaveable { mutableStateOf(old?.kind ?: TxKind.Expense) }
+    // 0 is uncategorised.
+    var category by rememberSaveable { mutableStateOf(old?.categoryId ?: 0L) }
+    var date by rememberSaveable { mutableStateOf((old?.date ?: ledger.today).toString()) }
+    var product by rememberSaveable { mutableStateOf(old?.productId ?: usual) }
+    var counterparty by rememberSaveable { mutableStateOf(old?.counterparty.orEmpty()) }
+    var quantity by rememberSaveable { mutableStateOf(old?.quantity?.let(::plain).orEmpty()) }
+    // A category made from here ("New category") is the one meant: pick it once it lands.
+    var known by rememberSaveable { mutableStateOf<List<Long>?>(null) }
+    LaunchedEffect(ledger.categories) {
+        val waited = known ?: return@LaunchedEffect
+        ledger.categories.filter { it.id !in waited }.maxByOrNull { it.id }?.let { category = it.id; known = null }
+    }
+    val flow = when (kind) {
         TxKind.Expense -> FlowKind.Expense
         TxKind.Income -> FlowKind.Income
         else -> null
     }
-    // 0 is uncategorised. Tapping one saves it straight away and closes; tapping the one it has closes.
-    // The tapped one shows as picked only while it saves: if that fails, it's back to what is stored.
-    var choice by rememberSaveable { mutableStateOf<Long?>(null) }
-    // Forgotten once a save ends, so another save later can't show it again.
-    LaunchedEffect(session.busy) { if (!session.busy) choice = null }
-    val current = t.categoryId ?: 0L
-    val picked = choice?.takeIf { session.busy && (it == 0L || ledger.categories.any { c -> c.id == it }) } ?: current
-    fun pick(id: Long) {
-        if (session.busy) return
-        if (id == current) return onDone()
-        choice = id
-        session.setCategory(t, id.takeIf { it != 0L }) { onDone() }
+    // Only a category of the kind it is now: another kind's, or one deleted meanwhile, goes.
+    val fitting = category.takeIf { id -> flow != null && ledger.categories.any { it.id == id && it.kind == flow } }
+    val account = ledger.products.firstOrNull { it.id == product }
+    // Untouched, a prefilled figure is the stored one: "1234.567" must not be read back as thousands.
+    val size = if (old != null && value == cents(old.amount.abs())) old.amount.abs() else number(value, money = true)?.abs()
+    val units = when {
+        kind != TxKind.Trade || quantity.isBlank() -> null
+        old?.quantity != null && quantity == plain(old.quantity) -> old.quantity
+        else -> number(quantity)
     }
-    val product = ledger.products.firstOrNull { it.id == t.productId }
-    val where = product?.let { p -> listOfNotNull(ledger.institutions.firstOrNull { it.id == p.institutionId }?.name, p.name).distinct().joinToString(", ") }
-    Sheet(if (kind == null) "Transaction" else "Category") {
-        Text(t.description, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.padding(start = 4.dp))
-        Text(
-            listOfNotNull(
-                (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
-                DateLabel.format(t.date),
-                where,
-            ).joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
-            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+    val ready = description.isNotBlank() && size != null && size.signum() != 0 && account != null &&
+        (kind != TxKind.Trade || quantity.isBlank() || units != null)
+    Sheet(if (old == null) "New transaction" else "Transaction") {
+        Label("Description")
+        Field(description, { description = it }, "Like Pingo Doce or Salary", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+        Label("Amount" + if (account == null || account.currency == "EUR") "" else ", in ${account.currency}")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Money out", out) { out = true }
+            Chip("Money in", !out) { out = false }
+        }
+        Spacer(Modifier.height(8.dp))
+        Field(
+            value, { v -> value = decimalInput(v, signed = false) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            prefix = if (account == null || account.currency == "EUR") "€" else null,
         )
-        // Up here, where it's seen: the list below can run past the screen.
+        Label("Kind")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TxKind.entries.forEach { k ->
+                Chip(k.shown, k == kind) {
+                    kind = k
+                    // A new one follows its kind; an existing one keeps the direction it has.
+                    if (old == null) out = k.out
+                }
+            }
+        }
+        if (flow != null) {
+            Label("Category")
+            CategoryPicker(ledger, flow, fitting ?: 0L) { category = it }
+            Spacer(Modifier.height(6.dp))
+            Chip("+ " + (if (flow == FlowKind.Income) "New income category" else "New spending category"), false) {
+                known = ledger.categories.map { it.id }
+                onOpen(Form.Cat(0, kind = flow).code)
+            }
+        }
+        Label("Date")
+        DateField(date) { date = it }
+        Label("Account")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ledger.products.filter { !it.archived || it.id == product }.forEach { p ->
+                val at = ledger.institutions.firstOrNull { it.id == p.institutionId }?.name
+                Chip(if (at == null || at == p.name) p.name else "$at · ${p.name}", p.id == product) { product = p.id }
+            }
+        }
+        if (kind == TxKind.Trade) {
+            Label("Units bought, or sold with a minus")
+            Field(quantity, { v -> quantity = decimalInput(v) }, "Like 12.5 shares", KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        }
+        Label("Who with")
+        Field(counterparty, { counterparty = it }, "The shop, person or company, if you like", KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+        old?.transferGroup?.let { group ->
+            val other = ledger.transactions.firstOrNull { it.transferGroup == group && it.id != old.id }
+            val there = other?.let { o -> ledger.products.firstOrNull { it.id == o.productId }?.name }
+            Note(
+                "This is one side of a ${if (old.kind == TxKind.Trade) "trade" else "transfer"}. " +
+                    (if (there != null) "The other side, in $there, " else "The other side ") +
+                    "doesn't change with it.",
+            )
+        }
         Errors()
-        if (kind == null) {
-            val what = when (t.kind) {
-                TxKind.Transfer -> "a transfer"
-                TxKind.Trade -> "a trade"
-                TxKind.Dividend -> "a dividend"
-                TxKind.Interest -> "interest"
-                TxKind.Fee -> "a fee"
-                else -> t.kind.label.lowercase()
-            }
-            Note("Only spending and income go in a category. This one is $what.")
-            return@Sheet
+        SaveButton(old == null, ready) {
+            val signed = if (out) size!!.negate() else size!!
+            session.saveTransaction(
+                Transaction(
+                    id = old?.id ?: 0, productId = product, date = LocalDate.parse(date), amount = signed,
+                    description = description.trim(), kind = kind, counterparty = counterparty.trim(),
+                    categoryId = fitting, transferGroup = old?.transferGroup,
+                    quantity = if (kind == TxKind.Trade) units else old?.quantity,
+                ),
+            ) { onDone() }
         }
-        val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
-        // One choice across every group: at most one is picked.
-        Column(Modifier.selectableGroup()) {
-            tops.forEach { top ->
-                val hue = top.series.color
-                // Each group in its category's colour, as on the charts.
-                Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
-                    Spacer(Modifier.width(8.dp))
-                    Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // The top-level category itself, for what fits none of its sub-categories.
-                    HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
-                    ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
-                }
+        if (old != null) DeleteButton("Delete transaction", "Delete ${old.description}?") { session.deleteTransaction(old.id) { onDone() } }
+    }
+}
+
+/** An amount with its cents: "42.10", not "42.1". */
+private fun cents(d: java.math.BigDecimal): String = d.setScale(maxOf(2, d.stripTrailingZeros().scale()), java.math.RoundingMode.UNNECESSARY).toPlainString()
+
+/**
+ * The categories of one kind, each group in its colour as on the charts:
+ * the top-level category itself, for what fits none of its sub-categories,
+ * then those; and Uncategorised (0).
+ */
+@Composable
+private fun CategoryPicker(ledger: Ledger, kind: FlowKind, picked: Long, onPick: (Long) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    // One choice across every group: at most one is picked.
+    Column(Modifier.selectableGroup()) {
+        ledger.categories.filter { it.kind == kind && it.parentId == null }.forEachIndexed { i, top ->
+            val hue = top.series.color
+            Row(Modifier.padding(start = 4.dp, top = if (i == 0) 0.dp else 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
+                Spacer(Modifier.width(8.dp))
+                Text(top.name, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
-            Label("Or")
-            HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { pick(0L) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { onPick(top.id) }
+                ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { onPick(s.id) } }
+            }
         }
-        // An action, not a choice: it opens the form for a new one.
-        Spacer(Modifier.height(6.dp))
-        Chip("+ " + (if (kind == FlowKind.Income) "New income category" else "New spending category"), false) { onOpen(Form.Cat(0, kind = kind).code) }
+        Spacer(Modifier.height(14.dp))
+        HueChip("Uncategorised", colors.onSurfaceVariant, picked == 0L) { onPick(0L) }
+    }
+}
+
+/** A date that opens a calendar when tapped. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DateField(date: String, onDate: (String) -> Unit) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    Text(
+        DateLabel.format(LocalDate.parse(date)),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClickLabel = "Change the date") { picking = true }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    )
+    if (picking) {
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { onDate(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) }
+                    picking = false
+                }) { Text("Done") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DatePicker(state) }
     }
 }
 
@@ -523,7 +632,6 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
     var value by rememberSaveable { mutableStateOf(old?.value?.let(::plain).orEmpty()) }
     var quantity by rememberSaveable { mutableStateOf(old?.quantity?.let(::plain).orEmpty()) }
     var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }
-    var picking by rememberSaveable { mutableStateOf(false) }
     // Untouched, a prefilled figure is the stored one: "1234.567" must not be read back as thousands.
     val amount = if (old != null && value == plain(old.value)) old.value else number(value, money = true)
     val units = when {
@@ -535,18 +643,7 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
     Sheet(if (old == null) "New snapshot" else "Edit snapshot") {
         Text(product.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp))
         Label("Date")
-        Text(
-            DateLabel.format(LocalDate.parse(date)),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .clickable(onClickLabel = "Change the date") { picking = true }
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-        )
+        DateField(date) { date = it }
         // What is owed reads as on the statement, a positive amount; a card in credit can go below zero.
         Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == "EUR") "" else ", in ${product.currency}")
         Field(
@@ -564,21 +661,6 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
             ) { onDone() }
         }
         if (old != null) DeleteButton("Delete snapshot", "Delete the snapshot of ${DateLabel.format(old.date)}?") { session.deleteSnapshot(old.id) { onDone() } }
-    }
-    if (picking) {
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-        )
-        DatePickerDialog(
-            onDismissRequest = { picking = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString() }
-                    picking = false
-                }) { Text("Done") }
-            },
-            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
-        ) { DatePicker(state) }
     }
 }
 

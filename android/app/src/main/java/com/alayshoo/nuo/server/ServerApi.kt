@@ -6,6 +6,7 @@ import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.Dispatchers
@@ -190,11 +191,17 @@ class ServerApi(address: String, var token: String? = null) {
     private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
         (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
 
-    /** Puts a transaction in [categoryId], or leaves it uncategorised when null: the category it now has. */
-    suspend fun setTransactionCategory(id: Long, categoryId: Long?): Long? =
-        save("transactions", id, buildJsonObject { put("category_id", categoryId) }).longOrNull("category_id")
+    /** Every field the user can change; the server keeps the transfer group and exchange rate. */
+    suspend fun saveTransaction(t: Transaction): Transaction = LedgerJson.transaction(
+        save("transactions", t.id, buildJsonObject {
+            put("product_id", t.productId); put("date", t.date.toString()); put("amount", t.amount.toPlainString())
+            put("description", t.description); put("counterparty", t.counterparty); put("kind", t.kind.name.lowercase())
+            put("category_id", t.categoryId)
+            put("quantity", t.quantity?.toPlainString()?.let(::JsonPrimitive) ?: JsonNull)
+        }),
+    )
 
-    /** [kind] is `asset_classes`, `categories`, `institutions`, `products` or `snapshots`. */
+    /** [kind] is `asset_classes`, `categories`, `institutions`, `products`, `snapshots` or `transactions`. */
     suspend fun deleteHolding(kind: String, id: Long) {
         request("DELETE", "/v1/finance/$kind/$id")
     }

@@ -297,9 +297,11 @@ private fun ProductPage(ledger: Ledger, id: Long, onForm: (String) -> Unit) {
                     }
                 }
             }
-            if (txs.isNotEmpty()) {
-                item(key = "tx-title") { Section("Transactions") }
-                item(key = "tx") {
+            item(key = "tx-title") { SetupHeader("Transactions", "Add transaction") { onForm(Form.Tx(0, productId = id).code) } }
+            item(key = "tx") {
+                if (txs.isEmpty()) {
+                    Intro("No transactions yet. Add them one by one here, or ask Nuo to read a statement.")
+                } else {
                     Card {
                         (if (allTx) txs else txs.take(Shown)).forEach { TxLine(it, ledger) }
                         if (txs.size > Shown && !allTx) ShowAll(txs.size) { allTx = true }

@@ -407,14 +407,22 @@ class Session(
         onDone(saved)
     }
 
-    /** Puts [t] in [categoryId], a category of its own kind, or leaves it uncategorised when null. */
-    fun setCategory(t: Transaction, categoryId: Long?, onDone: () -> Unit = {}) = run {
+    /** A category only for spending or income, and of its own kind; id 0 makes a new one. */
+    fun saveTransaction(t: Transaction, onDone: (Transaction) -> Unit = {}) = run {
         val saved = if (demoMode) {
-            val kind = categoryId?.let { id -> ledgerNow.categories.firstOrNull { it.id == id }?.kind }
-            demoCheck(categoryId == null || (kind != null && kind.name == t.kind.name), "that category doesn't fit this transaction")
-            categoryId
-        } else holding(t.id) { it.setTransactionCategory(t.id, categoryId) }
-        updateLedger { l -> l.copy(transactions = l.transactions.map { if (it.id == t.id) it.copy(categoryId = saved) else it }) }
+            val kind = t.categoryId?.let { id -> ledgerNow.categories.firstOrNull { it.id == id }?.kind }
+            demoCheck(t.categoryId == null || (kind != null && kind.name == t.kind.name), "that category doesn't fit this transaction")
+            demoCheck(t.amount.signum() != 0, "amount can't be zero")
+            if (t.id != 0L) t else t.copy(id = nextId(ledgerNow.transactions.map { it.id }))
+        } else holding(t.id) { it.saveTransaction(t) }
+        updateLedger { l -> l.copy(transactions = l.transactions.upsert(saved) { it.id }) }
+        onDone(saved)
+    }
+
+    /** Only this one: the other side of a transfer or trade stays. */
+    fun deleteTransaction(id: Long, onDone: () -> Unit = {}) = run {
+        if (!demoMode) holding(id) { it.deleteHolding("transactions", id) }
+        updateLedger { l -> l.copy(transactions = l.transactions.filter { it.id != id }) }
         onDone()
     }
 

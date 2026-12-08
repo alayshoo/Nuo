@@ -92,7 +92,10 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
         }
         NuoTopBar(
             title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
-            actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
+            actions = {
+                if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true })
+                if (page == FinancePage.Transactions) NuoIconButton(R.drawable.ic_plus, "New transaction", onClick = { form = Form.Tx(0).code })
+            },
         )
         if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
         if (page == FinancePage.Setup || page == FinancePage.Transactions) HoldingForm(form, ledger, onCode = { form = it })
@@ -181,7 +184,7 @@ private enum class TxFilter(val label: String, val kinds: Set<TxKind>) {
 
 private val MonthHeader = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.UK)
 
-/** Every transaction, newest first, by month; searchable and filtered by kind. Tapping one opens it, to change its category. */
+/** Every transaction, newest first, by month; searchable and filtered by kind. Tapping one opens it to edit. */
 @Composable
 private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -238,7 +241,7 @@ private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
                             },
                             onClick = { onForm(Form.Tx(t.id).code) },
-                            onClickLabel = if (t.kind == TxKind.Expense || t.kind == TxKind.Income) "Change category" else "Open",
+                            onClickLabel = "Edit",
                         )
                     }
                 }

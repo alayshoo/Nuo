@@ -76,7 +76,7 @@ pub struct Snapshot {
     pub record_id: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Transaction {
     pub id: i64,
     pub product_id: i64,
