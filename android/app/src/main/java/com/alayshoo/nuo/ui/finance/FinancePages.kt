@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -345,7 +346,7 @@ private fun Tag(text: String, onClick: (() -> Unit)? = null) {
     Text(
         text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
         modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer)
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Edit $text", onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Edit $text", role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
@@ -386,18 +387,29 @@ private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
         for (kind in FlowKind.entries) {
             val tops = ledger.categories.filter { it.parentId == null && it.kind == kind }
             item {
-                SetupHeader(if (kind == FlowKind.Expense) "Spending categories" else "Income categories", "Add category") {
+                SetupHeader(if (kind == FlowKind.Expense) "Spending categories" else "Income categories", if (kind == FlowKind.Expense) "Add a spending category" else "Add an income category") {
                     onForm(Form.Cat(0, kind = kind).code)
                 }
             }
             item {
                 Card {
+                    if (tops.isEmpty()) {
+                        Text(
+                            "None yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        )
+                    }
                     tops.forEach { top -> CategoryRow(ledger, top, onForm) }
                 }
             }
         }
     }
 }
+
+/** "Add asset class" shows as "Asset class"; "Add a spending category", said in full to TalkBack, shows as "Category". */
+private fun visible(action: String): String =
+    (if (action.startsWith("Add a ") || action.startsWith("Add an ")) action.substringAfterLast(' ') else action.removePrefix("Add "))
+        .replaceFirstChar { it.uppercase() }
 
 @Composable
 internal fun SetupHeader(title: String, action: String, onClick: () -> Unit = {}) {
@@ -410,7 +422,7 @@ internal fun SetupHeader(title: String, action: String, onClick: () -> Unit = {}
         ) {
             Icon(painterResource(R.drawable.ic_plus), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(action.removePrefix("Add ").replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+            Text(visible(action), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
         }
     }
 }
@@ -438,7 +450,7 @@ private fun CategoryRow(ledger: Ledger, top: Category, onForm: (String) -> Unit)
         ) {
             subs.forEach { s -> Tag(s.name) { onForm(Form.Cat(s.id).code) } }
             Row(
-                Modifier.clip(CircleShape).clickable(onClickLabel = "Add a sub-category to ${top.name}") { onForm(Form.Cat(0, parentId = top.id).code) }
+                Modifier.clip(CircleShape).clickable(onClickLabel = "Add a sub-category to ${top.name}", role = Role.Button) { onForm(Form.Cat(0, parentId = top.id).code) }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

@@ -376,7 +376,7 @@ pub fn update_category(conn: &Connection, id: i64, change: CategoryChange) -> Re
 /// move up to its parent; a top-level one's are left uncategorised.
 pub fn delete_category(conn: &Connection, id: i64) -> Result<()> {
     // The checks and the delete in one transaction, so a sub-category added meanwhile is a conflict, not a failure.
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let c = category(&tx, id)?.ok_or(HoldingError::NotFound)?;
     let subs: i64 = tx.query_row(
         "SELECT count(*) FROM categories WHERE parent_id = ?1",
