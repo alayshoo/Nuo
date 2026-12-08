@@ -50,6 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.width
+import com.alayshoo.nuo.R
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Icon
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -314,11 +320,17 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
         }
         val tops = ledger.categories.filter { it.kind == kind && it.parentId == null }
         tops.forEach { top ->
-            Label(top.name)
+            val hue = top.series.color
+            // Each group in its category's colour, as on the charts.
+            Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(hue))
+                Spacer(Modifier.width(8.dp))
+                Text(top.name, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The top-level category itself, for what fits none of its sub-categories.
-                Chip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, picked == top.id) { pick(top.id) }
-                ledger.categories.filter { it.parentId == top.id }.forEach { s -> Chip(s.name, picked == s.id) { pick(s.id) } }
+                HueChip(if (ledger.categories.any { it.parentId == top.id }) "${top.name}, in general" else top.name, hue, picked == top.id) { pick(top.id) }
+                ledger.categories.filter { it.parentId == top.id }.forEach { s -> HueChip(s.name, hue, picked == s.id) { pick(s.id) } }
             }
         }
         Label("Or")
@@ -326,6 +338,30 @@ private fun TransactionForm(ledger: Ledger, t: Transaction, onDone: () -> Unit, 
             Chip("Uncategorised", picked == 0L) { pick(0L) }
             Chip(if (kind == FlowKind.Income) "New income category" else "New spending category", false) { onOpen(Form.Cat(0, kind = kind).code) }
         }
+    }
+}
+
+/**
+ * A category to pick, tinted in its colour; picked, it fills with it. Text on
+ * a filled chip is dark or white, whichever reads on that colour.
+ */
+@Composable
+private fun HueChip(label: String, hue: Color, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val ink = if (hue.luminance() > 0.3f) Color(0xFF1A1C1C) else Color.White
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(if (selected) hue else hue.copy(alpha = 0.14f))
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) ink else colors.onSurface)
     }
 }
 

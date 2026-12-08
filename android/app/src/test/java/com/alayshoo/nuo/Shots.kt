@@ -105,7 +105,7 @@ class Shots {
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
-        "txn_sheet", "txn_saved", "txn_transfer", "txn_widget_sheet", "txn_widget_saved",
+        "txn_sheet", "txn_saved", "txn_transfer", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -295,6 +295,7 @@ class Shots {
         }
         compose.onNodeWithTag("widget-largest").performClick()
         advance(1_500)
+        save("txn_widget_list")
         // The list leaves rent and bills out: the first expense it has, put under Utilities.
         compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasText("›", substring = true))[0].performClick()
         advance(1_500)
