@@ -231,7 +231,7 @@ private fun ProductLine(ledger: Ledger, p: Product, value: Double, onClick: () -
         subtitle = listOfNotNull(c?.name, p.identifier.ifBlank { null }, if (p.archived) "Archived" else null).joinToString(" · "),
         trailing = money(value, currency = p.currency),
         trailingSub = when {
-            p.currency != ledger.currency -> ledger.fx.convert(value, p.currency, ledger.currency)?.let { "≈ " + money(it) } ?: "no rate yet"
+            p.currency != ledger.currency -> (ledger.fx.convert(value, p.currency, ledger.currency)?.let { "≈ " + money(it) } ?: "no rate yet") + if (c?.isLiability == true) " owed" else ""
             c?.isLiability == true -> "owed"
             else -> ledger.snapshots.lastOrNull { it.productId == p.id }?.let { "on ${shortDate(it.date)}" }
         },

@@ -681,7 +681,7 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
         Label("Date")
         DateField(date) { date = it }
         // What is owed reads as on the statement, a positive amount; a card in credit can go below zero.
-        Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == "EUR") "" else ", in ${product.currency}")
+        Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == ledger.currency) "" else ", in ${product.currency}")
         Field(
             value, { v -> value = decimalInput(v) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
             prefix = currencySign(product.currency).trim(),
@@ -915,9 +915,12 @@ private fun CommitBar(
     val freeEnd = total - others
     val onAmountNow by rememberUpdatedState(onAmount)
     val snapsNow by rememberUpdatedState(snaps)
-    // Whole units, or cents when the account holds very little.
-    val step = if (total >= 200) java.math.BigDecimal.ONE else java.math.BigDecimal("0.01")
+    // Read when a touch lands, not when the touch handlers were made: picking another account changes it.
+    val totalNow by rememberUpdatedState(total)
     fun at(x: Float, width: Float) {
+        val total = totalNow
+        // Whole units, or cents when the account holds very little.
+        val step = if (total >= 200) java.math.BigDecimal.ONE else java.math.BigDecimal("0.01")
         val raw = (x / width).coerceIn(0f, 1f).toDouble() * total
         val near = snapsNow.firstOrNull { kotlin.math.abs(it.toDouble() - raw) <= total * 0.025 }
         onAmountNow(near ?: java.math.BigDecimal(raw).divide(step, 0, java.math.RoundingMode.HALF_UP).multiply(step).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it })

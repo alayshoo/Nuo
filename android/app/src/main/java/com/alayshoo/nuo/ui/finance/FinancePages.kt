@@ -85,7 +85,7 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
     BackHandler(onBack = { if (open != null) goal = null else onBack() })
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     Box(modifier.fillMaxSize()) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalOpenGoal provides { goal = it }) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenGoal provides remember { { id: Long -> goal = id } }) {
             when (page) {
                 FinancePage.Holdings -> {}
                 FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
@@ -393,7 +393,9 @@ private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
                     onClickLabel = "Change",
                 )
                 // Accounts in a currency with no rate can't be added up with the rest.
-                val stuck = ledger.products.filter { !ledger.fx.canConvert(it.currency) || !ledger.fx.canConvert(ledger.currency) }.map { it.currency }.distinct()
+                // The main currency itself, when it has no rate; otherwise the open accounts' currencies that have none.
+                val stuck = if (!ledger.fx.canConvert(ledger.currency)) listOf(ledger.currency)
+                else ledger.products.filter { !it.archived && !ledger.fx.canConvert(it.currency) }.map { it.currency }.distinct()
                 Text(
                     when {
                         stuck.isNotEmpty() -> "No exchange rate for ${stuck.joinToString(", ")} yet, so totals leave those accounts out."

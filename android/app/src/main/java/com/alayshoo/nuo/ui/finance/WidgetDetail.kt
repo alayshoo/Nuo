@@ -97,6 +97,9 @@ fun WidgetDetail(
     BackHandler(onBack = { if (editing) editing = false else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
+    // A goal deleted from here leaves nothing to show: back to where it was opened from.
+    val goalGone = (widget.kind as? WidgetKind.Goal)?.let { ledger.goal(it.id) == null } == true
+    androidx.compose.runtime.LaunchedEffect(goalGone) { if (goalGone) onBack() }
     Box(modifier.fillMaxSize().testTag("detail-${widget.id}")) {
         val range: @Composable () -> Unit = { PeriodToggle(period, { period = it }) }
         androidx.compose.runtime.CompositionLocalProvider(LocalOpenTransaction provides { t -> form = Form.Tx(t.id).code }) { Page {

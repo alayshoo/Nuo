@@ -382,6 +382,7 @@ class Session(
             val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
             val p = l.products.firstOrNull { it.id == productId }
             demoCheck(p != null, "there is no such product")
+            demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
             demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
             demoCheck(amount.signum() >= 0, "the amount can't be below 0")
             val rest = g.sources.filter { it.productId != productId }
@@ -443,6 +444,12 @@ class Session(
 
     fun saveProduct(p: Product, onDone: (Product) -> Unit = {}) = run {
         val saved = if (demoMode) {
+            // As the server: a product that feeds goals keeps its currency and can't become a debt.
+            val was = ledgerNow.products.firstOrNull { it.id == p.id }
+            if (was != null && ledgerNow.goalsFedBy(p.id).isNotEmpty()) {
+                demoCheck(was.currency == p.currency, "it feeds goals, so its currency can't change")
+                demoCheck(ledgerNow.assetClasses.none { it.id == p.assetClassId && it.isLiability }, "it feeds goals, so it can't become a debt")
+            }
             if (p.id != 0L) p else p.copy(id = nextId(ledgerNow.products.map { it.id }))
         } else holding(p.id) { it.saveProduct(p) }
         updateLedger { l -> l.copy(products = l.products.upsert(saved) { it.id }) }
@@ -617,9 +624,10 @@ class Session(
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
         val loaded = try {
             // The main currency first: the ledger's totals are shown in it.
-            val s = server { it.settings() }
-            if (gen == generation) settings = s
-            FinanceState.Loaded(server { it.ledger(s.currency) })
+            // Without settings, the last main currency known still gets the ledger.
+            val s = try { server { it.settings() } } catch (e: SignedOut) { throw e } catch (e: Exception) { null }
+            if (s != null && gen == generation) settings = s
+            FinanceState.Loaded(server { it.ledger(s?.currency ?: settings?.currency ?: (finance as? FinanceState.Loaded)?.ledger?.currency ?: "EUR") })
         } catch (e: SignedOut) {
             return
         } catch (e: Exception) {
