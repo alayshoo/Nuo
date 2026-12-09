@@ -276,7 +276,8 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
             val (title, body) = when (state) {
                 HealthState.Checking -> "Looking for Health Connect" to "Where your phone and watch keep what they record."
                 is HealthState.Unavailable ->
-                    if (state.updateNeeded) "Health Connect needs an update" to "Update it from the Play Store, then come back here."
+                    if (state.unsupported) "Health Connect needs a newer Android" to "It works from Android 9 on. This phone's version is too old to have it."
+                    else if (state.updateNeeded) "Health Connect needs an update" to "Update it from the Play Store, then come back here."
                     else "Health Connect isn't on this phone" to "It's where apps and watches keep steps, sleep, heart rate and the rest. Install it, then come back here."
                 HealthState.NotAllowed -> "Your health, in one place" to "Nuo can read what Health Connect already knows: activity, heart, sleep, body, vitals, nutrition and more. It only reads, and for now nothing leaves your phone."
                 is HealthState.Failed -> "Couldn't read Health Connect" to state.message
@@ -290,7 +291,7 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
                 AreaDots()
             }
             val action = when (state) {
-                is HealthState.Unavailable -> (if (state.updateNeeded) "Update Health Connect" else "Get Health Connect") to onGet
+                is HealthState.Unavailable -> if (state.unsupported) null else (if (state.updateNeeded) "Update Health Connect" else "Get Health Connect") to onGet
                 HealthState.NotAllowed -> "Choose what to share" to onAllow
                 is HealthState.Failed -> "Try again" to onRetry
                 else -> null

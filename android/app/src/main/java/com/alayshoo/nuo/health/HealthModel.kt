@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Whether Health Connect is on this phone. */
-enum class HealthAvailability { Available, UpdateNeeded, Missing }
+enum class HealthAvailability { Available, UpdateNeeded, Missing, Unsupported }
 
 /** Where health data comes from: Health Connect on a phone, a made-up week in the screenshots. */
 interface HealthSource {
@@ -26,8 +26,8 @@ interface HealthSource {
 
 sealed interface HealthState {
     data object Checking : HealthState
-    /** No Health Connect, or one too old to talk to. */
-    data class Unavailable(val updateNeeded: Boolean) : HealthState
+    /** No Health Connect, one too old to talk to, or an Android too old to have it at all. */
+    data class Unavailable(val updateNeeded: Boolean, val unsupported: Boolean = false) : HealthState
     /** Health Connect is there, but Nuo may not read anything from it yet. */
     data object NotAllowed : HealthState
     /**
@@ -52,17 +52,26 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
 
     private var job: Job? = null
     private var readAt: Instant? = null
+    /** A read asked for while one was running, maybe with other permissions: done once that one ends. */
+    private var again = false
+
+    /** The next refresh reads whatever its age: after a trip to Health Connect's settings, say. */
+    fun expire() { readAt = null }
 
     /** Checks and reads again, unless the last read is fresher than [maxAge]. */
     fun refresh(maxAge: Duration = Duration.ZERO) {
+        if (job?.isActive == true) {
+            if (maxAge == Duration.ZERO || readAt == null) again = true
+            return
+        }
         val last = readAt
-        if (job?.isActive == true) return
         if (last != null && Duration.between(last, Instant.now()) < maxAge && state is HealthState.Loaded) return
         job = scope.launch {
             try {
                 when (source.availability()) {
                     HealthAvailability.Missing -> { state = HealthState.Unavailable(updateNeeded = false); return@launch }
                     HealthAvailability.UpdateNeeded -> { state = HealthState.Unavailable(updateNeeded = true); return@launch }
+                    HealthAvailability.Unsupported -> { state = HealthState.Unavailable(updateNeeded = false, unsupported = true); return@launch }
                     HealthAvailability.Available -> {}
                 }
                 wanted = source.wanted()
@@ -79,6 +88,9 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
                 val loaded = state as? HealthState.Loaded
                 state = loaded?.copy(refreshing = false) ?: HealthState.Failed(e.message ?: e.javaClass.simpleName)
             }
+        }
+        job?.invokeOnCompletion { cause ->
+            if (cause == null && again) { again = false; refresh() }
         }
     }
 

@@ -70,7 +70,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     private val zone: ZoneId get() = ZoneId.systemDefault()
     private val client by lazy { HealthConnectClient.getOrCreate(context) }
 
-    override suspend fun availability(): HealthAvailability = when (HealthConnectClient.getSdkStatus(context)) {
+    override suspend fun availability(): HealthAvailability = if (android.os.Build.VERSION.SDK_INT < 28) HealthAvailability.Unsupported else when (HealthConnectClient.getSdkStatus(context)) {
         HealthConnectClient.SDK_AVAILABLE -> HealthAvailability.Available
         HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> HealthAvailability.UpdateNeeded
         else -> HealthAvailability.Missing
@@ -96,25 +96,25 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
         // Cumulative types, one aggregation per record type.
         val sums = Sums.filter { can(it.type) }.map { s ->
-            async { runCatching { daily(s.metrics.map { it.second }.toSet(), start, today) }.getOrNull()?.let { s to it } }
+            async { attempt { daily(s.metrics.map { it.second }.toSet(), start, today) }?.let { s to it } }
         }
-        val heart = if (can(HeartRateRecord::class)) async { runCatching { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) }.getOrNull() } else null
+        val heart = if (can(HeartRateRecord::class)) async { attempt { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) } } else null
 
         // Measured types, read as records.
         val measured = Measures.filter { can(it.type) }.map { m ->
-            async { runCatching { m.read(this@HealthConnectSource, start, today) }.getOrDefault(emptyMap()) }
+            async { attempt { m.read(this@HealthConnectSource, start, today) }.orEmpty() }
         }
-        val sleep = if (can(SleepSessionRecord::class)) async { runCatching { nights(start, today) }.getOrDefault(emptyList()) } else null
-        val workouts = if (can(ExerciseSessionRecord::class)) async { runCatching { workouts(start, today) }.getOrDefault(emptyList()) } else null
+        val sleep = if (can(SleepSessionRecord::class)) async { attempt { nights(start, today) }.orEmpty() } else null
+        val workouts = if (can(ExerciseSessionRecord::class)) async { attempt { workouts(start, today) }.orEmpty() } else null
         val mindful = if (can(MindfulnessSessionRecord::class)) async {
-            runCatching {
+            attempt {
                 records(MindfulnessSessionRecord::class, start, today)
-                    .groupBy { date(it.endTime) }
+                    .groupBy { date(it.startTime) }
                     .map { (d, s) -> DayValue(d, s.sumOf { java.time.Duration.between(it.startTime, it.endTime).seconds } / 60.0) }
                     .sortedBy { it.date }
-            }.getOrDefault(emptyList())
+            }.orEmpty()
         } else null
-        val cycle = async { runCatching { cycle(granted, start, today) }.getOrDefault(emptyList()) }
+        val cycle = async { cycle(granted, start, today) }
 
         sums.awaitAll().filterNotNull().forEach { (s, groups) ->
             s.metrics.forEach { (metric, aggregate, convert) ->
@@ -151,14 +151,14 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             ),
         ).map { it.startTime.toLocalDate() to it.result }
 
-    /** Every record of a type between the two days, all pages. */
+    /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
     internal suspend fun <T : Record> records(type: KClass<T>, start: LocalDate, end: LocalDate): List<T> {
         val filter = TimeRangeFilter.between(start.atStartOfDay(zone).toInstant(), end.plusDays(1).atStartOfDay(zone).toInstant())
         val out = mutableListOf<T>()
         var token: String? = null
         var pages = 0
         do {
-            val response = client.readRecords(ReadRecordsRequest(type, filter, pageSize = 5000, pageToken = token))
+            val response = client.readRecords(ReadRecordsRequest(type, filter, ascendingOrder = false, pageSize = 5000, pageToken = token))
             out += response.records
             token = response.pageToken
         } while (token != null && ++pages < MaxPages)
@@ -173,7 +173,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
                 s.startTime, s.endTime, date(s.endTime),
                 s.stages.sortedBy { it.startTime }.map { SleepSpan(it.startTime, it.endTime, stage(it.stage)) },
             )
-        }.filter { !it.date.isBefore(start) }.sortedBy { it.end }
+        }.filter { !it.date.isBefore(start) }.distinctSpans({ it.start }, { it.end }, { it.asleep }).sortedBy { it.end }
 
     private fun stage(type: Int): SleepStage = when (type) {
         SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> SleepStage.Awake
@@ -187,24 +187,29 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     private suspend fun workouts(start: LocalDate, end: LocalDate): List<Workout> =
         records(ExerciseSessionRecord::class, start, end)
             .map { Workout(it.startTime, it.endTime, date(it.startTime), exerciseName(it.exerciseType), it.title?.takeIf(String::isNotBlank)) }
+            .distinctSpans({ it.start }, { it.end }, { it.length })
             .sortedBy { it.start }
 
     private suspend fun cycle(granted: Set<String>, start: LocalDate, end: LocalDate): List<CycleDay> {
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
         val days = sortedMapOf<LocalDate, CycleDay>()
         fun update(d: LocalDate, f: (CycleDay) -> CycleDay) { days[d] = f(days[d] ?: CycleDay(d)) }
-        if (can(MenstruationPeriodRecord::class)) records(MenstruationPeriodRecord::class, start, end).forEach { p ->
+        // Each type on its own: one that fails doesn't take the others with it.
+        suspend fun <T : Record> each(type: KClass<T>, f: (T) -> Unit) {
+            if (can(type)) attempt { records(type, start, end) }?.forEach(f)
+        }
+        each(MenstruationPeriodRecord::class) { p ->
             var d = date(p.startTime)
             val last = date(p.endTime.minusMillis(1))
             while (!d.isAfter(last)) { update(d) { it.copy(period = true) }; d = d.plusDays(1) }
         }
-        if (can(MenstruationFlowRecord::class)) records(MenstruationFlowRecord::class, start, end).forEach { r ->
+        each(MenstruationFlowRecord::class) { r ->
             update(date(r.time)) { it.copy(period = true, flow = r.flow) }
         }
-        if (can(IntermenstrualBleedingRecord::class)) records(IntermenstrualBleedingRecord::class, start, end).forEach { r ->
+        each(IntermenstrualBleedingRecord::class) { r ->
             update(date(r.time)) { it.copy(spotting = true) }
         }
-        if (can(OvulationTestRecord::class)) records(OvulationTestRecord::class, start, end).forEach { r ->
+        each(OvulationTestRecord::class) { r ->
             val positive = when (r.result) {
                 OvulationTestRecord.RESULT_POSITIVE, OvulationTestRecord.RESULT_HIGH -> true
                 OvulationTestRecord.RESULT_NEGATIVE -> false
@@ -212,7 +217,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             }
             if (positive != null) update(date(r.time)) { it.copy(ovulation = (it.ovulation == true) || positive) }
         }
-        if (can(SexualActivityRecord::class)) records(SexualActivityRecord::class, start, end).forEach { r ->
+        each(SexualActivityRecord::class) { r ->
             update(date(r.time)) { it.copy(intimacy = true) }
         }
         return days.values.toList()
@@ -319,4 +324,25 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             else -> "Workout"
         }
     }
+}
+
+/** A failed read gives nothing, but a cancelled one still stops. */
+private inline fun <T> attempt(block: () -> T): T? = try {
+    block()
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Exception) {
+    null
+}
+
+/**
+ * Two apps can write the same night or workout (a watch and a sleep app, say).
+ * Where sessions overlap, keep the one that holds the most, so a day isn't counted twice.
+ */
+internal fun <T> List<T>.distinctSpans(start: (T) -> Instant, end: (T) -> Instant, weight: (T) -> java.time.Duration): List<T> {
+    val kept = mutableListOf<T>()
+    sortedByDescending(weight).forEach { s ->
+        if (kept.none { k -> start(s) < end(k) && start(k) < end(s) }) kept += s
+    }
+    return kept
 }

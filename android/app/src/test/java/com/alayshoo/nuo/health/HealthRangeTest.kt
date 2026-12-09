@@ -105,4 +105,20 @@ class HealthRangeTest {
         assertNull(HealthWidgetStore.decode("x|2|1|stat:no-such-metric"))
         assertNull(HealthWidgetStore.decode("garbage"))
     }
+
+    @Test
+    fun overlappingSessionsCountOnce() {
+        val t = java.time.Instant.parse("2026-12-03T23:00:00Z")
+        val watch = t to t.plusSeconds(8 * 3600)
+        val app = t.plusSeconds(600) to t.plusSeconds(7 * 3600)
+        val nap = t.plusSeconds(14 * 3600) to t.plusSeconds(15 * 3600)
+        val kept = listOf(app, nap, watch).distinctSpans({ it.first }, { it.second }, { java.time.Duration.between(it.first, it.second) })
+        assertEquals(setOf(watch, nap), kept.toSet())
+    }
+
+    @Test
+    fun yearStartsWithItsFirstMonth() {
+        val r = HealthRange(HealthData.empty(today), HealthPeriod.Year)
+        assertEquals(r.spans().first().first, r.start)
+    }
 }

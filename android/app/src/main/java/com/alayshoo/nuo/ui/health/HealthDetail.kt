@@ -236,7 +236,7 @@ private fun ColumnScope.sleepDetail(range: HealthRange, toggle: @Composable () -
             ListRow(
                 dayLabel(n.date, data.today).let { if (it == "Today") "Last night" else it },
                 hoursMinutes(n.asleep), "${clockLabel(n.start)} – ${clockLabel(n.end)}", HealthArea.Sleep,
-                fraction = n.asleep.seconds / longest,
+                fraction = if (longest > 0f) n.asleep.seconds / longest else 0f,
             )
         }
     }

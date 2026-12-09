@@ -22,7 +22,8 @@ data class Bucket(val start: LocalDate, val end: LocalDate, val value: Double?, 
 /** What a range of days says about each metric. */
 class HealthRange(val data: HealthData, val period: HealthPeriod) {
     val end: LocalDate = data.today
-    val start: LocalDate = end.minusDays(period.days - 1)
+    /** A year starts on the 1st, eleven months back, so its total and its twelve months agree. */
+    val start: LocalDate = if (period == HealthPeriod.Year) end.withDayOfMonth(1).minusMonths(11) else end.minusDays(period.days - 1)
 
     fun days(metric: HealthMetric): List<DayValue> =
         data.days[metric].orEmpty().filter { !it.date.isBefore(start) && !it.date.isAfter(end) }

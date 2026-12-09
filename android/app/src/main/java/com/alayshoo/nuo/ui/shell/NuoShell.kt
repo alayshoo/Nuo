@@ -521,7 +521,7 @@ private fun Shell(
                         state = health.state,
                         onAllow = { setMenu(false); allowHealth() },
                         onRefresh = { health.refresh() },
-                        onOpenHealthConnect = { open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
+                        onOpenHealthConnect = { health.expire(); open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

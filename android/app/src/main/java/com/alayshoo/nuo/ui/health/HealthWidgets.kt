@@ -109,7 +109,7 @@ val HealthWidgetKind.defaultSize: Pair<Int, Int>
 fun HealthData.has(kind: HealthWidgetKind): Boolean = when (kind) {
     is HealthWidgetKind.Stat -> has(kind.metric)
     is HealthWidgetKind.Trend -> has(kind.metric)
-    HealthWidgetKind.LastNight -> nights.isNotEmpty()
+    HealthWidgetKind.LastNight -> lastNight != null
     HealthWidgetKind.BloodPressure -> has(HealthMetric.Systolic)
     HealthWidgetKind.Workouts -> workouts.isNotEmpty()
     HealthWidgetKind.Cycle -> cycle.isNotEmpty()
@@ -145,7 +145,7 @@ class HealthWidgetStore(context: Context, private val defaults: List<HealthWidge
     private val prefs = context.getSharedPreferences("health", Context.MODE_PRIVATE)
 
     fun load(): List<HealthWidget> =
-        prefs.getString(KEY, null)?.lines()?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() } ?: defaults
+        prefs.getString(KEY, null)?.let { s -> if (s.isEmpty()) emptyList() else s.lines().mapNotNull(::decode).takeIf { it.isNotEmpty() } } ?: defaults
 
     fun save(widgets: List<HealthWidget>) {
         prefs.edit().putString(KEY, widgets.joinToString("\n", transform = ::encode)).apply()
@@ -297,7 +297,7 @@ fun HealthWidgetBody(widget: HealthWidget, range: HealthRange, modifier: Modifie
                 Spacer(Modifier.height(6.dp))
                 AxisLabels(range)
             }
-            HealthWidgetKind.LastNight -> NightBody(widget, data.nights.last(), data.today)
+            HealthWidgetKind.LastNight -> NightBody(widget, data.lastNight!!, data.today)
             HealthWidgetKind.BloodPressure -> PressureBody(widget, range)
             HealthWidgetKind.Workouts -> WorkoutsBody(widget, range)
             HealthWidgetKind.Cycle -> CycleBody(widget, data)
