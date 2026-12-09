@@ -11,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -855,7 +854,7 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
                     Spacer(Modifier.height(10.dp))
                     CommitBar(
                         held = held.value, elsewhere = elsewhere, amount = amount ?: java.math.BigDecimal.ZERO,
-                        color = goal.series.color, currency = c,
+                        currency = c,
                         snaps = listOfNotNull(free, needs),
                         onAmount = { value = plain(it) },
                     )
@@ -863,9 +862,9 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
                     val mine = amount ?: java.math.BigDecimal.ZERO
                     val left = (held.value - elsewhere - mine).max(java.math.BigDecimal.ZERO)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Key(goal.series.color, "This goal", money(mine.toDouble(), currency = c))
-                        Key(colors.surface, "Free", money(left.toDouble(), currency = c), outlined = true)
-                        if (elsewhere.signum() > 0) Key(colors.onSurfaceVariant.copy(alpha = 0.45f), "Other goals", money(elsewhere.toDouble(), currency = c))
+                        Key(com.alayshoo.nuo.ui.theme.Series.Teal.color, "This goal", money(mine.toDouble(), currency = c))
+                        Key(com.alayshoo.nuo.ui.theme.Series.Jade.color.copy(alpha = 0.55f), "Free", money(left.toDouble(), currency = c))
+                        if (elsewhere.signum() > 0) Key(com.alayshoo.nuo.ui.theme.Series.Saffron.color.copy(alpha = 0.7f), "Other goals", money(elsewhere.toDouble(), currency = c))
                         if (over != null) Key(colors.error, "Short", money(over.toDouble(), currency = c))
                     }
                 }
@@ -905,7 +904,6 @@ private fun CommitBar(
     held: java.math.BigDecimal,
     elsewhere: java.math.BigDecimal,
     amount: java.math.BigDecimal,
-    color: Color,
     currency: String,
     snaps: List<java.math.BigDecimal>,
     onAmount: (java.math.BigDecimal) -> Unit,
@@ -924,14 +922,14 @@ private fun CommitBar(
         val near = snapsNow.firstOrNull { kotlin.math.abs(it.toDouble() - raw) <= total * 0.025 }
         onAmountNow(near ?: java.math.BigDecimal(raw).divide(step, 0, java.math.RoundingMode.HALF_UP).multiply(step).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it })
     }
-    val track = colors.surface
-    val otherColor = colors.onSurfaceVariant.copy(alpha = 0.45f)
+    val mineColor = com.alayshoo.nuo.ui.theme.Series.Teal.color
+    val freeColor = com.alayshoo.nuo.ui.theme.Series.Jade.color
+    val otherColor = com.alayshoo.nuo.ui.theme.Series.Saffron.color
     val over = colors.error
-    val thumb = colors.onSurface
     androidx.compose.foundation.Canvas(
         Modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(48.dp)
             .testTag("commit-bar")
             .pointerInput(Unit) {
                 detectTapGestures { at(it.x, size.width.toFloat()) }
@@ -948,24 +946,49 @@ private fun CommitBar(
                 setProgress { v -> onAmountNow(java.math.BigDecimal(v.toDouble()).setScale(2, java.math.RoundingMode.HALF_UP)); true }
             },
     ) {
-        val h = 18.dp.toPx()
+        // Material 3 Expressive: a thick track in rounded pieces, a slim upright handle with a gap either side.
+        val h = 24.dp.toPx()
         val top = (size.height - h) / 2
-        val r = androidx.compose.ui.geometry.CornerRadius(h / 2)
-        fun x(v: Double) = (v / total).toFloat().coerceIn(0f, 1f) * size.width
-        val clip = androidx.compose.ui.graphics.Path().apply {
-            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, top, size.width, top + h, r))
+        val handleW = 4.dp.toPx()
+        val gap = 6.dp.toPx()
+        val split = 3.dp.toPx()
+        val outer = h / 2
+        val inner = 6.dp.toPx()
+        val w = size.width
+        fun x(v: Double) = (v / total).toFloat().coerceIn(0f, 1f) * w
+        val hx = x(mine).coerceIn(handleW / 2, w - handleW / 2)
+        // A piece of track from [l] to [r]; the ends that are the track's own are fully round, the others only a little.
+        fun piece(l: Float, r: Float, c: Color) {
+            if (r - l < 1f) return
+            val leftR = if (l <= 0.5f) outer else inner
+            val rightR = if (r >= w - 0.5f) outer else inner
+            val cl = androidx.compose.ui.geometry.CornerRadius(minOf(leftR, (r - l) / 2))
+            val cr = androidx.compose.ui.geometry.CornerRadius(minOf(rightR, (r - l) / 2))
+            drawPath(
+                androidx.compose.ui.graphics.Path().apply {
+                    addRoundRect(androidx.compose.ui.geometry.RoundRect(l, top, r, top + h, topLeftCornerRadius = cl, topRightCornerRadius = cr, bottomRightCornerRadius = cr, bottomLeftCornerRadius = cl))
+                },
+                c,
+            )
         }
-        clipPath(clip) {
-            drawRect(track, androidx.compose.ui.geometry.Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, h))
-            drawRect(otherColor, androidx.compose.ui.geometry.Offset(x(freeEnd), top), androidx.compose.ui.geometry.Size(size.width - x(freeEnd), h))
-            drawRect(color, androidx.compose.ui.geometry.Offset(0f, top), androidx.compose.ui.geometry.Size(x(minOf(mine, freeEnd)), h))
-            // Past what's free: it reaches into what other goals hold.
-            if (mine > freeEnd) drawRect(over, androidx.compose.ui.geometry.Offset(x(freeEnd), top), androidx.compose.ui.geometry.Size(x(mine) - x(freeEnd), h))
-        }
-        // The handle, where this goal's share ends.
-        val cx = x(mine).coerceIn(h / 2 + 2, size.width - h / 2 - 2)
-        drawCircle(track, radius = size.height / 2 - 2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, size.height / 2))
-        drawCircle(if (mine > freeEnd) over else thumb, radius = size.height / 2 - 2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+        val freeEndX = x(freeEnd)
+        val beforeHandle = hx - handleW / 2 - gap
+        val afterHandle = hx + handleW / 2 + gap
+        // Left of the handle: this goal's share, and in red the part that reaches past what's free.
+        if (mine > freeEnd) {
+            piece(0f, minOf(freeEndX - split / 2, beforeHandle), mineColor)
+            piece(freeEndX + split / 2, beforeHandle, over)
+        } else piece(0f, beforeHandle, mineColor)
+        // Right of the handle: what's free, then what other goals hold.
+        if (afterHandle < freeEndX - split / 2) piece(afterHandle, freeEndX - split / 2, freeColor.copy(alpha = 0.55f))
+        piece(maxOf(afterHandle, freeEndX + split / 2), w, otherColor.copy(alpha = 0.7f))
+        // The handle: an upright pill, taller than the track.
+        drawRoundRect(
+            if (mine > freeEnd) over else mineColor,
+            topLeft = androidx.compose.ui.geometry.Offset(hx - handleW / 2, 0f),
+            size = androidx.compose.ui.geometry.Size(handleW, size.height),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(handleW / 2),
+        )
     }
 }
 

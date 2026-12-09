@@ -235,12 +235,14 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.goalDetail(goal: com
             Column(Modifier.weight(1f)) {
                 Text(percent(goal.progress), style = Hero, color = colors.onSurface)
                 Spacer(Modifier.height(4.dp))
-                Text("${money(goal.saved.toDouble(), currency = c)} saved of ${money(goal.target.toDouble(), currency = c)}", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                // What's left leads, a step above the line it comes from.
                 val left = goal.target - goal.saved
                 Text(
                     if (left.signum() > 0) "${money(left.toDouble(), currency = c)} to go" else "All there",
-                    style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = colors.onSurface,
                 )
+                Spacer(Modifier.height(2.dp))
+                Text("${money(goal.saved.toDouble(), currency = c)} saved of ${money(goal.target.toDouble(), currency = c)}", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
             }
             Vial(goal.progress, goal.series.color, Modifier.size(96.dp))
         }
