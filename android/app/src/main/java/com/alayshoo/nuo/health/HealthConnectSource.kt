@@ -51,7 +51,9 @@ import android.util.Log
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
@@ -98,9 +100,15 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     }
 
     /** While a read runs: told of each page of records as it comes in, by record type. */
-    private var onPage: ((KClass<*>, Int) -> Unit)? = null
+    @Volatile private var onPage: ((KClass<*>, Int) -> Unit)? = null
 
-    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData = coroutineScope {
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData =
+        // Off the main thread: folding tens of thousands of records there would stall the screen, and the timeouts with it.
+        withContext(Dispatchers.Default) {
+            try { readAll(granted, today, days, progress) } finally { onPage = null }
+        }
+
+    private suspend fun readAll(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData = coroutineScope {
         val start = today.minusDays(days - 1L)
         val began = System.nanoTime()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
@@ -129,10 +137,11 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             return async(start = CoroutineStart.LAZY) {
                 gate.withPermit {
                     val t0 = now()
+                    Log.i(Tag, "$label: reading")
                     update(label) { it.copy(status = KindStatus.Reading, startedAt = t0) }
                     try {
                         val result = withTimeoutOrNull(ReadTimeoutMs) { block() }
-                        if (result == null) Log.w(Tag, "$label: gave up after ${ReadTimeoutMs / 1000} s")
+                        if (result == null) Log.w(Tag, "$label: gave up after ${ReadTimeoutMs / 1000} s") else Log.i(Tag, "$label: done in ${now() - t0} ms")
                         update(label) {
                             it.copy(
                                 status = if (result == null) KindStatus.TimedOut else KindStatus.Done,
@@ -166,8 +175,8 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         val measured = Measures.filter { can(it.type) }.map { m ->
             step(m.label, m.area, "records", listOf(m.type)) { m.read(this@HealthConnectSource, start, today) }
         }
-        val sleep = if (can(SleepSessionRecord::class)) step("Sleep", HealthArea.Sleep, "nights", listOf(SleepSessionRecord::class)) { nights(start, today) } else null
-        val workouts = if (can(ExerciseSessionRecord::class)) step("Workouts", HealthArea.Activity, "workouts", listOf(ExerciseSessionRecord::class)) { workouts(start, today) } else null
+        val sleep = if (can(SleepSessionRecord::class)) step("Sleep", HealthArea.Sleep, "nights", listOf(SleepSessionRecord::class), size = { n: List<Night> -> n.size }) { nights(start, today) } else null
+        val workouts = if (can(ExerciseSessionRecord::class)) step("Workouts", HealthArea.Activity, "workouts", listOf(ExerciseSessionRecord::class), size = { w: List<Workout> -> w.size }) { workouts(start, today) } else null
         val mindful = if (can(MindfulnessSessionRecord::class)) step("Mindfulness", HealthArea.Mind, "sessions", listOf(MindfulnessSessionRecord::class)) {
             records(MindfulnessSessionRecord::class, start, today)
                 .groupBy { date(it.startTime) }
@@ -203,7 +212,6 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         mindful?.await()?.takeIf { it.isNotEmpty() }?.let { values[HealthMetric.Mindfulness] = it }
 
         val cycleDays = cycle?.await().orEmpty()
-        onPage = null
         Log.i(Tag, "read $days days in ${(System.nanoTime() - began) / 1_000_000} ms")
         HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays)
     }
