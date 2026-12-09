@@ -16,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -723,12 +722,12 @@ class Shots {
         compose.onNodeWithText("Save").performClick()
         advance(1_500)
         compose.onNodeWithText("€15,000.00").assertExists()
-        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.55f, durationMillis = 900) }
         advance(2_500)
         save("holdings_snapshots")
-        // Further down, the goals it feeds.
-        compose.onNodeWithTag("page").performScrollToNode(androidx.compose.ui.test.hasText("Set aside for goals"))
-        advance(1_500)
+        // Below its snapshots, the goals it feeds: with the lower snapshot, it now holds less than they ask.
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.35f, durationMillis = 900) }
+        advance(2_500)
         save("holdings_product_goals")
         repeat(2) {
             compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
