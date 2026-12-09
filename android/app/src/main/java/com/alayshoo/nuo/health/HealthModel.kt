@@ -21,8 +21,8 @@ interface HealthSource {
     suspend fun wanted(): Set<String>
     suspend fun availability(): HealthAvailability
     suspend fun granted(): Set<String>
-    /** Reads everything the granted permissions allow, the [days] up to [today], telling [progress] as each kind is read. */
-    suspend fun read(granted: Set<String>, today: LocalDate, days: Int = FullDays, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): HealthData
+    /** Reads everything the granted permissions allow, the [days] up to [today], telling [progress] how each kind is going. */
+    suspend fun read(granted: Set<String>, today: LocalDate, days: Int = FullDays, progress: (List<KindProgress>) -> Unit = {}): HealthData
 
     companion object {
         /** A year, which the longest range on the toggle shows. */
@@ -32,14 +32,37 @@ interface HealthSource {
     }
 }
 
+/** Where one kind of data is in a read. */
+enum class KindStatus(val finished: Boolean) { Waiting(false), Reading(false), Done(true), TimedOut(true), Failed(true) }
+
+/**
+ * One kind of data in a read, for the screen that shows it happening: [count] of [unit]
+ * so far, when it started and how long it took (elapsed-realtime milliseconds).
+ */
+data class KindProgress(
+    val label: String,
+    val area: HealthArea,
+    val unit: String,
+    val status: KindStatus = KindStatus.Waiting,
+    val count: Int = 0,
+    val startedAt: Long? = null,
+    val tookMs: Long? = null,
+    val error: String? = null,
+)
+
 sealed interface HealthState {
     data object Checking : HealthState
     /** No Health Connect, one too old to talk to, or an Android too old to have it at all. */
     data class Unavailable(val updateNeeded: Boolean, val unsupported: Boolean = false) : HealthState
     /** Health Connect is there, but Nuo may not read anything from it yet. */
     data object NotAllowed : HealthState
-    /** Allowed, and reading for the first time: [done] of [total] kinds of data read so far. */
-    data class Reading(val done: Int = 0, val total: Int = 0) : HealthState
+    /** Allowed, and reading for the first time: how each kind of data is going. */
+    data class Reading(val kinds: List<KindProgress> = emptyList()) : HealthState {
+        val done: Int get() = kinds.count { it.status.finished }
+        val total: Int get() = kinds.size
+        /** Records, nights, workouts and days brought in so far, all kinds together. */
+        val points: Int get() = kinds.sumOf { it.count }
+    }
     /**
      * Read. [partial]: some types are still not shared, so the menu offers to ask again.
      * [refreshing]: reading again in the background, the old data still on screen.
@@ -95,8 +118,8 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
                 if (shown == null) {
                     // A first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
-                    first = source.read(granted, today(), HealthSource.FirstDays) { done, total ->
-                        scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(done, total) }
+                    first = source.read(granted, today(), HealthSource.FirstDays) { kinds ->
+                        scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) }
                     }
                     state = HealthState.Loaded(first, partial, refreshing = true)
                 } else state = shown.copy(refreshing = true)

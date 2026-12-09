@@ -51,11 +51,13 @@ import android.util.Log
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 /** A guard against runaway paging on very busy types: the newest 50,000 records of each. */
@@ -97,44 +99,97 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         return types.map { HealthPermission.getReadPermission(it) }.toSet() + history
     }
 
-    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (done: Int, total: Int) -> Unit): HealthData = coroutineScope {
+    /** While a read runs: told of each page of records as it comes in, by record type. */
+    @Volatile private var onPage: ((KClass<*>, Int) -> Unit)? = null
+
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData =
+        // Off the main thread: folding tens of thousands of records there would stall the screen, and the timeouts with it.
+        withContext(Dispatchers.Default) {
+            try { readAll(granted, today, days, progress) } finally { onPage = null }
+        }
+
+    private suspend fun readAll(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData = coroutineScope {
         val start = today.minusDays(days - 1L)
         val began = System.nanoTime()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
         val values = mutableMapOf<HealthMetric, List<DayValue>>()
-        // Every read is a step, counted before any starts, so the screen can say how far along it is.
-        val steps = mutableListOf<Deferred<*>>()
-        // A few at a time: Health Connect serves them one app call after another, and a timeout should only count a call's own time.
-        val gate = Semaphore(4)
-        val finished = AtomicInteger()
-        fun <T> step(block: suspend () -> T): Deferred<T> =
-            async(start = CoroutineStart.LAZY) { try { gate.withPermit { block() } } finally { progress(finished.incrementAndGet(), steps.size) } }.also { steps += it }
 
-        // Cumulative types, one aggregation per record type.
-        val sums = Sums.filter { can(it.type) }.map { s ->
-            step { attempt { daily(s.metrics.map { it.second }.toSet(), start, today) }?.let { s to it } }
+        // Every kind is a step, all listed before any starts, so the screen can show each one as it goes.
+        val kinds = LinkedHashMap<String, KindProgress>()
+        fun update(label: String, f: (KindProgress) -> KindProgress) {
+            synchronized(kinds) { kinds[label] = f(kinds.getValue(label)) }
+            progress(synchronized(kinds) { kinds.values.toList() })
         }
-        val heart = if (can(HeartRateRecord::class)) step { attempt { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) } } else null
+        val labelOf = mutableMapOf<KClass<*>, String>()
+        onPage = { type, n -> labelOf[type]?.let { label -> update(label) { it.copy(count = it.count + n) } } }
+        val steps = mutableListOf<Deferred<*>>()
+        // A few at a time: Health Connect serves one app's calls in turn, and a timeout should only count a call's own time.
+        val gate = Semaphore(4)
+        fun now() = android.os.SystemClock.elapsedRealtime()
+
+        /**
+         * One kind: [types] are the record types whose pages count towards it; for an aggregate,
+         * [size] says how many days came back instead.
+         */
+        fun <T : Any> step(label: String, area: HealthArea, unit: String, types: List<KClass<*>> = emptyList(), size: ((T) -> Int)? = null, block: suspend () -> T): Deferred<T?> {
+            kinds[label] = KindProgress(label, area, unit)
+            types.forEach { labelOf[it] = label }
+            return async(start = CoroutineStart.LAZY) {
+                gate.withPermit {
+                    val t0 = now()
+                    Log.i(Tag, "$label: reading")
+                    update(label) { it.copy(status = KindStatus.Reading, startedAt = t0) }
+                    try {
+                        val result = withTimeoutOrNull(ReadTimeoutMs) { block() }
+                        if (result == null) Log.w(Tag, "$label: gave up after ${ReadTimeoutMs / 1000} s") else Log.i(Tag, "$label: done in ${now() - t0} ms")
+                        update(label) {
+                            it.copy(
+                                status = if (result == null) KindStatus.TimedOut else KindStatus.Done,
+                                count = if (result != null && size != null) size(result) else it.count,
+                                tookMs = now() - t0,
+                            )
+                        }
+                        result
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(Tag, "$label: $e")
+                        update(label) { it.copy(status = KindStatus.Failed, tookMs = now() - t0, error = e.message ?: e.javaClass.simpleName) }
+                        null
+                    }
+                }
+            }.also { steps += it }
+        }
+
+        // Cumulative types, one aggregation per record type: Health Connect gives days, not records.
+        val sums = Sums.filter { can(it.type) }.map { s ->
+            step(s.label, s.metrics.first().first.area, "days", size = { r: List<Pair<LocalDate, AggregationResult>> -> r.size }) {
+                daily(s.metrics.map { it.second }.toSet(), start, today)
+            }
+        }
+        val heart = if (can(HeartRateRecord::class)) step("Heart rate", HealthArea.Heart, "days", size = { r: List<Pair<LocalDate, AggregationResult>> -> r.size }) {
+            daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today)
+        } else null
 
         // Measured types, read as records.
         val measured = Measures.filter { can(it.type) }.map { m ->
-            step { attempt { m.read(this@HealthConnectSource, start, today) }.orEmpty() }
+            step(m.label, m.area, "records", listOf(m.type)) { m.read(this@HealthConnectSource, start, today) }
         }
-        val sleep = if (can(SleepSessionRecord::class)) step { attempt { nights(start, today) }.orEmpty() } else null
-        val workouts = if (can(ExerciseSessionRecord::class)) step { attempt { workouts(start, today) }.orEmpty() } else null
-        val mindful = if (can(MindfulnessSessionRecord::class)) step {
-            attempt {
-                records(MindfulnessSessionRecord::class, start, today)
-                    .groupBy { date(it.startTime) }
-                    .map { (d, s) -> DayValue(d, s.sumOf { java.time.Duration.between(it.startTime, it.endTime).seconds } / 60.0) }
-                    .sortedBy { it.date }
-            }.orEmpty()
+        val sleep = if (can(SleepSessionRecord::class)) step("Sleep", HealthArea.Sleep, "nights", listOf(SleepSessionRecord::class), size = { n: List<Night> -> n.size }) { nights(start, today) } else null
+        val workouts = if (can(ExerciseSessionRecord::class)) step("Workouts", HealthArea.Activity, "workouts", listOf(ExerciseSessionRecord::class), size = { w: List<Workout> -> w.size }) { workouts(start, today) } else null
+        val mindful = if (can(MindfulnessSessionRecord::class)) step("Mindfulness", HealthArea.Mind, "sessions", listOf(MindfulnessSessionRecord::class)) {
+            records(MindfulnessSessionRecord::class, start, today)
+                .groupBy { date(it.startTime) }
+                .map { (d, s) -> DayValue(d, s.sumOf { java.time.Duration.between(it.startTime, it.endTime).seconds } / 60.0) }
+                .sortedBy { it.date }
         } else null
-        val cycle = if (CycleTypes.any(::can)) step { attempt { cycle(granted, start, today) }.orEmpty() } else null
-        progress(0, steps.size)
+        val cycle = if (CycleTypes.any(::can)) step("Cycle", HealthArea.Cycle, "records", CycleTypes) { cycle(granted, start, today) } else null
+        progress(kinds.values.toList())
         steps.forEach { it.start() }
 
-        sums.awaitAll().filterNotNull().forEach { (s, groups) ->
+        val sumResults = sums.map { it.await() }
+        Sums.filter { can(it.type) }.zip(sumResults).forEach { (s, groups) ->
+            if (groups == null) return@forEach
             s.metrics.forEach { (metric, aggregate, convert) ->
                 values[metric] = groups.mapNotNull { (d, r) -> r[aggregate]?.let { convert(it) }?.takeIf { it > 0 }?.let { DayValue(d, it) } }
             }
@@ -144,7 +199,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
                 r[HeartRateRecord.BPM_AVG]?.let { DayValue(d, it.toDouble(), r[HeartRateRecord.BPM_MIN]?.toDouble(), r[HeartRateRecord.BPM_MAX]?.toDouble()) }
             }
         }
-        measured.awaitAll().forEach { values.putAll(it) }
+        measured.forEach { d -> d.await()?.let { values.putAll(it) } }
         val nights = sleep?.await().orEmpty()
         if (nights.isNotEmpty()) {
             values[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
@@ -156,8 +211,9 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         }
         mindful?.await()?.takeIf { it.isNotEmpty() }?.let { values[HealthMetric.Mindfulness] = it }
 
+        val cycleDays = cycle?.await().orEmpty()
         Log.i(Tag, "read $days days in ${(System.nanoTime() - began) / 1_000_000} ms")
-        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycle?.await().orEmpty())
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays)
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */
@@ -179,6 +235,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         do {
             val response = client.readRecords(ReadRecordsRequest(type, filter, ascendingOrder = false, pageSize = 5000, pageToken = token))
             out += response.records
+            onPage?.invoke(type, response.records.size)
             token = response.pageToken
         } while (token != null && ++pages < MaxPages)
         return out
@@ -243,23 +300,24 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     }
 
     /** A cumulative record type and the daily totals it gives, each turned into the metric's unit. */
-    private class Sum(val type: KClass<out Record>, val metrics: List<Triple<HealthMetric, AggregateMetric<*>, (Any) -> Double>>)
+    private class Sum(val type: KClass<out Record>, val label: String, val metrics: List<Triple<HealthMetric, AggregateMetric<*>, (Any) -> Double>>)
 
     /** A measured record type: read as records and folded into days. */
-    private class Measure(val type: KClass<out Record>, val read: suspend (HealthConnectSource, LocalDate, LocalDate) -> Map<HealthMetric, List<DayValue>>)
+    private class Measure(val type: KClass<out Record>, val label: String, val area: HealthArea, val read: suspend (HealthConnectSource, LocalDate, LocalDate) -> Map<HealthMetric, List<DayValue>>)
 
     private companion object {
         val Sums = listOf(
-            Sum(StepsRecord::class, listOf(Triple(HealthMetric.Steps, StepsRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
-            Sum(DistanceRecord::class, listOf(Triple(HealthMetric.Distance, DistanceRecord.DISTANCE_TOTAL) { (it as androidx.health.connect.client.units.Length).inKilometers })),
-            Sum(ActiveCaloriesBurnedRecord::class, listOf(Triple(HealthMetric.ActiveEnergy, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
-            Sum(TotalCaloriesBurnedRecord::class, listOf(Triple(HealthMetric.TotalEnergy, TotalCaloriesBurnedRecord.ENERGY_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
-            Sum(FloorsClimbedRecord::class, listOf(Triple(HealthMetric.Floors, FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL) { it as Double })),
-            Sum(ElevationGainedRecord::class, listOf(Triple(HealthMetric.Elevation, ElevationGainedRecord.ELEVATION_GAINED_TOTAL) { (it as androidx.health.connect.client.units.Length).inMeters })),
-            Sum(WheelchairPushesRecord::class, listOf(Triple(HealthMetric.WheelchairPushes, WheelchairPushesRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
-            Sum(HydrationRecord::class, listOf(Triple(HealthMetric.Water, HydrationRecord.VOLUME_TOTAL) { (it as androidx.health.connect.client.units.Volume).inLiters })),
+            Sum(StepsRecord::class, HealthMetric.Steps.label, listOf(Triple(HealthMetric.Steps, StepsRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
+            Sum(DistanceRecord::class, HealthMetric.Distance.label, listOf(Triple(HealthMetric.Distance, DistanceRecord.DISTANCE_TOTAL) { (it as androidx.health.connect.client.units.Length).inKilometers })),
+            Sum(ActiveCaloriesBurnedRecord::class, HealthMetric.ActiveEnergy.label, listOf(Triple(HealthMetric.ActiveEnergy, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
+            Sum(TotalCaloriesBurnedRecord::class, HealthMetric.TotalEnergy.label, listOf(Triple(HealthMetric.TotalEnergy, TotalCaloriesBurnedRecord.ENERGY_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
+            Sum(FloorsClimbedRecord::class, HealthMetric.Floors.label, listOf(Triple(HealthMetric.Floors, FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL) { it as Double })),
+            Sum(ElevationGainedRecord::class, HealthMetric.Elevation.label, listOf(Triple(HealthMetric.Elevation, ElevationGainedRecord.ELEVATION_GAINED_TOTAL) { (it as androidx.health.connect.client.units.Length).inMeters })),
+            Sum(WheelchairPushesRecord::class, HealthMetric.WheelchairPushes.label, listOf(Triple(HealthMetric.WheelchairPushes, WheelchairPushesRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
+            Sum(HydrationRecord::class, HealthMetric.Water.label, listOf(Triple(HealthMetric.Water, HydrationRecord.VOLUME_TOTAL) { (it as androidx.health.connect.client.units.Volume).inLiters })),
             Sum(
                 NutritionRecord::class,
+                "Nutrition",
                 listOf(
                     Triple(HealthMetric.Calories, NutritionRecord.ENERGY_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories },
                     Triple(HealthMetric.Protein, NutritionRecord.PROTEIN_TOTAL) { (it as androidx.health.connect.client.units.Mass).inGrams },
@@ -271,7 +329,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
         /** Readings at a moment, folded into one value per local day. */
         fun <T : Record> point(type: KClass<T>, metric: HealthMetric, time: (T) -> Instant, value: (T) -> Double?) =
-            Measure(type) { src, start, end ->
+            Measure(type, metric.label, metric.area) { src, start, end ->
                 mapOf(metric to fold(metric, src.records(type, start, end).mapNotNull { r -> value(r)?.let { src.date(time(r)) to it } }))
             }
 
@@ -283,7 +341,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         val Measures = listOf(
             point(RestingHeartRateRecord::class, HealthMetric.RestingHeartRate, { it.time }) { it.beatsPerMinute.toDouble() },
             point(HeartRateVariabilityRmssdRecord::class, HealthMetric.Hrv, { it.time }) { it.heartRateVariabilityMillis },
-            Measure(BloodPressureRecord::class) { src, start, end ->
+            Measure(BloodPressureRecord::class, "Blood pressure", HealthArea.Heart) { src, start, end ->
                 val r = src.records(BloodPressureRecord::class, start, end)
                 mapOf(
                     HealthMetric.Systolic to fold(HealthMetric.Systolic, r.map { src.date(it.time) to it.systolic.inMillimetersOfMercury }),
