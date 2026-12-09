@@ -883,12 +883,19 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
     // Units only make sense while something prices them; without a price the source is edited as its amount.
     val startInUnits = old?.units != null && pricing.price != null
     var value by rememberSaveable { mutableStateOf((if (startInUnits) old?.units else old?.amount)?.let(::plain).orEmpty()) }
-    var inUnits by rememberSaveable { mutableStateOf(startInUnits) }
+    var unitsChosen by rememberSaveable { mutableStateOf(startInUnits) }
+    // If the price goes away while the sheet is open, it falls back to the amount.
+    val inUnits = unitsChosen && pricing.price != null
     val product = ledger.products.firstOrNull { it.id == productId } ?: return
     val share = Share(typedOf(value), inUnits, pricing)
     val amount = share.amount?.takeIf { it.signum() > 0 }
-    val changed = old == null || (old.units != null) != (share.units != null) ||
-        (if (share.units != null) share.units.compareTo(old.units) != 0 else amount?.compareTo(old.amount) != 0)
+    val changed = when {
+        old == null -> true
+        share.units != null -> old.units == null || share.units.compareTo(old.units) != 0
+        // Back from units to an amount; units that nothing prices are edited as their amount, so only a new amount counts.
+        old.units != null && pricing.price != null -> true
+        else -> amount?.compareTo(old.amount) != 0
+    }
     val ready = amount != null && changed
     // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
     val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
@@ -910,8 +917,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         if (pricing.price != null) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("An amount", !inUnits) { if (inUnits) { value = switched(value, false, pricing); inUnits = false } }
-                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(value, true, pricing); inUnits = true } }
+                Chip("An amount", !inUnits) { if (inUnits) { value = switched(value, false, pricing); unitsChosen = false } }
+                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(value, true, pricing); unitsChosen = true } }
             }
         }
         Label(
