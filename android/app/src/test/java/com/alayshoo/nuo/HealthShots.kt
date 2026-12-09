@@ -14,7 +14,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -111,10 +112,9 @@ class HealthShots {
         compose.onNodeWithContentDescription("Health").performTouchInput { longClick() }
         advance(2_000)
         save("light_10_arrange")
-        compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("Add widget").performScrollTo()
-        compose.mainClock.autoAdvance = false
-        advance(1_000)
+        // Zoomed out, the margins scroll the page; the widgets wiggle forever, so the clock stays manual.
+        repeat(4) { compose.onNodeWithTag("health").performTouchInput { swipe(Offset(left + 12f, bottom * 0.9f), Offset(left + 12f, top + 80f), 400) } }
+        advance(3_000)
         save("light_10b_arrange_end")
         compose.onNodeWithText("Add widget").performClick()
         advance(1_500)
