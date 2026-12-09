@@ -429,7 +429,7 @@ private fun KindRow(kind: KindProgress, now: Long) {
     }
     val note = when (kind.status) {
         KindStatus.Reading -> if (kind.count > 0) "${amount(kind)} so far" else null
-        KindStatus.Done -> kind.tookMs?.let { "in ${seconds(it)}" }
+        KindStatus.Done -> kind.tookMs?.let { if (it < 1_000) "in under a second" else "in ${seconds(it)}" }
         KindStatus.TimedOut -> if (kind.count > 0) "${amount(kind)} before it stopped" else "Health Connect didn't answer"
         KindStatus.Failed -> kind.error
         KindStatus.Waiting -> null
