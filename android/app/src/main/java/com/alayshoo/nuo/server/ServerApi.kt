@@ -145,10 +145,20 @@ class ServerApi(address: String, var token: String? = null) {
             ).jsonObject,
         )
 
-    /** Puts [amount] of a product, in its own currency, towards a goal; 0 stops it. The goal comes back as it now is. */
-    suspend fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal): Goal =
+    /**
+     * Puts [amount] of a product, in its own currency, towards a goal; 0 stops it. With [units], that many
+     * units instead, worth whatever they're worth at its latest price ([amount] is kept only when nothing
+     * prices them). The goal comes back as it now is.
+     */
+    suspend fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, units: BigDecimal? = null): Goal =
         LedgerJson.goal(
-            request("PUT", "/v1/finance/goals/$goalId/sources/$productId", buildJsonObject { put("amount", amount.toPlainString()) }).jsonObject,
+            request(
+                "PUT", "/v1/finance/goals/$goalId/sources/$productId",
+                buildJsonObject {
+                    put("amount", amount.toPlainString())
+                    if (units != null) put("units", units.toPlainString())
+                },
+            ).jsonObject,
         )
 
     suspend fun removeGoalSource(goalId: Long, productId: Long): Goal =

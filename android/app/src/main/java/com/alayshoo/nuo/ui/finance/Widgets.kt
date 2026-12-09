@@ -36,6 +36,7 @@ import com.alayshoo.nuo.finance.Metric
 import com.alayshoo.nuo.finance.Period
 import androidx.compose.runtime.remember
 import com.alayshoo.nuo.finance.Slice
+import com.alayshoo.nuo.finance.committed
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyShort
 import com.alayshoo.nuo.finance.percent
@@ -59,6 +60,8 @@ sealed interface WidgetKind {
     data class Rows(val list: TxList, val lastMonth: Boolean = false) : WidgetKind
     /** How far along one savings goal is. */
     data class Goal(val id: Long) : WidgetKind
+    /** How much of the net worth goals hold, and what's free: as a ring, or as one bar. */
+    data class Committed(val ring: Boolean) : WidgetKind
 }
 
 /** Whether this widget is set to last month rather than the dashboard's range. */
@@ -308,6 +311,50 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                     }
                 }
             }
+            is WidgetKind.Committed -> {
+                val c = remember(data) { data.committed() }
+                if (kind.ring) {
+                    val wide = widget.w >= 3
+                    Title(CommittedTitle)
+                    Spacer(Modifier.height(10.dp))
+                    val parts = foldGoals(c, rows = widget.h * 2 + 1)
+                    val shown = parts.filter { it.value > 0 }
+                    Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Donut(shown.map { it.value }, shown.map { committedColor(it) }, Modifier.size(if (wide) 104.dp else 64.dp), thickness = if (wide) 0.16f else 0.18f)
+                            Text(percent(c.share), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
+                        }
+                        Spacer(Modifier.width(if (wide) 28.dp else 12.dp))
+                        Column(if (wide) Modifier.widthIn(max = 200.dp).weight(1f, fill = false) else Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val total = parts.sumOf { it.value }
+                            parts.forEach { SliceRow(it, total, committedColor(it)) }
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Title(CommittedTitle, Modifier.weight(1f))
+                        Text(percent(c.share), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    }
+                    if (widget.h >= 2) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(money(c.held), style = FigureLarge, color = colors.onSurface, maxLines = 1)
+                        Caption("of ${money(c.netWorth)} · ${money(c.free)} free")
+                    }
+                    val parts = c.slices
+                    if (widget.h >= 2) {
+                        Spacer(Modifier.weight(1f))
+                        SplitBar(parts.map { it.value }, parts.map { committedColor(it) }, Modifier.fillMaxWidth().height(20.dp))
+                    } else {
+                        // One row high, the bar takes all the room under the title.
+                        Spacer(Modifier.height(8.dp))
+                        SplitBar(parts.map { it.value }, parts.map { committedColor(it) }, Modifier.fillMaxWidth().weight(1f))
+                    }
+                    if (widget.h >= 2) {
+                        Spacer(Modifier.height(10.dp))
+                        Legend(foldGoals(c, rows = 5).map { it.label to committedColor(it) }, wrap = true)
+                    }
+                }
+            }
             is WidgetKind.Rows -> {
                 Title(if (pinned) "Last month's largest" else kind.list.label)
                 Spacer(Modifier.height(8.dp))
@@ -373,9 +420,9 @@ internal fun Legend(items: List<Pair<String, Color>>, wrap: Boolean = false) {
 }
 
 @Composable
-private fun SliceRow(slice: Slice, total: Double) {
+private fun SliceRow(slice: Slice, total: Double, color: Color = slice.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(slice.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(6.dp))
         Text(slice.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(4.dp))
@@ -407,6 +454,27 @@ fun Ledger.title(kind: WidgetKind): String = when (kind) {
     is WidgetKind.Ring -> kind.breakdown.label
     is WidgetKind.Rows -> kind.list.label
     is WidgetKind.Goal -> goal(kind.id)?.name ?: "Goal"
+    is WidgetKind.Committed -> CommittedTitle
+}
+
+internal const val CommittedTitle = "Committed to goals"
+
+/** What's free, beside the goals' own colours: a quiet tone, the part nothing has claimed. */
+internal val FreeTone: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f)
+
+/** Goals folded into "Other goals" past [rows] rows, so the list fits; what's free stays last. */
+internal fun foldGoals(c: com.alayshoo.nuo.finance.Committed, rows: Int): List<Slice> {
+    val free = Slice("free", "Free", null, c.free)
+    val goals = if (c.goals.size <= rows - 1) c.goals
+    else c.goals.take((rows - 2).coerceAtLeast(0)) + Slice("others", "Other goals", null, c.goals.drop((rows - 2).coerceAtLeast(0)).sumOf { it.value })
+    return goals + free
+}
+
+@Composable
+internal fun committedColor(s: Slice): Color = when (s.key) {
+    "free" -> FreeTone
+    "others" -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    else -> s.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 /** A one-cell goal: the card itself is the vial, filling to the goal's progress behind its name and figure. */

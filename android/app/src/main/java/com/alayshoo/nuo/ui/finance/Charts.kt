@@ -226,3 +226,37 @@ private fun DrawScope.roundedBar(color: Color, x: Float, y: Float, w: Float, h: 
     drawPath(Path().apply { addRoundRect(rr) }, color)
 }
 
+
+/**
+ * One thick bar split into parts, left to right, like the commit bar: the
+ * bar's own ends fully round, the joins only a little, with a gap between.
+ * Parts too thin to see are left out.
+ */
+@Composable
+fun SplitBar(values: List<Double>, colors: List<Color>, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val total = values.sum().takeIf { it > 0 } ?: return@Canvas
+        val h = size.height
+        val w = size.width
+        val split = 3.dp.toPx()
+        val outer = h / 2
+        val inner = min(6.dp.toPx(), h / 4)
+        val shown = values.indices.filter { values[it] / total * w >= 2f }
+        var x = 0f
+        shown.forEachIndexed { n, i ->
+            val first = n == 0
+            val last = n == shown.lastIndex
+            val width = (values[i] / total * w).toFloat()
+            val l = x + if (first) 0f else split / 2
+            val r = (x + width - if (last) 0f else split / 2).coerceAtMost(w)
+            x += width
+            if (r - l < 1f) return@forEachIndexed
+            val cl = CornerRadius(min(if (first) outer else inner, (r - l) / 2))
+            val cr = CornerRadius(min(if (last) outer else inner, (r - l) / 2))
+            drawPath(
+                Path().apply { addRoundRect(RoundRect(l, 0f, r, h, topLeftCornerRadius = cl, topRightCornerRadius = cr, bottomRightCornerRadius = cr, bottomLeftCornerRadius = cl)) },
+                colors[i],
+            )
+        }
+    }
+}

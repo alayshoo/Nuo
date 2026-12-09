@@ -107,7 +107,7 @@ class Shots {
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
         "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
-        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_source_drag", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
+        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_pick_few", "goal_pick_closed", "goal_pick_open", "goal_pick_some", "goal_pick_search", "goal_pick_amounts", "goal_pick_needs", "goal_pick_added", "committed_dashboard", "committed_ring_detail", "committed_bar_detail", "committed_goal_opened", "committed_picker", "committed_picker_options", "goal_pick_units", "goal_unit_pick", "goal_unit_single", "goal_unit_added", "goal_source_drag", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -535,7 +535,126 @@ class Shots {
         save("arrange_light_done")
     }
 
+    /** How much of the net worth goals hold: the ring and bar widgets, and their pages. */
+    @Test
+    fun committed() {
+        compose.mainClock.autoAdvance = false
+        val widgets = listOf(
+            com.alayshoo.nuo.ui.finance.Widget("commit-bar", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = false), 4, 1),
+            com.alayshoo.nuo.ui.finance.Widget("commit-ring", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = true), 2, 2),
+            com.alayshoo.nuo.ui.finance.Widget("alloc", com.alayshoo.nuo.ui.finance.WidgetKind.Ring(com.alayshoo.nuo.finance.Breakdown.AssetClass), 2, 2),
+            com.alayshoo.nuo.ui.finance.Widget("commit-bar-tall", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = false), 4, 2),
+            com.alayshoo.nuo.ui.finance.Widget("commit-ring-wide", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = true), 4, 2),
+        )
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = widgets) } }
+        advance(2_500)
+        save("committed_dashboard")
+        compose.onNodeWithTag("widget-commit-ring").performClick()
+        advance(2_000)
+        save("committed_ring_detail")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        compose.onNodeWithTag("widget-commit-bar").performClick()
+        advance(2_000)
+        save("committed_bar_detail")
+        // A goal in the list opens its own page.
+        compose.onAllNodesWithText("Japan trip").onLast().performClick()
+        advance(2_000)
+        save("committed_goal_opened")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        // Added from the picker: its own kind, as a ring or a bar.
+        compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
+        advance(2_000)
+        repeat(3) { compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(left + 12f, bottom * 0.9f), Offset(left + 12f, top + 80f), 400) } }
+        advance(3_000)
+        compose.onNodeWithText("Add widget").performClick()
+        advance(1_500)
+        compose.onRoot().performTouchInput { swipeUp(startY = bottom * 0.85f, endY = bottom * 0.4f, durationMillis = 600) }
+        advance(1_500)
+        save("committed_picker")
+        compose.onNodeWithText("Goal").performClick()
+        advance(800)
+        save("committed_picker_options")
+    }
+
     /** Every screen before the app (address, setup, pairing, unlocking), the Finance tab's states, and the server's settings. */
+    @Test
+    fun goalPicker() {
+        // A portfolio with many positions: institutions start closed, and kinds can be taken whole.
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.broad) }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Goals")[0].performClick()
+        advance(2_500)
+        compose.onNodeWithText("New York trip").performClick()
+        advance(2_000)
+        compose.onNodeWithText("Account").performClick()
+        advance(1_500)
+        save("goal_pick_closed")
+        compose.onNodeWithText("DEGIRO").performClick()
+        advance(1_500)
+        // The sheet scrolls to the institution just opened.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.4f, durationMillis = 900) }
+        advance(1_500)
+        save("goal_pick_open")
+        // Search narrows to what matches, opening the institutions it's in.
+        val search = compose.onNode(androidx.compose.ui.test.hasSetTextAction())
+        search.performTextReplacement("bond")
+        advance(1_200)
+        compose.onNodeWithText("Bonds · 2").performClick()
+        advance(800)
+        save("goal_pick_search")
+        search.performTextReplacement("NVDA")
+        advance(800)
+        compose.onAllNodesWithText("NVDA").onLast().performClick()
+        search.performTextReplacement("MSFT")
+        advance(800)
+        compose.onAllNodesWithText("MSFT").onLast().performClick()
+        search.performTextReplacement("")
+        advance(1_200)
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.4f, durationMillis = 900) }
+        advance(1_500)
+        save("goal_pick_some")
+        compose.onNodeWithText("Next · 4").performClick()
+        advance(1_500)
+        save("goal_pick_amounts")
+        // Each account has its own bar; a stock can count in units instead.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.3f, durationMillis = 900) }
+        advance(1_500)
+        compose.onAllNodesWithText("Count in units")[0].performClick()
+        advance(800)
+        save("goal_pick_units")
+        compose.onNodeWithText("Just what it needs").performClick()
+        advance(800)
+        save("goal_pick_needs")
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_pick_added")
+        // One stock, in units: the bar moves a share at a time.
+        compose.onNodeWithText("Account").performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("ASML")
+        advance(800)
+        compose.onAllNodesWithText("ASML").onLast().performClick()
+        advance(800)
+        save("goal_unit_pick")
+        compose.onNodeWithText("Next · 1").performClick()
+        advance(1_500)
+        compose.onNodeWithText("A number of units").performClick()
+        advance(800)
+        compose.onNodeWithTag("commit-bar", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.52f, height / 2f)) }
+        advance(800)
+        save("goal_unit_single")
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_unit_added")
+    }
+
     @Test
     fun connect() {
         compose.mainClock.autoAdvance = false
@@ -642,8 +761,11 @@ class Shots {
         save("goals_new_added")
         compose.onNodeWithText("Account").performClick()
         advance(1_500)
+        save("goal_pick_few")
         compose.onNodeWithText("Current account").performClick()
         advance(600)
+        compose.onNodeWithText("Next · 1").performClick()
+        advance(1_500)
         save("goal_source_new")
         compose.onNodeWithText("Use the ", substring = true).performClick()
         advance(600)

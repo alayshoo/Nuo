@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.finance
 
 import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
 
 /**
  * What the server works out for goals, done in memory for a demo: each
@@ -8,7 +10,25 @@ import java.math.BigDecimal
  * have promised goals more than their latest snapshot holds.
  */
 object GoalMath {
-    fun recompute(l: Ledger): Ledger {
+    /**
+     * The product's latest price per unit: the value over the quantity of its
+     * latest snapshot that has one, as the server works it out. Null without.
+     */
+    fun unitPrice(l: Ledger, productId: Long): BigDecimal? =
+        l.snapshots.filter { it.productId == productId && it.quantity != null && it.quantity.signum() != 0 }
+            .maxByOrNull { it.date }?.let { it.value.divide(it.quantity, MathContext.DECIMAL128) }
+            ?.takeIf { it.signum() > 0 }
+
+    /** [units] at [price] each, to the cent. */
+    fun worth(units: BigDecimal, price: BigDecimal): BigDecimal = units.multiply(price).setScale(2, RoundingMode.HALF_UP)
+
+    fun recompute(l0: Ledger): Ledger {
+        // Units float with the price.
+        val l = l0.copy(
+            goals = l0.goals.map { g ->
+                g.copy(sources = g.sources.map { s -> s.units?.let { u -> unitPrice(l0, s.productId)?.let { s.copy(amount = worth(u, it)) } } ?: s })
+            },
+        )
         val committed = l.goals.flatMap { it.sources }.groupBy { it.productId }.mapValues { (_, s) -> s.fold(BigDecimal.ZERO) { a, x -> a + x.amount } }
         val commitments = committed.mapNotNull { (id, total) ->
             val p = l.products.firstOrNull { it.id == id } ?: return@mapNotNull null

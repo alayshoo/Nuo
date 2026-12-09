@@ -21,6 +21,38 @@ object DemoLedger {
 
     val ledger: Ledger by lazy { build() }
 
+    /**
+     * The demo with a second broker holding many positions: a dozen stocks,
+     * two bonds and its cash, the way a real portfolio fills the pickers.
+     */
+    val broad: Ledger by lazy {
+        val l = ledger
+        val bonds = AssetClass(8, "Bonds", Series.Cobalt, sortOrder = 3)
+        val degiro = Institution(6, "DEGIRO", InstitutionType.Broker)
+        var id = 100L
+        val held = mutableListOf<Triple<Product, Double, Int?>>()
+        fun add(inst: Long, cls: Long, name: String, value: Double, identifier: String = "", currency: String = "EUR", units: Int? = null) {
+            held += Triple(Product(id++, inst, cls, name, currency = currency, identifier = identifier), value, units)
+        }
+        add(6, 1, "Cash", 2_140.0)
+        add(6, 8, "Dutch Government Bond Jan. 2037", 5_000.0, "NL0012818504")
+        add(6, 8, "German Bund 2034", 3_200.0, "DE0001102580")
+        listOf(Triple("ASML", 4_210.0, 6), Triple("SAP", 2_380.0, 11), Triple("SHELL", 1_905.0, 60), Triple("INGA", 1_220.0, 75), Triple("AIR", 1_610.0, 11), Triple("SIE", 1_480.0, 8), Triple("KPN", 640.0, 180), Triple("BBVA", 910.0, 95))
+            .forEach { (t, v, n) -> add(6, 3, t, v, t, units = n) }
+        listOf(Triple("NVDA", 3_050.0, 22), Triple("MSFT", 2_760.0, 7), Triple("AMZN", 1_330.0, 6), Triple("GOOGL", 1_190.0, 7))
+            .forEach { (t, v, n) -> add(6, 3, t, v, t, currency = "USD", units = n) }
+        add(3, 1, "T212 Card", 820.0)
+        val snaps = held.map { (p, v, n) -> Snapshot(p.id, today.minusDays(4), money(v), n?.toBigDecimal()) }
+        GoalMath.recompute(
+            l.copy(
+                institutions = l.institutions + degiro,
+                assetClasses = (l.assetClasses + bonds).sortedBy { it.sortOrder },
+                products = l.products + held.map { it.first },
+                snapshots = l.snapshots + snaps,
+            ),
+        )
+    }
+
     private fun money(v: Double) = BigDecimal(v).setScale(2, RoundingMode.HALF_UP)
 
     private fun build(): Ledger {
