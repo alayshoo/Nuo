@@ -135,5 +135,8 @@ class HealthShots {
         source = DemoHealthSource(state = HealthAvailability.Missing)
         advance(3_000)
         save("status_missing")
+        source = DemoHealthSource(stuckAt = 12 to 31)
+        advance(3_000)
+        save("status_reading")
     }
 }

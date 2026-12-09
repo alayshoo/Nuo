@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -271,10 +272,11 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            NuoBall(if (state == HealthState.Checking) NuoMood.Working else NuoMood.Idle, size = 52.dp, seed = 5)
+            NuoBall(if (state == HealthState.Checking || state is HealthState.Reading) NuoMood.Working else NuoMood.Idle, size = 52.dp, seed = 5)
             Spacer(Modifier.height(28.dp))
             val (title, body) = when (state) {
                 HealthState.Checking -> "Looking for Health Connect" to "Where your phone and watch keep what they record."
+                is HealthState.Reading -> "Reading your health data" to "Starting with the last month. The rest of the year follows in the background."
                 is HealthState.Unavailable ->
                     if (state.unsupported) "Health Connect needs a newer Android" to "It works from Android 9 on. This phone's version is too old to have it."
                     else if (state.updateNeeded) "Health Connect needs an update" to "Update it from the Play Store, then come back here."
@@ -289,6 +291,10 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
             if (state == HealthState.NotAllowed) {
                 Spacer(Modifier.height(22.dp))
                 AreaDots()
+            }
+            if (state is HealthState.Reading) {
+                Spacer(Modifier.height(28.dp))
+                ReadingProgress(state)
             }
             val action = when (state) {
                 is HealthState.Unavailable -> if (state.unsupported) null else (if (state.updateNeeded) "Update Health Connect" else "Get Health Connect") to onGet
@@ -331,5 +337,36 @@ internal fun AreaChip(area: HealthArea, modifier: Modifier = Modifier) {
         Box(Modifier.size(6.dp).clip(CircleShape).background(c))
         Spacer(Modifier.width(6.dp))
         Text(area.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** How far the first read has got: a bar that fills as each kind of data comes back, and the count. */
+@Composable
+private fun ReadingProgress(state: HealthState.Reading) {
+    val colors = MaterialTheme.colorScheme
+    val target = if (state.total == 0) 0f else state.done.toFloat() / state.total
+    val fraction by animateFloatAsState(target, MaterialTheme.motionScheme.slowEffectsSpec(), label = "reading")
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .width(220.dp)
+                .height(8.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceContainerHighest),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fraction)
+                    .clip(CircleShape)
+                    .background(HealthArea.Heart.color),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (state.total == 0) "Getting started" else "${state.done} of ${state.total} kinds of data read",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant,
+        )
     }
 }
