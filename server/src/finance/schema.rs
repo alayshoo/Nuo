@@ -472,7 +472,19 @@ SELECT m.product_id,
        m.value_date,
        CASE WHEN m.in_units THEN m.units END AS units
 FROM measured m
-LEFT JOIN v_unit_prices up ON up.product_id = m.product_id;
+-- The latest price as it is, below 0 too (an account worth less than nothing
+-- is valued so, as the app does); v_unit_prices keeps only prices above 0.
+LEFT JOIN (
+    SELECT product_id, price FROM (
+        SELECT product_id, price,
+               row_number() OVER (
+                   PARTITION BY product_id
+                   ORDER BY date <= today DESC,
+                            CASE WHEN date <= today THEN date END DESC,
+                            CASE WHEN date <= today THEN ord END DESC,
+                            date, ord) AS n
+        FROM v_price_points, (SELECT date('now', 'localtime') AS today))
+    WHERE n = 1) up ON up.product_id = m.product_id;
 
 DROP VIEW v_commitments;
 CREATE VIEW v_commitments AS

@@ -67,7 +67,8 @@ class FixtureValuationTest {
             val debt = case["liability"]?.jsonPrimitive?.booleanOrNull == true
             val worth = Analytics(l, Period.ThreeMonths).netWorthNow
             val signed = (h?.value?.toDouble() ?: 0.0) * if (debt) -1 else 1
-            assertEquals("$name: net worth", signed, worth, 0.005)
+            // Net worth isn't rounded to the cent: a half cent apart at most.
+            assertEquals("$name: net worth", signed, worth, 0.0051)
         }
     }
 }

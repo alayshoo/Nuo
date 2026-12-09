@@ -117,6 +117,16 @@
       "held": "0.00", "date": "2026-11-01", "unit_price": null
     },
     {
+      "name": "holding: worth less than nothing keeps its negative price",
+      "snapshots": [["2026-11-01", "-50", "10"]],
+      "held": "-50.00", "date": "2026-11-01", "unit_price": null
+    },
+    {
+      "name": "holding: priced at half a cent, rounded the same everywhere",
+      "snapshots": [["2026-11-01", "0.015", "3"], ["2026-12-01", "100.005", null]],
+      "held": "100.01", "date": "2026-12-01", "unit_price": "33.335"
+    },
+    {
       "name": "debt: spending raises what's owed, a repayment lowers it",
       "liability": true,
       "snapshots": [["2026-11-01", "500", null]],
