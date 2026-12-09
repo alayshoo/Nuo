@@ -124,5 +124,5 @@ class DemoHealthSource(private val data: HealthData = DemoHealth.data(), private
     override suspend fun wanted() = setOf("android.permission.health.READ_STEPS", "android.permission.health.READ_SLEEP")
     override suspend fun availability() = state
     override suspend fun granted() = if (allowed) wanted() else emptySet()
-    override suspend fun read(granted: Set<String>, today: LocalDate) = data
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int) = data
 }

@@ -20,8 +20,15 @@ interface HealthSource {
     suspend fun wanted(): Set<String>
     suspend fun availability(): HealthAvailability
     suspend fun granted(): Set<String>
-    /** Reads everything the granted permissions allow, up to [today]. */
-    suspend fun read(granted: Set<String>, today: LocalDate): HealthData
+    /** Reads everything the granted permissions allow, the [days] up to [today]. */
+    suspend fun read(granted: Set<String>, today: LocalDate, days: Int = FullDays): HealthData
+
+    companion object {
+        /** A year, which the longest range on the toggle shows. */
+        const val FullDays = 366
+        /** The first read: enough for the week and month views, quick even with a busy watch. */
+        const val FirstDays = 31
+    }
 }
 
 sealed interface HealthState {
@@ -30,6 +37,8 @@ sealed interface HealthState {
     data class Unavailable(val updateNeeded: Boolean, val unsupported: Boolean = false) : HealthState
     /** Health Connect is there, but Nuo may not read anything from it yet. */
     data object NotAllowed : HealthState
+    /** Allowed, and reading for the first time: nothing to show yet. */
+    data object Reading : HealthState
     /**
      * Read. [partial]: some types are still not shared, so the menu offers to ask again.
      * [refreshing]: reading again in the background, the old data still on screen.
@@ -78,10 +87,16 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
                 val granted = source.granted() intersect wanted
                 // History alone reads nothing.
                 if (granted.none { it != HistoryPermission }) { state = HealthState.NotAllowed; return@launch }
-                (state as? HealthState.Loaded)?.let { state = it.copy(refreshing = true) }
-                val data = source.read(granted, today())
+                val partial = !granted.containsAll(wanted)
+                val shown = state as? HealthState.Loaded
+                if (shown == null) {
+                    // A first look at the last month, then the rest of the year behind it.
+                    state = HealthState.Reading
+                    state = HealthState.Loaded(source.read(granted, today(), HealthSource.FirstDays), partial, refreshing = true)
+                } else state = shown.copy(refreshing = true)
+                val data = source.read(granted, today(), HealthSource.FullDays)
                 readAt = Instant.now()
-                state = HealthState.Loaded(data, partial = !granted.containsAll(wanted))
+                state = HealthState.Loaded(data, partial)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

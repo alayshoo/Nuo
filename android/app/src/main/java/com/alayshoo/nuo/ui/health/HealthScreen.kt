@@ -271,10 +271,11 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            NuoBall(if (state == HealthState.Checking) NuoMood.Working else NuoMood.Idle, size = 52.dp, seed = 5)
+            NuoBall(if (state == HealthState.Checking || state == HealthState.Reading) NuoMood.Working else NuoMood.Idle, size = 52.dp, seed = 5)
             Spacer(Modifier.height(28.dp))
             val (title, body) = when (state) {
                 HealthState.Checking -> "Looking for Health Connect" to "Where your phone and watch keep what they record."
+                HealthState.Reading -> "Reading your health data" to "Starting with the last month. The rest of the year follows in the background."
                 is HealthState.Unavailable ->
                     if (state.unsupported) "Health Connect needs a newer Android" to "It works from Android 9 on. This phone's version is too old to have it."
                     else if (state.updateNeeded) "Health Connect needs an update" to "Update it from the Play Store, then come back here."

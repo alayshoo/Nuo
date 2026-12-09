@@ -47,16 +47,19 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import android.util.Log
 import kotlin.reflect.KClass
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
-/** How far back Nuo reads: a year, which the longest range on the toggle shows. */
-private const val HistoryDays = 366L
+/** A guard against runaway paging on very busy types: the newest 50,000 records of each. */
+private const val MaxPages = 10
 
-/** A guard against runaway paging on very busy types. */
-private const val MaxPages = 40
+/** Past this one type is given up on, so a stuck read can't hold the rest. */
+private const val ReadTimeoutMs = 30_000L
+
+private const val Tag = "NuoHealth"
 
 /**
  * Reads Health Connect. Cumulative types (steps, energy, water) go through
@@ -89,10 +92,11 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         return types.map { HealthPermission.getReadPermission(it) }.toSet() + history
     }
 
-    override suspend fun read(granted: Set<String>, today: LocalDate): HealthData = coroutineScope {
-        val start = today.minusDays(HistoryDays - 1)
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int): HealthData = coroutineScope {
+        val start = today.minusDays(days - 1L)
+        val began = System.nanoTime()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
-        val days = mutableMapOf<HealthMetric, List<DayValue>>()
+        val values = mutableMapOf<HealthMetric, List<DayValue>>()
 
         // Cumulative types, one aggregation per record type.
         val sums = Sums.filter { can(it.type) }.map { s ->
@@ -118,27 +122,28 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
         sums.awaitAll().filterNotNull().forEach { (s, groups) ->
             s.metrics.forEach { (metric, aggregate, convert) ->
-                days[metric] = groups.mapNotNull { (d, r) -> r[aggregate]?.let { convert(it) }?.takeIf { it > 0 }?.let { DayValue(d, it) } }
+                values[metric] = groups.mapNotNull { (d, r) -> r[aggregate]?.let { convert(it) }?.takeIf { it > 0 }?.let { DayValue(d, it) } }
             }
         }
         heart?.await()?.let { groups ->
-            days[HealthMetric.HeartRate] = groups.mapNotNull { (d, r) ->
+            values[HealthMetric.HeartRate] = groups.mapNotNull { (d, r) ->
                 r[HeartRateRecord.BPM_AVG]?.let { DayValue(d, it.toDouble(), r[HeartRateRecord.BPM_MIN]?.toDouble(), r[HeartRateRecord.BPM_MAX]?.toDouble()) }
             }
         }
-        measured.awaitAll().forEach { days.putAll(it) }
+        measured.awaitAll().forEach { values.putAll(it) }
         val nights = sleep?.await().orEmpty()
         if (nights.isNotEmpty()) {
-            days[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
+            values[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
         }
         val sessions = workouts?.await().orEmpty()
         // Exercise minutes come from the sessions themselves, so they agree with the workout list.
         if (sessions.isNotEmpty()) {
-            days[HealthMetric.Exercise] = sessions.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
+            values[HealthMetric.Exercise] = sessions.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
         }
-        mindful?.await()?.takeIf { it.isNotEmpty() }?.let { days[HealthMetric.Mindfulness] = it }
+        mindful?.await()?.takeIf { it.isNotEmpty() }?.let { values[HealthMetric.Mindfulness] = it }
 
-        HealthData(today, days.filterValues { it.isNotEmpty() }, nights, sessions, cycle.await())
+        Log.i(Tag, "read $days days in ${(System.nanoTime() - began) / 1_000_000} ms")
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycle.await())
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */
@@ -326,12 +331,14 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     }
 }
 
-/** A failed read gives nothing, but a cancelled one still stops. */
-private inline fun <T> attempt(block: () -> T): T? = try {
-    block()
+/** A failed or stuck read gives nothing, but a cancelled one still stops. */
+private suspend fun <T> attempt(block: suspend () -> T): T? = try {
+    kotlinx.coroutines.withTimeoutOrNull(ReadTimeoutMs) { block() }
+        ?: null.also { Log.w(Tag, "a read took over ${ReadTimeoutMs / 1000} s, skipped") }
 } catch (e: kotlinx.coroutines.CancellationException) {
     throw e
 } catch (e: Exception) {
+    Log.w(Tag, "a read failed: $e")
     null
 }
 
