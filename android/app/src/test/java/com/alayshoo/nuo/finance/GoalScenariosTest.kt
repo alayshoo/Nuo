@@ -70,7 +70,7 @@ class GoalScenariosTest {
         same("105", p.price)
         // Units come in hundredths here: a trade's 0.44 says so, though the snapshot's 3 doesn't.
         assertEquals(2, p.scale)
-        same("2.56", p.units(room.free!!))
+        same("2.56", p.unitsIn(room))
         same("268.80", p.worth(bd("2.56")))
     }
 
@@ -214,15 +214,45 @@ class GoalScenariosTest {
 
     @Test fun whatTheFormSuggestsIsNeverRefused() {
         val p = Pricing(ledger(), 5)
-        // 105 a unit, in hundredths: 100 needed of 268.80 free is 0.96 units, 100.80.
-        same("0.96", p.unitsFor(bd("100"), bd("268.80")))
-        // Rounded up past what's free, it takes what's free instead.
-        same("2.56", p.unitsFor(bd("268.79"), bd("268.80")))
-        same("2.55", p.unitsFor(bd("268.79"), bd("268.70")))
         val room = Room(ledger(), goalId = 1, productId = 5)
+        // 105 a unit, in hundredths: 100 needed of 268.80 free is 0.96 units, 100.80.
+        same("0.96", p.unitsFor(bd("100"), room))
+        // Rounded up past what's free, it takes what's free instead.
+        same("2.56", p.unitsFor(bd("268.79"), room))
+        same("2.56", p.unitsFor(bd("500"), room))
         for (needs in listOf("1", "100", "268.79", "268.80", "500")) {
-            assertFalse(needs, room.refuses(p.worth(p.unitsFor(bd(needs), room.free!!)), old = null))
+            assertFalse(needs, room.refuses(p.unitsFor(bd(needs), room).multiply(p.price), old = null))
         }
+    }
+
+    @Test fun unitsSplitBetweenGoalsAddUpToWhatIsHeld() {
+        // 3 units worth 100.01: 33.3367 each, so each unit alone rounds to 33.34.
+        fun with(goals: List<Goal>) = GoalMath.recompute(
+            ledger().copy(
+                products = ledger().products + Product(9, 1, 2, "Split"),
+                snapshots = ledger().snapshots + Snapshot(9, d("2026-12-01"), bd("100.01"), bd("3")),
+                goals = goals,
+            ),
+        )
+        val two = with(listOf(goal(1, units(9, "1")), goal(2, units(9, "1"))))
+        val room = Room(two, goalId = 3, productId = 9)
+        val p = Pricing(two, 9)
+        // The third unit is free and can be committed.
+        same("1", p.unitsIn(room))
+        same("1", p.unitsFor(bd("40"), room))
+        assertFalse(room.refuses(bd("1").multiply(p.price), old = null))
+        assertTrue(room.refuses(bd("1.01").multiply(p.price), old = null))
+        val three = with(listOf(goal(1, units(9, "1")), goal(2, units(9, "1")), goal(3, units(9, "1"))))
+        same("100.01", three.commitment(9)!!.committed)
+        assertNull(three.commitment(9)!!.overBy)
+    }
+
+    @Test fun aHoldingWithEverythingStillToComeHoldsNothingYet() {
+        val l = ledger().copy(
+            products = ledger().products + Product(9, 1, 2, "Later"),
+            snapshots = ledger().snapshots + Snapshot(9, d("2026-12-10"), bd("1000"), bd("10")),
+        )
+        assertNull(l.holds(9))
     }
 
     @Test fun theDemoStillAgreesWithItself() {

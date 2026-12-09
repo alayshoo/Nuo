@@ -199,7 +199,8 @@ pub fn commitments(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<
     rows.sort_by_key(|r| (r.product_id, r.id));
     let mut out: Vec<(Commitment, Decimal)> = Vec::new();
     for r in rows {
-        let (product_id, currency, amount) = (r.product_id, r.currency, r.amount);
+        // Exactly, rounded once per product: units split between goals add up to what it holds.
+        let (product_id, currency, amount) = (r.product_id, r.currency, r.exact);
         match out.last_mut() {
             // Saturating: a sum that large is over any value anyway.
             Some((c, sum)) if c.product_id == product_id => {
@@ -230,6 +231,7 @@ pub fn commitments(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<
     Ok(out
         .into_iter()
         .map(|(mut c, sum)| {
+            let sum = fx::cents(sum);
             c.committed = sum.normalize().to_string();
             c.over_by = c
                 .value
@@ -257,6 +259,9 @@ struct SourceRow {
     /// The fixed amount, or what `units` are worth at the latest unit price
     /// (to the cent; the stored amount when the product has no price).
     amount: Decimal,
+    /// [`Self::amount`] before rounding to the cent: units shared between
+    /// goals add up to what the product holds, rounded once.
+    exact: Decimal,
 }
 
 fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<SourceRow>> {
@@ -280,13 +285,13 @@ fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Sour
     let mut out = Vec::with_capacity(rows.len());
     for (id, goal_id, product_id, amount, currency, units) in rows {
         let stored = decimal(&amount).unwrap_or_default();
-        let amount = match units.as_deref().and_then(decimal) {
+        let exact = match units.as_deref().and_then(decimal) {
             Some(u) => {
                 if let std::collections::hash_map::Entry::Vacant(e) = prices.entry(product_id) {
                     e.insert(valuation::unit_price(conn, product_id, today)?);
                 }
                 prices[&product_id]
-                    .and_then(|p| worth(u, p))
+                    .and_then(|p| p.checked_mul(u))
                     .unwrap_or(stored)
             }
             None => stored,
@@ -297,7 +302,8 @@ fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Sour
             product_id,
             currency,
             units,
-            amount,
+            amount: fx::cents(exact),
+            exact,
         });
     }
     Ok(out)
@@ -351,8 +357,9 @@ pub(crate) fn source_row_refusal(
     room_refusal(conn, product_id, others, was, now)
 }
 
-/// What a source of `product_id` is worth now: `units` at its unit price,
-/// or the fixed `amount` (also for units nothing prices).
+/// What a source of `product_id` is worth now, before rounding to the cent:
+/// `units` at its unit price, or the fixed `amount` (also for units nothing
+/// prices).
 fn source_worth(
     conn: &Connection,
     product_id: i64,
@@ -361,14 +368,14 @@ fn source_worth(
 ) -> rusqlite::Result<Decimal> {
     Ok(match units {
         Some(u) => valuation::unit_price(conn, product_id, today())?
-            .and_then(|p| worth(u, p))
+            .and_then(|p| p.checked_mul(u))
             .unwrap_or(amount),
         None => amount,
     })
 }
 
-/// What `product_id`'s sources commit across goals, each at its worth now,
-/// leaving out the one that feeds `except_goal`.
+/// What `product_id`'s sources commit across goals, each at its worth now
+/// and not yet rounded, leaving out the one that feeds `except_goal`.
 fn committed_total(
     conn: &Connection,
     product_id: i64,
@@ -377,11 +384,11 @@ fn committed_total(
     Ok(source_rows(conn, today())?
         .into_iter()
         .filter(|r| r.product_id == product_id && Some(r.goal_id) != except_goal)
-        .fold(Decimal::ZERO, |a, r| a.saturating_add(r.amount)))
+        .fold(Decimal::ZERO, |a, r| a.saturating_add(r.exact)))
 }
 
 /// Why changing one source of `product_id` from `old` to `new` (worth now,
-/// in its currency), while its other sources take `others`, is refused: it
+/// in its currency, not yet rounded), while its other sources take `others`, is refused: it
 /// raises what goals ask of the product above what it holds today.
 /// Lowering is always fine, even while still above (a sale since can leave
 /// goals asking too much: the user lowers them in steps), and so is
@@ -399,7 +406,9 @@ pub(crate) fn room_refusal(
     let Some(held) = valuation::held(conn, product_id, today())? else {
         return Ok(None);
     };
-    if others.saturating_add(new) <= held.value {
+    // Rounded once, as the product's own value is: units split between
+    // goals that add up to all it holds fit, whatever each rounds to.
+    if fx::cents(others.saturating_add(new)) <= held.value {
         return Ok(None);
     }
     let (name, currency): (String, String) = conn.query_row(
@@ -407,11 +416,16 @@ pub(crate) fn room_refusal(
         [product_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let most = (held.value - others).max(Decimal::ZERO);
+    let most = (held.value - others)
+        .max(Decimal::ZERO)
+        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
     let taken = if others.is_zero() {
         String::new()
     } else {
-        format!(", {} of it already for other goals", others.normalize())
+        format!(
+            ", {} of it already for other goals",
+            fx::cents(others).normalize()
+        )
     };
     Ok(Some(format!(
         "more than {name} holds: {} {currency} today{taken}, so at most {} {currency} can go to this goal",
@@ -524,7 +538,13 @@ pub fn set_source_units(
             ));
         }
     };
+    // What it's worth before rounding, to check against what the product holds.
+    let mut exact = amount;
     if let Some(u) = units {
+        if let Some(p) = valuation::unit_price(conn, product_id, today())?.filter(|_| !u.is_zero())
+        {
+            exact = p.checked_mul(u).unwrap_or(Decimal::MAX);
+        }
         amount = if u.is_zero() {
             Decimal::ZERO
         } else {
@@ -587,7 +607,7 @@ pub fn set_source_units(
     }
     let others = committed_total(conn, product_id, Some(goal_id))?;
     let old = committed_total(conn, product_id, None)?.saturating_sub(others);
-    if let Some(msg) = room_refusal(conn, product_id, others, old, amount)? {
+    if let Some(msg) = room_refusal(conn, product_id, others, old, exact)? {
         return Err(GoalError::Invalid(msg));
     }
     conn.execute(
@@ -1404,5 +1424,50 @@ mod tests {
             ),
             (None, None)
         );
+    }
+
+    #[test]
+    fn units_split_between_goals_add_up_to_what_is_held() {
+        let c = db();
+        holdings(&c);
+        // 3 units worth 100.01: 33.3367 each, so each unit alone rounds to 33.34.
+        c.execute_batch(&format!(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (9, 1, 1, 'Shares', 'EUR', 0);
+             INSERT INTO snapshots (product_id, date, value, quantity) VALUES (9, '{}', '100.01', '3');",
+            ago(3)
+        ))
+        .unwrap();
+        let goals: Vec<i64> = (0..3)
+            .map(|i| create(&c, new(&format!("G{i}"), "1000"), 0).unwrap().id)
+            .collect();
+        for g in &goals {
+            set_source_units(&c, *g, 9, "0", Some("1")).unwrap();
+        }
+        assert_eq!(over(&c), [(9, None)]);
+        let (_, commitments) = list_all(&c).unwrap();
+        assert_eq!(commitments[0].committed, "100.01");
+        // But a hundredth of a unit more is more than there is.
+        assert!(set_source_units(&c, goals[0], 9, "0", Some("1.01")).is_err());
+    }
+
+    #[test]
+    fn seven_shares_split_one_one_five_fit() {
+        let c = db();
+        holdings(&c);
+        // Bought for 100.00: 14.2857 a share; 1 + 1 + 5 round to 14.29 + 14.29 + 71.43.
+        c.execute_batch(&format!(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (9, 1, 1, 'Shares', 'EUR', 0);
+             INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+               VALUES (9, '{}', '100.00', 'Buy', 'trade', '7', 0);",
+            ago(3)
+        ))
+        .unwrap();
+        for (i, u) in ["1", "1", "5"].iter().enumerate() {
+            let g = create(&c, new(&format!("G{i}"), "1000"), 0).unwrap();
+            set_source_units(&c, g.id, 9, "0", Some(u)).unwrap();
+        }
+        assert_eq!(over(&c), [(9, None)]);
     }
 }

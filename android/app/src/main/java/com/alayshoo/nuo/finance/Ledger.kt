@@ -234,11 +234,12 @@ data class Ledger(
      * snapshot counts. Null when nothing on record values it.
      */
     fun holds(productId: Long): Held? {
-        val value = valuator.valueAt(productId, today)?.setScale(2, RoundingMode.HALF_UP) ?: return null
+        // Nothing of its own on record yet (all of it still to come): nothing to go by, as on the server.
         val last = listOfNotNull(
             snapshots.filter { it.productId == productId && it.date <= today }.maxOfOrNull { it.date },
             transactions.filter { it.productId == productId && it.date <= today }.maxOfOrNull { it.date },
-        ).maxOrNull() ?: today
+        ).maxOrNull() ?: return null
+        val value = valuator.valueAt(productId, today)?.setScale(2, RoundingMode.HALF_UP) ?: return null
         return Held(value, last)
     }
 

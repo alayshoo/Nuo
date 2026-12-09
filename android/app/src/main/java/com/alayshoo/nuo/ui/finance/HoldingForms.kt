@@ -819,27 +819,37 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
 /** What an account holds today (its latest snapshot and the transactions since), and what other goals than [goalId] already take from it. */
 internal class Room(ledger: Ledger, goalId: Long, productId: Long) {
     val held = ledger.holds(productId)
-    val elsewhere: BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
+    private val price = GoalMath.unitPrice(ledger, productId)
+
+    /** What [source] is worth before rounding to the cent: its units at today's price, or its amount. */
+    fun exact(source: GoalSource): BigDecimal = source.units?.let { u -> price?.let { u.multiply(it) } } ?: source.amount
+
+    /**
+     * What the other goals take, before rounding: units split between goals
+     * add up to what the account holds, rounded once, as the server counts them.
+     */
+    val elsewhere: BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.let(::exact) }
         .fold(BigDecimal.ZERO, BigDecimal::add)
     /** What's left for this goal; null with no snapshot, and never below 0. */
     val free: BigDecimal? = held?.value?.minus(elsewhere)?.max(BigDecimal.ZERO)
 
     /**
-     * How far asking [amount] of this account, where this goal took [old]
-     * before, goes past what it holds, counting the other goals; null when it
-     * fits. A sale since can leave goals asking too much: it still says by
-     * how much, so the form can warn.
+     * How far asking [exact] of this account (its worth before rounding) goes
+     * past what it holds, counting the other goals and rounding once; null
+     * when it fits. A sale since can leave goals asking too much: it still
+     * says by how much, so the form can warn.
      */
-    fun over(amount: BigDecimal): BigDecimal? =
-        held?.let { (amount + elsewhere - it.value).takeIf { o -> o.signum() > 0 } }
+    fun over(exact: BigDecimal): BigDecimal? =
+        held?.let { ((exact + elsewhere).setScale(2, RoundingMode.HALF_UP) - it.value).takeIf { o -> o.signum() > 0 } }
 
     /**
-     * Whether asking [amount] is refused, as the server refuses it: it raises
-     * what goals take from the account past what it holds. Lowering is fine,
-     * even while still over; so is anything against an account nothing values.
+     * Whether asking [exact] where this goal took [old] (both before
+     * rounding) is refused, as the server refuses it: it raises what goals
+     * take from the account past what it holds. Lowering is fine, even while
+     * still over; so is anything against an account nothing values.
      */
-    fun refuses(amount: BigDecimal, old: BigDecimal?): Boolean =
-        amount > (old ?: BigDecimal.ZERO) && over(amount) != null
+    fun refuses(exact: BigDecimal, old: BigDecimal?): Boolean =
+        exact > (old ?: BigDecimal.ZERO) && over(exact) != null
 }
 
 /**
@@ -857,17 +867,32 @@ internal class Pricing(ledger: Ledger, productId: Long) {
         amount.divide(price!!, scale, rounding).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
     fun worth(units: BigDecimal): BigDecimal = GoalMath.worth(units, price!!)
     /**
-     * Units enough for [needs], rounded up, when they fit in [free]; else all
-     * the units [free] holds, rounded down: never more than the form allows.
+     * All the units [room] has free: the most whose worth, with the other
+     * goals', rounds to no more than the account holds. Units split between
+     * goals each come to a fraction of a cent more than their share, so they
+     * are counted before rounding, as the server does.
      */
-    fun unitsFor(needs: BigDecimal, free: BigDecimal): BigDecimal =
-        units(needs, RoundingMode.UP).takeIf { worth(it) <= free } ?: units(free)
+    fun unitsIn(room: Room): BigDecimal {
+        val free = room.free ?: return BigDecimal.ZERO
+        val step = BigDecimal.ONE.movePointLeft(scale)
+        var u = units(free + BigDecimal("0.005"))
+        while (u.signum() > 0 && room.over(u.multiply(price!!)) != null) u -= step
+        return u.max(BigDecimal.ZERO).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
+    }
+    /**
+     * Units enough for [needs], rounded up, when [room] has them free; else
+     * all the units it has free: never more than the form allows.
+     */
+    fun unitsFor(needs: BigDecimal, room: Room): BigDecimal =
+        unitsIn(room).let { all -> units(needs, RoundingMode.UP).takeIf { it <= all } ?: all }
 }
 
 /** One account's share as typed: units or an amount, and what it comes to in the account's currency. */
 private class Share(typed: BigDecimal?, inUnits: Boolean, pricing: Pricing) {
     val units: BigDecimal? = if (inUnits && pricing.price != null) typed else null
     val amount: BigDecimal? = if (units != null) pricing.worth(units) else if (inUnits) null else typed
+    /** [amount] before rounding to the cent, to check against what the account holds. */
+    val exact: BigDecimal? = if (units != null) units.multiply(pricing.price!!) else amount
 }
 
 private fun typedOf(value: String) = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
@@ -926,9 +951,10 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
     val held = room.held
     val elsewhere = room.elsewhere
     val free = room.free?.takeIf { it.signum() > 0 }
-    val over = amount?.let(room::over)
+    val exact = share.exact?.takeIf { amount != null }
+    val over = exact?.let(room::over)
     // More than it holds can't be asked; an amount already over (a sale since) can only come down.
-    val refused = amount != null && room.refuses(amount, old?.amount)
+    val refused = exact != null && room.refuses(exact, old?.let(room::exact))
     val ready = amount != null && changed && !refused
     val c = product.currency
     fun save() = session.setGoalSources(goalId, listOf(SourceSet(productId, amount!!, share.units)), onDone)
@@ -989,8 +1015,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         // What's free, but never past what the goal still needs: the rest stays free for other goals.
         val fill = when {
             free == null || free.signum() <= 0 -> null
-            needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.unitsFor(needs, free)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
-            else -> (if (inUnits && pricing.price != null) plain(pricing.units(free)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
+            needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.unitsFor(needs, room)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
+            else -> (if (inUnits && pricing.price != null) plain(pricing.unitsIn(room)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
         }
         if (fill != null && typedOf(value)?.compareTo(BigDecimal(fill.first)) != 0) {
             Spacer(Modifier.height(10.dp))
@@ -1030,7 +1056,7 @@ private fun ShareBar(room: Room, pricing: Pricing, inUnits: Boolean, share: Shar
             amount = share.units ?: BigDecimal.ZERO,
             step = roundStep(total.toDouble(), BigDecimal.ONE.scaleByPowerOfTen(-pricing.scale)),
             // Only what can be saved: what the goal needs, as far as there's room for it.
-            snaps = listOfNotNull(free?.let { pricing.units(it) }, free?.let { f -> needs?.let { pricing.unitsFor(it, f) } }),
+            snaps = listOfNotNull(free?.let { pricing.unitsIn(room) }, free?.let { needs?.let { n -> pricing.unitsFor(n, room) } }),
             describe = { unitsText(it) },
             height = height,
             onAmount = { onValue(plain(it)) },
@@ -1251,7 +1277,14 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
         val p = pricings[id]
         return if (id in inUnits && p?.price != null) plain(p.units(amount, rounding)) else plain(amount.setScale(2, rounding))
     }
-    fun allFree() = products.associate { p -> p.id to typed(p.id, rooms[p.id]?.free) }
+    /** All that's free in an account, typed the way it is counted. */
+    fun allFreeIn(id: Long): String {
+        val p = pricings[id]
+        val room = rooms[id]
+        return if (id in inUnits && p?.price != null && room?.free != null) plain(p.unitsIn(room)).takeIf { BigDecimal(it).signum() > 0 }.orEmpty()
+        else typed(id, room?.free)
+    }
+    fun allFree() = products.associate { p -> p.id to allFreeIn(p.id) }
     // What the goal still needs, taken from each account in turn until it's met.
     val needs = (goal.target - goal.saved).max(BigDecimal.ZERO)
     fun justNeeded(): Map<Long, String> {
@@ -1259,12 +1292,12 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
         return products.associate { p ->
             val free = rooms[p.id]?.free ?: BigDecimal.ZERO
             val freeInGoal = ledger.fx.convert(free, p.currency, goal.currency, rounding = RoundingMode.DOWN) ?: BigDecimal.ZERO
-            val take = if (left.signum() <= 0) null else if (freeInGoal <= left) typed(p.id, free)
+            val take = if (left.signum() <= 0) null else if (freeInGoal <= left) allFreeIn(p.id)
             else {
                 // What's left to find, rounded up, but never past what's free here.
                 val want = (ledger.fx.convert(left, goal.currency, p.currency, rounding = RoundingMode.UP) ?: free).min(free)
                 val pricing = pricings[p.id]
-                if (p.id in inUnits && pricing?.price != null) plain(pricing.unitsFor(want, free)).takeIf { BigDecimal(it).signum() > 0 }
+                if (p.id in inUnits && pricing?.price != null) plain(pricing.unitsFor(want, rooms.getValue(p.id))).takeIf { BigDecimal(it).signum() > 0 }
                 else typed(p.id, want.setScale(2, RoundingMode.UP).min(free.setScale(2, RoundingMode.DOWN)))
             }
             left -= freeInGoal.min(left.max(BigDecimal.ZERO))
@@ -1278,7 +1311,7 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
     val amounts = shares.mapValues { (_, s) -> s.amount?.takeIf { it.signum() > 0 } }
     val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(BigDecimal.ZERO, BigDecimal::add)
     // New sources all: none may ask more than is free.
-    val refused = products.any { p -> amounts[p.id]?.let { rooms.getValue(p.id).refuses(it, null) } == true }
+    val refused = products.any { p -> amounts[p.id] != null && shares[p.id]?.exact?.let { rooms.getValue(p.id).refuses(it, null) } == true }
     val ready = amounts.values.any { it != null } && !refused
     val c = goal.currency
     fun save() = session.setGoalSources(goal.id, products.mapNotNull { p -> amounts[p.id]?.let { SourceSet(p.id, it, shares[p.id]?.units) } }, onDone)
@@ -1310,7 +1343,7 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
                 val share = shares.getValue(p.id)
                 val units = p.id in inUnits && pricing.price != null
                 val amount = amounts[p.id]
-                val over = if (room.free != null && amount != null) (amount - room.free).takeIf { it.signum() > 0 } else null
+                val over = if (amount != null) share.exact?.let(room::over) else null
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

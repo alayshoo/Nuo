@@ -494,13 +494,20 @@ LEFT JOIN (
 DROP VIEW v_commitments;
 CREATE VIEW v_commitments AS
 SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
-       count(*) AS goals, round(total(gs.current_amount), 2) AS committed,
+       count(*) AS goals, round(total(gs.worth), 2) AS committed,
        h.value AS value, h.value_date AS value_date,
-       -- In cents, so floating-point sums don't flag an exact commitment.
+       -- Summed before rounding, so units split between goals add up to what
+       -- the product holds; in cents, so floating-point sums don't flag an
+       -- exact commitment.
        h.value IS NOT NULL
-         AND round(total(gs.current_amount) * 100) > round(h.value * 100)
+         AND round(total(gs.worth) * 100) > round(h.value * 100)
          AS over_committed
-FROM v_goal_sources gs
+FROM (SELECT g.product_id,
+             CASE WHEN g.units IS NOT NULL AND up.price IS NOT NULL
+                  THEN CAST(g.units AS REAL) * up.price
+                  ELSE CAST(g.amount AS REAL) END AS worth
+      FROM goal_sources g
+      LEFT JOIN v_unit_prices up ON up.product_id = g.product_id) gs
 JOIN v_products vp ON vp.id = gs.product_id
 LEFT JOIN v_held h ON h.product_id = gs.product_id
 GROUP BY gs.product_id;

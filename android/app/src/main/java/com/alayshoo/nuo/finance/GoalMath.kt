@@ -26,7 +26,11 @@ object GoalMath {
                 g.copy(sources = g.sources.map { s -> s.units?.let { u -> unitPrice(l0, s.productId)?.let { s.copy(amount = worth(u, it)) } } ?: s })
             },
         )
-        val committed = l.goals.flatMap { it.sources }.groupBy { it.productId }.mapValues { (_, s) -> s.fold(BigDecimal.ZERO) { a, x -> a + x.amount } }
+        // Summed before rounding and rounded once, as the server does: units split between goals add up to what's held.
+        val committed = l.goals.flatMap { it.sources }.groupBy { it.productId }.mapValues { (id, s) ->
+            val price = unitPrice(l, id)
+            s.fold(BigDecimal.ZERO) { a, x -> a + (x.units?.let { u -> price?.let { u.multiply(it) } } ?: x.amount) }.setScale(2, RoundingMode.HALF_UP)
+        }
         val commitments = committed.mapNotNull { (id, total) ->
             val p = l.products.firstOrNull { it.id == id } ?: return@mapNotNull null
             Commitment(id, p.currency, total, null, null, null)
