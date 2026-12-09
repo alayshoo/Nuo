@@ -52,6 +52,8 @@ import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -102,9 +104,11 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         val values = mutableMapOf<HealthMetric, List<DayValue>>()
         // Every read is a step, counted before any starts, so the screen can say how far along it is.
         val steps = mutableListOf<Deferred<*>>()
+        // A few at a time: Health Connect serves them one app call after another, and a timeout should only count a call's own time.
+        val gate = Semaphore(4)
         val finished = AtomicInteger()
         fun <T> step(block: suspend () -> T): Deferred<T> =
-            async(start = CoroutineStart.LAZY) { try { block() } finally { progress(finished.incrementAndGet(), steps.size) } }.also { steps += it }
+            async(start = CoroutineStart.LAZY) { try { gate.withPermit { block() } } finally { progress(finished.incrementAndGet(), steps.size) } }.also { steps += it }
 
         // Cumulative types, one aggregation per record type.
         val sums = Sums.filter { can(it.type) }.map { s ->
@@ -126,7 +130,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
                     .sortedBy { it.date }
             }.orEmpty()
         } else null
-        val cycle = step { cycle(granted, start, today) }
+        val cycle = if (CycleTypes.any(::can)) step { attempt { cycle(granted, start, today) }.orEmpty() } else null
         progress(0, steps.size)
         steps.forEach { it.start() }
 
@@ -153,7 +157,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         mindful?.await()?.takeIf { it.isNotEmpty() }?.let { values[HealthMetric.Mindfulness] = it }
 
         Log.i(Tag, "read $days days in ${(System.nanoTime() - began) / 1_000_000} ms")
-        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycle.await())
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycle?.await().orEmpty())
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */
@@ -301,6 +305,14 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             point(SkinTemperatureRecord::class, HealthMetric.SkinTemperature, { it.endTime }) { r ->
                 r.deltas.takeIf { it.isNotEmpty() }?.map { it.delta.inCelsius }?.average()
             },
+        )
+
+        val CycleTypes: List<KClass<out Record>> = listOf(
+            MenstruationPeriodRecord::class,
+            MenstruationFlowRecord::class,
+            IntermenstrualBleedingRecord::class,
+            OvulationTestRecord::class,
+            SexualActivityRecord::class,
         )
 
         /** Every type Nuo reads that Health Connect has on any version this library supports. */

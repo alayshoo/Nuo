@@ -9,6 +9,7 @@ import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Whether Health Connect is on this phone. */
@@ -70,34 +71,37 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
     /** Checks and reads again, unless the last read is fresher than [maxAge]. */
     fun refresh(maxAge: Duration = Duration.ZERO) {
         if (job?.isActive == true) {
-            if (maxAge == Duration.ZERO || readAt == null) again = true
+            // Only an explicit ask (a grant, "Read again") queues another read; a resume mid-read doesn't.
+            if (maxAge == Duration.ZERO) again = true
             return
         }
         val last = readAt
         if (last != null && Duration.between(last, Instant.now()) < maxAge && state is HealthState.Loaded) return
         job = scope.launch {
             try {
-                when (source.availability()) {
+                when (answer { source.availability() }) {
                     HealthAvailability.Missing -> { state = HealthState.Unavailable(updateNeeded = false); return@launch }
                     HealthAvailability.UpdateNeeded -> { state = HealthState.Unavailable(updateNeeded = true); return@launch }
                     HealthAvailability.Unsupported -> { state = HealthState.Unavailable(updateNeeded = false, unsupported = true); return@launch }
                     HealthAvailability.Available -> {}
                 }
-                wanted = source.wanted()
-                val granted = source.granted() intersect wanted
+                wanted = answer { source.wanted() }
+                val granted = answer { source.granted() } intersect wanted
                 // History alone reads nothing.
                 if (granted.none { it != HistoryPermission }) { state = HealthState.NotAllowed; return@launch }
                 val partial = !granted.containsAll(wanted)
                 val shown = state as? HealthState.Loaded
+                var first: HealthData? = null
                 if (shown == null) {
                     // A first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
-                    val first = source.read(granted, today(), HealthSource.FirstDays) { done, total ->
+                    first = source.read(granted, today(), HealthSource.FirstDays) { done, total ->
                         scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(done, total) }
                     }
                     state = HealthState.Loaded(first, partial, refreshing = true)
                 } else state = shown.copy(refreshing = true)
-                val data = source.read(granted, today(), HealthSource.FullDays)
+                // A kind the year's read lost (a timeout, say) keeps what the month's read found.
+                val data = source.read(granted, today(), HealthSource.FullDays).let { full -> first?.let(full::orFrom) ?: full }
                 readAt = Instant.now()
                 state = HealthState.Loaded(data, partial)
             } catch (e: CancellationException) {
@@ -112,7 +116,19 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
         }
     }
 
+    /** Health Connect lives in another process: one that doesn't answer is a failure, not a wait. */
+    private suspend fun <T> answer(call: suspend () -> T): T =
+        withTimeoutOrNull(15_000) { call() } ?: throw IllegalStateException("Health Connect didn't answer. Try again in a moment.")
+
     companion object {
         const val HistoryPermission = "android.permission.health.READ_HEALTH_DATA_HISTORY"
     }
 }
+
+/** This read, with what [earlier] had for any kind this one came back without. */
+internal fun HealthData.orFrom(earlier: HealthData): HealthData = copy(
+    days = earlier.days + days,
+    nights = nights.ifEmpty { earlier.nights },
+    workouts = workouts.ifEmpty { earlier.workouts },
+    cycle = cycle.ifEmpty { earlier.cycle },
+)

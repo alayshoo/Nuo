@@ -121,4 +121,13 @@ class HealthRangeTest {
         val r = HealthRange(HealthData.empty(today), HealthPeriod.Year)
         assertEquals(r.spans().first().first, r.start)
     }
+
+    @Test
+    fun aKindTheYearLostKeepsTheMonths() {
+        val month = HealthData(today, mapOf(HealthMetric.Steps to listOf(DayValue(today, 100.0)), HealthMetric.Weight to listOf(DayValue(today, 70.0))))
+        val year = HealthData(today, mapOf(HealthMetric.Steps to listOf(DayValue(today.minusDays(200), 50.0), DayValue(today, 120.0))))
+        val merged = year.orFrom(month)
+        assertEquals(2, merged.days[HealthMetric.Steps]!!.size)
+        assertEquals(70.0, merged.days[HealthMetric.Weight]!!.single().value, 0.0)
+    }
 }
