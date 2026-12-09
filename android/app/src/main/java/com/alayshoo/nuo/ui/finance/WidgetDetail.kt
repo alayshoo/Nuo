@@ -1,5 +1,7 @@
 package com.alayshoo.nuo.ui.finance
 
+import com.alayshoo.nuo.finance.committed
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -111,6 +113,7 @@ fun WidgetDetail(
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
                 is WidgetKind.Rows -> rows(kind.list, data, range)
                 is WidgetKind.Goal -> ledger.goal(kind.id)?.let { goalDetail(it, ledger, onForm = { c -> form = c }) }
+                is WidgetKind.Committed -> committed(data, kind.ring)
             }
         } }
         NuoTopBar(
@@ -259,6 +262,46 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
     }
     item(key = "period") { range() }
     sliceSection("The parts", slices, data)
+}
+
+/** What goals hold of the net worth today, goal by goal, and what's free. */
+private fun LazyListScope.committed(data: Analytics, ring: Boolean) {
+    val c = data.committed()
+    item(key = "chart") {
+        val colors = MaterialTheme.colorScheme
+        ChartCard {
+            if (ring) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    val shown = c.slices.filter { it.value > 0 }
+                    Donut(shown.map { it.value }, shown.map { committedColor(it) }, Modifier.size(200.dp), thickness = 0.16f)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Held for goals", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+                        Text(money(c.held), style = Hero.copy(fontSize = Hero.fontSize * 0.8f), color = colors.onSurface)
+                        Text("${percent(c.share)} of net worth", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text("Held for goals", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+                    Text(money(c.held), style = Hero.copy(fontSize = Hero.fontSize * 0.8f), color = colors.onSurface)
+                    Text("${percent(c.share)} of ${money(c.netWorth)} net worth", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    SplitBar(c.slices.map { it.value }, c.slices.map { committedColor(it) }, Modifier.fillMaxWidth().height(28.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Legend(c.slices.filter { it.value > 0 }.map { it.label to committedColor(it) }, wrap = true)
+                }
+            }
+        }
+    }
+    item(key = "note") {
+        Text(
+            if (c.goals.isEmpty()) "No goal holds anything yet. Add accounts to a goal to set money aside for it."
+            else "${money(c.free)} of your net worth is free to put towards a goal. An account promised past what it holds counts only for what it holds.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+    }
+    sliceSection("Goals", c.slices, data)
 }
 
 private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit) {

@@ -68,6 +68,7 @@ private enum class Choice(val title: String, val blurb: String) {
     Ring("Ring", "How a total splits up today"),
     Rows("List", "Transactions worth a look"),
     Goal("Goal", "How close you are to something you're saving for"),
+    Committed("Committed", "How much of your net worth goals hold"),
 }
 
 /** At most this many series in one chart, so it stays readable. */
@@ -151,6 +152,7 @@ private fun SheetContent(ledger: Ledger, onAdd: (WidgetKind) -> Unit) {
                     )
                     Choice.Rows -> OptionList(TxList.entries.map { l -> l.label to { onAdd(WidgetKind.Rows(l)) } })
                     Choice.Goal -> OptionList(ledger.goals.map { g -> g.name to { onAdd(WidgetKind.Goal(g.id)) } })
+                    Choice.Committed -> OptionList(listOf("As a ring" to { onAdd(WidgetKind.Committed(ring = true)) }, "As a bar" to { onAdd(WidgetKind.Committed(ring = false)) }))
                 }
             }
         }
@@ -260,6 +262,15 @@ private fun Preview(c: Choice) {
             Text("65%", style = SheetTitle, color = colors.onSurface)
             Spacer(Modifier.weight(1f))
             Vial(0.65, Series.Magenta.color, Modifier.size(52.dp))
+        }
+        Choice.Committed -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("42%", style = SheetTitle, color = colors.onSurface)
+                Spacer(Modifier.weight(1f))
+                Donut(listOf(3.0, 1.2, 5.8), listOf(teal, Series.Magenta.color, FreeTone), Modifier.size(30.dp), thickness = 0.26f)
+            }
+            Spacer(Modifier.height(8.dp))
+            SplitBar(listOf(3.0, 1.2, 5.8), listOf(teal, Series.Magenta.color, FreeTone), Modifier.fillMaxWidth().height(12.dp))
         }
         Choice.Rows -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             listOf(54, 40, 62).forEach { w ->

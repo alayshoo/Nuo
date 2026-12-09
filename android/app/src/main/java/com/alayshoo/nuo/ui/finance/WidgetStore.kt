@@ -12,6 +12,7 @@ val WidgetKind.sizes: SizeRange
         is WidgetKind.Stat, is WidgetKind.Goal -> SizeRange(1, 1, maxH = 2)
         is WidgetKind.Line -> SizeRange(2, 1)
         is WidgetKind.Bars, is WidgetKind.Stacked, is WidgetKind.Ring, is WidgetKind.Rows -> SizeRange(2, 2)
+        is WidgetKind.Committed -> if (ring) SizeRange(2, 2) else SizeRange(2, 1, maxH = 2)
     }
 
 /** The size a new widget of this kind starts at. */
@@ -20,6 +21,7 @@ val WidgetKind.defaultSize: Pair<Int, Int>
         is WidgetKind.Stat -> 2 to 1
         is WidgetKind.Ring, is WidgetKind.Rows, is WidgetKind.Goal -> 2 to 2
         is WidgetKind.Line, is WidgetKind.Bars, is WidgetKind.Stacked -> 4 to 2
+        is WidgetKind.Committed -> if (ring) 2 to 2 else 4 to 1
     }
 
 /**
@@ -51,6 +53,7 @@ class WidgetStore(context: Context, private val defaults: List<Widget> = Default
             is WidgetKind.Ring -> "ring:${k.breakdown.name}"
             is WidgetKind.Rows -> "rows:${k.list.name}"
             is WidgetKind.Goal -> "goal:${k.id}"
+            is WidgetKind.Committed -> "committed:${if (k.ring) "ring" else "bar"}"
         }
 
         fun decode(line: String): Widget? = runCatching {
@@ -66,6 +69,7 @@ class WidgetStore(context: Context, private val defaults: List<Widget> = Default
                 "ring" -> WidgetKind.Ring(Breakdown.valueOf(arg))
                 "rows" -> WidgetKind.Rows(TxList.valueOf(arg))
                 "goal" -> WidgetKind.Goal(arg.toLong())
+                "committed" -> WidgetKind.Committed(ring = when (arg) { "ring" -> true; "bar" -> false; else -> return null })
                 // Earlier layouts, before savings rate became a metric and lists one kind.
                 "largest" -> WidgetKind.Rows(TxList.Largest)
                 "rate" -> WidgetKind.Stat(Metric.SavingsRate)
