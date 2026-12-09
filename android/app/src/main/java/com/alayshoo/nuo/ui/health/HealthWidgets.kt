@@ -20,9 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -182,7 +180,7 @@ class HealthWidgetStore(context: Context, private val defaults: List<HealthWidge
     }
 }
 
-/** Health's cards: a touch rounder than Finance's, their shadow faintly in the area's colour, a wash of it at the top. */
+/** Health's cards: a touch rounder than Finance's, their shadow faintly in the area's colour. */
 val HealthCardCorner = 28.dp
 
 internal val HealthLook = CardLook<HealthWidget>(
@@ -201,9 +199,6 @@ internal fun careCard(area: HealthArea, shape: androidx.compose.ui.graphics.Shap
             spotColor = tint.copy(alpha = 0.16f + 0.12f * lift),
         )
         .background(base)
-        .drawBehind {
-            drawRect(Brush.verticalGradient(0f to tint.copy(alpha = 0.075f), 0.65f to tint.copy(alpha = 0f)))
-        }
 }
 
 internal val FigureLarge = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 30.sp)
