@@ -40,9 +40,6 @@ val HealthArea.color: Color
     @Composable @ReadOnlyComposable
     get() = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) dark() else light()
 
-/** The lifted step, for marks on Nuo's ink whatever the theme. */
-val HealthArea.onInk: Color get() = dark()
-
 /** Sleep stages as shades of the sleep purple: deep the darkest, awake a warm pale. */
 val SleepStage.color: Color
     @Composable @ReadOnlyComposable

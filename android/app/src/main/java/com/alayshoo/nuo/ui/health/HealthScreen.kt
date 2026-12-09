@@ -53,19 +53,14 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.health.HealthArea
 import com.alayshoo.nuo.health.HealthData
-import com.alayshoo.nuo.health.HealthMetric
 import com.alayshoo.nuo.health.HealthPeriod
 import com.alayshoo.nuo.health.HealthRange
 import com.alayshoo.nuo.health.HealthState
 import com.alayshoo.nuo.health.figure
-import com.alayshoo.nuo.health.hoursMinutes
 import com.alayshoo.nuo.health.unitAfter
 import com.alayshoo.nuo.ui.components.NuoButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
@@ -79,12 +74,7 @@ import com.alayshoo.nuo.ui.finance.expandKey
 import com.alayshoo.nuo.ui.finance.expands
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
-import com.alayshoo.nuo.ui.theme.NuoPalette
-import com.alayshoo.nuo.ui.theme.Poppins
-import com.alayshoo.nuo.ui.theme.onInk
 import com.alayshoo.nuo.ui.theme.color
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -198,8 +188,6 @@ fun HealthHome(
             val rest by animateFloatAsState(if (editing) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "rest")
             Column(Modifier.zoomed { zoom }) {
                 Column(Modifier.graphicsLayer { alpha = rest }) {
-                    TodayCard(data)
-                    Spacer(Modifier.height(14.dp))
                     SlidingToggle(HealthPeriod.entries.map { it.label }, period.ordinal) { onPeriod(HealthPeriod.entries[it]) }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -271,67 +259,6 @@ private fun Modifier.zoomed(scale: () -> Float) = layout { measurable, constrain
             transformOrigin = TransformOrigin(0.5f, 0f)
         }
     }
-}
-
-private val TodayFigure = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
-private val todayDate = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK)
-
-/** One of Today's three: which area, the figure and its unit, and when. */
-private data class Glance(val area: HealthArea, val label: String, val figure: String, val unit: String, val note: String)
-
-/** Today at a glance, on Nuo's ink like Finance's net worth: last night, steps so far, the heart at rest. */
-@Composable
-private fun TodayCard(data: HealthData) {
-    val onCard = NuoPalette.Canvas
-    val glances = remember(data) { glances(data) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .testTag("today")
-            .clip(RoundedCornerShape(32.dp))
-            .background(NuoPalette.Ink)
-            .padding(horizontal = 22.dp, vertical = 20.dp),
-    ) {
-        Text("Today", style = MaterialTheme.typography.labelLarge, color = onCard.copy(alpha = 0.75f))
-        Text(todayDate.format(data.today), style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, lineHeight = 32.sp), color = onCard)
-        Spacer(Modifier.height(16.dp))
-        if (glances.isEmpty()) {
-            Text("Nothing recorded today yet.", style = MaterialTheme.typography.bodyMedium, color = onCard.copy(alpha = 0.75f))
-        } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            glances.forEach { g ->
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(width = 10.dp, height = 6.dp).clip(CircleShape).background(g.area.onInk))
-                        Spacer(Modifier.width(6.dp))
-                        Text(g.label, style = MaterialTheme.typography.labelMedium, color = onCard.copy(alpha = 0.75f), maxLines = 1)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(g.figure, style = TodayFigure, color = onCard, maxLines = 1)
-                        if (g.unit.isNotEmpty()) Text(" " + g.unit, style = MaterialTheme.typography.labelMedium, color = onCard.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 4.dp))
-                    }
-                    Text(g.note, style = MaterialTheme.typography.labelSmall, color = g.area.onInk, maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
-/** Up to three of: last night's sleep, today's steps, the latest resting heart rate; others fill in where those are missing. */
-private fun glances(data: HealthData): List<Glance> {
-    val out = mutableListOf<Glance>()
-    data.lastNight?.let { out += Glance(HealthArea.Sleep, "Sleep", hoursMinutes(it.asleep), "", "last night") }
-    fun day(metric: HealthMetric, label: String, todayNote: String) {
-        val v = data.latest(metric) ?: return
-        if (v.date.isBefore(data.today.minusDays(6))) return
-        out += Glance(metric.area, label, metric.figure(v.value), metric.unitAfter(v.value).takeIf { it != "steps" }.orEmpty(), if (v.date == data.today) todayNote else if (v.date == data.today.minusDays(1)) "yesterday" else dayLabel(v.date, data.today))
-    }
-    day(HealthMetric.Steps, "Steps", "so far")
-    day(HealthMetric.RestingHeartRate, "Resting", "today")
-    if (out.size < 3) day(HealthMetric.HeartRate, "Heart rate", "today")
-    if (out.size < 3) day(HealthMetric.ActiveEnergy, "Active", "so far")
-    if (out.size < 3) day(HealthMetric.Weight, "Weight", "today")
-    return out.take(3)
 }
 
 /** Before there's anything to show: Health Connect missing, not yet allowed, or a read that failed. */
