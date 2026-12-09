@@ -1,5 +1,11 @@
 package com.alayshoo.nuo.ui.health
 
+import java.util.Locale
+import com.alayshoo.nuo.health.KindStatus
+import com.alayshoo.nuo.health.KindProgress
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -266,6 +272,7 @@ private fun Modifier.zoomed(scale: () -> Float) = layout { measurable, constrain
 @Composable
 private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: () -> Unit, onGet: () -> Unit, onRetry: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
+    if (state is HealthState.Reading) { ReadingScreen(state, onOpenMenu, modifier); return }
     Box(modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 32.dp),
@@ -291,10 +298,6 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
             if (state == HealthState.NotAllowed) {
                 Spacer(Modifier.height(22.dp))
                 AreaDots()
-            }
-            if (state is HealthState.Reading) {
-                Spacer(Modifier.height(28.dp))
-                ReadingProgress(state)
             }
             val action = when (state) {
                 is HealthState.Unavailable -> if (state.unsupported) null else (if (state.updateNeeded) "Update Health Connect" else "Get Health Connect") to onGet
@@ -340,33 +343,116 @@ internal fun AreaChip(area: HealthArea, modifier: Modifier = Modifier) {
     }
 }
 
-/** How far the first read has got: a bar that fills as each kind of data comes back, and the count. */
+/**
+ * The first read, as it happens: how much has come in, and each kind of data on its own line,
+ * waiting, reading (and for how long), done with what it brought, or why it stopped.
+ */
 @Composable
-private fun ReadingProgress(state: HealthState.Reading) {
+private fun ReadingScreen(state: HealthState.Reading, onOpenMenu: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val target = if (state.total == 0) 0f else state.done.toFloat() / state.total
-    val fraction by animateFloatAsState(target, MaterialTheme.motionScheme.slowEffectsSpec(), label = "reading")
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .width(220.dp)
-                .height(8.dp)
-                .clip(CircleShape)
-                .background(colors.surfaceContainerHighest),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(fraction)
-                    .clip(CircleShape)
-                    .background(HealthArea.Heart.color),
-            )
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1_000)
+            now = android.os.SystemClock.elapsedRealtime()
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            if (state.total == 0) "Getting started" else "${state.done} of ${state.total} kinds of data read",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-        )
     }
+    val began = state.kinds.mapNotNull { it.startedAt }.minOrNull()
+    Box(modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = PageInset, end = PageInset, top = TopBarBottom, bottom = PageInset + 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NuoBall(NuoMood.Working, size = 40.dp, seed = 5)
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text("Reading your health data", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                    Text("The last month first, then the rest of the year in the background.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(HealthCardCorner))
+                    .background(colors.surfaceContainerHigh)
+                    .padding(20.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(grouped(state.points), style = MaterialTheme.typography.displaySmall, color = colors.onSurface)
+                    Spacer(Modifier.width(8.dp))
+                    Text("data points so far", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+                }
+                Spacer(Modifier.height(14.dp))
+                val fraction by animateFloatAsState(
+                    if (state.total == 0) 0f else state.done.toFloat() / state.total,
+                    MaterialTheme.motionScheme.slowEffectsSpec(), label = "reading",
+                )
+                Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(CircleShape).background(HealthArea.Heart.color))
+                }
+                Spacer(Modifier.height(10.dp))
+                val elapsed = began?.let { " · ${seconds(now - it)}" }.orEmpty()
+                Text(
+                    if (state.total == 0) "Getting started" else "${state.done} of ${state.total} kinds of data$elapsed",
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(HealthCardCorner))
+                    .background(colors.surfaceContainerHigh)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                state.kinds.forEach { KindRow(it, now) }
+            }
+        }
+        NuoTopBar(title = "Health", onOpenMenu = onOpenMenu)
+    }
+}
+
+/** One kind of data in the first read. */
+@Composable
+private fun KindRow(kind: KindProgress, now: Long) {
+    val colors = MaterialTheme.colorScheme
+    val (status, tone) = when (kind.status) {
+        KindStatus.Waiting -> "Waiting" to colors.onSurfaceVariant.copy(alpha = 0.6f)
+        KindStatus.Reading -> "Reading · ${seconds(now - (kind.startedAt ?: now))}" to kind.area.color
+        KindStatus.Done -> amount(kind) to colors.onSurface
+        KindStatus.TimedOut -> "Gave up after ${seconds(kind.tookMs ?: 0)}" to colors.error
+        KindStatus.Failed -> "Couldn't read" to colors.error
+    }
+    val note = when (kind.status) {
+        KindStatus.Reading -> if (kind.count > 0) "${amount(kind)} so far" else null
+        KindStatus.Done -> kind.tookMs?.let { "in ${seconds(it)}" }
+        KindStatus.TimedOut -> if (kind.count > 0) "${amount(kind)} before it stopped" else "Health Connect didn't answer"
+        KindStatus.Failed -> kind.error
+        KindStatus.Waiting -> null
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 7.dp).size(width = 10.dp, height = 6.dp).clip(CircleShape).background(kind.area.color.copy(alpha = if (kind.status == KindStatus.Waiting) 0.35f else 1f)))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(kind.label, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1)
+            note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(status, style = MaterialTheme.typography.labelMedium, color = tone, maxLines = 1)
+    }
+}
+
+private fun grouped(n: Int) = String.format(Locale.UK, "%,d", n)
+
+/** 1,234 records, 1 night. */
+private fun amount(kind: KindProgress) = "${grouped(kind.count)} ${if (kind.count == 1) kind.unit.removeSuffix("s") else kind.unit}"
+
+/** 7 s, 1 m 05 s. */
+private fun seconds(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s < 60) "$s s" else "${s / 60} m ${(s % 60).toString().padStart(2, '0')} s"
 }
