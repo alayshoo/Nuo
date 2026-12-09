@@ -879,14 +879,16 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
     val session = LocalSession.current
     val colors = MaterialTheme.colorScheme
     val goalId = goal.id
-    var value by rememberSaveable { mutableStateOf((old?.units ?: old?.amount)?.let(::plain).orEmpty()) }
-    var inUnits by rememberSaveable { mutableStateOf(old?.units != null) }
-    val product = ledger.products.firstOrNull { it.id == productId } ?: return
     val pricing = remember(ledger, productId) { Pricing(ledger, productId) }
+    // Units only make sense while something prices them; without a price the source is edited as its amount.
+    val startInUnits = old?.units != null && pricing.price != null
+    var value by rememberSaveable { mutableStateOf((if (startInUnits) old?.units else old?.amount)?.let(::plain).orEmpty()) }
+    var inUnits by rememberSaveable { mutableStateOf(startInUnits) }
+    val product = ledger.products.firstOrNull { it.id == productId } ?: return
     val share = Share(typedOf(value), inUnits, pricing)
     val amount = share.amount?.takeIf { it.signum() > 0 }
-    val changed = old == null || (share.units?.compareTo(old.units ?: BigDecimal.ZERO) != 0 || (old.units != null) != (share.units != null)) ||
-        (share.units == null && amount?.compareTo(old.amount) != 0)
+    val changed = old == null || (old.units != null) != (share.units != null) ||
+        (if (share.units != null) share.units.compareTo(old.units) != 0 else amount?.compareTo(old.amount) != 0)
     val ready = amount != null && changed
     // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
     val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
@@ -953,8 +955,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         // What's free, but never past what the goal still needs: the rest stays free for other goals.
         val fill = when {
             free == null || free.signum() <= 0 -> null
-            needs != null && needs < free -> (if (inUnits) plain(pricing.units(needs, RoundingMode.UP)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
-            else -> (if (inUnits) plain(pricing.units(free)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
+            needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.units(needs, RoundingMode.UP)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
+            else -> (if (inUnits && pricing.price != null) plain(pricing.units(free)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
         }
         if (fill != null && typedOf(value)?.compareTo(BigDecimal(fill.first)) != 0) {
             Spacer(Modifier.height(10.dp))

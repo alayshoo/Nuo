@@ -646,7 +646,7 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
             && (given.contains_key("goal") || given.contains_key("product"))
         {
             return Err(at(
-                "a goal source keeps its goal and product: only its amount changes; to move it, delete it and create another".into(),
+                "a goal source keeps its goal and product: only its amount or units change; to move it, delete it and create another".into(),
             ));
         }
         // A goal source set to 0 no longer feeds the goal: it is removed.
@@ -663,6 +663,14 @@ pub fn parse(input: Vec<ChangeInput>) -> Result<Vec<Change>, String> {
         {
             op = Op::Delete;
             given.clear();
+        }
+        // A goal source given only an amount goes back to a fixed amount.
+        if c.entity == Entity::GoalSource
+            && op == Op::Update
+            && given.contains_key("amount")
+            && !given.contains_key("units")
+        {
+            given.insert("units".into(), Value::Null);
         }
         let mut values = BTreeMap::new();
         for field in fields {
@@ -1410,13 +1418,19 @@ pub fn revert(conn: &Connection, record_id: i64, now: i64) -> Result<(), RevertE
             .find(|e| e.table() == c.table)
             .ok_or(RevertError::NotRevertable)?;
         let what = format!("{} {}", entity.as_str(), c.id);
-        // Rows as kept, less columns a later version dropped (a goal's `saved`).
+        // Rows as kept, less columns a later version dropped (a goal's `saved`),
+        // and with columns a later version added (a goal source's `units`) as null.
         let columns = columns(conn, &c.table)?;
         let current_only = |m: &Option<Map<String, Value>>| {
             m.clone().map(|m| {
-                m.into_iter()
+                let mut m = m
+                    .into_iter()
                     .filter(|(k, _)| columns.contains(k))
-                    .collect::<Map<_, _>>()
+                    .collect::<Map<_, _>>();
+                for k in &columns {
+                    m.entry(k.clone()).or_insert(Value::Null);
+                }
+                m
             })
         };
         let (before, after) = (current_only(&c.before), current_only(&c.after));
@@ -1933,6 +1947,54 @@ mod tests {
         .unwrap();
         revert(&c, 50, 1).unwrap();
         assert_eq!(count(&c, "goals"), 0);
+    }
+
+    #[test]
+    fn changes_from_before_goal_source_units_still_revert() {
+        let c = db();
+        // A record from before goal sources had `units`: the column it lacks counts as null.
+        c.execute_batch(
+            "INSERT INTO goals (id, name, target, series, created_at) VALUES (1, 'G', '10', 'lime', 0);
+             INSERT INTO goal_sources (id, goal_id, product_id, amount, currency) VALUES (4, 1, 1, '5', 'EUR');
+             INSERT INTO records (id, at, summary, revert_json) VALUES (51, 0, 'old', '{\"changes\": [
+               {\"table\": \"goal_sources\", \"id\": 4,
+                \"before\": {\"id\": 4, \"goal_id\": 1, \"product_id\": 1, \"amount\": \"2\", \"currency\": \"EUR\"},
+                \"after\": {\"id\": 4, \"goal_id\": 1, \"product_id\": 1, \"amount\": \"5\", \"currency\": \"EUR\"}}]}');",
+        )
+        .unwrap();
+        revert(&c, 51, 1).unwrap();
+        let amount: String = c
+            .query_row("SELECT amount FROM goal_sources WHERE id = 4", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(amount, "2");
+    }
+
+    #[test]
+    fn an_amount_alone_makes_a_unit_source_fixed_again() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO goals (id, name, target, series, created_at) VALUES (1, 'G', '10', 'lime', 0);
+             INSERT INTO goal_sources (id, goal_id, product_id, amount, units) VALUES (4, 1, 1, '5', '2');",
+        )
+        .unwrap();
+        let (batch, _) = preview(&c, "x", changes(json!([{"op": "update", "entity": "goal_source", "id": 4, "fields": {"amount": "3"}}]))).unwrap();
+        apply(&c, 1, None, "x", &batch, 0).unwrap();
+        let units: Option<String> = c
+            .query_row("SELECT units FROM goal_sources WHERE id = 4", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(units, None);
+        let (batch, _) = preview(&c, "x", changes(json!([{"op": "update", "entity": "goal_source", "id": 4, "fields": {"amount": "3", "units": "1.5"}}]))).unwrap();
+        apply(&c, 1, None, "x", &batch, 0).unwrap();
+        let units: Option<String> = c
+            .query_row("SELECT units FROM goal_sources WHERE id = 4", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(units.as_deref(), Some("1.5"));
     }
 
     #[test]

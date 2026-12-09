@@ -302,13 +302,14 @@ const GOAL_SOURCE_UNITS: &str = "
 ALTER TABLE goal_sources ADD COLUMN units TEXT;
 
 -- Each product's latest price per unit: the value over the quantity of its
--- latest snapshot that has a quantity.
+-- latest snapshot that has a quantity, when that comes out above 0.
 CREATE VIEW v_unit_prices AS
 SELECT s.product_id, s.date, CAST(s.value AS REAL) / CAST(s.quantity AS REAL) AS price
 FROM snapshots s
 WHERE CAST(s.quantity AS REAL) <> 0
   AND s.date = (SELECT max(date) FROM snapshots s2
-                WHERE s2.product_id = s.product_id AND CAST(s2.quantity AS REAL) <> 0);
+                WHERE s2.product_id = s.product_id AND CAST(s2.quantity AS REAL) <> 0)
+  AND CAST(s.value AS REAL) / CAST(s.quantity AS REAL) > 0;
 
 DROP VIEW v_goal_sources;
 CREATE VIEW v_goal_sources AS

@@ -17,6 +17,7 @@ object GoalMath {
     fun unitPrice(l: Ledger, productId: Long): BigDecimal? =
         l.snapshots.filter { it.productId == productId && it.quantity != null && it.quantity.signum() != 0 }
             .maxByOrNull { it.date }?.let { it.value.divide(it.quantity, MathContext.DECIMAL128) }
+            ?.takeIf { it.signum() > 0 }
 
     /** [units] at [price] each, to the cent. */
     fun worth(units: BigDecimal, price: BigDecimal): BigDecimal = units.multiply(price).setScale(2, RoundingMode.HALF_UP)

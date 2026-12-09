@@ -308,7 +308,10 @@ fn unit_price(conn: &Connection, product_id: i64) -> rusqlite::Result<Option<(De
         if let (Some(v), Some(q)) = (decimal(&value), decimal(&quantity))
             && !q.is_zero()
         {
-            return Ok(Some((v, q)));
+            // A price of 0 or below prices nothing.
+            return Ok(
+                (v.is_sign_positive() == q.is_sign_positive() && !v.is_zero()).then_some((v, q)),
+            );
         }
     }
     Ok(None)
@@ -918,6 +921,25 @@ mod tests {
             .unwrap();
         assert_eq!(g.saved, "150");
         assert!(set_source_units(&c, g.id, 1, "1", Some("-1")).is_err());
+        // A price of 0 or below prices nothing: the amount given is kept.
+        c.execute(
+            "INSERT INTO snapshots (product_id, date, value, quantity) VALUES (5, '2026-12-08', '-50', '10')",
+            [],
+        )
+        .unwrap();
+        let g = set_source_units(&c, g.id, 5, "70", Some("2"))
+            .unwrap()
+            .unwrap();
+        let s = g.sources.iter().find(|s| s.product_id == 5).unwrap();
+        assert_eq!(s.amount, "70");
+        let view: f64 = c
+            .query_row(
+                "SELECT current_amount FROM v_goal_sources WHERE product_id = 5",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(view, 70.0);
     }
 
     #[test]
