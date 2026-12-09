@@ -816,9 +816,9 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
     }
 }
 
-/** What an account holds by its latest snapshot, and what other goals than [goalId] already take from it. */
+/** What an account holds today (its latest snapshot and the transactions since), and what other goals than [goalId] already take from it. */
 private class Room(ledger: Ledger, goalId: Long, productId: Long) {
-    val held = ledger.snapshots.filter { it.productId == productId }.maxByOrNull { it.date }
+    val held = ledger.holds(productId)
     val elsewhere: BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
         .fold(BigDecimal.ZERO, BigDecimal::add)
     /** What's left for this goal; null with no snapshot, and never below 0. */
@@ -897,7 +897,7 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         else -> amount?.compareTo(old.amount) != 0
     }
     val ready = amount != null && changed
-    // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
+    // What it holds today, and what the other goals take.
     val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
     val held = room.held
     val elsewhere = room.elsewhere
