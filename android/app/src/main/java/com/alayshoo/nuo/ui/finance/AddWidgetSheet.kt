@@ -67,8 +67,7 @@ private enum class Choice(val title: String, val blurb: String) {
     Stacked("Stacked bars", "How a total splits up over time"),
     Ring("Ring", "How a total splits up today"),
     Rows("List", "Transactions worth a look"),
-    Goal("Goal", "How close you are to something you're saving for"),
-    Committed("Committed", "How much of your net worth goals hold"),
+    Goal("Goal", "How close you are to a goal, or what they all hold"),
 }
 
 /** At most this many series in one chart, so it stays readable. */
@@ -151,8 +150,7 @@ private fun SheetContent(ledger: Ledger, onAdd: (WidgetKind) -> Unit) {
                         Breakdown.entries.map { b -> b.label to { onAdd(if (step == Choice.Ring) WidgetKind.Ring(b) else WidgetKind.Stacked(b)) } },
                     )
                     Choice.Rows -> OptionList(TxList.entries.map { l -> l.label to { onAdd(WidgetKind.Rows(l)) } })
-                    Choice.Goal -> OptionList(ledger.goals.map { g -> g.name to { onAdd(WidgetKind.Goal(g.id)) } })
-                    Choice.Committed -> OptionList(listOf("As a ring" to { onAdd(WidgetKind.Committed(ring = true)) }, "As a bar" to { onAdd(WidgetKind.Committed(ring = false)) }))
+                    Choice.Goal -> GoalOptions(ledger, onAdd)
                 }
             }
         }
@@ -263,15 +261,6 @@ private fun Preview(c: Choice) {
             Spacer(Modifier.weight(1f))
             Vial(0.65, Series.Magenta.color, Modifier.size(52.dp))
         }
-        Choice.Committed -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("42%", style = SheetTitle, color = colors.onSurface)
-                Spacer(Modifier.weight(1f))
-                Donut(listOf(3.0, 1.2, 5.8), listOf(teal, Series.Magenta.color, FreeTone), Modifier.size(30.dp), thickness = 0.26f)
-            }
-            Spacer(Modifier.height(8.dp))
-            SplitBar(listOf(3.0, 1.2, 5.8), listOf(teal, Series.Magenta.color, FreeTone), Modifier.fillMaxWidth().height(12.dp))
-        }
         Choice.Rows -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             listOf(54, 40, 62).forEach { w ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -314,6 +303,40 @@ private fun MetricList(
             }
             items(metrics, key = { it.key }) { m ->
                 OptionRow(ledger.label(m), selected = m in picked, enabled = canPick(m), leading = { MetricBadge(ledger, m) }) { onClick(m) }
+            }
+        }
+    }
+}
+
+/** Every goal together (what they hold of the net worth, as a ring or a bar), then each goal on its own. */
+@Composable
+private fun GoalOptions(ledger: Ledger, onAdd: (WidgetKind) -> Unit) {
+    val teal = Series.Teal.color
+    val magenta = Series.Magenta.color
+    LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+        item(key = "all-title") {
+            Text("All goals", style = SectionStyle, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp))
+        }
+        item(key = "ring") {
+            OptionRow("Committed to goals, as a ring", leading = {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Donut(listOf(3.0, 1.2, 5.8), listOf(teal, magenta, FreeTone), Modifier.size(28.dp), thickness = 0.28f)
+                }
+            }) { onAdd(WidgetKind.Committed(ring = true)) }
+        }
+        item(key = "bar") {
+            OptionRow("Committed to goals, as a bar", leading = {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    SplitBar(listOf(3.0, 1.2, 5.8), listOf(teal, magenta, FreeTone), Modifier.size(30.dp, 10.dp))
+                }
+            }) { onAdd(WidgetKind.Committed(ring = false)) }
+        }
+        if (ledger.goals.isNotEmpty()) item(key = "one-title") {
+            Text("One goal", style = SectionStyle, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp))
+        }
+        items(ledger.goals, key = { "goal-${it.id}" }) { g ->
+            OptionRow(g.name, leading = { Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Vial(g.progress, g.series.color, Modifier.size(32.dp)) } }) {
+                onAdd(WidgetKind.Goal(g.id))
             }
         }
     }
