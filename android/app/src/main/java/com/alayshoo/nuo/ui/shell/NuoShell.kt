@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -149,6 +150,14 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var memoriesOpen by rememberSaveable { mutableStateOf(false) }
+    // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
+    var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Whether the review is meant to be open: only setReview changes it, so a drag or back gesture in progress keeps it.
+    var reviewShown by rememberSaveable { mutableStateOf(false) }
+    // Restored midway through closing: it is closed.
+    if (!reviewShown && reviewing != null) reviewing = null
+    val review = remember { Animatable(if (reviewShown) 1f else 0f) }
     val context = LocalContext.current
     val widgetStore = remember { WidgetStore(context, defaultWidgets) }
     var arranged by remember { mutableStateOf(widgetStore.load()) }
@@ -173,13 +182,39 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance) { session.chats.refreshList(); session.chats.clearNotice() }
+        if (open && !menuOpen && current != Destination.Finance) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
 
+    fun setReview(id: Long?, velocity: Float = 0f) {
+        if (id != null) focus.clearFocus()
+        if (id != null) reviewing = id
+        reviewShown = id != null
+        scope.launch {
+            review.animateTo(if (id != null) 1f else 0f, if (id != null) openSpec else closeSpec, velocity)
+            // Closed: forget it only once it has slid away, so it leaves with its content.
+            if (!reviewShown && review.value == 0f) reviewing = null
+        }
+    }
+    val reviewOpen = reviewing != null && reviewShown
+    // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
+    val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
+    androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {
+        if (reviewing != null && (reviewed == null || current != Destination.Nuo)) setReview(null)
+    }
+    PredictiveBackHandler(enabled = reviewOpen) { progress ->
+        try {
+            progress.collect { event -> review.snapTo(1f - event.progress * 0.25f) }
+            setReview(null)
+        } catch (e: CancellationException) {
+            setReview(reviewing)
+            throw e
+        }
+    }
+
     // Back from any other tab returns home before leaving the app.
-    BackHandler(enabled = current != Destination.Home && !menuOpen) { current = Destination.Home }
+    BackHandler(enabled = current != Destination.Home && !menuOpen && !reviewOpen) { current = Destination.Home }
 
     // Predictive back: the menu leans towards closed as the gesture runs.
     PredictiveBackHandler(enabled = menuOpen) { progress ->
@@ -195,7 +230,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     // The dock surface dims as the menu opens: to pure black in dark mode, to a warm sand in light.
     val base = MaterialTheme.colorScheme.surfaceDim
     val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
-    val progress = { menu.value.coerceIn(0f, 1f) }
+    val progress = { maxOf(menu.value, review.value).coerceIn(0f, 1f) }
 
     // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -211,6 +246,9 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
             val density = LocalDensity.current
             val menuWidth = min(maxWidth * 0.8f, 340.dp)
             val travelPx = with(density) { (menuWidth + MenuGap).toPx() }
+            // The review is wider than the menu: it holds a whole batch of changes. A strip of the chat stays in view.
+            val reviewWidth = min(maxWidth - 52.dp, 520.dp)
+            val reviewPx = with(density) { (reviewWidth + MenuGap).toPx() }
             // Open, the sheet insets from the top until it clears the status bar.
             val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val openScale = 1f - (statusBar + MenuGap) / maxHeight
@@ -230,17 +268,32 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                 },
             )
 
-            // The sheet slides right and shrinks towards its bottom edge, which stays on the dock.
+            val reviewDrag = rememberDraggableState { delta ->
+                scope.launch { review.snapTo((review.value - delta / reviewPx).coerceIn(0f, 1f)) }
+            }
+            val reviewDragModifier = Modifier.draggable(
+                state = reviewDrag,
+                orientation = Orientation.Horizontal,
+                enabled = reviewOpen,
+                onDragStopped = { velocity ->
+                    val v = -velocity / reviewPx
+                    val open = if (abs(v) > 1.5f) v > 0 else review.value > 0.5f
+                    setReview(if (open) reviewing else null, v)
+                },
+            )
+
+            // The sheet slides right (menu) or left (review) and shrinks towards its bottom edge, which stays on the dock.
             Box(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val f = menu.value
+                        val r = review.value
+                        val f = maxOf(menu.value, r)
                         val scale = 1f - (1f - openScale) * f
                         scaleX = scale
                         scaleY = scale
-                        transformOrigin = TransformOrigin(0f, 1f)
-                        translationX = f * travelPx
+                        transformOrigin = if (r > 0f) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)
+                        translationX = menu.value * travelPx - r * reviewPx
                         // Radii are in unscaled pixels; divide so they land at their nominal size.
                         val top = cornerPx * progress() / scale
                         val bottom = cornerPx / scale
@@ -267,6 +320,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
                         ChatScreen(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
+                            onReview = { setReview(it.id) },
                             modelName = { id -> models.firstOrNull { it.id == id }?.name ?: com.alayshoo.nuo.ui.chat.shortModelName(id) },
                         )
                     },
@@ -348,6 +402,23 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                 ) {
                     SettingsScreen(session, onBack = { settingsOpen = false })
                 }
+                // Memories cover the sheet too, from the chat menu.
+                androidx.compose.animation.AnimatedVisibility(
+                    memoriesOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.chat.MemoriesScreen(session.chats, onBack = { memoriesOpen = false })
+                }
+                if (reviewing != null && (reviewOpen || review.value > 0f)) {
+                    // The strip of chat beside the review: tapping or dragging it brings the chat back.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(reviewDragModifier)
+                            .pointerInput(Unit) { detectTapGestures { setReview(null) } },
+                    )
+                }
                 if (menuOpen) {
                     // Tapping or dragging the sheet beside the menu closes it.
                     Box(
@@ -355,6 +426,25 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                             .fillMaxSize()
                             .then(dragModifier)
                             .pointerInput(Unit) { detectTapGestures { setMenu(false) } },
+                    )
+                }
+            }
+
+            // The review: on the right edge, the menu's mirror, as tall as the inset sheet.
+            if (reviewing != null && (review.value > 0f || reviewOpen)) {
+                // What it last showed, so it slides away with its content.
+                var last by remember { mutableStateOf(reviewed) }
+                if (reviewed != null) last = reviewed
+                last?.let { p ->
+                    com.alayshoo.nuo.ui.chat.ProposalReview(
+                        p, session.chats, ledger, onClose = { setReview(null) },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .width(reviewWidth)
+                            .fillMaxHeight(openScale)
+                            .graphicsLayer { translationX = ((1f - review.value) * reviewPx).coerceAtLeast(0f) }
+                            .clip(RoundedCornerShape(topStart = SheetCorner, bottomStart = SheetCorner))
+                            .then(reviewDragModifier),
                     )
                 }
             }
@@ -386,6 +476,8 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         onSettings = { settingsOpen = true; setMenu(false) },
                         onRename = chats::rename,
                         onDelete = chats::delete,
+                        onMemories = { memoriesOpen = true; setMenu(false) },
+                        memoryCount = (chats.memories as? com.alayshoo.nuo.server.MemoriesState.Loaded)?.live?.size,
                         notice = chats.notice,
                         modifier = drawerModifier,
                     )

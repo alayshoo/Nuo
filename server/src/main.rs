@@ -4,16 +4,20 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nuo_server::{
     agent::{
-        Agent, AgentConfig,
+        Agent, AgentConfig, ChatModel,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
         tools::Registry,
+        web_search::{SearchConfig, WebSearch},
     },
     api::{self, AgentBuilder, AppState},
     auth::DeviceAuth,
     config::Config,
-    finance::strata::{self, ImportError},
+    finance::{
+        fx::FxSync,
+        strata::{self, ImportError},
+    },
     gateway::{Gateway, RetryPolicy},
     hardening,
     python::Sandbox,
@@ -131,7 +135,17 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
-    let app = api::router(AppState::new(vaults.clone(), auth, build));
+    let mut state = AppState::new(vaults.clone(), auth, build);
+    if config.fx.enabled {
+        match FxSync::new(&config.fx.url) {
+            Ok(fx) => {
+                tokio::spawn(fx.clone().run(vaults.clone()));
+                state = state.with_fx(fx);
+            }
+            Err(e) => tracing::warn!(error = %e, "exchange rates off: client could not start"),
+        }
+    }
+    let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -166,7 +180,20 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         },
     }
     let openrouter = config.openrouter.clone();
-    let agent_config = config.agent.clone();
+    let mut agent_config = config.agent.clone();
+    // Not firecrawl: OpenRouter refuses it under ZDR, and it costs the most.
+    const ENGINES: &[&str] = &["exa", "auto", "native", "parallel", "perplexity"];
+    if !ENGINES.contains(&agent_config.search_engine.as_str()) {
+        tracing::warn!(
+            engine = %agent_config.search_engine,
+            "search_engine must be one of {}; using exa",
+            ENGINES.join(", ")
+        );
+        agent_config.search_engine = "exa".into();
+    }
+    agent_config.search_max_results = agent_config
+        .search_max_results
+        .clamp(1, nuo_server::agent::web_search::MAX_TOTAL_RESULTS);
     Arc::new(move |settings: &Settings| {
         let key = settings.openrouter_api_key.clone()?;
         let model = settings.chat_model.clone()?;
@@ -184,14 +211,27 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 return None;
             }
         };
+        let gateway: Arc<dyn ChatModel> = Arc::new(gateway);
+        let mut tools = tools.clone();
+        tools.register(Arc::new(WebSearch::new(
+            gateway.clone(),
+            SearchConfig {
+                model: settings.search_model_id().unwrap_or(&model).to_string(),
+                reasoning: settings.search_reasoning.clone(),
+                engine: agent_config.search_engine.clone(),
+                max_results: agent_config.search_max_results,
+            },
+        )));
         Some(Arc::new(Agent::new(
-            Arc::new(gateway),
+            gateway,
             model,
-            tools.clone(),
+            tools,
             AgentConfig {
                 title_model: settings.title_model.clone(),
+                search_model: settings.search_model.clone(),
                 chat_reasoning: settings.chat_reasoning.clone(),
                 title_reasoning: settings.title_reasoning.clone(),
+                currency: settings.currency().to_string(),
                 ..agent_config.clone()
             },
         )))

@@ -1,10 +1,12 @@
 package com.alayshoo.nuo.server
 
 import com.alayshoo.nuo.finance.AssetClass
+import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +58,17 @@ data class ServerSettings(
     /** Reasoning level for each model (see [ReasoningEfforts]); null is the model's own default. */
     val chatReasoning: String? = null,
     val titleReasoning: String? = null,
-)
+    /** The model web searches run on; the title model if null, then the chat model. */
+    val searchModel: String? = null,
+    val searchReasoning: String? = null,
+    /** Whether the server can search the web: one from before that has no search settings at all. */
+    val searchSupported: Boolean = true,
+    /** The main currency totals are shown in; EUR on a server from before it had one. */
+    val currency: String = "EUR",
+) {
+    /** The model searches actually run on, as the server falls back. */
+    val searchModelUsed: String? get() = searchModel ?: titleModel ?: chatModel
+}
 
 /**
  * The Nuo server's HTTP API (server/README.md). Plain HTTP over the tailnet,
@@ -107,28 +119,50 @@ class ServerApi(address: String, var token: String? = null) {
     suspend fun updateSettings(changes: Map<String, String?>): ServerSettings =
         parseSettings(request("PATCH", "/v1/settings", JsonObject(changes.mapValues { (_, v) -> v?.let(::JsonPrimitive) ?: JsonNull })).jsonObject)
 
-    suspend fun ledger(): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject)
+    suspend fun ledger(currency: String = "EUR"): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject, currency = currency)
 
-    suspend fun createGoal(name: String, target: BigDecimal, series: Series): Goal =
+    suspend fun createGoal(name: String, target: BigDecimal, currency: String, series: Series): Goal =
         LedgerJson.goal(
             request(
                 "POST", "/v1/finance/goals",
-                buildJsonObject { put("name", name); put("target", target.toPlainString()); put("series", series.name.lowercase()) },
+                buildJsonObject {
+                    put("name", name); put("target", target.toPlainString()); put("currency", currency); put("series", series.name.lowercase())
+                },
             ).jsonObject,
         )
 
-    suspend fun updateGoal(id: Long, name: String? = null, target: BigDecimal? = null, saved: BigDecimal? = null, series: Series? = null): Goal =
+    /** Changes only the fields given. */
+    suspend fun updateGoal(id: Long, name: String? = null, target: BigDecimal? = null, currency: String? = null, series: Series? = null): Goal =
         LedgerJson.goal(
             request(
                 "PATCH", "/v1/finance/goals/$id",
                 buildJsonObject {
                     name?.let { put("name", it) }
                     target?.let { put("target", it.toPlainString()) }
-                    saved?.let { put("saved", it.toPlainString()) }
+                    currency?.let { put("currency", it) }
                     series?.let { put("series", it.name.lowercase()) }
                 },
             ).jsonObject,
         )
+
+    /**
+     * Puts [amount] of a product, in its own currency, towards a goal; 0 stops it. With [units], that many
+     * units instead, worth whatever they're worth at its latest price ([amount] is kept only when nothing
+     * prices them). The goal comes back as it now is.
+     */
+    suspend fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, units: BigDecimal? = null): Goal =
+        LedgerJson.goal(
+            request(
+                "PUT", "/v1/finance/goals/$goalId/sources/$productId",
+                buildJsonObject {
+                    put("amount", amount.toPlainString())
+                    if (units != null) put("units", units.toPlainString())
+                },
+            ).jsonObject,
+        )
+
+    suspend fun removeGoalSource(goalId: Long, productId: Long): Goal =
+        LedgerJson.goal(request("DELETE", "/v1/finance/goals/$goalId/sources/$productId").jsonObject)
 
     suspend fun deleteGoal(id: Long) {
         request("DELETE", "/v1/finance/goals/$id")
@@ -141,6 +175,19 @@ class ServerApi(address: String, var token: String? = null) {
         save("asset_classes", c.id, buildJsonObject {
             put("name", c.name); put("series", c.series.name.lowercase()); put("is_liability", c.isLiability)
             if (c.id != 0L) put("sort_order", c.sortOrder)
+        }),
+    )
+
+    /** A top-level category sends its kind and colour; a sub-category its parent, whose kind and colour it takes. */
+    suspend fun saveCategory(c: Category): Category = LedgerJson.category(
+        save("categories", c.id, buildJsonObject {
+            put("name", c.name)
+            if (c.parentId == null) {
+                if (c.id == 0L) put("kind", c.kind.name.lowercase())
+                put("series", c.series.name.lowercase())
+            } else {
+                put("parent_id", c.parentId)
+            }
         }),
     )
 
@@ -168,7 +215,29 @@ class ServerApi(address: String, var token: String? = null) {
     private suspend fun save(kind: String, id: Long, body: JsonObject): JsonObject =
         (if (id == 0L) request("POST", "/v1/finance/$kind", body) else request("PATCH", "/v1/finance/$kind/$id", body)).jsonObject
 
-    /** [kind] is `asset_classes`, `institutions`, `products` or `snapshots`. */
+    /**
+     * A new transaction sends every field; an edit only what differs from [was],
+     * so what changed elsewhere meanwhile stays, and an imported row's untouched
+     * text isn't checked again. The server keeps the transfer group and exchange rate.
+     */
+    suspend fun saveTransaction(t: Transaction, was: Transaction? = null): Transaction = LedgerJson.transaction(
+        save("transactions", t.id, buildJsonObject {
+            val all = t.id == 0L || was == null
+            if (all || t.productId != was!!.productId) put("product_id", t.productId)
+            if (all || t.date != was!!.date) put("date", t.date.toString())
+            if (all || t.amount.compareTo(was!!.amount) != 0) put("amount", t.amount.toPlainString())
+            if (all || t.description != was!!.description) put("description", t.description)
+            if (all || t.counterparty != was!!.counterparty) put("counterparty", t.counterparty)
+            if (all || t.kind != was!!.kind) put("kind", t.kind.name.lowercase())
+            if (all || t.categoryId != was!!.categoryId) put("category_id", t.categoryId)
+            val units = t.quantity
+            if (all || (units == null) != (was!!.quantity == null) || (units != null && units.compareTo(was.quantity) != 0)) {
+                put("quantity", units?.toPlainString()?.let(::JsonPrimitive) ?: JsonNull)
+            }
+        }),
+    )
+
+    /** [kind] is `asset_classes`, `categories`, `institutions`, `products`, `snapshots` or `transactions`. */
     suspend fun deleteHolding(kind: String, id: Long) {
         request("DELETE", "/v1/finance/$kind/$id")
     }
@@ -241,6 +310,38 @@ class ServerApi(address: String, var token: String? = null) {
         request("DELETE", "/v1/conversations/$id")
     }
 
+    suspend fun memories(deleted: Boolean = false): List<Memory> =
+        AgentJson.memories(request("GET", if (deleted) "/v1/memories?deleted=true" else "/v1/memories"))
+
+    suspend fun memory(id: Long): MemoryHistory = AgentJson.history(request("GET", "/v1/memories/$id"))
+
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
+        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    )
+
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
+        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    )
+
+    suspend fun deleteMemory(id: Long) {
+        request("DELETE", "/v1/memories/$id")
+    }
+
+    suspend fun restoreMemory(id: Long, versionId: Long): Memory = AgentJson.memory(
+        request("POST", "/v1/memories/$id/restore", buildJsonObject { put("version_id", versionId) }).jsonObject,
+    )
+
+    suspend fun proposal(id: Long): Proposal = AgentJson.proposal(request("GET", "/v1/proposals/$id"))
+
+    suspend fun approveProposal(id: Long): Proposal = AgentJson.proposal(request("POST", "/v1/proposals/$id/approve", slow = true))
+
+    suspend fun rejectProposal(id: Long, note: String?): Proposal =
+        AgentJson.proposal(request("POST", "/v1/proposals/$id/reject", buildJsonObject { note?.let { put("note", it) } }))
+
+    suspend fun revertRecord(id: Long) {
+        request("POST", "/v1/finance/records/$id/revert", slow = true)
+    }
+
     /** A file's bytes, such as a chart from an earlier turn. */
     suspend fun file(conversationId: Long, fileId: Long): ByteArray = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
@@ -261,6 +362,10 @@ class ServerApi(address: String, var token: String? = null) {
     private fun parseSettings(o: JsonObject) = ServerSettings(
         o.bool("openrouter_api_key_set"), o.strOrNull("chat_model"), o.strOrNull("title_model"),
         o.strOrNull("chat_reasoning"), o.strOrNull("title_reasoning"),
+        o.strOrNull("search_model"), o.strOrNull("search_reasoning"),
+        // The server sends every setting, null or not.
+        searchSupported = "search_model" in o,
+        currency = o.strOrNull("currency") ?: "EUR",
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =

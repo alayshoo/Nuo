@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,7 +90,10 @@ fun ChatScreen(
     ballSeed: Long? = null,
     /** A model's name as the person knows it, for under each answer. */
     modelName: (String) -> String = ::shortModelName,
+    /** Opens a proposal's review beside the chat. */
+    onReview: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
 ) {
+    var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
@@ -99,7 +103,8 @@ fun ChatScreen(
     val turns = remember(exchanges, pendingHere, liveHere, landed) { turns(exchanges, pendingHere, liveHere, landed, modelName) }
 
     val list = rememberLazyListState()
-    val lastTurn = turns.lastOrNull()
+    // Nuo lives under the latest answer, not under the proposals that may follow it.
+    val lastTurn = turns.lastOrNull { it !is Turn.Proposals }
     // As the typing box grows or shrinks, keep the end of the conversation just above it.
     LaunchedEffect(composerHeight) {
         if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
@@ -149,7 +154,12 @@ fun ChatScreen(
                             isLatest = turn === lastTurn,
                             ballSeed = ballSeed,
                             files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
+                            onMemory = { memoryShown = it },
+                            onProposal = onReview,
                         )
+                        is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
+                        }
                         is Turn.Failed -> FailedMessage(
                             turn,
                             onRetry = chats::retry,
@@ -186,6 +196,10 @@ fun ChatScreen(
                 onSend = { send(chats.draft) },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
             )
+        }
+        // A memory change, opened from its line in an answer.
+        SheetLayer(memoryShown, onDismiss = { memoryShown = null }) { change ->
+            MemoryChangeDetails(change, chats, onDone = { memoryShown = null })
         }
     }
 }
@@ -321,7 +335,14 @@ private fun UserMessage(text: String) {
 }
 
 @Composable
-private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files: suspend (ChatFile) -> ByteArray?) {
+private fun NuoMessage(
+    turn: Turn.Nuo,
+    isLatest: Boolean,
+    ballSeed: Long?,
+    files: suspend (ChatFile) -> ByteArray?,
+    onMemory: (com.alayshoo.nuo.server.MemoryChange) -> Unit = {},
+    onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
+) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
     // No animateContentSize here: it clips, and Nuo's hops and squish draw outside its bounds.
@@ -329,6 +350,14 @@ private fun NuoMessage(turn: Turn.Nuo, isLatest: Boolean, ballSeed: Long?, files
         if (turn.steps.isNotEmpty() || turn.working) {
             Steps(turn)
             Spacer(Modifier.height(8.dp))
+        }
+        // What the answer did along the way: memories it kept, changes already decided.
+        if (turn.memoryChanges.isNotEmpty() || turn.decided.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.memoryChanges.forEach { c -> MemoryChip(c, onClick = { onMemory(c) }) }
+                turn.decided.forEach { p -> ProposalChip(p, onClick = { onProposal(p) }) }
+            }
+            Spacer(Modifier.height(12.dp))
         }
         AnimatedVisibility(
             visible = turn.answer != null,
@@ -473,12 +502,14 @@ private fun StepRow(step: Step, key: String) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
     val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
+    // A search still under way has nothing to show yet.
+    val openable = step.kind != Step.Kind.Search || step.detail.isNotEmpty() || step.sources.isNotEmpty()
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .toggleable(value = open, onValueChange = { open = it }, role = Role.Button)
+                .toggleable(value = open && openable, onValueChange = { open = it }, enabled = openable, role = Role.Button)
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -486,24 +517,28 @@ private fun StepRow(step: Step, key: String) {
                 text = when (step.kind) {
                     Step.Kind.Reasoning -> step.label
                     Step.Kind.Tool -> "Used ${step.label}"
+                    Step.Kind.Search -> step.heading ?: "Searched the web"
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSecondaryContainer,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(2.dp))
-            Icon(
-                painterResource(R.drawable.ic_chevron), contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
-            )
+            if (openable) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    painterResource(R.drawable.ic_chevron), contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
+                )
+            }
         }
         AnimatedVisibility(
-            visible = open,
+            visible = open && openable,
             enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(Settle),
             exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
         ) {
-            Text(
+            if (step.kind == Step.Kind.Search) SearchDetail(step)
+            else Text(
                 text = step.detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -513,18 +548,80 @@ private fun StepRow(step: Step, key: String) {
     }
 }
 
+/**
+ * What a web search found: its short answer, then each page it came from,
+ * by title and site, opening in the browser when tapped.
+ */
+@Composable
+private fun SearchDetail(step: Step) {
+    val colors = MaterialTheme.colorScheme
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val code = androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, background = colors.surfaceContainerHigh)
+    val link = androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+    Column(Modifier.padding(top = 2.dp, bottom = 4.dp)) {
+        if (step.detail.isNotEmpty()) {
+            Text(
+                text = inlineMarkdown(plainBlocks(step.detail), code, link),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (step.sources.isNotEmpty()) {
+            Text(
+                if (step.sources.size == 1) "Source" else "Sources",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSecondaryContainer,
+                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+            )
+            step.sources.forEach { source ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = "Open ${source.site}", role = Role.Button) { runCatching { uri.openUri(source.url) } }
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        source.title.ifEmpty { source.site },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (source.title.isNotEmpty()) {
+                        Text(source.site, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Block Markdown in a search answer, made plain for one small text: headings lose their marks, list items get bullets. */
+private fun plainBlocks(text: String): String = text.lines().joinToString("\n") { line ->
+    val t = line.trimStart()
+    when {
+        Regex("^#{1,6} ").containsMatchIn(t) -> t.trimStart('#').trim()
+        t.startsWith("- ") || t.startsWith("* ") || t.startsWith("+ ") -> "• " + t.drop(2)
+        else -> line
+    }
+}
+
 private fun summary(turn: Turn.Nuo): String {
     // While it works: what it is doing, when the server says; that it is, when it doesn't.
     if (turn.working) return turn.activity ?: "Working on it"
     val reasoned = turn.steps.any { it.kind == Step.Kind.Reasoning }
     if (turn.steps.isEmpty()) return ""
+    val searched = turn.steps.any { it.kind == Step.Kind.Search }
     val tools = turn.steps.count { it.kind == Step.Kind.Tool }
     val toolText = when (tools) {
         0 -> null
         1 -> "used 1 tool"
         else -> "used $tools tools"
     }
-    return listOfNotNull(if (reasoned) "Thought it through" else null, toolText)
+    return listOfNotNull(if (reasoned) "Thought it through" else null, if (searched) "searched the web" else null, toolText)
         .joinToString(", ")
         .replaceFirstChar { it.uppercase() }
 }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -78,23 +79,36 @@ private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy
 fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
     // Holdings goes deeper than one page, and has its own bar and back.
     if (page == FinancePage.Holdings) return HoldingsScreen(ledger, onBack)
-    BackHandler(onBack = onBack)
-    var creating by rememberSaveable { mutableStateOf(false) }
+    // A goal opened from the Goals page, by id.
+    var goal by rememberSaveable { mutableStateOf<Long?>(null) }
+    val open = goal?.let { ledger.goal(it) }
+    // A goal deleted while open is forgotten, so a new one with its id doesn't open by itself.
+    androidx.compose.runtime.LaunchedEffect(goal, open) { if (goal != null && open == null) goal = null }
+    BackHandler(onBack = { if (open != null) goal = null else onBack() })
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     Box(modifier.fillMaxSize()) {
-        when (page) {
-            FinancePage.Holdings -> {}
-            FinancePage.Transactions -> TransactionsPage(ledger)
-            FinancePage.Goals -> GoalsPage(ledger)
-            FinancePage.Records -> RecordsPage(ledger)
-            FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenGoal provides remember { { id: Long -> goal = id } }) {
+            when (page) {
+                FinancePage.Holdings -> {}
+                FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
+                FinancePage.Goals -> androidx.compose.animation.AnimatedContent(open?.id, label = "goal") { id ->
+                    val g = id?.let { ledger.goal(it) }
+                    if (g == null) GoalsPage(ledger, onGoal = { goal = it }, onForm = { form = it })
+                    else Box(Modifier.fillMaxSize().testTag("goal-${g.id}")) { Page { goalDetail(g, ledger, onForm = { form = it }) } }
+                }
+                FinancePage.Records -> RecordsPage(ledger)
+                FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
+            }
+            NuoTopBar(
+                title = open?.name ?: page.title, onOpenMenu = { if (open != null) goal = null else onBack() }, icon = R.drawable.ic_back, iconDescription = "Back",
+                actions = {
+                    if (page == FinancePage.Goals && open != null) NuoIconButton(R.drawable.ic_edit, "Edit goal", onClick = { form = Form.Goal(open.id).code })
+                    else if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { form = Form.Goal(0).code })
+                    if (page == FinancePage.Transactions) NuoIconButton(R.drawable.ic_plus, "New transaction", onClick = { form = Form.Tx(0).code })
+                },
+            )
+            HoldingForm(form, ledger, onCode = { form = it })
         }
-        NuoTopBar(
-            title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
-            actions = { if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true }) },
-        )
-        if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
-        if (page == FinancePage.Setup) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -139,13 +153,21 @@ internal fun Line(
     trailingSub: String? = null,
     leading: (@Composable () -> Unit)?,
     onClick: (() -> Unit)? = null,
+    /** What tapping does, for TalkBack ("Change category"). */
+    onClickLabel: String? = null,
+    /** Marks the row as needing a look: a soft red behind it, inset so its text stays in line with the others. */
+    warn: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .then(
+                if (warn) Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(18.dp)).background(colors.error.copy(alpha = 0.09f))
+                else Modifier,
+            )
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
+            .padding(horizontal = if (warn) 8.dp else 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -178,9 +200,9 @@ private enum class TxFilter(val label: String, val kinds: Set<TxKind>) {
 
 private val MonthHeader = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.UK)
 
-/** Every transaction, newest first, by month; searchable and filtered by kind. */
+/** Every transaction, newest first, by month; searchable and filtered by kind. Tapping one opens it to edit. */
 @Composable
-private fun TransactionsPage(ledger: Ledger) {
+private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(TxFilter.All) }
@@ -210,7 +232,7 @@ private fun TransactionsPage(ledger: Ledger) {
         }
         months.forEach { (month, txs) ->
             item(key = "m-$month") {
-                val net = txs.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sumOf { it.amount.toDouble() }
+                val net = txs.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sumOf { ledger.inMain(it) }
                 Row(Modifier.padding(horizontal = 4.dp).padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
                     Text(MonthHeader.format(month), style = SectionStyle, color = colors.primary, modifier = Modifier.weight(1f))
                     Text("${if (net >= 0) "+" else ""}${money(net)} net", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
@@ -229,11 +251,13 @@ private fun TransactionsPage(ledger: Ledger) {
                                 where,
                                 shortDate(t.date),
                             ).joinToString(" · "),
-                            trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+                            trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true, currency = ledger.currencyOf(t.productId)),
                             leading = {
                                 if (top != null) HueBadge(top.series.color, 36.dp)
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
                             },
+                            onClick = { onForm(Form.Tx(t.id).code) },
+                            onClickLabel = "Edit",
                         )
                     }
                 }
@@ -341,10 +365,12 @@ private fun RecordCard(r: Record, reverted: Boolean, expanded: Boolean, onToggle
 }
 
 @Composable
-private fun Tag(text: String) {
+private fun Tag(text: String, onClick: (() -> Unit)? = null) {
     Text(
         text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Edit $text", role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
 
@@ -356,6 +382,34 @@ private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Page {
         item { Intro("The structure your finances live in. Nuo files things into it but never changes it; only you do.") }
+
+        item { Section("Currency") }
+        item {
+            Card {
+                Line(
+                    "Main currency",
+                    "${com.alayshoo.nuo.finance.currencyName(ledger.currency)} · totals and charts add up in it",
+                    trailing = com.alayshoo.nuo.finance.currencySign(ledger.currency).trim(),
+                    leading = { IconBadge(R.drawable.ic_coins) },
+                    onClick = { onForm(Form.Currency.code) },
+                    onClickLabel = "Change",
+                )
+                // Accounts in a currency with no rate can't be added up with the rest.
+                // The main currency itself, when it has no rate; otherwise the open accounts' currencies that have none.
+                val stuck = if (!ledger.fx.canConvert(ledger.currency)) listOf(ledger.currency)
+                else ledger.products.filter { !it.archived && !ledger.fx.canConvert(it.currency) }.map { it.currency }.distinct()
+                Text(
+                    when {
+                        stuck.isNotEmpty() -> "No exchange rate for ${stuck.joinToString(", ")} yet, so totals leave those accounts out."
+                        ledger.fx.asOf != null -> "Exchange rates from the European Central Bank, as of ${shortDate(ledger.fx.asOf)}."
+                        else -> "No exchange rates yet: the server fetches them while it's unlocked."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stuck.isNotEmpty()) colors.error else colors.onSecondaryContainer,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                )
+            }
+        }
 
         item { SetupHeader("Institutions", "Add institution") { onForm(Form.Inst(0).code) } }
         item {
@@ -383,15 +437,30 @@ private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
 
         for (kind in FlowKind.entries) {
             val tops = ledger.categories.filter { it.parentId == null && it.kind == kind }
-            item { SetupHeader(if (kind == FlowKind.Expense) "Spending categories" else "Income categories", "Add category") }
+            item {
+                SetupHeader(if (kind == FlowKind.Expense) "Spending categories" else "Income categories", if (kind == FlowKind.Expense) "Add a spending category" else "Add an income category") {
+                    onForm(Form.Cat(0, kind = kind).code)
+                }
+            }
             item {
                 Card {
-                    tops.forEach { top -> CategoryRow(ledger, top) }
+                    if (tops.isEmpty()) {
+                        Text(
+                            "None yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        )
+                    }
+                    tops.forEach { top -> CategoryRow(ledger, top, onForm) }
                 }
             }
         }
     }
 }
+
+/** "Add asset class" shows as "Asset class"; "Add a spending category", said in full to TalkBack, shows as "Category". */
+private fun visible(action: String): String =
+    (if (action.startsWith("Add a ") || action.startsWith("Add an ")) action.substringAfterLast(' ') else action.removePrefix("Add "))
+        .replaceFirstChar { it.uppercase() }
 
 @Composable
 internal fun SetupHeader(title: String, action: String, onClick: () -> Unit = {}) {
@@ -404,34 +473,36 @@ internal fun SetupHeader(title: String, action: String, onClick: () -> Unit = {}
         ) {
             Icon(painterResource(R.drawable.ic_plus), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(action.removePrefix("Add ").replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+            Text(visible(action), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
         }
     }
 }
 
 /** A top-level category, with its sub-categories as chips beneath. */
 @Composable
-private fun CategoryRow(ledger: Ledger, top: Category) {
+private fun CategoryRow(ledger: Ledger, top: Category, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val subs = ledger.subcategories(top.id)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(onClickLabel = "Edit ${top.name}") { onForm(Form.Cat(top.id).code) }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             HueBadge(top.series.color)
             Spacer(Modifier.width(14.dp))
             Text(top.name, style = RowTitle, color = colors.onSurface, modifier = Modifier.weight(1f))
-            Text(
-                if (subs.isEmpty()) "No sub-categories" else "${subs.size} sub-categor${if (subs.size == 1) "y" else "ies"}",
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-            )
         }
         FlowRow(
-            Modifier.padding(start = 50.dp, top = 8.dp),
+            Modifier.padding(start = 66.dp, end = 16.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            subs.forEach { Tag(it.name) }
+            subs.forEach { s -> Tag(s.name) { onForm(Form.Cat(s.id).code) } }
             Row(
-                Modifier.clip(CircleShape).clickable {}.padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.clip(CircleShape).clickable(onClickLabel = "Add a sub-category to ${top.name}", role = Role.Button) { onForm(Form.Cat(0, parentId = top.id).code) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(painterResource(R.drawable.ic_plus), null, tint = colors.primary, modifier = Modifier.size(14.dp))

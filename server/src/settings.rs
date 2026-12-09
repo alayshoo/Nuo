@@ -1,5 +1,5 @@
 //! Settings the phone sets: the OpenRouter API key, the models the agent
-//! uses and how hard each reasons. They live in their own vault, so the key is encrypted at rest and
+//! uses and how hard each reasons, and the user's main currency. They live in their own vault, so the key is encrypted at rest and
 //! in memory only while the vaults are unlocked. The server's config file
 //! sets neither.
 
@@ -18,6 +18,12 @@ const CHAT_MODEL: &str = "chat_model";
 const TITLE_MODEL: &str = "title_model";
 const CHAT_REASONING: &str = "chat_reasoning";
 const TITLE_REASONING: &str = "title_reasoning";
+const SEARCH_MODEL: &str = "search_model";
+const SEARCH_REASONING: &str = "search_reasoning";
+const CURRENCY: &str = "currency";
+
+/// The main currency when none is set.
+pub const DEFAULT_CURRENCY: &str = "EUR";
 
 /// OpenRouter's reasoning effort levels, highest first. `none` turns
 /// reasoning off where the model allows it. The app offers only the levels
@@ -33,10 +39,31 @@ pub struct Settings {
     pub chat_model: Option<String>,
     /// The model that names new conversations; the chat model if unset.
     pub title_model: Option<String>,
+    /// The model that runs web searches for the agent; the title model if
+    /// unset, then the chat model.
+    pub search_model: Option<String>,
     /// Reasoning effort for each model (one of [`REASONING_EFFORTS`]); the
     /// model's own default if unset.
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
+    pub search_reasoning: Option<String>,
+    /// The currency totals are shown and reported in; EUR if unset.
+    pub currency: Option<String>,
+}
+
+impl Settings {
+    /// The main currency: the one set, or EUR.
+    pub fn currency(&self) -> &str {
+        self.currency.as_deref().unwrap_or(DEFAULT_CURRENCY)
+    }
+
+    /// The model web searches run on, falling back as [`Settings::search_model`] says.
+    pub fn search_model_id(&self) -> Option<&str> {
+        self.search_model
+            .as_deref()
+            .or(self.title_model.as_deref())
+            .or(self.chat_model.as_deref())
+    }
 }
 
 /// What the phone sees: whether a key is set, never the key.
@@ -45,8 +72,12 @@ pub struct SettingsView {
     pub openrouter_api_key_set: bool,
     pub chat_model: Option<String>,
     pub title_model: Option<String>,
+    pub search_model: Option<String>,
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
+    pub search_reasoning: Option<String>,
+    /// Always set: EUR unless the user chose another.
+    pub currency: String,
 }
 
 impl Settings {
@@ -55,8 +86,11 @@ impl Settings {
             openrouter_api_key_set: self.openrouter_api_key.is_some(),
             chat_model: self.chat_model.clone(),
             title_model: self.title_model.clone(),
+            search_model: self.search_model.clone(),
             chat_reasoning: self.chat_reasoning.clone(),
             title_reasoning: self.title_reasoning.clone(),
+            search_reasoning: self.search_reasoning.clone(),
+            currency: self.currency().to_string(),
         }
     }
 }
@@ -65,7 +99,8 @@ impl Settings {
 /// Changing a model also clears its reasoning level, unless the same change
 /// sets one: a level the old model took may be one the new model refuses.
 /// With no title model set, changing the chat model changes the title model
-/// too, so it clears the title level as well.
+/// too, so it clears the title level as well; the same goes for the search
+/// model, which falls back to the title model, then the chat model.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsChange {
@@ -79,6 +114,13 @@ pub struct SettingsChange {
     pub chat_reasoning: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub title_reasoning: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub search_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub search_reasoning: Option<Option<String>>,
+    /// Three letters; `null` goes back to EUR.
+    #[serde(default, deserialize_with = "present")]
+    pub currency: Option<Option<String>>,
 }
 
 /// Tells a field set to `null` (Some(None)) from one left out (None).
@@ -102,8 +144,11 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         openrouter_api_key: get(conn, OPENROUTER_API_KEY)?.map(SecretString::from),
         chat_model: get(conn, CHAT_MODEL)?,
         title_model: get(conn, TITLE_MODEL)?,
+        search_model: get(conn, SEARCH_MODEL)?,
         chat_reasoning: get(conn, CHAT_REASONING)?,
         title_reasoning: get(conn, TITLE_REASONING)?,
+        search_reasoning: get(conn, SEARCH_REASONING)?,
+        currency: get(conn, CURRENCY)?,
     })
 }
 
@@ -120,9 +165,23 @@ pub fn apply(
     // model when no title model is set, so then a new chat model is a new
     // title model too.
     let trimmed = |v: &Option<Option<String>>| v.clone().map(|m| m.map(|m| m.trim().to_string()));
-    let (chat_before, title_before) = (get(conn, CHAT_MODEL)?, get(conn, TITLE_MODEL)?);
+    let (chat_before, title_before, search_before) = (
+        get(conn, CHAT_MODEL)?,
+        get(conn, TITLE_MODEL)?,
+        get(conn, SEARCH_MODEL)?,
+    );
     let chat_after = trimmed(&change.chat_model).unwrap_or_else(|| chat_before.clone());
     let title_after = trimmed(&change.title_model).unwrap_or_else(|| title_before.clone());
+    let search_after = trimmed(&change.search_model).unwrap_or_else(|| search_before.clone());
+    let search_used = |s: &Option<String>, t: &Option<String>, c: &Option<String>| {
+        s.clone().or_else(|| t.clone()).or_else(|| c.clone())
+    };
+    if search_used(&search_after, &title_after, &chat_after)
+        != search_used(&search_before, &title_before, &chat_before)
+        && change.search_reasoning.is_none()
+    {
+        change.search_reasoning = Some(None);
+    }
     if chat_after != chat_before && change.chat_reasoning.is_none() {
         change.chat_reasoning = Some(None);
     }
@@ -155,6 +214,11 @@ pub fn apply(
             change.title_model,
             "title_model must be an OpenRouter model id",
         ),
+        (
+            SEARCH_MODEL,
+            change.search_model,
+            "search_model must be an OpenRouter model id",
+        ),
     ] {
         if let Some(v) = value {
             let v = v.map(|m| m.trim().to_string());
@@ -175,6 +239,11 @@ pub fn apply(
             change.title_reasoning,
             "title_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
         ),
+        (
+            SEARCH_REASONING,
+            change.search_reasoning,
+            "search_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
+        ),
     ] {
         if let Some(v) = value {
             if v.as_deref()
@@ -184,6 +253,17 @@ pub fn apply(
             }
             writes.push((name, v));
         }
+    }
+    if let Some(c) = change.currency {
+        let c = c.map(|c| c.trim().to_ascii_uppercase());
+        if c.as_deref()
+            .is_some_and(|c| c.len() != 3 || !c.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            return Err(SettingsError::Invalid(
+                "currency must be three letters, such as EUR",
+            ));
+        }
+        writes.push((CURRENCY, c));
     }
     let tx = conn.unchecked_transaction()?;
     for (name, value) in writes {
@@ -236,6 +316,19 @@ mod tests {
     }
 
     #[test]
+    fn the_main_currency_defaults_to_euros() {
+        let c = db();
+        assert_eq!(load(&c).unwrap().view().currency, "EUR");
+        let s = apply(&c, change(serde_json::json!({"currency": " usd "})), 1).unwrap();
+        assert_eq!(s.currency(), "USD");
+        for bad in ["US", "U$D", "dollars"] {
+            assert!(apply(&c, change(serde_json::json!({"currency": bad})), 2).is_err());
+        }
+        let s = apply(&c, change(serde_json::json!({"currency": null})), 3).unwrap();
+        assert_eq!((s.currency.as_deref(), s.currency()), (None, "EUR"));
+    }
+
+    #[test]
     fn fields_left_out_stay_and_null_clears() {
         let c = db();
         let s = apply(
@@ -259,8 +352,11 @@ mod tests {
                 openrouter_api_key_set: true,
                 chat_model: Some("provider/big".into()),
                 title_model: None,
+                search_model: None,
                 chat_reasoning: None,
                 title_reasoning: None,
+                search_reasoning: None,
+                currency: "EUR".into(),
             }
         );
         let s = apply(
@@ -299,6 +395,52 @@ mod tests {
         assert!(
             serde_json::from_value::<SettingsChange>(serde_json::json!({"model": "x"})).is_err()
         );
+    }
+
+    #[test]
+    fn the_search_model_falls_back_and_its_level_follows_the_model_used() {
+        let c = db();
+        let s = apply(
+            &c,
+            change(serde_json::json!({"chat_model": "a/big", "search_reasoning": "low"})),
+            0,
+        )
+        .unwrap();
+        assert_eq!(s.search_model_id(), Some("a/big"));
+        assert_eq!(s.search_reasoning.as_deref(), Some("low"));
+        // A title model is now what searches use: a new model, so the
+        // level resets.
+        let s = apply(&c, change(serde_json::json!({"title_model": "a/small"})), 1).unwrap();
+        assert_eq!(s.search_model_id(), Some("a/small"));
+        assert_eq!(s.search_reasoning, None);
+        let s = apply(
+            &c,
+            change(
+                serde_json::json!({"search_model": "b/searcher", "search_reasoning": "minimal"}),
+            ),
+            2,
+        )
+        .unwrap();
+        assert_eq!(s.search_model_id(), Some("b/searcher"));
+        // The chat model changing doesn't touch a search model of its own.
+        let s = apply(&c, change(serde_json::json!({"chat_model": "c/new"})), 3).unwrap();
+        assert_eq!(s.search_reasoning.as_deref(), Some("minimal"));
+        assert!(matches!(
+            apply(
+                &c,
+                change(serde_json::json!({"search_model": "has space"})),
+                4
+            ),
+            Err(SettingsError::Invalid(_))
+        ));
+        assert!(matches!(
+            apply(
+                &c,
+                change(serde_json::json!({"search_reasoning": "huge"})),
+                4
+            ),
+            Err(SettingsError::Invalid(_))
+        ));
     }
 
     #[test]

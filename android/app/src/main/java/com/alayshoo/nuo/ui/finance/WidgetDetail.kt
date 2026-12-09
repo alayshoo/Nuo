@@ -1,5 +1,7 @@
 package com.alayshoo.nuo.ui.finance
 
+import com.alayshoo.nuo.finance.committed
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +62,8 @@ import com.alayshoo.nuo.finance.Metric
 import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.Slice
 import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
+import com.alayshoo.nuo.finance.Money
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.monthLabel
@@ -90,32 +94,47 @@ fun WidgetDetail(
     modifier: Modifier = Modifier,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
-    BackHandler(onBack = { if (editing) editing = false else onBack() })
+    // A transaction opened from the list, to edit it.
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
+    // A goal opened from the committed widget's list, shown here over it.
+    var openedGoal by rememberSaveable { mutableStateOf<Long?>(null) }
+    val opened = openedGoal?.let { ledger.goal(it) }
+    BackHandler(onBack = { if (editing) editing = false else if (opened != null) openedGoal = null else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
     val data = remember(ledger, period) { Analytics(ledger, period) }
+    // A goal deleted from here leaves nothing to show: back to where it was opened from.
+    val goalGone = (widget.kind as? WidgetKind.Goal)?.let { ledger.goal(it.id) == null } == true
+    androidx.compose.runtime.LaunchedEffect(goalGone) { if (goalGone) onBack() }
     Box(modifier.fillMaxSize().testTag("detail-${widget.id}")) {
         val range: @Composable () -> Unit = { PeriodToggle(period, { period = it }) }
-        Page {
-            when (val kind = widget.kind) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalOpenTransaction provides { t -> form = Form.Tx(t.id).code },
+            LocalOpenGoal provides { id -> openedGoal = id },
+        ) { Page {
+            if (opened != null) goalDetail(opened, ledger, onForm = { c -> form = c })
+            else when (val kind = widget.kind) {
                 is WidgetKind.Stat -> metrics(listOf(kind.metric), data, range)
                 is WidgetKind.Line -> metrics(kind.metrics, data, range)
                 is WidgetKind.Bars -> bars(kind.metrics, data, range)
                 is WidgetKind.Stacked -> breakdown(kind.breakdown, data, range, stacked = true)
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
                 is WidgetKind.Rows -> rows(kind.list, data, range)
-                is WidgetKind.Goal -> goal(kind.id, ledger)
+                is WidgetKind.Goal -> ledger.goal(kind.id)?.let { goalDetail(it, ledger, onForm = { c -> form = c }) }
+                is WidgetKind.Committed -> committed(data, kind.ring)
             }
-        }
+        } }
         NuoTopBar(
-            title = ledger.title(widget.kind), onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
+            title = opened?.name ?: ledger.title(widget.kind), onOpenMenu = { if (opened != null) openedGoal = null else onBack() }, icon = R.drawable.ic_back, iconDescription = "Back",
             actions = {
                 // Widgets with something to set have a pencil: for now, what they show on the dashboard.
                 if (widget.kind.canUseLastMonth) NuoIconButton(R.drawable.ic_edit, "Edit widget", onClick = { editing = true })
+                ((widget.kind as? WidgetKind.Goal)?.id ?: opened?.id)?.let { id -> NuoIconButton(R.drawable.ic_edit, "Edit goal", onClick = { form = Form.Goal(id).code }) }
             },
         )
         EditPopover(editing, onDismiss = { editing = false }) {
             DashboardChoice(widget, ledger, initialPeriod) { onChange(it); editing = false }
         }
+        HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -252,6 +271,67 @@ private fun LazyListScope.breakdown(b: Breakdown, data: Analytics, range: @Compo
     sliceSection("The parts", slices, data)
 }
 
+/** What goals hold of the net worth today, goal by goal, and what's free. */
+private fun LazyListScope.committed(data: Analytics, ring: Boolean) {
+    val c = data.committed()
+    item(key = "chart") {
+        val colors = MaterialTheme.colorScheme
+        ChartCard {
+            if (ring) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    val shown = c.slices.filter { it.value > 0 }
+                    Donut(shown.map { it.value }, shown.map { committedColor(it) }, Modifier.size(200.dp), thickness = 0.16f)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Held for goals", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+                        Text(money(c.held), style = Hero.copy(fontSize = Hero.fontSize * 0.8f), color = colors.onSurface)
+                        Text("${percent(c.share)} of net worth", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text("Held for goals", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+                    Text(money(c.held), style = Hero.copy(fontSize = Hero.fontSize * 0.8f), color = colors.onSurface)
+                    Text("${percent(c.share)} of ${money(c.netWorth)} net worth", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    SplitBar(c.slices.map { it.value }, c.slices.map { committedColor(it) }, Modifier.fillMaxWidth().height(28.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Legend(c.slices.filter { it.value > 0 }.map { it.label to committedColor(it) }, wrap = true)
+                }
+            }
+        }
+    }
+    item(key = "note") {
+        Text(
+            if (c.goals.isEmpty()) "No goal holds anything yet. Add accounts to a goal to set money aside for it."
+            else "${money(c.free)} of your net worth is free to put towards a goal. An account promised past what it holds counts only for what it holds.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+    }
+    // Each goal as its vial, filled to how far along it is, as everywhere else it shows.
+    item(key = "slices-title") { Section("Goals") }
+    item(key = "slices") {
+        val total = c.slices.sumOf { it.value }
+        val openGoal = LocalOpenGoal.current
+        Card {
+            c.slices.forEach { s ->
+                val goal = s.key.removePrefix("goal-").toLongOrNull()?.let { data.ledger.goal(it) }
+                Line(
+                    s.label,
+                    trailing = money(s.value),
+                    trailingSub = if (total > 0) percent(s.value / total) else null,
+                    leading = {
+                        if (goal != null) Vial(goal.progress, goal.series.color, Modifier.size(32.dp))
+                        else HueBadge(MaterialTheme.colorScheme.onSurfaceVariant, 32.dp)
+                    },
+                    onClick = if (goal != null && openGoal != null) ({ openGoal(goal.id) }) else null,
+                    onClickLabel = "Open",
+                )
+            }
+        }
+    }
+}
+
 private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable () -> Unit) {
     item(key = "period") { range() }
     val txs = if (list == TxList.Largest) data.largestExpenses(ListLimit) else data.latest(ListLimit)
@@ -262,31 +342,6 @@ private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable
         )
     }
     item(key = "txs") { Card { txs.forEach { TxLine(it, data.ledger) } } }
-}
-
-/** A goal has no range: how far along it is, the pie at full size, and the sums behind it. */
-private fun LazyListScope.goal(id: Long, ledger: Ledger) {
-    val goal = ledger.goal(id) ?: return
-    item(key = "hero") {
-        Column(Modifier.padding(horizontal = 4.dp)) {
-            Text(percent(goal.progress), style = Hero, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(4.dp))
-            Text("${money(goal.saved.toDouble())} saved of ${money(goal.target.toDouble())}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
-        }
-    }
-    item(key = "pie") {
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) { Vial(goal.progress, goal.series.color, Modifier.size(ChartHeight)) }
-    }
-    item(key = "sums") {
-        Card {
-            Line("Saved", trailing = money(goal.saved.toDouble()), leading = null)
-            Line("Still to go", trailing = money((goal.target - goal.saved).toDouble().coerceAtLeast(0.0)), leading = null)
-            Line("Price", trailing = money(goal.target.toDouble()), leading = null)
-        }
-    }
 }
 
 // Pieces.
@@ -309,8 +364,8 @@ private fun Hero(metric: Metric, data: Analytics) {
             when {
                 noIncome -> "—"
                 // In parentheses: held at −100%, not the true figure.
-                capped -> "(${figure(metric, data.value(metric))})"
-                else -> figure(metric, data.value(metric))
+                capped -> "(${figure(metric, data.value(metric), data.currency(metric))})"
+                else -> figure(metric, data.value(metric), data.currency(metric))
             },
             style = Hero, color = colors.onSurface,
         )
@@ -319,14 +374,15 @@ private fun Hero(metric: Metric, data: Analytics) {
     }
 }
 
-private fun figure(metric: Metric, v: Double) = if (metric is Metric.Ratio) percent(v) else money(v)
+/** A share as a percentage; money in [currency], which for one product's value is its own. */
+private fun figure(metric: Metric, v: Double, currency: String = Money.main) = if (metric is Metric.Ratio) percent(v) else money(v, currency = currency)
 
 /** "+€17,818 · 21% over the last year", "In total, this year", "€9,800 kept of €32,400". */
 private fun describe(metric: Metric, data: Analytics): String = when (metric) {
     is Metric.Balance -> {
         val change = data.change(metric) ?: 0.0
         val start = data.value(metric) - change
-        "${moneyDelta(change)}${if (start > 0) " · " + percent(change / start) else ""} ${sinceLabel(data.period)}"
+        "${moneyDelta(change, data.currency(metric))}${if (start > 0) " · " + percent(change / start) else ""} ${sinceLabel(data.period)}"
     }
     is Metric.Flow -> "In total, ${sinceLabel(data.period)}"
     Metric.SavingsRate ->
@@ -369,9 +425,9 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
         Readout(
             longDate(first[picked ?: first.lastIndex].date),
             metrics.mapIndexed { i, m ->
-                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { s -> s[nearest(at, s.size)].let { p -> figure(m, p.value).let { v -> if (p.capped) "($v)" else v } } })
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { s -> s[nearest(at, s.size)].let { p -> figure(m, p.value, data.currency(m)).let { v -> if (p.capped) "($v)" else v } } })
             },
-            widest = metrics.mapIndexed { i, m -> series[i].map { p -> figure(m, p.value).let { if (p.capped) "($it)" else it } }.maxByOrNull { it.length } ?: "" },
+            widest = metrics.mapIndexed { i, m -> series[i].map { p -> figure(m, p.value, data.currency(m)).let { if (p.capped) "($it)" else it } }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))
         val along = { o: Offset, size: Size -> nearest((o.x / size.width).coerceIn(0f, 1f), first.size) }
@@ -636,17 +692,23 @@ private fun LazyListScope.txSection(txs: List<Transaction>, data: Analytics) {
     item(key = "tx") { Card { txs.take(ListLimit).forEach { TxLine(it, data.ledger) } } }
 }
 
-/** A transaction as on the Transactions page. */
+/** Opens a transaction listed on a page, to edit it; nothing where none is provided. */
+internal val LocalOpenTransaction = androidx.compose.runtime.staticCompositionLocalOf<((Transaction) -> Unit)?> { null }
+
+/** A transaction as on the Transactions page; tapping it opens it, where the page allows. */
 @Composable
 internal fun TxLine(t: Transaction, ledger: Ledger) {
+    val open = LocalOpenTransaction.current
     val top = ledger.topCategory(t.categoryId)
     Line(
         title = t.description,
         subtitle = listOfNotNull(categoryPath(top, ledger.category(t.categoryId)) ?: t.kind.label, shortDate(t.date)).joinToString(" · "),
-        trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+        trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true, currency = ledger.currencyOf(t.productId)),
         leading = {
             if (top != null) HueBadge(top.series.color, 32.dp)
             else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 32.dp)
         },
+        onClick = open?.let { { it(t) } },
+        onClickLabel = "Edit",
     )
 }

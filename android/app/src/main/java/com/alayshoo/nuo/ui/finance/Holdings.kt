@@ -107,7 +107,7 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
     BackHandler(onBack = { if (form != null) form = null else back() })
 
     Box(Modifier.fillMaxSize()) {
-        AnimatedContent(
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenTransaction provides { t -> form = Form.Tx(t.id).code }) { AnimatedContent(
             here,
             transitionSpec = {
                 val forward = targetState !is Spot.All && (initialState is Spot.All || (initialState is Spot.Inst && targetState is Spot.Prod))
@@ -121,7 +121,7 @@ internal fun HoldingsScreen(ledger: Ledger, onBack: () -> Unit) {
                 is Spot.Inst -> InstitutionPage(ledger, spot.id, onProduct = { open(Spot.Prod(it)) }, onForm = { form = it })
                 is Spot.Prod -> ProductPage(ledger, spot.id, onForm = { form = it })
             }
-        }
+        } }
         val title = when (here) {
             Spot.All -> "Holdings"
             is Spot.Inst -> ledger.institutions.firstOrNull { it.id == here.id }?.name.orEmpty()
@@ -152,10 +152,13 @@ private fun Overview(ledger: Ledger, onInstitution: (Long) -> Unit, onProduct: (
     val colors = MaterialTheme.colorScheme
     val now = remember(ledger) { ledger.valuator.valuesAt(ledger.today) }
     val classes = ledger.assetClasses.associateBy { it.id }
-    fun signed(p: Product): Double {
+    /** Today's value, in the product's own currency; what is owed counts below zero. */
+    fun own(p: Product): Double {
         val v = now[p.id] ?: 0.0
         return if (classes[p.assetClassId]?.isLiability == true) -v else v
     }
+    /** As [own], in the main currency, so products in different currencies add up. */
+    fun signed(p: Product): Double = ledger.inMain(own(p), p.currency)
     val total = ledger.products.sumOf(::signed)
     val byClass = ledger.assetClasses.filter { !it.isLiability }.sortedBy { it.sortOrder }
         .map { c -> c to ledger.products.filter { it.assetClassId == c.id }.sumOf(::signed) }.filter { it.second > 0 }
@@ -208,22 +211,30 @@ private fun Overview(ledger: Ledger, onInstitution: (Long) -> Unit, onProduct: (
                         }
                         Text(money(products.sumOf(::signed)), style = CardTitle, color = colors.onSurface)
                     }
-                    products.forEach { p -> ProductLine(ledger, p, signed(p), onClick = { onProduct(p.id) }) }
+                    products.forEach { p -> ProductLine(ledger, p, own(p), onClick = { onProduct(p.id) }) }
                 }
             }
         }
     }
 }
 
-/** A product in a list: its class colour, name, class and identifier, and today's value. */
+/**
+ * A product in a list: its class colour, name, class and identifier, and
+ * today's [value] in its own currency, with the main currency's figure under
+ * it when they differ.
+ */
 @Composable
 private fun ProductLine(ledger: Ledger, p: Product, value: Double, onClick: () -> Unit) {
     val c = ledger.assetClasses.firstOrNull { it.id == p.assetClassId }
     Line(
         title = p.name,
         subtitle = listOfNotNull(c?.name, p.identifier.ifBlank { null }, if (p.archived) "Archived" else null).joinToString(" · "),
-        trailing = money(value),
-        trailingSub = if (c?.isLiability == true) "owed" else ledger.snapshots.lastOrNull { it.productId == p.id }?.let { "on ${shortDate(it.date)}" },
+        trailing = money(value, currency = p.currency),
+        trailingSub = when {
+            p.currency != ledger.currency -> (ledger.fx.convert(value, p.currency, ledger.currency)?.let { "≈ " + money(it) } ?: "no rate yet") + if (c?.isLiability == true) " owed" else ""
+            c?.isLiability == true -> "owed"
+            else -> ledger.snapshots.lastOrNull { it.productId == p.id }?.let { "on ${shortDate(it.date)}" }
+        },
         leading = { HueBadge(c?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant, 32.dp) },
         onClick = onClick,
     )
@@ -291,15 +302,22 @@ private fun ProductPage(ledger: Ledger, id: Long, onForm: (String) -> Unit) {
                 } else {
                     Card {
                         (if (allSnapshots) snapshots else snapshots.take(Shown)).forEach { s ->
-                            SnapshotLine(s, owed = cls?.isLiability == true, onClick = { onForm(Form.Snap(s.id).code) })
+                            SnapshotLine(s, p.currency, owed = cls?.isLiability == true, onClick = { onForm(Form.Snap(s.id).code) })
                         }
                         if (snapshots.size > Shown && !allSnapshots) ShowAll(snapshots.size) { allSnapshots = true }
                     }
                 }
             }
-            if (txs.isNotEmpty()) {
-                item(key = "tx-title") { Section("Transactions") }
-                item(key = "tx") {
+            val fed = ledger.goalsFedBy(id)
+            if (fed.isNotEmpty()) {
+                item(key = "goals-title") { Section("Set aside for goals") }
+                item(key = "goals") { GoalsFedCard(ledger, p, fed, onForm) }
+            }
+            item(key = "tx-title") { SetupHeader("Transactions", "Add transaction") { onForm(Form.Tx(0, productId = id).code) } }
+            item(key = "tx") {
+                if (txs.isEmpty()) {
+                    Intro("No transactions yet. Add them one by one here, or ask Nuo to read a statement.")
+                } else {
                     Card {
                         (if (allTx) txs else txs.take(Shown)).forEach { TxLine(it, ledger) }
                         if (txs.size > Shown && !allTx) ShowAll(txs.size) { allTx = true }
@@ -322,11 +340,11 @@ private fun ProductPage(ledger: Ledger, id: Long, onForm: (String) -> Unit) {
 }
 
 @Composable
-private fun SnapshotLine(s: Snapshot, owed: Boolean, onClick: () -> Unit) {
+private fun SnapshotLine(s: Snapshot, currency: String, owed: Boolean, onClick: () -> Unit) {
     Line(
         title = LongDate.format(s.date),
         subtitle = listOfNotNull(s.quantity?.let { "${plain(it)} units" }, s.note.ifBlank { null }).joinToString(" · ").ifBlank { null },
-        trailing = money(s.value.toDouble(), withCents = true),
+        trailing = money(s.value.toDouble(), withCents = true, currency = currency),
         trailingSub = if (owed) "owed" else null,
         leading = null,
         onClick = onClick,
@@ -365,3 +383,35 @@ internal fun count(n: Int, noun: String) = "$n $noun${if (n == 1) "" else "s"}"
 
 /** "1,250.5", "3": a decimal as typed, without trailing zeros or exponents. */
 internal fun plain(d: BigDecimal): String = d.stripTrailingZeros().toPlainString()
+
+/**
+ * The goals a product feeds, with how much each takes, and what is left of it:
+ * or, when goals take more than its latest snapshot, by how much.
+ */
+@Composable
+private fun GoalsFedCard(ledger: Ledger, p: Product, fed: List<Pair<com.alayshoo.nuo.finance.Goal, com.alayshoo.nuo.finance.GoalSource>>, onForm: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val held = ledger.commitment(p.id)
+    Card {
+        fed.forEach { (g, s) ->
+            Line(
+                g.name,
+                subtitle = "${percent(g.progress)} of ${money(g.target.toDouble(), currency = g.currency)}",
+                trailing = money(s.amount.toDouble(), currency = p.currency),
+                leading = { Vial(g.progress, g.series.color, Modifier.size(32.dp)) },
+                onClick = { onForm(Form.Source(g.id, p.id).code) },
+                onClickLabel = "Change",
+            )
+        }
+        if (held?.value != null) {
+            val over = held.overBy
+            Text(
+                if (over != null) "Goals count on ${money(held.committed.toDouble(), currency = p.currency)}, ${money(over.toDouble(), currency = p.currency)} more than it held on ${shortDate(held.valueDate!!)}."
+                else "${money((held.value - held.committed).toDouble(), currency = p.currency)} of it is free for other things.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (over != null) colors.error else colors.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    }
+}

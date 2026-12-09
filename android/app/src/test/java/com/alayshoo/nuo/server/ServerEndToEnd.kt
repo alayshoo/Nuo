@@ -53,13 +53,35 @@ class ServerEndToEnd {
         // A new chat model starts at its own default level.
         assertEquals(null, api.updateSettings(mapOf("chat_model" to "anthropic/claude-other")).chatReasoning)
 
-        val goal = api.createGoal("Winter jacket", BigDecimal("240"), Series.Saffron)
+        // Memories: written, edited, deleted and brought back, every state kept.
+        val m = api.createMemory("Pays rent on the 1st.", "Rent day", pinned = false)
+        val edited = api.editMemory(m.id, "Pays rent on the 2nd.", "Rent day", pinned = true)
+        assertTrue(edited.pinned)
+        api.deleteMemory(m.id)
+        assertTrue(api.memories().none { it.id == m.id })
+        assertTrue(api.memories(deleted = true).any { it.id == m.id })
+        val history = api.memory(m.id)
+        assertEquals(3, history.versions.size)
+        val back = api.restoreMemory(m.id, history.versions[0].id)
+        assertEquals("Pays rent on the 1st.", back.text)
+        assertEquals(null, back.deletedAt)
+        val bad = try { api.createMemory("x", "two\nlines", pinned = false); null } catch (e: ServerError) { e.code }
+        assertEquals("invalid_memory", bad)
+        val none = try { api.proposal(999); null } catch (e: ServerError) { e.code }
+        assertEquals("proposal_not_found", none)
+
+        val goal = api.createGoal("Winter jacket", BigDecimal("240"), "EUR", Series.Saffron)
         assertEquals(BigDecimal("240"), goal.target)
-        val changed = api.updateGoal(goal.id, saved = BigDecimal("180.50"))
-        assertEquals(BigDecimal("180.5"), changed.saved)
+        assertEquals("EUR", goal.currency)
+        val changed = api.updateGoal(goal.id, name = "Warm jacket", target = BigDecimal("250"))
+        assertEquals("Warm jacket", changed.name)
+        assertEquals(0, BigDecimal("250").compareTo(changed.target))
+        assertEquals(0, changed.saved.signum())
+        // The main currency is a setting; it starts as EUR.
+        assertEquals("EUR", api.settings().currency)
 
         val ledger = api.ledger()
-        assertTrue(ledger.goals.any { it.name == "Winter jacket" && it.series == Series.Saffron })
+        assertTrue(ledger.goals.any { it.name == "Warm jacket" && it.series == Series.Saffron && it.currency == "EUR" })
         if (System.getenv("NUO_E2E_IMPORTED") == "1") {
             assertTrue("institutions", ledger.institutions.isNotEmpty())
             assertTrue("products", ledger.products.isNotEmpty())
@@ -71,20 +93,57 @@ class ServerEndToEnd {
             // The charts can be worked out from it.
             val a = com.alayshoo.nuo.finance.Analytics(ledger, com.alayshoo.nuo.finance.Period.All)
             println("e2e: net worth ${a.netWorthNow}, ${ledger.transactions.size} transactions, ${a.buckets.size} buckets")
+            // A spending transaction moves to another spending category, then back; an income one is refused.
+            val spent = ledger.transactions.first { it.kind == com.alayshoo.nuo.finance.TxKind.Expense }
+            val other = ledger.categories.first { it.kind == com.alayshoo.nuo.finance.FlowKind.Expense && it.id != spent.categoryId }
+            assertEquals(other.id, api.saveTransaction(spent.copy(categoryId = other.id)).categoryId)
+            assertEquals(other.id, api.ledger().transactions.single { it.id == spent.id }.categoryId)
+            assertEquals(null, api.saveTransaction(spent.copy(categoryId = null)).categoryId)
+            assertEquals(spent, api.saveTransaction(spent))
+            ledger.categories.firstOrNull { it.kind == com.alayshoo.nuo.finance.FlowKind.Income }?.let { income ->
+                val wrong = try { api.saveTransaction(spent.copy(categoryId = income.id)); null } catch (e: ServerError) { e.code }
+                assertEquals("invalid_holding", wrong)
+            }
         }
-        api.deleteGoal(goal.id)
-        assertTrue(api.ledger().goals.none { it.id == goal.id })
-
+        val noTx = try { api.saveTransaction(com.alayshoo.nuo.finance.Transaction(999_999, 1, java.time.LocalDate.of(2026, 1, 1), BigDecimal.ONE, "Gone", com.alayshoo.nuo.finance.TxKind.Income)); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_not_found", noTx)
         // Holdings, as the app edits them: a class, an institution, a product and its snapshots.
         val cls = api.saveAssetClass(com.alayshoo.nuo.finance.AssetClass(0, "E2E cash", Series.Teal, false))
         val bank = api.saveInstitution(com.alayshoo.nuo.finance.Institution(0, "E2E bank", com.alayshoo.nuo.finance.InstitutionType.Bank))
         val acct = api.saveProduct(com.alayshoo.nuo.finance.Product(0, bank.id, cls.id, "E2E account"))
         val snap = api.saveSnapshot(com.alayshoo.nuo.finance.Snapshot(acct.id, java.time.LocalDate.of(2026, 11, 30), BigDecimal("1250.50"), note = "Statement"))
+        // A transaction made by hand, edited in every field, then deleted.
+        val lunch = api.saveTransaction(
+            com.alayshoo.nuo.finance.Transaction(0, acct.id, java.time.LocalDate.of(2026, 11, 28), BigDecimal("-12.40"), "Lunch", com.alayshoo.nuo.finance.TxKind.Expense),
+        )
+        assertTrue(lunch.id > 0)
+        val refund = lunch.copy(date = java.time.LocalDate.of(2026, 11, 29), amount = BigDecimal("12.40"), description = "Refund", kind = com.alayshoo.nuo.finance.TxKind.Income, counterparty = "Café")
+        assertEquals(refund, api.saveTransaction(refund).copy(amount = BigDecimal("12.40")))
+        assertEquals("Refund", api.ledger().transactions.single { it.id == lunch.id }.description)
+        api.deleteHolding("transactions", lunch.id)
+        assertTrue(api.ledger().transactions.none { it.id == lunch.id })
         assertEquals(BigDecimal("1250.5"), snap.value)
         assertEquals("Statement", snap.note)
+        // The account feeds the goal: saved follows the source, and promising more than it holds is flagged.
+        val fed = api.setGoalSource(goal.id, acct.id, BigDecimal("200"))
+        assertEquals(0, BigDecimal("200").compareTo(fed.saved))
+        assertEquals(acct.id, fed.sources.single().productId)
+        val over = api.setGoalSource(goal.id, acct.id, BigDecimal("2000"))
+        assertTrue(over.sources.single().overCommitted)
+        val c = api.ledger().commitments.single { it.productId == acct.id }
+        assertEquals(0, BigDecimal("749.5").compareTo(c.overBy))
+        assertEquals(0, api.removeGoalSource(goal.id, acct.id).sources.size)
+        api.deleteGoal(goal.id)
+        assertTrue(api.ledger().goals.none { it.id == goal.id })
         val moved = api.saveSnapshot(snap.copy(value = BigDecimal("1300"), quantity = BigDecimal("2")))
         assertEquals(snap.id, moved.id)
         assertEquals(BigDecimal("2"), moved.quantity)
+        // Units float with the price: 1300 for 2 units is 650 each.
+        val shares = api.createGoal("Shares", BigDecimal("1000"), "EUR", Series.Jade)
+        val inUnits = api.setGoalSource(shares.id, acct.id, BigDecimal.ZERO, units = BigDecimal("1.5"))
+        assertEquals(0, BigDecimal("1.5").compareTo(inUnits.sources.single().units))
+        assertEquals(0, BigDecimal("975").compareTo(inUnits.saved))
+        api.deleteGoal(shares.id)
         assertEquals(null, api.saveSnapshot(moved.copy(quantity = null)).quantity)
         val renamed = api.saveInstitution(bank.copy(name = "E2E bank renamed", notes = "Salary"))
         assertEquals("Salary", renamed.notes)
@@ -100,6 +159,21 @@ class ServerEndToEnd {
         assertTrue(api.ledger().snapshots.none { it.id == snap.id })
         api.deleteHolding("institutions", bank.id)
         api.deleteHolding("asset_classes", cls.id)
+
+        // Categories: a top-level one and a sub-category in its colour; a new colour reaches both.
+        val top = api.saveCategory(com.alayshoo.nuo.finance.Category(0, "E2E food", com.alayshoo.nuo.finance.FlowKind.Expense, Series.Saffron))
+        val sub = api.saveCategory(com.alayshoo.nuo.finance.Category(0, "E2E groceries", com.alayshoo.nuo.finance.FlowKind.Expense, Series.Teal, parentId = top.id))
+        assertEquals(Series.Saffron, sub.series)
+        api.saveCategory(top.copy(name = "E2E food and drink", series = Series.Coral))
+        val cats = api.ledger().categories
+        assertEquals("E2E food and drink", cats.single { it.id == top.id }.name)
+        assertEquals(Series.Coral, cats.single { it.id == sub.id }.series)
+        assertEquals("E2E fresh", api.saveCategory(sub.copy(name = "E2E fresh")).name)
+        val parent = try { api.deleteHolding("categories", top.id); null } catch (e: ServerError) { e.code }
+        assertEquals("holding_conflict", parent)
+        api.deleteHolding("categories", sub.id)
+        api.deleteHolding("categories", top.id)
+        assertTrue(api.ledger().categories.none { it.id == top.id || it.id == sub.id })
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 
@@ -281,6 +355,34 @@ class ServerEndToEnd {
         until("the old conversation") { !chats.opening && chats.exchanges.size == 3 }
         kotlinx.coroutines.withContext(scope.coroutineContext) { chats.delete(fresh) }
         until("the deletion") { (chats.list as? ChatListState.Loaded)?.chats?.none { it.id == fresh } == true }
+
+        // A memory written in a turn comes back with it, and with the conversation.
+        val remembered = api.chat(id, "Please remember this")
+        val change = remembered.exchange.memoryChanges.single()
+        assertEquals(MemoryChange.Action.Created, change.action)
+        assertEquals("Tea drinker", change.summary)
+        assertEquals(listOf(change), api.conversation(id).exchanges.last().memoryChanges)
+        assertTrue(api.memories().any { it.id == change.memoryId })
+
+        // A proposal: approved, undone, and another rejected with a note.
+        val proposed = api.chatStream(id, "Please propose a goal") {}
+        val p = proposed.exchange.proposals.single()
+        assertEquals(Proposal.Status.Pending, p.status)
+        assertEquals(1, p.view.creates)
+        assertEquals("Bike", p.view.changes.single().after?.text("name"))
+        assertEquals(p, api.conversation(id).exchanges.last().proposals.single())
+        val applied = api.approveProposal(p.id)
+        assertEquals(Proposal.Status.Applied, applied.status)
+        assertTrue(api.ledger().goals.any { it.name == "Bike" })
+        val twice = try { api.approveProposal(p.id); null } catch (e: ServerError) { e.code }
+        assertEquals("proposal_decided", twice)
+        api.revertRecord(applied.recordId!!)
+        assertEquals(Proposal.Status.Reverted, api.proposal(p.id).status)
+        assertTrue(api.ledger().goals.none { it.name == "Bike" })
+        val again = api.chat(id, "Please propose a goal").exchange.proposals.single()
+        val rejected = api.rejectProposal(again.id, "Not now")
+        assertEquals(Proposal.Status.Rejected, rejected.status)
+        assertEquals("Not now", rejected.note)
 
         api.deleteConversation(id)
         val gone = try { api.conversation(id); null } catch (e: ServerError) { e.code }

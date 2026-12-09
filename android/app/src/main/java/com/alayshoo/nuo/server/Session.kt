@@ -4,10 +4,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.alayshoo.nuo.finance.AssetClass
+import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.GoalMath
+import com.alayshoo.nuo.finance.GoalSource
+import com.alayshoo.nuo.finance.SourceSet
+import com.alayshoo.nuo.finance.Money
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
+import com.alayshoo.nuo.finance.Transaction
+import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +70,10 @@ class Session(
         private set
     var busy by mutableStateOf(false)
         private set
+
+    /** The last category made here, by the user, so a form that asked for one can pick it. */
+    var createdCategory: Long? by mutableStateOf(null)
+        private set
     /** What went wrong with the last action, in words for the user. */
     var error: String? by mutableStateOf(null)
         private set
@@ -110,8 +121,14 @@ class Session(
     /** Checks the address, then offers setup or pairing depending on whether the server has been set up. */
     fun connect(address: String) = run {
         val api = ServerApi(address)
-        api.healthy()
-        val kdf = api.kdf()
+        val kdf = try {
+            api.healthy()
+            api.kdf()
+        } catch (e: ServerError) {
+            // A bare "not found" here is some other web service at that address, not an older Nuo.
+            if (e.code == "http_404") throw IllegalStateException("That address doesn't look like a Nuo server. Check the address and port.")
+            throw e
+        }
         store.address = api.base
         phase = if (kdf == null) Phase.Setup(api.base) else Phase.Pair(api.base)
     }
@@ -289,7 +306,19 @@ class Session(
                     "title_model" in changes || ("chat_model" in changes && (if ("title_model" in changes) changes["title_model"] else s.titleModel) == null) -> null
                     else -> s.titleReasoning
                 },
-            )
+                searchModel = if ("search_model" in changes) changes["search_model"] else s.searchModel,
+                currency = s.currency,
+            ).let { n ->
+                // Searches fall back to the title model, then the chat model: a new model
+                // to search on starts at its own default level.
+                n.copy(
+                    searchReasoning = when {
+                        "search_reasoning" in changes -> changes["search_reasoning"]
+                        n.searchModelUsed != s.searchModelUsed -> null
+                        else -> s.searchReasoning
+                    },
+                )
+            }
         } else server { it.updateSettings(changes) }
         onDone()
     }
@@ -313,24 +342,112 @@ class Session(
 
     // Goals. Each change goes to the server first; the ledger updates with what it sends back.
 
-    fun createGoal(name: String, target: BigDecimal, series: Series, onDone: () -> Unit = {}) = run {
+    fun createGoal(name: String, target: BigDecimal, currency: String, series: Series, onDone: (Goal) -> Unit = {}) = run {
         val goal = if (demoMode) {
             val goals = (finance as? FinanceState.Loaded)?.ledger?.goals.orEmpty()
-            Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name, target, BigDecimal.ZERO, series)
+            Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name, target, BigDecimal.ZERO, series, currency)
         } else try {
-            server { it.createGoal(name, target, series) }
+            server { it.createGoal(name, target, currency, series) }
         } catch (e: Unreachable) {
             // It may have been made before the answer got lost: show what the server has, so a retry doesn't make it twice.
             refresh()
             throw e
         }
         updateLedger { it.copy(goals = it.goals + goal) }
+        onDone(goal)
+    }
+
+    /** Saves what differs between [g] and [was]: its name, price, currency and colour. */
+    fun updateGoal(g: Goal, was: Goal, onDone: () -> Unit = {}) = run {
+        val saved = if (demoMode) g else server {
+            it.updateGoal(
+                g.id,
+                name = g.name.takeIf { it != was.name },
+                target = g.target.takeIf { it.compareTo(was.target) != 0 },
+                currency = g.currency.takeIf { it != was.currency },
+                series = g.series.takeIf { it != was.series },
+            )
+        }
+        updateGoalInLedger(saved)
         onDone()
     }
 
-    fun deleteGoal(id: Long) = run {
+    /**
+     * Puts [amount] of a product towards a goal, in the product's currency; 0
+     * takes it off. Other goals' warnings can change with it, so the ledger is
+     * fetched again.
+     */
+    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = setGoalSources(goalId, listOf(SourceSet(productId, amount)), onDone)
+
+    /**
+     * Several accounts towards one goal at once, each with its amount in its own
+     * currency. They go one by one; if one fails, the ledger is fetched again so
+     * it shows the ones that landed.
+     */
+    fun setGoalSources(goalId: Long, amounts: List<SourceSet>, onDone: () -> Unit = {}) = run {
+        try {
+            for (s in amounts) {
+                val gone = if (s.units != null) s.units.signum() == 0 else s.amount.signum() == 0
+                val goal = if (demoMode) demoGoalSource(goalId, s)
+                else server { if (gone) it.removeGoalSource(goalId, s.productId) else it.setGoalSource(goalId, s.productId, s.amount, s.units) }
+                updateGoalInLedger(goal)
+            }
+        } catch (e: Exception) {
+            if (!demoMode && e !is SignedOut) refresh()
+            throw e
+        }
+        if (!demoMode) refresh()
+        onDone()
+    }
+
+    /** What the server would make of one source, for a demo. */
+    private fun demoGoalSource(goalId: Long, set: SourceSet): Goal {
+        val (productId, amount, units) = set
+        val l = (finance as? FinanceState.Loaded)?.ledger
+        val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
+        val p = l.products.firstOrNull { it.id == productId }
+        demoCheck(p != null, "there is no such product")
+        demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
+        demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
+        demoCheck(amount.signum() >= 0, "the amount can't be below 0")
+        demoCheck(units == null || units.signum() >= 0, "units can't be below 0")
+        val worth = units?.let { u -> GoalMath.unitPrice(l, productId)?.let { GoalMath.worth(u, it) } }
+        demoCheck(units == null || units.signum() == 0 || worth != null || amount.signum() > 0, "this product has no snapshot with a quantity to price its units: give an amount too")
+        val gone = if (units != null) units.signum() == 0 else amount.signum() == 0
+        val value = worth ?: amount
+        val rest = g.sources.filter { it.productId != productId }
+        return g.copy(
+            sources = if (gone) rest
+            else rest + (
+                g.source(productId)?.copy(amount = value, units = units)
+                    ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, value, p!!.currency, null, units = units)
+                ),
+        )
+    }
+
+    private fun updateGoalInLedger(g: Goal) = updateLedger { l -> l.copy(goals = l.goals.map { if (it.id == g.id) g else it }) }
+
+    /** A product that feeds goals changed: what they've saved, and the warnings, come from the server again. */
+    private fun goalsMayMove(productId: Long) {
+        if (!demoMode && ledgerNow.goalsFedBy(productId).isNotEmpty()) refresh()
+    }
+
+    fun deleteGoal(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) server { it.deleteGoal(id) }
         updateLedger { l -> l.copy(goals = l.goals.filter { it.id != id }) }
+        onDone()
+    }
+
+    /** Makes [code] the main currency. The ledger comes again, with that currency's rates. */
+    fun setMainCurrency(code: String, onDone: () -> Unit = {}) = run {
+        if (demoMode) {
+            settings = (settings ?: ServerSettings(false, null, null)).copy(currency = code)
+        } else {
+            settings = server { it.updateSettings(mapOf("currency" to code)) }
+            loadFinance()
+        }
+        updateLedger { it.copy(currency = code) }
+        onDone()
     }
 
     // Holdings. Like goals: each change goes to the server first, and the
@@ -339,6 +456,7 @@ class Session(
     fun saveAssetClass(c: AssetClass, onDone: (AssetClass) -> Unit = {}) = run {
         val saved = if (demoMode) {
             demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name == c.name }, "an asset class with that name already exists")
+            demoCheck(!c.isLiability || ledgerNow.products.none { p -> p.assetClassId == c.id && ledgerNow.goalsFedBy(p.id).isNotEmpty() }, "its products feed goals, so it can't become a debt")
             if (c.id != 0L) c else c.copy(id = nextId(ledgerNow.assetClasses.map { it.id }), sortOrder = (ledgerNow.assetClasses.maxOfOrNull { it.sortOrder } ?: -1) + 1)
         } else holding(c.id) { it.saveAssetClass(c) }
         updateLedger { l -> l.copy(assetClasses = l.assetClasses.upsert(saved) { it.id }.sortedWith(compareBy({ it.sortOrder }, { it.id }))) }
@@ -356,9 +474,16 @@ class Session(
 
     fun saveProduct(p: Product, onDone: (Product) -> Unit = {}) = run {
         val saved = if (demoMode) {
+            // As the server: a product that feeds goals keeps its currency and can't become a debt.
+            val was = ledgerNow.products.firstOrNull { it.id == p.id }
+            if (was != null && ledgerNow.goalsFedBy(p.id).isNotEmpty()) {
+                demoCheck(was.currency == p.currency, "it feeds goals, so its currency can't change")
+                demoCheck(ledgerNow.assetClasses.none { it.id == p.assetClassId && it.isLiability }, "it feeds goals, so it can't become a debt")
+            }
             if (p.id != 0L) p else p.copy(id = nextId(ledgerNow.products.map { it.id }))
         } else holding(p.id) { it.saveProduct(p) }
         updateLedger { l -> l.copy(products = l.products.upsert(saved) { it.id }) }
+        goalsMayMove(saved.id)
         onDone(saved)
     }
 
@@ -368,7 +493,58 @@ class Session(
             if (snap.id != 0L) snap else snap.copy(id = nextId(ledgerNow.snapshots.map { it.id }))
         } else holding(snap.id) { it.saveSnapshot(snap) }
         updateLedger { l -> l.copy(snapshots = l.snapshots.upsert(saved) { it.id }.sortedWith(compareBy({ it.date }, { it.productId }))) }
+        goalsMayMove(saved.productId)
         onDone(saved)
+    }
+
+    /** A new colour on a top-level category is its sub-categories' too. */
+    fun saveCategory(c: Category, onDone: (Category) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            demoCheck(ledgerNow.categories.none { it.id != c.id && it.parentId == c.parentId && it.name == c.name }, "a category with that name already exists")
+            val parent = c.parentId?.let { p -> ledgerNow.categories.first { it.id == p } }
+            val placed = if (parent != null) c.copy(kind = parent.kind, series = parent.series) else c
+            if (c.id != 0L) placed else placed.copy(id = nextId(ledgerNow.categories.map { it.id }))
+        } else holding(c.id) { it.saveCategory(c) }
+        updateLedger { l ->
+            val cats = l.categories.upsert(saved) { it.id }
+                .map { if (saved.parentId == null && it.parentId == saved.id) it.copy(series = saved.series) else it }
+            l.copy(categories = cats.sortedWith(compareBy({ it.kind }, { it.name }, { it.id })))
+        }
+        if (c.id == 0L) createdCategory = saved.id
+        onDone(saved)
+    }
+
+    /** A category only for spending or income, and of its own kind; id 0 makes a new one. */
+    fun saveTransaction(t: Transaction, was: Transaction? = null, onDone: (Transaction) -> Unit = {}) = run {
+        val saved = if (demoMode) {
+            val kind = t.categoryId?.let { id -> ledgerNow.categories.firstOrNull { it.id == id }?.kind }
+            demoCheck(t.categoryId == null || (kind != null && kind.name == t.kind.name), "that category doesn't fit this transaction")
+            demoCheck(t.amount.signum() != 0, "amount can't be zero")
+            if (t.id != 0L) t else t.copy(id = nextId(ledgerNow.transactions.map { it.id }))
+        } else holding(t.id) { it.saveTransaction(t, was) }
+        updateLedger { l -> l.copy(transactions = l.transactions.upsert(saved) { it.id }) }
+        onDone(saved)
+    }
+
+    /** Only this one: the other side of a transfer or trade stays. */
+    fun deleteTransaction(id: Long, onDone: () -> Unit = {}) = run {
+        if (!demoMode) holding(id) { it.deleteHolding("transactions", id) }
+        updateLedger { l -> l.copy(transactions = l.transactions.filter { it.id != id }) }
+        onDone()
+    }
+
+    /** A sub-category's transactions move up to its parent; a top-level one's become uncategorised. */
+    fun deleteCategory(id: Long, onDone: () -> Unit = {}) = run {
+        if (demoMode) demoCheck(ledgerNow.categories.none { it.parentId == id }, "it has sub-categories: delete them first")
+        else holding(id) { it.deleteHolding("categories", id) }
+        updateLedger { l ->
+            val parent = l.categories.firstOrNull { it.id == id }?.parentId
+            l.copy(
+                categories = l.categories.filter { it.id != id },
+                transactions = l.transactions.map { if (it.categoryId == id) it.copy(categoryId = parent) else it },
+            )
+        }
+        onDone()
     }
 
     /** Only one that holds no products; the server says so otherwise. */
@@ -389,8 +565,11 @@ class Session(
     /** Its snapshots and transactions go with it. */
     fun deleteProduct(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) holding(id) { it.deleteHolding("products", id) }
+        // The server deletes the goal sources it fed with it.
+        goalsMayMove(id)
         updateLedger { l ->
             l.copy(
+                goals = l.goals.map { g -> g.copy(sources = g.sources.filter { it.productId != id }) },
                 products = l.products.filter { it.id != id },
                 snapshots = l.snapshots.filter { it.productId != id },
                 transactions = l.transactions.filter { it.productId != id },
@@ -401,6 +580,7 @@ class Session(
 
     fun deleteSnapshot(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) holding(id) { it.deleteHolding("snapshots", id) }
+        ledgerNow.snapshots.firstOrNull { it.id == id }?.let { goalsMayMove(it.productId) }
         updateLedger { l -> l.copy(snapshots = l.snapshots.filter { it.id != id }) }
         onDone()
     }
@@ -438,7 +618,14 @@ class Session(
 
     private fun updateLedger(change: (Ledger) -> Ledger) {
         edits++
-        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger)) }
+        // A demo works out goals as the server would: any change can move what a goal has saved.
+        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger).let { l -> if (demoMode) GoalMath.recompute(l) else l }) }
+        followCurrency()
+    }
+
+    /** Money shows in the ledger's main currency. */
+    private fun followCurrency() {
+        (finance as? FinanceState.Loaded)?.let { Money.main = it.ledger.currency }
     }
 
     private suspend fun keep(credentials: Credentials) {
@@ -466,7 +653,11 @@ class Session(
         // A refresh keeps showing the old ledger while the new one comes.
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
         val loaded = try {
-            FinanceState.Loaded(server { it.ledger() })
+            // The main currency first: the ledger's totals are shown in it.
+            // Without settings, the last main currency known still gets the ledger.
+            val s = try { server { it.settings() } } catch (e: SignedOut) { throw e } catch (e: Exception) { null }
+            if (s != null && gen == generation) settings = s
+            FinanceState.Loaded(server { it.ledger(s?.currency ?: settings?.currency ?: (finance as? FinanceState.Loaded)?.ledger?.currency ?: "EUR") })
         } catch (e: SignedOut) {
             return
         } catch (e: Exception) {
@@ -475,7 +666,13 @@ class Session(
         if (gen != generation) return
         // Fetched before a change made here: it would undo it, so fetch again.
         if (edits != editsBefore) return loadFinance()
+        // A refresh that fails keeps the ledger on screen, and says why.
+        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) {
+            error = loaded.message
+            return
+        }
         finance = loaded
+        followCurrency()
         if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()
     }
 
@@ -555,8 +752,19 @@ class Session(
             override suspend fun rename(id: Long, title: String) = server { it.renameConversation(id, title) }
             override suspend fun delete(id: Long) = server { it.deleteConversation(id) }
             override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }
+            override suspend fun memories(deleted: Boolean) = server { it.memories(deleted) }
+            override suspend fun memory(id: Long) = server { it.memory(id) }
+            override suspend fun createMemory(text: String, summary: String, pinned: Boolean) = server { it.createMemory(text, summary, pinned) }
+            override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = server { it.editMemory(id, text, summary, pinned) }
+            override suspend fun deleteMemory(id: Long) = server { it.deleteMemory(id) }
+            override suspend fun restoreMemory(id: Long, versionId: Long) = server { it.restoreMemory(id, versionId) }
+            override suspend fun proposal(id: Long) = server { it.proposal(id) }
+            override suspend fun approve(id: Long) = server { it.approveProposal(id) }
+            override suspend fun reject(id: Long, note: String?) = server { it.rejectProposal(id, note) }
+            override suspend fun revertRecord(id: Long) = server { it.revertRecord(id) }
         },
         scope,
+        onLedgerChanged = { refresh() },
     )
         private set
 
@@ -575,6 +783,7 @@ class Session(
             phase = Phase.Ready
             // Demo snapshots have no server ids: number them, so each can be edited on its own.
             finance = FinanceState.Loaded(ledger.copy(snapshots = ledger.snapshots.let { all -> val top = all.maxOfOrNull { it.id } ?: 0; all.mapIndexed { i, s -> if (s.id == 0L) s.copy(id = top + i + 1) else s } }))
+            followCurrency()
             this.models = ModelsState.Loaded(models)
             demoMode = true
             if (chats != null) {
@@ -607,10 +816,15 @@ class Session(
                 "wrong_passphrase" -> "That passphrase doesn't match this server."
                 "too_many_attempts" -> "Too many tries. Wait a moment, then try again."
                 "already_initialized" -> "This server was set up already. Go back and pair instead."
+                // An older server refuses settings it doesn't know.
+                "invalid_settings" if e.detail == "not a settings object" ->
+                    "Your server doesn't have this yet. Update it to the latest version, then try again."
                 "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
                 "locked" -> "The server is locked."
+                // No error code: the server has no such route, so it's older than the app.
+                "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
                 else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
             }
             else -> e.message ?: "Something went wrong."

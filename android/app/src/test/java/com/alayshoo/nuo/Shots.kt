@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,8 +16,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performImeAction
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
@@ -100,6 +101,15 @@ class Shots {
         "touch_stacked_picked", "rate_capped_detail",
         "holdings_overview", "holdings_institution", "holdings_product", "holdings_snapshots",
         "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution", "holdings_new_product",
+        "memories_list", "memories_page", "memories_history", "memories_new",
+        "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
+        "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
+        "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
+        "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
+        "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
+        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_pick_few", "goal_pick_closed", "goal_pick_open", "goal_pick_some", "goal_pick_search", "goal_pick_amounts", "goal_pick_needs", "goal_pick_added", "committed_dashboard", "committed_ring_detail", "committed_bar_detail", "committed_goal_opened", "committed_picker", "committed_picker_options", "goal_pick_units", "goal_unit_pick", "goal_unit_single", "goal_unit_added", "goal_source_drag", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
+        "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
+        "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
 
@@ -114,6 +124,14 @@ class Shots {
      * state written by a touch reaches composition through a looper post, which
      * the clock alone does not run while nothing on screen is animating.
      */
+    /** Scrolled into view: scrolling runs on frames, so the clock runs while it does. */
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.scrolled(): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val was = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        try { performScrollTo() } finally { compose.mainClock.autoAdvance = was }
+        return this
+    }
+
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
@@ -130,7 +148,7 @@ class Shots {
         looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(9_000)
@@ -181,7 +199,7 @@ class Shots {
         looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -235,12 +253,192 @@ class Shots {
         }
     }
 
+    /** A transaction put in another category from the Transactions page; a transfer, which takes none. */
+    @Test
+    fun recategorize() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Transactions")[0].performClick()
+        advance(1_500)
+        val search = androidx.compose.ui.test.hasSetTextAction()
+        fun row(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text) and androidx.compose.ui.test.hasClickAction() and !search)[0]
+        val inForm = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))
+        fun field(i: Int) = compose.onAllNodes(search and inForm)[i]
+        fun inSheet(text: String) = compose.onNode(androidx.compose.ui.test.hasText(text) and inForm, useUnmergedTree = true)
+        compose.onNode(search).performTextInput("Netflix")
+        advance(1_500)
+        row("Netflix").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Leisure, in general").assertExists()
+        save("txn_sheet")
+        // Every field: a new description and category, then Save, further down.
+        field(0).performTextReplacement("Netflix Premium")
+        inSheet("Going out").scrolled().performClick()
+        inSheet("Who with").scrolled()
+        advance(500)
+        save("txn_sheet_end")
+        inSheet("Save").performClick()
+        advance(2_000)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+        compose.onNode(search).performTextReplacement("Netflix")
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Netflix Premium") and androidx.compose.ui.test.hasClickAction()).assertCountEquals(1)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure › Going out", substring = true)).assertCountEquals(1)
+        save("txn_saved")
+
+        // A transfer opens too, with no category to choose.
+        compose.onNode(search).performTextReplacement("To savings")
+        advance(1_500)
+        row("To savings").performClick()
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Leisure, in general") and inForm).assertCountEquals(0)
+        inSheet("Category").assertDoesNotExist()
+        inSheet("Who with").scrolled()
+        advance(500)
+        save("txn_transfer")
+        // Tapped above the sheet, it closes.
+        compose.onRoot().performTouchInput { click(Offset(centerX, 200f)) }
+        advance(1_000)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+
+        // A new one, from the bar: spending by default, in the account used most.
+        compose.onNode(search).performTextReplacement("")
+        compose.onNodeWithContentDescription("New transaction").performClick()
+        advance(1_500)
+        field(0).performTextInput("Bakery")
+        field(1).performTextInput("3,20")
+        inSheet("Going out").scrolled().performClick()
+        advance(500)
+        save("txn_new")
+        inSheet("Add").performClick()
+        advance(2_000)
+        compose.onAllNodes(inForm).assertCountEquals(0)
+        compose.onNode(search).performTextInput("Bakery")
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("−€3.20", substring = true)).fetchSemanticsNodes().let { check(it.isNotEmpty()) { "Bakery wasn't added as −€3.20" } }
+        save("txn_added")
+        // And deleted, asked once more.
+        row("Bakery").performClick()
+        advance(1_500)
+        inSheet("Delete transaction").scrolled().performClick()
+        advance(500)
+        compose.onNode(androidx.compose.ui.test.hasText("Tap again to delete", substring = true)).performClick()
+        advance(2_000)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Bakery") and androidx.compose.ui.test.hasClickAction() and !search).assertCountEquals(0)
+    }
+
+    /** The same from a list widget's page: its first expense, put under Utilities. */
+    @Test
+    fun recategorizeFromWidget() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        // The list widget's page on its own, over the session's ledger as it changes.
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.CompositionLocalProvider(com.alayshoo.nuo.server.LocalSession provides session) {
+                    val ledger = (session.finance as com.alayshoo.nuo.server.FinanceState.Loaded).ledger
+                    com.alayshoo.nuo.ui.finance.WidgetDetail(
+                        com.alayshoo.nuo.ui.finance.DemoWidgets.first { it.id == "largest" }, ledger,
+                        initialPeriod = com.alayshoo.nuo.finance.Period.Year, onBack = {},
+                        modifier = androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface),
+                    )
+                }
+            }
+        }
+        advance(2_000)
+        save("txn_widget_list")
+        // The list leaves rent and bills out: the first expense it has, by its name.
+        val first = compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasText("›", substring = true))[0]
+        val name = first.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text
+        first.performClick()
+        advance(1_500)
+        save("txn_widget_sheet")
+        compose.onNodeWithText("Utilities").scrolled().performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Save") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form"))).performClick()
+        advance(2_000)
+        // That row, by its name, now reads Utilities.
+        compose.onAllNodes(androidx.compose.ui.test.hasText(name) and androidx.compose.ui.test.hasText("Home › Utilities", substring = true))
+            .fetchSemanticsNodes().let { check(it.isNotEmpty()) { "$name wasn't moved to Utilities" } }
+        save("txn_widget_saved")
+    }
+
+    /** A web search in a past answer, folded and opened with its sources; one running; and its model in Settings. */
+    @Test
+    fun webSearch() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Fixed or variable mortgage")[0].performClick()
+        advance(3_000)
+        compose.onAllNodesWithText("Thought it through, searched the web, used 1 tool")[0].performClick()
+        advance(800)
+        save("search_steps")
+        compose.onAllNodesWithText("Searched “12-month Euribor November 2026”")[0].performClick()
+        advance(800)
+        compose.onAllNodesWithText("Euribor rates: 12 months").assertCountEquals(1)
+        compose.onAllNodesWithText("bportugal.pt").assertCountEquals(1)
+        save("search_open")
+        dark = true
+        advance(1_000)
+        save("search_dark_open")
+        dark = false
+        advance(1_000)
+
+        // A search under way: the turn says so while it runs.
+        demoChats.hold = kotlinx.coroutines.CompletableDeferred()
+        compose.onNodeWithTag("composer").performTextInput("Where is the Euribor today?")
+        advance(500)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_200)
+        compose.onAllNodesWithText("Searching the web").assertCountEquals(1)
+        save("search_working")
+        demoChats.hold?.complete(Unit)
+        advance(3_000)
+    }
+
+    /** The search model and its reasoning, in Settings. */
+    @Test
+    fun searchSettings() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        session.saveSettings(mapOf("chat_model" to "anthropic/claude-sonnet-5.5"))
+        var route by mutableStateOf(com.alayshoo.nuo.ui.settings.SettingsRoute.Root)
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.key(route) { com.alayshoo.nuo.ui.settings.SettingsScreen(session, onBack = {}, initial = route) }
+            }
+        }
+        advance(2_000)
+        compose.onAllNodesWithText("Search model").assertCountEquals(1)
+        compose.onAllNodesWithText("Same as the chat model").assertCountEquals(2)
+        save("search_settings")
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchModel
+        advance(2_000)
+        save("search_model")
+        compose.onAllNodesWithText("Claude Sonnet 5.5")[0].performClick()
+        advance(2_000)
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.Root
+        advance(2_000)
+        compose.onAllNodesWithText("Claude Sonnet 5.5").assertCountEquals(2)
+        route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchReasoning
+        advance(2_000)
+        save("search_reasoning")
+    }
+
     /** Chat without a model set up: the message stays, with the way to Settings; and a suggestion sent from a new chat. */
     @Test
     fun chatStates() {
         looperTime = true
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Nuo) } }
         advance(2_000)
         compose.onNodeWithText("Where did my money go last month?").performClick()
         advance(1_500)
@@ -255,7 +453,7 @@ class Shots {
     fun finance() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(3_000)
@@ -290,7 +488,7 @@ class Shots {
     @Test
     fun arrange() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
         advance(2_000)
@@ -337,7 +535,126 @@ class Shots {
         save("arrange_light_done")
     }
 
+    /** How much of the net worth goals hold: the ring and bar widgets, and their pages. */
+    @Test
+    fun committed() {
+        compose.mainClock.autoAdvance = false
+        val widgets = listOf(
+            com.alayshoo.nuo.ui.finance.Widget("commit-bar", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = false), 4, 1),
+            com.alayshoo.nuo.ui.finance.Widget("commit-ring", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = true), 2, 2),
+            com.alayshoo.nuo.ui.finance.Widget("alloc", com.alayshoo.nuo.ui.finance.WidgetKind.Ring(com.alayshoo.nuo.finance.Breakdown.AssetClass), 2, 2),
+            com.alayshoo.nuo.ui.finance.Widget("commit-bar-tall", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = false), 4, 2),
+            com.alayshoo.nuo.ui.finance.Widget("commit-ring-wide", com.alayshoo.nuo.ui.finance.WidgetKind.Committed(ring = true), 4, 2),
+        )
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = widgets) } }
+        advance(2_500)
+        save("committed_dashboard")
+        compose.onNodeWithTag("widget-commit-ring").performClick()
+        advance(2_000)
+        save("committed_ring_detail")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        compose.onNodeWithTag("widget-commit-bar").performClick()
+        advance(2_000)
+        save("committed_bar_detail")
+        // A goal in the list opens its own page.
+        compose.onAllNodesWithText("Japan trip").onLast().performClick()
+        advance(2_000)
+        save("committed_goal_opened")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        // Added from the picker: its own kind, as a ring or a bar.
+        compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
+        advance(2_000)
+        repeat(3) { compose.onNodeWithTag("finance").performTouchInput { swipe(Offset(left + 12f, bottom * 0.9f), Offset(left + 12f, top + 80f), 400) } }
+        advance(3_000)
+        compose.onNodeWithText("Add widget").performClick()
+        advance(1_500)
+        compose.onRoot().performTouchInput { swipeUp(startY = bottom * 0.85f, endY = bottom * 0.4f, durationMillis = 600) }
+        advance(1_500)
+        save("committed_picker")
+        compose.onNodeWithText("Goal").performClick()
+        advance(800)
+        save("committed_picker_options")
+    }
+
     /** Every screen before the app (address, setup, pairing, unlocking), the Finance tab's states, and the server's settings. */
+    @Test
+    fun goalPicker() {
+        // A portfolio with many positions: institutions start closed, and kinds can be taken whole.
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.broad) }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Goals")[0].performClick()
+        advance(2_500)
+        compose.onNodeWithText("New York trip").performClick()
+        advance(2_000)
+        compose.onNodeWithText("Account").performClick()
+        advance(1_500)
+        save("goal_pick_closed")
+        compose.onNodeWithText("DEGIRO").performClick()
+        advance(1_500)
+        // The sheet scrolls to the institution just opened.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.4f, durationMillis = 900) }
+        advance(1_500)
+        save("goal_pick_open")
+        // Search narrows to what matches, opening the institutions it's in.
+        val search = compose.onNode(androidx.compose.ui.test.hasSetTextAction())
+        search.performTextReplacement("bond")
+        advance(1_200)
+        compose.onNodeWithText("Bonds · 2").performClick()
+        advance(800)
+        save("goal_pick_search")
+        search.performTextReplacement("NVDA")
+        advance(800)
+        compose.onAllNodesWithText("NVDA").onLast().performClick()
+        search.performTextReplacement("MSFT")
+        advance(800)
+        compose.onAllNodesWithText("MSFT").onLast().performClick()
+        search.performTextReplacement("")
+        advance(1_200)
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.4f, durationMillis = 900) }
+        advance(1_500)
+        save("goal_pick_some")
+        compose.onNodeWithText("Next · 4").performClick()
+        advance(1_500)
+        save("goal_pick_amounts")
+        // Each account has its own bar; a stock can count in units instead.
+        compose.onNodeWithTag("holding-form").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.3f, durationMillis = 900) }
+        advance(1_500)
+        compose.onAllNodesWithText("Count in units")[0].performClick()
+        advance(800)
+        save("goal_pick_units")
+        compose.onNodeWithText("Just what it needs").performClick()
+        advance(800)
+        save("goal_pick_needs")
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_pick_added")
+        // One stock, in units: the bar moves a share at a time.
+        compose.onNodeWithText("Account").performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("ASML")
+        advance(800)
+        compose.onAllNodesWithText("ASML").onLast().performClick()
+        advance(800)
+        save("goal_unit_pick")
+        compose.onNodeWithText("Next · 1").performClick()
+        advance(1_500)
+        compose.onNodeWithText("A number of units").performClick()
+        advance(800)
+        compose.onNodeWithTag("commit-bar", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.52f, height / 2f)) }
+        advance(800)
+        save("goal_unit_single")
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_unit_added")
+    }
+
     @Test
     fun connect() {
         compose.mainClock.autoAdvance = false
@@ -421,7 +738,7 @@ class Shots {
     @Test
     fun goals() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -438,9 +755,68 @@ class Shots {
         fields[1].performTextInput("1200")
         advance(800)
         save("goals_new_filled")
-        compose.onNodeWithText("Create").performClick()
+        compose.onNodeWithText("Add").performClick()
         advance(2_500)
+        // A new goal opens on its own page, with nothing feeding it yet.
         save("goals_new_added")
+        compose.onNodeWithText("Account").performClick()
+        advance(1_500)
+        save("goal_pick_few")
+        compose.onNodeWithText("Current account").performClick()
+        advance(600)
+        compose.onNodeWithText("Next · 1").performClick()
+        advance(1_500)
+        save("goal_source_new")
+        compose.onNodeWithText("Use the ", substring = true).performClick()
+        advance(600)
+        save("goal_source_free")
+        // Dragged along the bar to about half of what it holds.
+        compose.onNodeWithTag("commit-bar", useUnmergedTree = true).performTouchInput { swipe(centerLeft, androidx.compose.ui.geometry.Offset(right * 0.5f, centerY), durationMillis = 600) }
+        advance(800)
+        save("goal_source_drag")
+        compose.onNodeWithText("Use the ", substring = true).performClick()
+        advance(600)
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_source_added")
+        // Back to every goal, then one fed by two accounts, one of them short.
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithText("House deposit").performClick()
+        advance(2_500)
+        save("goal_detail")
+        compose.onNodeWithText("Savings vault").performClick()
+        advance(1_500)
+        save("goal_source_edit")
+        // Closed by tapping above the sheet, as a finger would.
+        compose.onRoot().performTouchInput { click(Offset(centerX, 120f)) }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Edit goal").performClick()
+        advance(1_500)
+        save("goal_edit")
+    }
+
+    /** The main currency on Setup, and picking another. */
+    @Test
+    fun mainCurrency() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Setup")[0].performClick()
+        advance(1_500)
+        save("currency_setup")
+        compose.onNodeWithText("Main currency").performClick()
+        advance(1_500)
+        save("currency_picker")
+        compose.onNodeWithText("Swiss Franc", useUnmergedTree = true).scrolled().performClick()
+        advance(600)
+        compose.onNodeWithText("Save").performClick()
+        advance(2_500)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        save("currency_dashboard_chf")
     }
 
     /**
@@ -450,7 +826,7 @@ class Shots {
     @Test
     fun holdings() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -474,11 +850,17 @@ class Shots {
         compose.onNodeWithText("Save").performClick()
         advance(1_500)
         compose.onNodeWithText("€15,000.00").assertExists()
-        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.55f, durationMillis = 900) }
         advance(2_500)
         save("holdings_snapshots")
-        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        // Below its snapshots, the goals it feeds: with the lower snapshot, it now holds less than they ask.
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.35f, durationMillis = 900) }
         advance(2_500)
+        save("holdings_product_goals")
+        repeat(2) {
+            compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+            advance(2_500)
+        }
 
         // A new snapshot starts on today, empty.
         compose.onNodeWithText("Snapshot").performClick()
@@ -530,12 +912,181 @@ class Shots {
         compose.onNodeWithText("Euro bonds").assertExists()
     }
 
+    /** Whether a node tagged [tag] is in view, clear of the top bar and the typing box. */
+    private fun inView(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { it.boundsInRoot.top > 250f && it.boundsInRoot.bottom < 1950f }
+
+    /** Swipes the conversation down (towards its start) until [tag] is on screen. */
+    private fun findUp(tag: String) {
+        repeat(10) {
+            if (inView(tag)) return
+            compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 250f, endY = top + 750f, durationMillis = 300) }
+            advance(1_200)
+        }
+    }
+
+    /**
+     * Nuo's memories and proposals: the memories page and one memory with its
+     * history; the lines an answer leaves when it changes a memory, and their
+     * details; a proposal at the end of the chat, reviewed beside it, rejected
+     * with a note and then approved.
+     */
+    @Test
+    fun agent() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+
+        // The memories page, from the top of the chat menu.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Memories").performClick()
+        advance(2_000)
+        save("memories_list")
+        compose.onNodeWithText("Groceries budget").performClick()
+        advance(2_000)
+        save("memories_page")
+        compose.onNodeWithTag("memory").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(1_500)
+        save("memories_history")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("New memory").performClick()
+        advance(1_500)
+        // Set, not typed: with the clock held, typing goes to whichever field had focus first.
+        compose.onNodeWithTag("memory-summary").performTextReplacement("Saving for a flat")
+        advance(300)
+        compose.onNodeWithTag("memory-text").performTextReplacement("Saving €400 a month towards a deposit on a flat in Lisbon, aiming for 2028.")
+        advance(800)
+        save("memories_new")
+        compose.onNodeWithText("Add memory").performClick()
+        advance(2_000)
+        compose.onNodeWithText("Saving for a flat").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // A memory Nuo changed, in the answer that changed it, and the change in detail.
+        openConversation()
+        findUp("memory-change")
+        save("chat_memory_updated")
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
+        advance(2_000)
+        save("memory_change_updated")
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+
+        // A conversation that proposed changes: the one waiting is at the end.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Revolut spending")[0].performClick()
+        advance(3_000)
+        save("proposal_card")
+        findUp("proposal-chip")
+        save("proposal_chips")
+        compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
+        advance(2_000)
+        save("memory_change_created")
+        compose.onNodeWithText("Edit memory").performClick()
+        advance(1_500)
+        save("memory_change_edit")
+        compose.onNodeWithText("Cancel").performClick()
+        advance(800)
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+
+        // Reviewing it: the chat slides left and the review comes in beside it.
+        repeat(6) {
+            if (inView("proposal-card")) return@repeat
+            compose.onNodeWithTag("conversation").performTouchInput { swipeUp(startY = bottom - 300f, endY = top + 100f, durationMillis = 300) }
+            advance(1_200)
+        }
+        compose.onNodeWithTag("proposal-card").performClick()
+        advance(2_000)
+        save("proposal_review")
+        dark = true
+        advance(1_500)
+        save("proposal_review_dark")
+        dark = false
+        advance(1_500)
+        compose.onNodeWithTag("proposal-review").performTouchInput { swipeUp(startY = bottom * 0.75f, endY = top + 150f, durationMillis = 400) }
+        advance(1_500)
+        save("proposal_review_changes")
+        compose.onNodeWithTag("proposal-review").performTouchInput { swipeUp(startY = bottom * 0.75f, endY = top + 150f, durationMillis = 400) }
+        advance(1_500)
+        save("proposal_review_end")
+        compose.onNodeWithText("Reject").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("reject-note").performTextReplacement("The Uber was a work trip, leave it out.")
+        advance(800)
+        save("proposal_reject")
+        compose.onNodeWithText("Cancel").performClick()
+        advance(800)
+        compose.onNodeWithText("Approve").performClick()
+        advance(2_000)
+        save("proposal_approved")
+        compose.onNodeWithText("Applied").assertExists()
+        compose.onNodeWithContentDescription("Back to the chat").performClick()
+        advance(2_000)
+        save("proposal_chat_after")
+        compose.onAllNodesWithTag("proposal-card").assertCountEquals(0)
+    }
+
+    /** Categories on the Setup page: each one opens its form, and a sub-category is added, then deleted. */
+    @Test
+    fun categories() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Setup")[0].performClick()
+        advance(1_500)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_500)
+        save("setup_categories")
+        val outside = { compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }; advance(1_000) }
+
+        compose.onNodeWithText("Food").performClick()
+        advance(1_500)
+        save("setup_edit_category")
+        outside()
+        compose.onNodeWithText("Groceries").performClick()
+        advance(1_500)
+        save("setup_edit_subcategory")
+        outside()
+
+        // A new one under Food, the second category.
+        compose.onAllNodesWithText("Sub-category")[1].performClick()
+        advance(1_500)
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("holding-form")))[0]
+            .performTextReplacement("Bakery")
+        advance(500)
+        save("setup_new_subcategory")
+        compose.onAllNodesWithText("Add").onLast().performClick()
+        advance(1_500)
+        // Saved, the list is in alphabetical order, as the server keeps it: Food comes first, above the fold.
+        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        advance(2_500)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.45f, durationMillis = 400) }
+        advance(2_500)
+        save("setup_subcategory_added")
+        compose.onNodeWithText("Bakery").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Delete sub-category").performClick()
+        advance(500)
+        compose.onNodeWithText("Delete Bakery? Tap again to delete").performClick()
+        advance(2_000)
+        compose.onAllNodesWithText("Bakery").assertCountEquals(0)
+    }
+
     /** The Finance menu and each page behind it, in both themes. */
     @Test
     fun pages() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -570,7 +1121,7 @@ class Shots {
     fun details() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
@@ -622,7 +1173,7 @@ class Shots {
         )
         compose.setContent {
             NuoTheme(dark = dark) {
-                androidx.compose.runtime.key(ledger) { NuoShell(com.alayshoo.nuo.server.Session.demo(ledger), initial = Destination.Finance, defaultWidgets = widgets) }
+                androidx.compose.runtime.key(ledger) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(ledger) }, initial = Destination.Finance, defaultWidgets = widgets) }
             }
         }
         for (theme in listOf("light", "dark")) {
@@ -681,7 +1232,7 @@ class Shots {
     @Test
     fun detailTouch() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
 
         // Income and spending: a finger on a bar, then slid along.

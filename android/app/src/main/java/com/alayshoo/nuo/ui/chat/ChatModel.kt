@@ -8,10 +8,31 @@ import com.alayshoo.nuo.server.Pending
 import com.alayshoo.nuo.server.Stop
 import com.alayshoo.nuo.server.ToolUse
 import com.alayshoo.nuo.server.argumentsText
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
-/** One thing Nuo did while answering. */
-data class Step(val kind: Kind, val label: String, val detail: String) {
-    enum class Kind { Reasoning, Tool }
+/**
+ * One thing Nuo did while answering. A web search has its own [heading]
+ * ("Searched “ECB deposit rate”"), an answer whose Markdown is shown, and
+ * the [sources] it came from.
+ */
+data class Step(
+    val kind: Kind,
+    val label: String,
+    val detail: String,
+    val heading: String? = null,
+    val sources: List<Source> = emptyList(),
+) {
+    enum class Kind { Reasoning, Tool, Search }
+}
+
+/** A page a web search's answer came from. */
+data class Source(val title: String, val url: String) {
+    /** "ecb.europa.eu", for "https://www.ecb.europa.eu/press/…". */
+    val site: String get() = (runCatching { java.net.URI(url).host }.getOrNull() ?: url).removePrefix("www.")
 }
 
 /** What the chat shows, turn by turn. */
@@ -33,7 +54,14 @@ sealed interface Turn {
         val activity: String? = null,
         /** Under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
         val footer: String? = null,
+        /** What this answer did to Nuo's memories. */
+        val memoryChanges: List<com.alayshoo.nuo.server.MemoryChange> = emptyList(),
+        /** Changes this answer proposed that are decided; those still waiting are at the end of the chat. */
+        val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
     ) : Turn
+
+    /** Proposals waiting for the person, at the end of the conversation. */
+    data class Proposals(override val key: String, val proposals: List<com.alayshoo.nuo.server.Proposal>) : Turn
 
     /** A message that didn't go through. */
     /** A message that didn't go through; [waiting] while it may still be answered, when it can only be checked on. */
@@ -58,13 +86,22 @@ fun turns(
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
         add(Turn.User("u$key", e.message))
-        add(Turn.Nuo("n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName)))
+        add(
+            Turn.Nuo(
+                "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
+                memoryChanges = e.memoryChanges, decided = e.proposals.filterNot { it.open },
+            ),
+        )
     }
+
     if (pending != null) {
         add(Turn.User("up${pending.id}", pending.message))
         if (pending.error == null) add(working(live, "np${pending.id}"))
         else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost))
     }
+    // Waiting proposals sit at the very end, under everything, until they are decided.
+    val waiting = exchanges.flatMap { it.proposals }.filter { it.open }
+    if (waiting.isNotEmpty()) add(Turn.Proposals("proposals", waiting))
 }
 
 /** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
@@ -99,6 +136,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     }
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
+        running?.tool == WEB_SEARCH -> "Searching the web"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
@@ -109,8 +147,9 @@ private fun working(live: Live?, key: String): Turn.Nuo {
 }
 
 private fun step(t: LiveTool): Step {
+    if (t.tool == WEB_SEARCH) return search(t.arguments, t.done, t.ok, t.error, t.result)
     val args = t.arguments?.let { a ->
-        ((a as? kotlinx.serialization.json.JsonObject)?.get("code") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: a.toString()
+        ((a as? JsonObject)?.get("code") as? JsonPrimitive)?.content ?: a.toString()
     }?.trim()?.let(::clip)
     val out = when {
         !t.done -> null
@@ -120,7 +159,7 @@ private fun step(t: LiveTool): Step {
     return Step(Step.Kind.Tool, toolName(t.tool), listOfNotNull(args, out?.let { "→ $it" }).joinToString("\n\n"))
 }
 
-private fun clip(s: String) = if (s.length > 1_500) s.take(1_500) + "…" else s
+private fun clip(s: String, max: Int = 1_500) = if (s.length > max) s.take(max) + "…" else s
 
 private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
     when (s) {
@@ -131,6 +170,7 @@ private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
 }
 
 private fun step(t: ToolUse): Step {
+    if (t.tool == WEB_SEARCH) return search(t.arguments, done = true, t.ok, t.error, t.result)
     val args = t.argumentsText()?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }
     val out = when {
         !t.ok -> "Failed: ${t.error ?: t.result ?: "no reason given"}"
@@ -142,7 +182,40 @@ private fun step(t: ToolUse): Step {
 /** A tool's name as a person reads it. */
 fun toolName(tool: String): String = when (tool) {
     "run_python" -> "Python"
+    WEB_SEARCH -> "web search"
     else -> tool.replace('_', ' ')
+}
+
+private const val WEB_SEARCH = "web_search"
+
+/**
+ * A web search: what was searched for, then the short answer the search
+ * came back with and its sources (`{"answer", "sources": [{"title", "url"}]}`).
+ */
+private fun search(arguments: kotlinx.serialization.json.JsonElement?, done: Boolean, ok: Boolean, error: String?, result: String?): Step {
+    // As the server reads it: `query`, or its aliases, on one line.
+    val query = listOf("query", "q", "search").firstNotNullOfOrNull { ((arguments as? JsonObject)?.get(it) as? JsonPrimitive)?.contentOrNull }
+        ?.split(Regex("\\s+"))?.filter(String::isNotEmpty)?.joinToString(" ")?.takeIf(String::isNotEmpty)
+    val found = if (done && ok) result?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() } else null
+    val answer = (found?.get("answer") as? JsonPrimitive)?.contentOrNull?.trim()
+    val sources = (found?.get("sources") as? JsonArray).orEmpty().mapNotNull { e ->
+        val o = e as? JsonObject ?: return@mapNotNull null
+        val url = (o["url"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?: return@mapNotNull null
+        Source((o["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty(), url)
+    }
+    val detail = when {
+        !done -> ""
+        !ok -> "Failed: ${error ?: result ?: "no reason given"}"
+        answer != null -> clip(answer)
+        else -> result?.trim()?.let(::clip).orEmpty()
+    }
+    val heading = when {
+        query == null -> if (done) "Searched the web" else "Searching the web"
+        done -> "Searched “${clip(query, 120)}”"
+        else -> "Searching “${clip(query, 120)}”"
+    }
+    return Step(Step.Kind.Search, "web search", detail, heading, sources)
 }
 
 private fun note(e: Exchange): String? = when (e.stop) {

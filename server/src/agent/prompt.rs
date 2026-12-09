@@ -86,6 +86,26 @@ fn render(
         out.push_str(&line.replace("{{today}}", today));
         out.push('\n');
     }
+    tidy(&out)
+}
+
+/// At most one blank line in a row, none at the end: blocks left out
+/// leave the blank lines around them behind.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.trim().lines() {
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
     out
 }
 
@@ -146,6 +166,25 @@ mod tests {
 
     /// The renderer's exact output, on a template of its own so that
     /// rewording systemPrompt.md never breaks this test.
+    #[test]
+    fn leaves_no_runs_of_blank_lines() {
+        let template = "Today is {{today}}.\n\n{{#if skills}}\nSkills:\n{{skills}}\n{{/if}}\n\n{{#if memories}}\nM\n{{/if}}\n";
+        assert_eq!(
+            render(template, "Monday", &[], &[], &[]),
+            "Today is Monday.\n"
+        );
+        assert_eq!(
+            render(template, "Monday", &[], &[&skill()], &[]),
+            "Today is Monday.\n\nSkills:\n- finance: Money.\n"
+        );
+        // The real prompt, with nothing to add.
+        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[]);
+        assert!(
+            !text.contains("\n\n\n") && !text.ends_with("\n\n"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn renders_exactly() {
         let template = "Hello.\n\

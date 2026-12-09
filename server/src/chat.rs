@@ -173,6 +173,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             None => content,
         };
         Ok(Message {
+            annotations: None,
             role: r.get(0)?,
             content,
             tool_calls: tool_calls_column(2, tool_calls)?,
@@ -470,6 +471,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 id: r.get(0)?,
                 turn_id: r.get(1)?,
                 message: Message {
+                    annotations: None,
                     role: r.get(2)?,
                     content: r.get(3)?,
                     tool_calls: tool_calls_column(4, tool_calls)?,
@@ -614,6 +616,7 @@ mod tests {
         Turn {
             messages: vec![
                 Message {
+                    annotations: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: None,
@@ -630,6 +633,7 @@ mod tests {
                 },
                 Message::tool_result("c1", "{\"stdout\":\"42\"}"),
                 Message {
+                    annotations: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: Some(reply.into()),

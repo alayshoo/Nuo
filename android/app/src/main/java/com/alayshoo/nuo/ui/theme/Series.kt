@@ -24,7 +24,8 @@ enum class Series(val label: String, val light: Color, val dark: Color) {
     Violet("Violet", Color(0xFF8048E0), Color(0xFF9C7BF0)),
     Jade("Jade", Color(0xFF2E9E5B), Color(0xFF3BAE6E)),
     Cobalt("Cobalt", Color(0xFF3D5BE0), Color(0xFF6F85F0)),
-    Lime("Lime", Color(0xFF7A8A10), Color(0xFF97A630)),
+    // Stored as "lime" (its first colour, an olive), so the name stays; it shows as turquoise.
+    Lime("Turquoise", Color(0xFF00B3A1), Color(0xFF2EC4B3)),
     Coral("Coral", Color(0xFFF0603A), Color(0xFFEE7450)),
     ;
 
