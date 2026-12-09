@@ -51,4 +51,4 @@ fun Modifier.expands(key: String, shape: Shape): Modifier {
 }
 
 /** The key a widget and its page share. */
-fun expandKey(widget: Widget) = "widget-${widget.id}"
+fun expandKey(widget: GridTile) = "widget-${widget.id}"

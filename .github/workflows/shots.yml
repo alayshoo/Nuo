@@ -42,7 +42,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Render
-        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*' --tests 'com.alayshoo.nuo.server.*'
+        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*' --tests 'com.alayshoo.nuo.server.*' --tests 'com.alayshoo.nuo.health.*'
 
       - uses: actions/upload-artifact@v4
         if: always()

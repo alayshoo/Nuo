@@ -1,0 +1,348 @@
+package com.alayshoo.nuo.health
+
+import android.content.Context
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
+import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.aggregate.AggregationResult
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.BasalBodyTemperatureRecord
+import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
+import androidx.health.connect.client.records.BodyWaterMassRecord
+import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.FloorsClimbedRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.HydrationRecord
+import androidx.health.connect.client.records.IntermenstrualBleedingRecord
+import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.MenstruationFlowRecord
+import androidx.health.connect.client.records.MenstruationPeriodRecord
+import androidx.health.connect.client.records.MindfulnessSessionRecord
+import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.OvulationTestRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RespiratoryRateRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SexualActivityRecord
+import androidx.health.connect.client.records.SkinTemperatureRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.WheelchairPushesRecord
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.reflect.KClass
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+/** How far back Nuo reads: a year, which the longest range on the toggle shows. */
+private const val HistoryDays = 366L
+
+/** A guard against runaway paging on very busy types. */
+private const val MaxPages = 40
+
+/**
+ * Reads Health Connect. Cumulative types (steps, energy, water) go through
+ * Health Connect's own daily aggregation, which removes the overlap when two
+ * apps record the same walk; measured types are read as records and averaged
+ * per day here. Each type is read on its own, so one that fails or isn't
+ * shared doesn't stop the rest.
+ */
+@OptIn(androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi::class)
+class HealthConnectSource(private val context: Context) : HealthSource {
+    private val zone: ZoneId get() = ZoneId.systemDefault()
+    private val client by lazy { HealthConnectClient.getOrCreate(context) }
+
+    override suspend fun availability(): HealthAvailability = if (android.os.Build.VERSION.SDK_INT < 28) HealthAvailability.Unsupported else when (HealthConnectClient.getSdkStatus(context)) {
+        HealthConnectClient.SDK_AVAILABLE -> HealthAvailability.Available
+        HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> HealthAvailability.UpdateNeeded
+        else -> HealthAvailability.Missing
+    }
+
+    override suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions()
+
+    override suspend fun wanted(): Set<String> {
+        fun available(feature: Int) = runCatching {
+            client.features.getFeatureStatus(feature) == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        }.getOrDefault(false)
+        val types = BaseTypes.toMutableList()
+        if (available(HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE)) types += SkinTemperatureRecord::class
+        if (available(HealthConnectFeatures.FEATURE_MINDFULNESS_SESSION)) types += MindfulnessSessionRecord::class
+        val history = if (available(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) setOf(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY) else emptySet()
+        return types.map { HealthPermission.getReadPermission(it) }.toSet() + history
+    }
+
+    override suspend fun read(granted: Set<String>, today: LocalDate): HealthData = coroutineScope {
+        val start = today.minusDays(HistoryDays - 1)
+        fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
+        val days = mutableMapOf<HealthMetric, List<DayValue>>()
+
+        // Cumulative types, one aggregation per record type.
+        val sums = Sums.filter { can(it.type) }.map { s ->
+            async { attempt { daily(s.metrics.map { it.second }.toSet(), start, today) }?.let { s to it } }
+        }
+        val heart = if (can(HeartRateRecord::class)) async { attempt { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) } } else null
+
+        // Measured types, read as records.
+        val measured = Measures.filter { can(it.type) }.map { m ->
+            async { attempt { m.read(this@HealthConnectSource, start, today) }.orEmpty() }
+        }
+        val sleep = if (can(SleepSessionRecord::class)) async { attempt { nights(start, today) }.orEmpty() } else null
+        val workouts = if (can(ExerciseSessionRecord::class)) async { attempt { workouts(start, today) }.orEmpty() } else null
+        val mindful = if (can(MindfulnessSessionRecord::class)) async {
+            attempt {
+                records(MindfulnessSessionRecord::class, start, today)
+                    .groupBy { date(it.startTime) }
+                    .map { (d, s) -> DayValue(d, s.sumOf { java.time.Duration.between(it.startTime, it.endTime).seconds } / 60.0) }
+                    .sortedBy { it.date }
+            }.orEmpty()
+        } else null
+        val cycle = async { cycle(granted, start, today) }
+
+        sums.awaitAll().filterNotNull().forEach { (s, groups) ->
+            s.metrics.forEach { (metric, aggregate, convert) ->
+                days[metric] = groups.mapNotNull { (d, r) -> r[aggregate]?.let { convert(it) }?.takeIf { it > 0 }?.let { DayValue(d, it) } }
+            }
+        }
+        heart?.await()?.let { groups ->
+            days[HealthMetric.HeartRate] = groups.mapNotNull { (d, r) ->
+                r[HeartRateRecord.BPM_AVG]?.let { DayValue(d, it.toDouble(), r[HeartRateRecord.BPM_MIN]?.toDouble(), r[HeartRateRecord.BPM_MAX]?.toDouble()) }
+            }
+        }
+        measured.awaitAll().forEach { days.putAll(it) }
+        val nights = sleep?.await().orEmpty()
+        if (nights.isNotEmpty()) {
+            days[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
+        }
+        val sessions = workouts?.await().orEmpty()
+        // Exercise minutes come from the sessions themselves, so they agree with the workout list.
+        if (sessions.isNotEmpty()) {
+            days[HealthMetric.Exercise] = sessions.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
+        }
+        mindful?.await()?.takeIf { it.isNotEmpty() }?.let { days[HealthMetric.Mindfulness] = it }
+
+        HealthData(today, days.filterValues { it.isNotEmpty() }, nights, sessions, cycle.await())
+    }
+
+    /** One aggregation result per day, from [start] to [end], both whole days in local time. */
+    private suspend fun daily(metrics: Set<AggregateMetric<*>>, start: LocalDate, end: LocalDate): List<Pair<LocalDate, AggregationResult>> =
+        client.aggregateGroupByPeriod(
+            AggregateGroupByPeriodRequest(
+                metrics,
+                TimeRangeFilter.between(start.atStartOfDay(), end.plusDays(1).atStartOfDay()),
+                java.time.Period.ofDays(1),
+            ),
+        ).map { it.startTime.toLocalDate() to it.result }
+
+    /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
+    internal suspend fun <T : Record> records(type: KClass<T>, start: LocalDate, end: LocalDate): List<T> {
+        val filter = TimeRangeFilter.between(start.atStartOfDay(zone).toInstant(), end.plusDays(1).atStartOfDay(zone).toInstant())
+        val out = mutableListOf<T>()
+        var token: String? = null
+        var pages = 0
+        do {
+            val response = client.readRecords(ReadRecordsRequest(type, filter, ascendingOrder = false, pageSize = 5000, pageToken = token))
+            out += response.records
+            token = response.pageToken
+        } while (token != null && ++pages < MaxPages)
+        return out
+    }
+
+    internal fun date(at: Instant): LocalDate = at.atZone(zone).toLocalDate()
+
+    private suspend fun nights(start: LocalDate, end: LocalDate): List<Night> =
+        records(SleepSessionRecord::class, start.minusDays(1), end).map { s ->
+            Night(
+                s.startTime, s.endTime, date(s.endTime),
+                s.stages.sortedBy { it.startTime }.map { SleepSpan(it.startTime, it.endTime, stage(it.stage)) },
+            )
+        }.filter { !it.date.isBefore(start) }.distinctSpans({ it.start }, { it.end }, { it.asleep }).sortedBy { it.end }
+
+    private fun stage(type: Int): SleepStage = when (type) {
+        SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> SleepStage.Awake
+        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> SleepStage.OutOfBed
+        SleepSessionRecord.STAGE_TYPE_LIGHT -> SleepStage.Light
+        SleepSessionRecord.STAGE_TYPE_DEEP -> SleepStage.Deep
+        SleepSessionRecord.STAGE_TYPE_REM -> SleepStage.Rem
+        else -> SleepStage.Asleep
+    }
+
+    private suspend fun workouts(start: LocalDate, end: LocalDate): List<Workout> =
+        records(ExerciseSessionRecord::class, start, end)
+            .map { Workout(it.startTime, it.endTime, date(it.startTime), exerciseName(it.exerciseType), it.title?.takeIf(String::isNotBlank)) }
+            .distinctSpans({ it.start }, { it.end }, { it.length })
+            .sortedBy { it.start }
+
+    private suspend fun cycle(granted: Set<String>, start: LocalDate, end: LocalDate): List<CycleDay> {
+        fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
+        val days = sortedMapOf<LocalDate, CycleDay>()
+        fun update(d: LocalDate, f: (CycleDay) -> CycleDay) { days[d] = f(days[d] ?: CycleDay(d)) }
+        // Each type on its own: one that fails doesn't take the others with it.
+        suspend fun <T : Record> each(type: KClass<T>, f: (T) -> Unit) {
+            if (can(type)) attempt { records(type, start, end) }?.forEach(f)
+        }
+        each(MenstruationPeriodRecord::class) { p ->
+            var d = date(p.startTime)
+            val last = date(p.endTime.minusMillis(1))
+            while (!d.isAfter(last)) { update(d) { it.copy(period = true) }; d = d.plusDays(1) }
+        }
+        each(MenstruationFlowRecord::class) { r ->
+            update(date(r.time)) { it.copy(period = true, flow = r.flow) }
+        }
+        each(IntermenstrualBleedingRecord::class) { r ->
+            update(date(r.time)) { it.copy(spotting = true) }
+        }
+        each(OvulationTestRecord::class) { r ->
+            val positive = when (r.result) {
+                OvulationTestRecord.RESULT_POSITIVE, OvulationTestRecord.RESULT_HIGH -> true
+                OvulationTestRecord.RESULT_NEGATIVE -> false
+                else -> null
+            }
+            if (positive != null) update(date(r.time)) { it.copy(ovulation = (it.ovulation == true) || positive) }
+        }
+        each(SexualActivityRecord::class) { r ->
+            update(date(r.time)) { it.copy(intimacy = true) }
+        }
+        return days.values.toList()
+    }
+
+    /** A cumulative record type and the daily totals it gives, each turned into the metric's unit. */
+    private class Sum(val type: KClass<out Record>, val metrics: List<Triple<HealthMetric, AggregateMetric<*>, (Any) -> Double>>)
+
+    /** A measured record type: read as records and folded into days. */
+    private class Measure(val type: KClass<out Record>, val read: suspend (HealthConnectSource, LocalDate, LocalDate) -> Map<HealthMetric, List<DayValue>>)
+
+    private companion object {
+        val Sums = listOf(
+            Sum(StepsRecord::class, listOf(Triple(HealthMetric.Steps, StepsRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
+            Sum(DistanceRecord::class, listOf(Triple(HealthMetric.Distance, DistanceRecord.DISTANCE_TOTAL) { (it as androidx.health.connect.client.units.Length).inKilometers })),
+            Sum(ActiveCaloriesBurnedRecord::class, listOf(Triple(HealthMetric.ActiveEnergy, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
+            Sum(TotalCaloriesBurnedRecord::class, listOf(Triple(HealthMetric.TotalEnergy, TotalCaloriesBurnedRecord.ENERGY_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories })),
+            Sum(FloorsClimbedRecord::class, listOf(Triple(HealthMetric.Floors, FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL) { it as Double })),
+            Sum(ElevationGainedRecord::class, listOf(Triple(HealthMetric.Elevation, ElevationGainedRecord.ELEVATION_GAINED_TOTAL) { (it as androidx.health.connect.client.units.Length).inMeters })),
+            Sum(WheelchairPushesRecord::class, listOf(Triple(HealthMetric.WheelchairPushes, WheelchairPushesRecord.COUNT_TOTAL) { (it as Long).toDouble() })),
+            Sum(HydrationRecord::class, listOf(Triple(HealthMetric.Water, HydrationRecord.VOLUME_TOTAL) { (it as androidx.health.connect.client.units.Volume).inLiters })),
+            Sum(
+                NutritionRecord::class,
+                listOf(
+                    Triple(HealthMetric.Calories, NutritionRecord.ENERGY_TOTAL) { (it as androidx.health.connect.client.units.Energy).inKilocalories },
+                    Triple(HealthMetric.Protein, NutritionRecord.PROTEIN_TOTAL) { (it as androidx.health.connect.client.units.Mass).inGrams },
+                    Triple(HealthMetric.Carbs, NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL) { (it as androidx.health.connect.client.units.Mass).inGrams },
+                    Triple(HealthMetric.Fat, NutritionRecord.TOTAL_FAT_TOTAL) { (it as androidx.health.connect.client.units.Mass).inGrams },
+                ),
+            ),
+        )
+
+        /** Readings at a moment, folded into one value per local day. */
+        fun <T : Record> point(type: KClass<T>, metric: HealthMetric, time: (T) -> Instant, value: (T) -> Double?) =
+            Measure(type) { src, start, end ->
+                mapOf(metric to fold(metric, src.records(type, start, end).mapNotNull { r -> value(r)?.let { src.date(time(r)) to it } }))
+            }
+
+        fun fold(metric: HealthMetric, readings: List<Pair<LocalDate, Double>>): List<DayValue> =
+            readings.groupBy({ it.first }, { it.second }).map { (d, v) ->
+                DayValue(d, if (metric.daily == Daily.Last) v.last() else v.average(), v.min().takeIf { v.size > 1 }, v.max().takeIf { v.size > 1 })
+            }.sortedBy { it.date }
+
+        val Measures = listOf(
+            point(RestingHeartRateRecord::class, HealthMetric.RestingHeartRate, { it.time }) { it.beatsPerMinute.toDouble() },
+            point(HeartRateVariabilityRmssdRecord::class, HealthMetric.Hrv, { it.time }) { it.heartRateVariabilityMillis },
+            Measure(BloodPressureRecord::class) { src, start, end ->
+                val r = src.records(BloodPressureRecord::class, start, end)
+                mapOf(
+                    HealthMetric.Systolic to fold(HealthMetric.Systolic, r.map { src.date(it.time) to it.systolic.inMillimetersOfMercury }),
+                    HealthMetric.Diastolic to fold(HealthMetric.Diastolic, r.map { src.date(it.time) to it.diastolic.inMillimetersOfMercury }),
+                )
+            },
+            point(OxygenSaturationRecord::class, HealthMetric.Oxygen, { it.time }) { it.percentage.value },
+            point(RespiratoryRateRecord::class, HealthMetric.Respiratory, { it.time }) { it.rate },
+            point(BodyTemperatureRecord::class, HealthMetric.BodyTemperature, { it.time }) { it.temperature.inCelsius },
+            point(BasalBodyTemperatureRecord::class, HealthMetric.BasalTemperature, { it.time }) { it.temperature.inCelsius },
+            point(BloodGlucoseRecord::class, HealthMetric.Glucose, { it.time }) { it.level.inMillimolesPerLiter },
+            point(WeightRecord::class, HealthMetric.Weight, { it.time }) { it.weight.inKilograms },
+            point(HeightRecord::class, HealthMetric.Height, { it.time }) { it.height.inMeters * 100 },
+            point(BodyFatRecord::class, HealthMetric.BodyFat, { it.time }) { it.percentage.value },
+            point(LeanBodyMassRecord::class, HealthMetric.LeanMass, { it.time }) { it.mass.inKilograms },
+            point(BoneMassRecord::class, HealthMetric.BoneMass, { it.time }) { it.mass.inKilograms },
+            point(BodyWaterMassRecord::class, HealthMetric.BodyWater, { it.time }) { it.mass.inKilograms },
+            point(BasalMetabolicRateRecord::class, HealthMetric.Bmr, { it.time }) { it.basalMetabolicRate.inKilocaloriesPerDay },
+            point(SkinTemperatureRecord::class, HealthMetric.SkinTemperature, { it.endTime }) { r ->
+                r.deltas.takeIf { it.isNotEmpty() }?.map { it.delta.inCelsius }?.average()
+            },
+        )
+
+        /** Every type Nuo reads that Health Connect has on any version this library supports. */
+        val BaseTypes: List<KClass<out Record>> = Sums.map { it.type } + Measures.map { it.type }.filter { it != SkinTemperatureRecord::class } + listOf(
+            HeartRateRecord::class,
+            SleepSessionRecord::class,
+            ExerciseSessionRecord::class,
+            MenstruationPeriodRecord::class,
+            MenstruationFlowRecord::class,
+            IntermenstrualBleedingRecord::class,
+            OvulationTestRecord::class,
+            SexualActivityRecord::class,
+        )
+
+        /** Workout names, as people say them. */
+        fun exerciseName(type: Int): String = when (type) {
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL -> "Run"
+            ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "Walk"
+            ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "Hike"
+            ExerciseSessionRecord.EXERCISE_TYPE_BIKING, ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "Ride"
+            ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL, ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "Swim"
+            ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING, ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "Strength"
+            ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "Intervals"
+            ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "Yoga"
+            ExerciseSessionRecord.EXERCISE_TYPE_PILATES -> "Pilates"
+            ExerciseSessionRecord.EXERCISE_TYPE_ROWING, ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE -> "Rowing"
+            ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "Elliptical"
+            ExerciseSessionRecord.EXERCISE_TYPE_DANCING -> "Dance"
+            ExerciseSessionRecord.EXERCISE_TYPE_TENNIS -> "Tennis"
+            ExerciseSessionRecord.EXERCISE_TYPE_SOCCER -> "Football"
+            ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "Basketball"
+            ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING -> "Stretching"
+            ExerciseSessionRecord.EXERCISE_TYPE_MARTIAL_ARTS -> "Martial arts"
+            ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING -> "Climbing"
+            ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING, ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE -> "Stairs"
+            else -> "Workout"
+        }
+    }
+}
+
+/** A failed read gives nothing, but a cancelled one still stops. */
+private inline fun <T> attempt(block: () -> T): T? = try {
+    block()
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Exception) {
+    null
+}
+
+/**
+ * Two apps can write the same night or workout (a watch and a sleep app, say).
+ * Where sessions overlap, keep the one that holds the most, so a day isn't counted twice.
+ */
+internal fun <T> List<T>.distinctSpans(start: (T) -> Instant, end: (T) -> Instant, weight: (T) -> java.time.Duration): List<T> {
+    val kept = mutableListOf<T>()
+    sortedByDescending(weight).forEach { s ->
+        if (kept.none { k -> start(s) < end(k) && start(k) < end(s) }) kept += s
+    }
+    return kept
+}

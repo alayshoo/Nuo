@@ -94,7 +94,10 @@ enum class TxList(val label: String) {
 }
 
 /** A widget on the grid: [w] by [h] cells of the four-column grid. */
-data class Widget(val id: String, val kind: WidgetKind, val w: Int, val h: Int)
+data class Widget(override val id: String, val kind: WidgetKind, override val w: Int, override val h: Int) : GridTile {
+    override val sizes: SizeRange get() = kind.sizes
+    override fun resized(w: Int, h: Int) = copy(w = w, h = h)
+}
 
 /** The net worth card at the top of Finance, which opens like a widget but is not one of them. */
 val NetWorthWidget = Widget("#net-worth", WidgetKind.Stat(Metric.NetWorth), 4, 2)

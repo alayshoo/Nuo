@@ -89,6 +89,8 @@ dependencies {
     implementation(libs.argon2kt)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.fragment)
+    // Reading what the phone already knows about the body: steps, sleep, heart rate and the rest.
+    implementation(libs.health.connect)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 

@@ -107,14 +107,14 @@ private class Drag {
  * the top or bottom of the page scrolls it.
  */
 @Composable
-fun WidgetGrid(
-    widgets: List<Widget>,
+fun <T : GridTile> WidgetGrid(
+    widgets: List<T>,
     editing: Boolean,
-    onChange: (List<Widget>) -> Unit,
+    onChange: (List<T>) -> Unit,
     onStartEditing: () -> Unit,
     onAdd: () -> Unit,
     /** Tapping a widget, outside editing, opens it. */
-    onOpen: (Widget) -> Unit = {},
+    onOpen: (T) -> Unit = {},
     /** Scrolls the page by this many pixels and returns how far it actually went. */
     scrollBy: suspend (Float) -> Float,
     /** The page's top in root coordinates and its height, for scrolling at the edges. */
@@ -122,7 +122,9 @@ fun WidgetGrid(
     viewportHeight: Float,
     /** How far the page is zoomed out; drags are in the grid's own, unzoomed pixels. */
     scale: () -> Float = { 1f },
-    content: @Composable (Widget) -> Unit,
+    /** How each card looks: its corners, and the surface under the content. */
+    look: CardLook<T> = CardLook(),
+    content: @Composable (T) -> Unit,
 ) {
     val current by rememberUpdatedState(widgets)
     val change by rememberUpdatedState(onChange)
@@ -226,16 +228,18 @@ fun WidgetGrid(
                         onDragMoved = ::reorder,
                         onResize = { nw, nh ->
                             val list = current
-                            val r = w.kind.sizes
+                            val r = w.sizes
                             val cw = nw.coerceIn(r.minW, r.maxW)
                             val ch = nh.coerceIn(r.minH, r.maxH)
                             val me = list.firstOrNull { it.id == w.id } ?: return@Cell
                             if (cw != me.w || ch != me.h) {
-                                change(list.map { if (it.id == w.id) it.copy(w = cw, h = ch) else it })
+                                @Suppress("UNCHECKED_CAST")
+                                change(list.map { if (it.id == w.id) it.resized(cw, ch) as T else it })
                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             }
                         },
                         onRemove = { change(current.filterNot { it.id == w.id }) },
+                        look = look,
                         content = content,
                     )
                 }
@@ -253,8 +257,8 @@ fun WidgetGrid(
 }
 
 @Composable
-private fun Cell(
-    widget: Widget,
+private fun <T : GridTile> Cell(
+    widget: T,
     target: IntOffset,
     width: Int,
     height: Int,
@@ -268,7 +272,8 @@ private fun Cell(
     onDragMoved: () -> Unit,
     onResize: (Int, Int) -> Unit,
     onRemove: () -> Unit,
-    content: @Composable (Widget) -> Unit,
+    look: CardLook<T>,
+    content: @Composable (T) -> Unit,
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -292,7 +297,8 @@ private fun Cell(
     val latest by rememberUpdatedState(widget)
     val edit by animateFloatAsState(if (editing) 1f else 0f, motion.defaultEffectsSpec(), label = "edit")
 
-    val shape = RoundedCornerShape(CardCorner)
+    val corner = look.corner
+    val shape = RoundedCornerShape(corner)
     Box(
         Modifier
             .offset { if (dragged) (drag.start + drag.offset).round() else position.value }
@@ -353,12 +359,7 @@ private fun Cell(
             Modifier
                 .fillMaxSize()
                 .expands(expandKey(widget), shape)
-                .shadow(
-                    (3 + 9 * lift).dp, shape,
-                    ambientColor = Color.Black.copy(alpha = 0.06f + 0.06f * lift),
-                    spotColor = Color.Black.copy(alpha = 0.10f + 0.10f * lift),
-                )
-                .background(colors.surfaceContainerHigh),
+                .then(look.surface(widget, shape, lift)),
         ) { content(widget) }
 
         if (edit > 0f) {
@@ -410,7 +411,7 @@ private fun Cell(
                 Canvas(Modifier.fillMaxSize()) {
                     // Concentric with the card's corner, 7 dp inside it.
                     val inset = 7.dp.toPx()
-                    val r = CardCorner.toPx() - inset
+                    val r = corner.toPx() - inset
                     val cx = size.width - inset - r
                     val cy = size.height - inset - r
                     drawArc(
@@ -455,11 +456,40 @@ private fun AddTile(onAdd: () -> Unit) {
     }
 }
 
+/** Anything the grid can hold: a place in the four columns, a size it may take, and a way to take it. */
+interface GridTile {
+    val id: String
+    val w: Int
+    val h: Int
+    val sizes: SizeRange
+    fun resized(w: Int, h: Int): GridTile
+}
+
+/**
+ * How the grid's cards look. Finance's are plain raised cards; Health's are
+ * a touch softer. [surface] is drawn under the content, given how lifted the
+ * card is (0 at rest, 1 while dragged).
+ */
+class CardLook<T>(
+    val corner: androidx.compose.ui.unit.Dp = CardCorner,
+    val surface: @Composable (T, androidx.compose.ui.graphics.Shape, Float) -> Modifier = { _, shape, lift -> raisedCard(shape, lift) },
+)
+
+/** Finance's card: a soft shadow that deepens as it's lifted, on the raised surface. */
+@Composable
+internal fun raisedCard(shape: androidx.compose.ui.graphics.Shape, lift: Float): Modifier = Modifier
+    .shadow(
+        (3 + 9 * lift).dp, shape,
+        ambientColor = Color.Black.copy(alpha = 0.06f + 0.06f * lift),
+        spotColor = Color.Black.copy(alpha = 0.10f + 0.10f * lift),
+    )
+    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+
 private fun IntOffset.toOffset() = Offset(x.toFloat(), y.toFloat())
 private fun Offset.round() = IntOffset(x.roundToInt(), y.roundToInt())
 
 /** First-fit packing: (column, row) for each widget, in order. */
-internal fun pack(widgets: List<Widget>): List<Pair<Pair<Int, Int>, Widget>> {
+internal fun <T : GridTile> pack(widgets: List<T>): List<Pair<Pair<Int, Int>, T>> {
     val taken = mutableSetOf<Pair<Int, Int>>()
     fun fits(c: Int, r: Int, w: Int, h: Int) = (0 until w).all { dx -> (0 until h).all { dy -> (c + dx to r + dy) !in taken } }
     return widgets.map { w ->

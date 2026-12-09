@@ -89,6 +89,14 @@ import com.alayshoo.nuo.ui.finance.has
 import com.alayshoo.nuo.ui.finance.FinancePageScreen
 import androidx.compose.ui.platform.LocalContext
 import com.alayshoo.nuo.ui.theme.NuoPalette
+import com.alayshoo.nuo.health.HealthConnectSource
+import com.alayshoo.nuo.health.HealthModel
+import com.alayshoo.nuo.health.HealthSource
+import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
+import com.alayshoo.nuo.ui.health.HealthDrawer
+import com.alayshoo.nuo.ui.health.HealthTab
+import com.alayshoo.nuo.ui.health.HealthWidget
+import com.alayshoo.nuo.ui.health.HealthWidgetStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -140,12 +148,23 @@ fun NuoShell(
     initialMenuOpen: Boolean = false,
     /** The dashboard before the user arranges their own. */
     defaultWidgets: List<Widget> = DefaultWidgets,
+    /** Where health data comes from: Health Connect, unless the screenshots bring their own. */
+    healthSource: HealthSource? = null,
+    defaultHealthWidgets: List<HealthWidget> = DefaultHealthWidgets,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets) }
 }
 
 @Composable
-private fun Shell(session: Session, modifier: Modifier, initial: Destination, initialMenuOpen: Boolean, defaultWidgets: List<Widget>) {
+private fun Shell(
+    session: Session,
+    modifier: Modifier,
+    initial: Destination,
+    initialMenuOpen: Boolean,
+    defaultWidgets: List<Widget>,
+    healthSource: HealthSource?,
+    defaultHealthWidgets: List<HealthWidget>,
+) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
@@ -164,6 +183,30 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
     // Widgets whose account, category or goal is gone from the ledger stay saved but aren't shown.
     val widgets = remember(arranged, ledger) { ledger?.let { l -> arranged.filter { l.has(it.kind) } } ?: arranged }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
+    // Health: read from Health Connect while the app is open, kept on the phone.
+    val healthScope = rememberCoroutineScope()
+    val health = remember { HealthModel(healthSource ?: HealthConnectSource(context), healthScope) }
+    val healthStore = remember { HealthWidgetStore(context, defaultHealthWidgets) }
+    var healthArranged by remember { mutableStateOf(healthStore.load()) }
+    var editingHealth by rememberSaveable { mutableStateOf(false) }
+    val askHealth = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.health.connect.client.PermissionController.createRequestPermissionResultContract(),
+    ) { health.refresh() }
+    fun allowHealth() {
+        // The first check fills in what to ask for; until then there's nothing to ask.
+        if (health.wanted.isNotEmpty()) runCatching { askHealth.launch(health.wanted) } else health.refresh()
+    }
+    fun open(intent: android.content.Intent) = runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    // On the Health tab, and each time the app comes back to the front there (from Health Connect's settings, say), read again if it's been a while.
+    androidx.compose.runtime.LaunchedEffect(current) { if (current == Destination.Health) health.refresh(java.time.Duration.ofMinutes(5)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, current) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && current == Destination.Health) health.refresh(java.time.Duration.ofSeconds(30))
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     var financePage by rememberSaveable { mutableStateOf<FinancePage?>(null) }
     var openWidget by rememberSaveable { mutableStateOf<String?>(null) }
     var financePeriod by rememberSaveable { mutableStateOf(Period.Year) }
@@ -182,7 +225,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -324,6 +367,21 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                             modelName = { id -> models.firstOrNull { it.id == id }?.name ?: com.alayshoo.nuo.ui.chat.shortModelName(id) },
                         )
                     },
+                    health = {
+                        HealthTab(
+                            state = health.state,
+                            widgets = healthArranged,
+                            onWidgets = { healthArranged = it; healthStore.save(it) },
+                            editing = editingHealth,
+                            onEditing = { editingHealth = it },
+                            onOpenMenu = { setMenu(true) },
+                            onAllow = ::allowHealth,
+                            onGetHealthConnect = {
+                                open(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=com.google.android.apps.healthdata&url=healthconnect%3A%2F%2Fonboarding")).setPackage("com.android.vending"))
+                            },
+                            onRetry = { health.refresh() },
+                        )
+                    },
                 ) {
                     // The Finance pages and opened widgets replace its home in the sheet; back returns to it.
                     val view: FinanceView = when {
@@ -458,7 +516,15 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                     // Moves with the sheet; held at the left edge if the spring overshoots.
                     .graphicsLayer { translationX = ((menu.value - 1f) * travelPx).coerceAtMost(0f) }
                     .then(dragModifier)
-                if (current == Destination.Finance) {
+                if (current == Destination.Health) {
+                    HealthDrawer(
+                        state = health.state,
+                        onAllow = { setMenu(false); allowHealth() },
+                        onRefresh = { health.refresh() },
+                        onOpenHealthConnect = { health.expire(); open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
+                        modifier = drawerModifier,
+                    )
+                } else if (current == Destination.Finance) {
                     FinanceDrawer(
                         records = ledger?.records.orEmpty(),
                         ledger = ledger,
@@ -488,7 +554,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
         if (!keyboardUp) {
             Dock(
                 selected = current,
-                onSelect = { current = it; editingWidgets = false; if (menuOpen) setMenu(false) },
+                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false) },
                 onLongPress = {
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {
@@ -497,6 +563,12 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
                         openWidget = null
                         if (menuOpen) setMenu(false)
                         editingWidgets = true
+                    }
+                    // Holding Health does the same for its widgets.
+                    if (it == Destination.Health) {
+                        current = it
+                        if (menuOpen) setMenu(false)
+                        editingHealth = true
                     }
                 },
                 modifier = Modifier.navigationBarsPadding(),
@@ -513,7 +585,7 @@ private fun Shell(session: Session, modifier: Modifier, initial: Destination, in
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, finance: @Composable () -> Unit) {
+private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -530,6 +602,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
         when (destination) {
             Destination.Nuo -> chat()
             Destination.Finance -> finance()
+            Destination.Health -> health()
             else -> Placeholder(destination)
         }
     }
