@@ -313,7 +313,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
 }
 
 private const val GroupCap = 8
-private val EntityOrder = listOf("transaction", "snapshot", "product", "institution", "asset_class", "category", "goal")
+private val EntityOrder = listOf("transaction", "snapshot", "product", "institution", "asset_class", "category", "goal", "goal_source")
 
 private fun opWord(op: ProposedChange.Op) = when (op) {
     ProposedChange.Op.Create -> "new"
@@ -329,6 +329,7 @@ private fun entityTitle(entity: String, n: Int): String = when (entity) {
     "asset_class" -> if (n == 1) "Asset class" else "Asset classes"
     "category" -> if (n == 1) "Category" else "Categories"
     "goal" -> if (n == 1) "Goal" else "Goals"
+    "goal_source" -> if (n == 1) "Money for a goal" else "Money for goals"
     else -> entity.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
@@ -582,6 +583,7 @@ private fun NoteField(note: String, onNote: (String) -> Unit) {
 private fun title(entity: String, r: Map<String, kotlinx.serialization.json.JsonElement>): String = when (entity) {
     "transaction" -> r.text("description") ?: "Transaction"
     "snapshot" -> r.text("product")?.let { "$it balance" } ?: "Balance"
+    "goal_source" -> r.text("product")?.let { p -> r.text("goal")?.let { "$p towards $it" } ?: p } ?: "Money for a goal"
     else -> r.text("name") ?: r.text("full_name") ?: entityTitle(entity, 1)
 }
 
@@ -593,7 +595,8 @@ private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.J
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
         "asset_class" -> arrayOf(if (truthy(r.text("is_liability"))) "Liability" else "Asset", r.text("series")?.let(::seriesName))
         "category" -> arrayOf(r.text("parent")?.let { "Under $it" } ?: "Top level", r.text("kind")?.let(::plainWord))
-        "goal" -> arrayOf(r.text("saved")?.let { "${money(it.toBigDecimalOrNull(), r.text("currency"))} saved" })
+        "goal" -> arrayOf(r.text("currency")?.let { com.alayshoo.nuo.finance.currencyName(it) }, r.text("series")?.let(::seriesName))
+        "goal_source" -> arrayOf(r.text("institution"))
         else -> emptyArray()
     },
 ).joinToString(" · ").ifEmpty { null }
@@ -602,6 +605,7 @@ private fun figure(entity: String, r: Map<String, kotlinx.serialization.json.Jso
     "transaction" -> r.text("amount")?.toBigDecimalOrNull()?.let { (if (it.signum() > 0) "+" else "") + money(it, r.text("currency")) }
     "snapshot" -> r.text("value")?.toBigDecimalOrNull()?.let { money(it, r.text("currency")) }
     "goal" -> r.text("target")?.toBigDecimalOrNull()?.let { money(it, r.text("currency")) }
+    "goal_source" -> r.text("amount")?.toBigDecimalOrNull()?.let { money(it, r.text("currency")) }
     else -> null
 }
 
@@ -652,6 +656,7 @@ private fun fieldName(f: String): String = when (f) {
     "transfer_group" -> "Transfer"
     "series" -> "Colour"
     "full_name" -> "Name"
+    "goal_currency" -> "Goal currency"
     else -> f.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 

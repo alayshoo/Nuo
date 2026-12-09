@@ -6,6 +6,9 @@ import androidx.compose.runtime.setValue
 import com.alayshoo.nuo.finance.AssetClass
 import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.GoalMath
+import com.alayshoo.nuo.finance.GoalSource
+import com.alayshoo.nuo.finance.Money
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
@@ -303,6 +306,7 @@ class Session(
                     else -> s.titleReasoning
                 },
                 searchModel = if ("search_model" in changes) changes["search_model"] else s.searchModel,
+                currency = s.currency,
             ).let { n ->
                 // Searches fall back to the title model, then the chat model: a new model
                 // to search on starts at its own default level.
@@ -337,24 +341,84 @@ class Session(
 
     // Goals. Each change goes to the server first; the ledger updates with what it sends back.
 
-    fun createGoal(name: String, target: BigDecimal, series: Series, onDone: () -> Unit = {}) = run {
+    fun createGoal(name: String, target: BigDecimal, currency: String, series: Series, onDone: (Goal) -> Unit = {}) = run {
         val goal = if (demoMode) {
             val goals = (finance as? FinanceState.Loaded)?.ledger?.goals.orEmpty()
-            Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name, target, BigDecimal.ZERO, series)
+            Goal((goals.maxOfOrNull { it.id } ?: 0) + 1, name, target, BigDecimal.ZERO, series, currency)
         } else try {
-            server { it.createGoal(name, target, series) }
+            server { it.createGoal(name, target, currency, series) }
         } catch (e: Unreachable) {
             // It may have been made before the answer got lost: show what the server has, so a retry doesn't make it twice.
             refresh()
             throw e
         }
         updateLedger { it.copy(goals = it.goals + goal) }
+        onDone(goal)
+    }
+
+    /** Saves what differs between [g] and [was]: its name, price, currency and colour. */
+    fun updateGoal(g: Goal, was: Goal, onDone: () -> Unit = {}) = run {
+        val saved = if (demoMode) g else server {
+            it.updateGoal(
+                g.id,
+                name = g.name.takeIf { it != was.name },
+                target = g.target.takeIf { it.compareTo(was.target) != 0 },
+                currency = g.currency.takeIf { it != was.currency },
+                series = g.series.takeIf { it != was.series },
+            )
+        }
+        updateGoalInLedger(saved)
         onDone()
     }
 
-    fun deleteGoal(id: Long) = run {
+    /**
+     * Puts [amount] of a product towards a goal, in the product's currency; 0
+     * takes it off. Other goals' warnings can change with it, so the ledger is
+     * fetched again.
+     */
+    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = run {
+        val goal = if (demoMode) {
+            val l = (finance as? FinanceState.Loaded)?.ledger
+            val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
+            val p = l.products.firstOrNull { it.id == productId }
+            demoCheck(p != null, "there is no such product")
+            demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
+            demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
+            demoCheck(amount.signum() >= 0, "the amount can't be below 0")
+            val rest = g.sources.filter { it.productId != productId }
+            g.copy(
+                sources = if (amount.signum() == 0) rest
+                else rest + (g.source(productId)?.copy(amount = amount) ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, amount, p!!.currency, null)),
+            )
+        } else server { if (amount.signum() == 0) it.removeGoalSource(goalId, productId) else it.setGoalSource(goalId, productId, amount) }
+        updateGoalInLedger(goal)
+        if (!demoMode) refresh()
+        onDone()
+    }
+
+    private fun updateGoalInLedger(g: Goal) = updateLedger { l -> l.copy(goals = l.goals.map { if (it.id == g.id) g else it }) }
+
+    /** A product that feeds goals changed: what they've saved, and the warnings, come from the server again. */
+    private fun goalsMayMove(productId: Long) {
+        if (!demoMode && ledgerNow.goalsFedBy(productId).isNotEmpty()) refresh()
+    }
+
+    fun deleteGoal(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) server { it.deleteGoal(id) }
         updateLedger { l -> l.copy(goals = l.goals.filter { it.id != id }) }
+        onDone()
+    }
+
+    /** Makes [code] the main currency. The ledger comes again, with that currency's rates. */
+    fun setMainCurrency(code: String, onDone: () -> Unit = {}) = run {
+        if (demoMode) {
+            settings = (settings ?: ServerSettings(false, null, null)).copy(currency = code)
+        } else {
+            settings = server { it.updateSettings(mapOf("currency" to code)) }
+            loadFinance()
+        }
+        updateLedger { it.copy(currency = code) }
+        onDone()
     }
 
     // Holdings. Like goals: each change goes to the server first, and the
@@ -363,6 +427,7 @@ class Session(
     fun saveAssetClass(c: AssetClass, onDone: (AssetClass) -> Unit = {}) = run {
         val saved = if (demoMode) {
             demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name == c.name }, "an asset class with that name already exists")
+            demoCheck(!c.isLiability || ledgerNow.products.none { p -> p.assetClassId == c.id && ledgerNow.goalsFedBy(p.id).isNotEmpty() }, "its products feed goals, so it can't become a debt")
             if (c.id != 0L) c else c.copy(id = nextId(ledgerNow.assetClasses.map { it.id }), sortOrder = (ledgerNow.assetClasses.maxOfOrNull { it.sortOrder } ?: -1) + 1)
         } else holding(c.id) { it.saveAssetClass(c) }
         updateLedger { l -> l.copy(assetClasses = l.assetClasses.upsert(saved) { it.id }.sortedWith(compareBy({ it.sortOrder }, { it.id }))) }
@@ -380,9 +445,16 @@ class Session(
 
     fun saveProduct(p: Product, onDone: (Product) -> Unit = {}) = run {
         val saved = if (demoMode) {
+            // As the server: a product that feeds goals keeps its currency and can't become a debt.
+            val was = ledgerNow.products.firstOrNull { it.id == p.id }
+            if (was != null && ledgerNow.goalsFedBy(p.id).isNotEmpty()) {
+                demoCheck(was.currency == p.currency, "it feeds goals, so its currency can't change")
+                demoCheck(ledgerNow.assetClasses.none { it.id == p.assetClassId && it.isLiability }, "it feeds goals, so it can't become a debt")
+            }
             if (p.id != 0L) p else p.copy(id = nextId(ledgerNow.products.map { it.id }))
         } else holding(p.id) { it.saveProduct(p) }
         updateLedger { l -> l.copy(products = l.products.upsert(saved) { it.id }) }
+        goalsMayMove(saved.id)
         onDone(saved)
     }
 
@@ -392,6 +464,7 @@ class Session(
             if (snap.id != 0L) snap else snap.copy(id = nextId(ledgerNow.snapshots.map { it.id }))
         } else holding(snap.id) { it.saveSnapshot(snap) }
         updateLedger { l -> l.copy(snapshots = l.snapshots.upsert(saved) { it.id }.sortedWith(compareBy({ it.date }, { it.productId }))) }
+        goalsMayMove(saved.productId)
         onDone(saved)
     }
 
@@ -463,8 +536,11 @@ class Session(
     /** Its snapshots and transactions go with it. */
     fun deleteProduct(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) holding(id) { it.deleteHolding("products", id) }
+        // The server deletes the goal sources it fed with it.
+        goalsMayMove(id)
         updateLedger { l ->
             l.copy(
+                goals = l.goals.map { g -> g.copy(sources = g.sources.filter { it.productId != id }) },
                 products = l.products.filter { it.id != id },
                 snapshots = l.snapshots.filter { it.productId != id },
                 transactions = l.transactions.filter { it.productId != id },
@@ -475,6 +551,7 @@ class Session(
 
     fun deleteSnapshot(id: Long, onDone: () -> Unit = {}) = run {
         if (!demoMode) holding(id) { it.deleteHolding("snapshots", id) }
+        ledgerNow.snapshots.firstOrNull { it.id == id }?.let { goalsMayMove(it.productId) }
         updateLedger { l -> l.copy(snapshots = l.snapshots.filter { it.id != id }) }
         onDone()
     }
@@ -512,7 +589,14 @@ class Session(
 
     private fun updateLedger(change: (Ledger) -> Ledger) {
         edits++
-        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger)) }
+        // A demo works out goals as the server would: any change can move what a goal has saved.
+        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger).let { l -> if (demoMode) GoalMath.recompute(l) else l }) }
+        followCurrency()
+    }
+
+    /** Money shows in the ledger's main currency. */
+    private fun followCurrency() {
+        (finance as? FinanceState.Loaded)?.let { Money.main = it.ledger.currency }
     }
 
     private suspend fun keep(credentials: Credentials) {
@@ -540,7 +624,11 @@ class Session(
         // A refresh keeps showing the old ledger while the new one comes.
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
         val loaded = try {
-            FinanceState.Loaded(server { it.ledger() })
+            // The main currency first: the ledger's totals are shown in it.
+            // Without settings, the last main currency known still gets the ledger.
+            val s = try { server { it.settings() } } catch (e: SignedOut) { throw e } catch (e: Exception) { null }
+            if (s != null && gen == generation) settings = s
+            FinanceState.Loaded(server { it.ledger(s?.currency ?: settings?.currency ?: (finance as? FinanceState.Loaded)?.ledger?.currency ?: "EUR") })
         } catch (e: SignedOut) {
             return
         } catch (e: Exception) {
@@ -549,7 +637,13 @@ class Session(
         if (gen != generation) return
         // Fetched before a change made here: it would undo it, so fetch again.
         if (edits != editsBefore) return loadFinance()
+        // A refresh that fails keeps the ledger on screen, and says why.
+        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) {
+            error = loaded.message
+            return
+        }
         finance = loaded
+        followCurrency()
         if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()
     }
 
@@ -660,6 +754,7 @@ class Session(
             phase = Phase.Ready
             // Demo snapshots have no server ids: number them, so each can be edited on its own.
             finance = FinanceState.Loaded(ledger.copy(snapshots = ledger.snapshots.let { all -> val top = all.maxOfOrNull { it.id } ?: 0; all.mapIndexed { i, s -> if (s.id == 0L) s.copy(id = top + i + 1) else s } }))
+            followCurrency()
             this.models = ModelsState.Loaded(models)
             demoMode = true
             if (chats != null) {

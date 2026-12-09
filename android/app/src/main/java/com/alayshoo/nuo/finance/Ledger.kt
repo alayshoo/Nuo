@@ -131,22 +131,53 @@ data class Record(
     val source: String = "",
 )
 
-/** Everything in the ledger at once. Plain lists for now; Room comes later. */
 /**
- * Something the user is saving for, from retirement to a jacket: a price, and
- * what they have put towards it so far.
+ * Something the user is saving for, from retirement to a jacket: a price in
+ * its own currency, fed by the products set aside for it.
  */
 data class Goal(
     val id: Long,
     val name: String,
     val target: BigDecimal,
+    /** The sources' amounts in the goal's currency, at the latest rates. */
     val saved: BigDecimal,
     val series: Series,
+    val currency: String = "EUR",
+    val sources: List<GoalSource> = emptyList(),
+    /** A source (or the goal) is in a currency with no rate yet, so [saved] leaves it out. */
+    val missingRates: Boolean = false,
 ) {
     /** How far along, from 0 to 1. */
     val progress: Double get() = if (target.signum() <= 0) 1.0 else (saved.toDouble() / target.toDouble()).coerceIn(0.0, 1.0)
+
+    fun source(productId: Long): GoalSource? = sources.firstOrNull { it.productId == productId }
 }
 
+/** A fixed amount of one product put towards a goal, in the product's currency. */
+data class GoalSource(
+    val id: Long,
+    val productId: Long,
+    val amount: BigDecimal,
+    val currency: String,
+    /** [amount] in the goal's currency; null without a rate. */
+    val inGoalCurrency: BigDecimal?,
+    /** The product holds less than its sources ask for, across every goal. */
+    val overCommitted: Boolean = false,
+)
+
+/** What one product has promised to goals, against what it holds. */
+data class Commitment(
+    val productId: Long,
+    val currency: String,
+    val committed: BigDecimal,
+    /** Its latest snapshot's value; null if it has none. */
+    val value: BigDecimal?,
+    val valueDate: LocalDate?,
+    /** How much more is promised than it holds; null unless over-committed. */
+    val overBy: BigDecimal?,
+)
+
+/** Everything in the ledger at once. Plain lists for now; Room comes later. */
 data class Ledger(
     val institutions: List<Institution>,
     val assetClasses: List<AssetClass>,
@@ -159,6 +190,12 @@ data class Ledger(
     val today: LocalDate,
     /** What the user is saving towards. */
     val goals: List<Goal> = emptyList(),
+    /** Per product that feeds goals: how much it has promised against what it holds. */
+    val commitments: List<Commitment> = emptyList(),
+    /** Exchange rates, for showing everything in [currency]. */
+    val fx: Fx = Fx.None,
+    /** The main currency: totals and charts are shown in it. */
+    val currency: String = "EUR",
 ) {
     private val categoryById = categories.associateBy { it.id }
 
@@ -178,6 +215,12 @@ data class Ledger(
     }
 
     fun goal(id: Long): Goal? = goals.firstOrNull { it.id == id }
+
+    fun commitment(productId: Long): Commitment? = commitments.firstOrNull { it.productId == productId }
+
+    /** Every goal [productId] feeds, with how much of it each takes. */
+    fun goalsFedBy(productId: Long): List<Pair<Goal, GoalSource>> =
+        goals.mapNotNull { g -> g.source(productId)?.let { g to it } }
 
     fun subcategories(parentId: Long): List<Category> = categories.filter { it.parentId == parentId }
 }

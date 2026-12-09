@@ -49,6 +49,18 @@ fun Monogram(name: String, size: Dp = 36.dp) {
     }
 }
 
+/** Something needs a look: a warning triangle on a soft red circle. */
+@Composable
+fun WarningBadge(size: Dp = 36.dp) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(size).clip(CircleShape).background(colors.error.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_warning), null, tint = colors.error, modifier = Modifier.size(size * 0.56f))
+    }
+}
+
 /** An icon on a neutral circle: for the metrics that are not one hue. */
 @Composable
 fun IconBadge(icon: Int, size: Dp = 36.dp) {

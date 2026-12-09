@@ -317,7 +317,7 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(t.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Spacer(Modifier.width(8.dp))
-                            Text(moneyShort(kotlin.math.abs(t.amount.toDouble())).let { if (t.amount.signum() > 0) "+$it" else it }, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                            Text(moneyShort(kotlin.math.abs(t.amount.toDouble()), currency = ledger.currencyOf(t.productId)).let { if (t.amount.signum() > 0) "+$it" else it }, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                         }
                     }
                 }

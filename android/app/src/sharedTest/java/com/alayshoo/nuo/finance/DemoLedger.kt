@@ -43,7 +43,8 @@ object DemoLedger {
             Product(1, 1, 1, "Current account", identifier = "PT50 ···· 4821"),
             Product(2, 2, 1, "Savings vault"),
             Product(3, 3, 2, "Vanguard FTSE All-World", identifier = "VWCE"),
-            Product(4, 3, 3, "Stocks portfolio"),
+            // Bought and held in dollars, so the demo has something to convert.
+            Product(4, 3, 3, "Stocks portfolio", currency = "USD"),
             Product(5, 4, 4, "Bitcoin", identifier = "BTC"),
             Product(6, 5, 5, "PPR Ageas Ações"),
             Product(7, 1, 6, "Credit card", identifier = "···· 0917"),
@@ -184,13 +185,42 @@ object DemoLedger {
             ),
         )
 
+        val fx = fx()
+        // Goals are fed by accounts: shares of what they hold now, so the figures fit whatever the
+        // snapshots come to. Savings is promised a little more than it holds, to show the warning.
+        fun latest(id: Long) = snapshots.filter { it.productId == id }.maxBy { it.date }.value
+        fun share(id: Long, f: Double) = money(latest(id).toDouble() * f)
+        fun source(id: Long, product: Long, amount: BigDecimal) = GoalSource(id, product, amount, products.first { it.id == product }.currency, null)
         val goals = listOf(
-            Goal(1, "House deposit", money(60_000.0), money(23_400.0), Series.Teal),
-            Goal(2, "Retirement", money(400_000.0), money(58_200.0), Series.Jade),
-            Goal(3, "Japan trip", money(4_500.0), money(3_150.0), Series.Magenta),
-            Goal(4, "Winter jacket", money(240.0), money(180.0), Series.Saffron),
+            Goal(1, "House deposit", money(60_000.0), BigDecimal.ZERO, Series.Teal, sources = listOf(source(1, 2, share(2, 0.75)), source(2, 4, money(6_000.0)))),
+            Goal(2, "Retirement", money(400_000.0), BigDecimal.ZERO, Series.Jade, sources = listOf(source(3, 6, latest(6)), source(4, 3, share(3, 0.5)))),
+            Goal(3, "Japan trip", money(4_500.0), BigDecimal.ZERO, Series.Magenta, sources = listOf(source(5, 2, share(2, 0.35)))),
+            Goal(4, "Winter jacket", money(240.0), BigDecimal.ZERO, Series.Saffron, sources = listOf(source(6, 1, money(180.0)))),
+            Goal(5, "New York trip", money(3_000.0), BigDecimal.ZERO, Series.Violet, currency = "USD"),
         )
 
-        return Ledger(institutions, assetClasses, categories, products, snapshots, txs, records, today, goals)
+        return GoalMath.recompute(Ledger(institutions, assetClasses, categories, products, snapshots, txs, records, today, goals, fx = fx))
+    }
+
+    /**
+     * The ECB's currencies at about their late-2026 rates, per 1 EUR, and the
+     * dollar day by day from the start, drifting as it does.
+     */
+    private fun fx(): Fx {
+        val latest = mapOf(
+            "EUR" to "1", "USD" to "1.1642", "GBP" to "0.8731", "CHF" to "0.9372", "JPY" to "180.42", "SEK" to "10.987",
+            "NOK" to "11.783", "DKK" to "7.4691", "PLN" to "4.2281", "CZK" to "24.236", "HUF" to "384.9", "RON" to "5.0923",
+            "BGN" to "1.9558", "ISK" to "147.2", "TRY" to "49.21", "CAD" to "1.6214", "AUD" to "1.7702", "NZD" to "2.0193",
+            "BRL" to "6.2014", "MXN" to "21.331", "CNY" to "8.2507", "HKD" to "9.0521", "SGD" to "1.5108", "KRW" to "1705.3",
+            "INR" to "104.52", "IDR" to "19402", "MYR" to "4.8516", "PHP" to "68.41", "THB" to "37.52", "ILS" to "3.7805",
+            "ZAR" to "20.114",
+        ).mapValues { BigDecimal(it.value) }
+        val usd = generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(today) }
+            .filter { it.dayOfWeek.value <= 5 }
+            .associateWith { d ->
+                val t = java.time.temporal.ChronoUnit.DAYS.between(start, d).toDouble()
+                BigDecimal(1.10 + 0.05 * kotlin.math.sin(t / 140.0) + 0.012 * kotlin.math.sin(t / 23.0)).setScale(4, RoundingMode.HALF_UP)
+            }
+        return Fx(today, latest + ("USD" to usd.getValue(usd.keys.max())), mapOf("USD" to usd))
     }
 }

@@ -151,14 +151,23 @@ private fun fillHeight(share: Double): Float {
     return ((lo + hi) / 2).toFloat()
 }
 
+internal val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+
 // The Goals page.
+
+/** Opens a goal's own page; provided where there is one to open. */
+internal val LocalOpenGoal = androidx.compose.runtime.staticCompositionLocalOf<((Long) -> Unit)?> { null }
+
+/** [v] in [from], in the main currency at today's rate; nothing without a rate. */
+internal fun Ledger.inMain(v: Double, from: String): Double = fx.convert(v, from, currency) ?: 0.0
 
 /** Every goal, each on its own card: what is put aside across them, then how far along each one is. */
 @Composable
-internal fun GoalsPage(ledger: Ledger) {
+internal fun GoalsPage(ledger: Ledger, onGoal: (Long) -> Unit, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val saved = ledger.goals.sumOf { it.saved.toDouble() }
-    val target = ledger.goals.sumOf { it.target.toDouble() }
+    // Across goals in different currencies, in the main one.
+    val saved = ledger.goals.sumOf { ledger.inMain(it.saved.toDouble(), it.currency) }
+    val target = ledger.goals.sumOf { ledger.inMain(it.target.toDouble(), it.currency) }
     Page {
         item(key = "hero") {
             Column(Modifier.padding(horizontal = 4.dp)) {
@@ -172,123 +181,106 @@ internal fun GoalsPage(ledger: Ledger) {
                 )
             }
         }
+        val short = ledger.commitments.filter { it.overBy != null }
+        if (short.isNotEmpty()) item(key = "over") { OverNotice(ledger, short.map { it.productId }) }
+        if (ledger.goals.isEmpty()) item(key = "none") {
+            Intro("No goals yet. Make one for whatever you're saving towards, then say which accounts hold the money for it.")
+        }
         items(ledger.goals, key = { "goal-${it.id}" }) { g ->
             Card(Modifier.animateItem()) {
                 Line(
                     g.name,
-                    subtitle = "${money(g.saved.toDouble())} of ${money(g.target.toDouble())}",
+                    subtitle = when {
+                        g.sources.any { it.overCommitted } -> "Asks more than an account holds"
+                        g.sources.isEmpty() -> "Nothing feeds it yet"
+                        else -> "${money(g.saved.toDouble(), currency = g.currency)} of ${money(g.target.toDouble(), currency = g.currency)}"
+                    },
                     trailing = percent(g.progress),
                     leading = { Vial(g.progress, g.series.color, Modifier.size(48.dp)) },
+                    onClick = { onGoal(g.id) },
+                    onClickLabel = "Open",
                 )
             }
         }
     }
 }
 
-// Making a goal.
-
-internal val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+/** A warning that some accounts hold less than goals ask of them, naming them. */
+@Composable
+internal fun OverNotice(ledger: Ledger, productIds: List<Long>) {
+    val colors = MaterialTheme.colorScheme
+    val names = productIds.mapNotNull { id -> ledger.products.firstOrNull { it.id == id }?.name }
+    if (names.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.errorContainer).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            (if (names.size == 1) "${names[0]} holds" else "${names.dropLast(1).joinToString(", ")} and ${names.last()} hold") +
+                " less than your goals count on. Lower what a goal takes, or add a snapshot if it holds more now.",
+            style = MaterialTheme.typography.bodyMedium, color = colors.onErrorContainer,
+        )
+    }
+}
 
 /**
- * A sheet for a new goal: what it is, what it costs, and its colour. It
- * starts empty; how money gets put towards it comes later.
+ * One goal: how far along it is, then the accounts that feed it, each with
+ * how much it puts in. Shared by the Goals page and a goal widget's page.
  */
-@Composable
-internal fun NewGoalSheet(visible: Boolean, ledger: Ledger, onDismiss: () -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    BackHandler(enabled = visible, onBack = onDismiss)
-    Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.32f))
-                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-            )
-        }
-        AnimatedVisibility(
-            visible,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(motion.defaultSpatialSpec()) { it },
-            exit = slideOutVertically(motion.fastSpatialSpec()) { it },
-        ) {
-            NewGoalForm(ledger, onDone = onDismiss)
+internal fun androidx.compose.foundation.lazy.LazyListScope.goalDetail(goal: com.alayshoo.nuo.finance.Goal, ledger: Ledger, onForm: (String) -> Unit) {
+    val c = goal.currency
+    item(key = "goal-hero") {
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(percent(goal.progress), style = Hero, color = colors.onSurface)
+                Spacer(Modifier.height(4.dp))
+                // What's left leads, a step above the line it comes from.
+                val left = goal.target - goal.saved
+                Text(
+                    if (left.signum() > 0) "${money(left.toDouble(), currency = c)} to go" else "All there",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = colors.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text("${money(goal.saved.toDouble(), currency = c)} saved of ${money(goal.target.toDouble(), currency = c)}", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+            }
+            Vial(goal.progress, goal.series.color, Modifier.size(96.dp))
         }
     }
-}
-
-@Composable
-private fun NewGoalForm(ledger: Ledger, onDone: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var name by rememberSaveable { mutableStateOf("") }
-    var price by rememberSaveable { mutableStateOf("") }
-    val unused = Series.entries.firstOrNull { s -> ledger.goals.none { it.series == s } } ?: Series.Teal
-    var series by rememberSaveable { mutableStateOf(unused) }
-    val amount = price.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
-    val ready = name.isNotBlank() && amount != null
-    val session = LocalSession.current
-    androidx.compose.runtime.LaunchedEffect(Unit) { session.clearError() }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(colors.surface)
-            .clickable(remember { MutableInteractionSource() }, indication = null) {}
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-    ) {
-        Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 14.dp).size(36.dp, 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.4f)))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("New goal", style = SheetTitle, color = colors.primary, modifier = Modifier.weight(1f))
-            // The vial shows the colour picked, empty for now.
-            Vial(0.0, series.color, Modifier.size(36.dp))
-        }
-        Spacer(Modifier.height(16.dp))
-        Field(name, { name = it }, "What it's for, like a new bike", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
-        Spacer(Modifier.height(10.dp))
-        Field(price, { v -> price = v.filter { it.isDigit() || it == '.' || it == ',' } }, "Price", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = "€")
-        Spacer(Modifier.height(18.dp))
-        Text("Colour", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp))
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Series.entries.forEach { s ->
-                val on = s == series
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .then(if (on) Modifier.border(2.dp, s.color, CircleShape).padding(5.dp) else Modifier)
-                        .clip(CircleShape)
-                        .background(s.color)
-                        .clickable(onClickLabel = s.label) { series = s },
-                )
+    val short = goal.sources.filter { it.overCommitted }.map { it.productId }
+    if (short.isNotEmpty()) item(key = "goal-over") { OverNotice(ledger, short) }
+    if (goal.missingRates) item(key = "goal-rates") {
+        Intro("An account here is in a currency with no exchange rate yet, so it isn't counted. It will be once the server has rates.")
+    }
+    item(key = "goal-sources-header") { SetupHeader("Where it comes from", "Add account") { onForm(Form.Source(goal.id, 0).code) } }
+    item(key = "goal-sources") {
+        if (goal.sources.isEmpty()) {
+            Intro("Nothing feeds this goal yet. Pick an account, like a savings account, and how much of it is for this.")
+        } else {
+            Card {
+                goal.sources.forEach { s ->
+                    val p = ledger.products.firstOrNull { it.id == s.productId }
+                    val held = ledger.commitment(s.productId)
+                    Line(
+                        p?.name ?: "Account",
+                        subtitle = when {
+                            s.overCommitted && held?.overBy != null -> "Short by ${money(held.overBy.toDouble(), currency = s.currency)} across goals"
+                            held?.value != null -> "${percent(s.amount.toDouble() / held.value.toDouble().coerceAtLeast(0.01))} of the ${money(held.value.toDouble(), currency = s.currency)} it holds"
+                            else -> ledger.institutions.firstOrNull { it.id == p?.institutionId }?.name
+                        },
+                        trailing = money(s.amount.toDouble(), currency = s.currency),
+                        trailingSub = if (s.currency != c) s.inGoalCurrency?.let { "≈ " + money(it.toDouble(), currency = c) } ?: "no rate yet" else null,
+                        leading = {
+                            val cls = ledger.assetClasses.firstOrNull { it.id == p?.assetClassId }
+                            if (s.overCommitted) WarningBadge(32.dp) else HueBadge(cls?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant, 32.dp)
+                        },
+                        onClick = { onForm(Form.Source(goal.id, s.productId).code) },
+                        onClickLabel = "Change",
+                        warn = s.overCommitted,
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(24.dp))
-        session.error?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
-            Spacer(Modifier.height(10.dp))
-        }
-        Text(
-            if (session.busy) "Creating…" else "Create",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (ready) colors.onPrimary else colors.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(if (ready) colors.primary else colors.surfaceContainer)
-                .clickable(enabled = ready && !session.busy) {
-                    // Saved on the server; the sheet closes once it has the goal back.
-                    session.createGoal(name.trim(), amount!!, series) {
-                        name = ""; price = ""
-                        onDone()
-                    }
-                }
-                .padding(vertical = 15.dp),
-        )
     }
 }
 
@@ -321,3 +313,10 @@ internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keybo
         },
     )
 }
+
+/** The currency [productId] counts in; the main one if it's gone. */
+internal fun Ledger.currencyOf(productId: Long): String = products.firstOrNull { it.id == productId }?.currency ?: currency
+
+/** A transaction's amount in the main currency, at the rate on its day. */
+internal fun Ledger.inMain(t: com.alayshoo.nuo.finance.Transaction): Double =
+    currencyOf(t.productId).let { c -> if (c == currency) t.amount.toDouble() else fx.convert(t.amount.toDouble(), c, currency, t.date) ?: 0.0 }
