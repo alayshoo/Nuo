@@ -149,7 +149,7 @@ class Shots {
         looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(9_000)
@@ -200,7 +200,7 @@ class Shots {
         looperTime = true
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -258,7 +258,7 @@ class Shots {
     @Test
     fun recategorize() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -439,7 +439,7 @@ class Shots {
     fun chatStates() {
         looperTime = true
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger), initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Nuo) } }
         advance(2_000)
         compose.onNodeWithText("Where did my money go last month?").performClick()
         advance(1_500)
@@ -454,7 +454,7 @@ class Shots {
     fun finance() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(3_000)
@@ -489,7 +489,7 @@ class Shots {
     @Test
     fun arrange() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Finance").performTouchInput { longClick() }
         advance(2_000)
@@ -620,7 +620,7 @@ class Shots {
     @Test
     fun goals() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -641,12 +641,12 @@ class Shots {
         advance(2_500)
         // A new goal opens on its own page, with nothing feeding it yet.
         save("goals_new_added")
-        compose.onNodeWithContentDescription("Add account").performClick()
+        compose.onNodeWithText("Account").performClick()
         advance(1_500)
-        compose.onNodeWithText("Savings vault").performClick()
+        compose.onNodeWithText("Current account").performClick()
         advance(600)
         save("goal_source_new")
-        compose.onNodeWithText("Use all that's free").performClick()
+        compose.onNodeWithText("Use the ", substring = true).performClick()
         advance(600)
         save("goal_source_free")
         compose.onNodeWithText("Add").performClick()
@@ -673,7 +673,7 @@ class Shots {
     @Test
     fun mainCurrency() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -699,7 +699,7 @@ class Shots {
     @Test
     fun holdings() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -727,8 +727,8 @@ class Shots {
         advance(2_500)
         save("holdings_snapshots")
         // Further down, the goals it feeds.
-        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
-        advance(2_500)
+        compose.onNodeWithTag("page").performScrollToNode(androidx.compose.ui.test.hasText("Set aside for goals"))
+        advance(1_500)
         save("holdings_product_goals")
         repeat(2) {
             compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
@@ -910,7 +910,7 @@ class Shots {
     @Test
     fun categories() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
@@ -959,7 +959,7 @@ class Shots {
     fun pages() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -994,7 +994,7 @@ class Shots {
     fun details() {
         var dark by mutableStateOf(false)
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = dark) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
         val ids = listOf("alloc", "rate", "spent", "flows", "cats", "largest", "cash", "etfs", "classes", "house")
         for (theme in listOf("light", "dark")) {
@@ -1046,7 +1046,7 @@ class Shots {
         )
         compose.setContent {
             NuoTheme(dark = dark) {
-                androidx.compose.runtime.key(ledger) { NuoShell(com.alayshoo.nuo.server.Session.demo(ledger), initial = Destination.Finance, defaultWidgets = widgets) }
+                androidx.compose.runtime.key(ledger) { NuoShell(androidx.compose.runtime.remember { com.alayshoo.nuo.server.Session.demo(ledger) }, initial = Destination.Finance, defaultWidgets = widgets) }
             }
         }
         for (theme in listOf("light", "dark")) {
@@ -1105,7 +1105,7 @@ class Shots {
     @Test
     fun detailTouch() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)
 
         // Income and spending: a finger on a bar, then slid along.

@@ -845,9 +845,17 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
                     Fact("Free for this one", money((free ?: java.math.BigDecimal.ZERO).toDouble(), currency = c))
                 }
             }
-            if (free != null && (amount == null || amount.compareTo(free) != 0)) {
+            // What's free, but never past what the goal still needs: the rest stays free for other goals.
+            val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: java.math.BigDecimal.ZERO)).takeIf { it.signum() > 0 }
+                ?.let { ledger.fx.convert(it, goal.currency, c) }?.setScale(2, java.math.RoundingMode.UP)
+            val fill = when {
+                free == null || free.signum() <= 0 -> null
+                needs != null && needs < free -> needs to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
+                else -> free.setScale(2, java.math.RoundingMode.DOWN) to "Use all that's free"
+            }
+            if (fill != null && (amount == null || amount.compareTo(fill.first) != 0)) {
                 Spacer(Modifier.height(10.dp))
-                Row { Chip("Use all that's free", false) { value = plain(free.setScale(2, java.math.RoundingMode.DOWN)) } }
+                Row { Chip(fill.second, false) { value = plain(fill.first) } }
             }
             if (over != null) {
                 Text(
