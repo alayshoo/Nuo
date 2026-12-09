@@ -9,6 +9,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -371,7 +373,7 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
         ) { onDone() }
     }
     // Up top, in reach however far the sheet scrolls: picking a category doesn't save on its own.
-    Sheet(if (old == null) "New transaction" else "Transaction", action = { ConfirmButton(old == null, ready, ::save) }) {
+    Sheet(if (old == null) "New transaction" else "Transaction", action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
         Label("Description")
         Field(description, { description = it }, "Like Pingo Doce or Salary", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
         Label("Amount" + if (account == null || account.currency == "EUR") "" else ", in ${account.currency}")
@@ -765,7 +767,7 @@ private fun GoalForm(ledger: Ledger, old: Goal?, onDone: () -> Unit) {
         if (old == null) session.createGoal(name.trim(), target!!, currency, series) { g -> onDone(); openGoal?.invoke(g.id) }
         else session.updateGoal(old.copy(name = name.trim(), target = target!!, currency = currency, series = series), was = old, onDone)
     }
-    Sheet(if (old == null) "New goal" else "Edit goal", action = { ConfirmButton(old == null, ready, ::save) }) {
+    Sheet(if (old == null) "New goal" else "Edit goal", action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
         Label("What it's for")
         Field(name, { name = it }, "Like a new bike", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
         Label("Price")
@@ -791,51 +793,63 @@ private fun GoalForm(ledger: Ledger, old: Goal?, onDone: () -> Unit) {
 }
 
 /**
+ * Accounts towards a goal. A new one starts by picking accounts, by
+ * institution and kind, then sets how much of each; one already feeding the
+ * goal opens straight on its amount.
+ */
+@Composable
+private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: () -> Unit) {
+    val goal = ledger.goal(goalId) ?: return
+    if (old != null) return SourceAmount(ledger, goal, old.productId, old, onBack = null, onDone = onDone)
+    // Saved as ids joined by commas, so a rotation keeps the pick.
+    var pickedCode by rememberSaveable { mutableStateOf("") }
+    var step by rememberSaveable { mutableStateOf(0) }
+    val picked = pickedCode.split(',').mapNotNull { it.toLongOrNull() }.filter { id -> ledger.products.any { it.id == id } }
+    when {
+        step == 0 || picked.isEmpty() -> SourcePicker(ledger, goal, picked, { pickedCode = it.joinToString(",") }) { step = 1 }
+        picked.size == 1 -> SourceAmount(ledger, goal, picked[0], null, onBack = { step = 0 }, onDone = onDone)
+        else -> SourcesAmounts(ledger, goal, picked, onBack = { step = 0 }, onDone = onDone)
+    }
+}
+
+/** What an account holds by its latest snapshot, and what other goals than [goalId] already take from it. */
+private class Room(ledger: Ledger, goalId: Long, productId: Long) {
+    val held = ledger.snapshots.filter { it.productId == productId }.maxByOrNull { it.date }
+    val elsewhere: java.math.BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
+        .fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+    /** What's left for this goal; null with no snapshot, and never below 0. */
+    val free: java.math.BigDecimal? = held?.value?.minus(elsewhere)?.max(java.math.BigDecimal.ZERO)
+}
+
+/**
  * How much of one account goes towards a goal, in the account's currency.
  * It shows what the account holds and what other goals already take from it,
  * and warns, without refusing, when the goals would take more than it holds.
  */
 @Composable
-private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: () -> Unit) {
+private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalSource?, onBack: (() -> Unit)?, onDone: () -> Unit) {
     val session = LocalSession.current
     val colors = MaterialTheme.colorScheme
-    val goal = ledger.goal(goalId) ?: return
-    val owed = ledger.assetClasses.filter { it.isLiability }.map { it.id }.toSet()
-    // A new source can come from any open account that isn't a debt and doesn't feed this goal yet.
-    val open = ledger.products.filter { !it.archived && it.assetClassId !in owed && goal.source(it.id) == null }
-    var productId by rememberSaveable { mutableStateOf(old?.productId ?: 0L) }
+    val goalId = goal.id
     var value by rememberSaveable { mutableStateOf(old?.amount?.let(::plain).orEmpty()) }
-    val product = ledger.products.firstOrNull { it.id == productId }
+    val product = ledger.products.firstOrNull { it.id == productId } ?: return
     val amount = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
-    val ready = product != null && amount != null && (old == null || amount.compareTo(old.amount) != 0)
+    val ready = amount != null && (old == null || amount.compareTo(old.amount) != 0)
     // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
-    val held = product?.let { p -> ledger.snapshots.filter { it.productId == p.id }.maxByOrNull { it.date } }
-    val elsewhere = product?.let { p ->
-        ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(p.id)?.amount }.fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
-    } ?: java.math.BigDecimal.ZERO
-    val free = held?.value?.minus(elsewhere)?.takeIf { it.signum() > 0 }
+    val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
+    val held = room.held
+    val elsewhere = room.elsewhere
+    val free = room.free?.takeIf { it.signum() > 0 }
     val over = if (held != null && amount != null) (amount + elsewhere - held.value).takeIf { it.signum() > 0 } else null
-    val c = product?.currency ?: ledger.currency
+    val c = product.currency
     fun save() = session.setGoalSource(goalId, productId, amount!!, onDone)
-    Sheet(if (old == null) "Add to ${goal.name}" else (product?.name ?: "Source"), action = { ConfirmButton(old == null, ready, ::save) }) {
-        if (old == null) {
-            Label("From")
-            if (open.isEmpty()) {
-                Text(
-                    "Every account already feeds this goal, or there are none to use yet. Debts can't feed goals.",
-                    style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                open.forEach { p -> Chip(p.name, p.id == productId) { productId = p.id } }
-            }
-        } else {
-            Text(
-                "Towards ${goal.name}" + (ledger.institutions.firstOrNull { it.id == product?.institutionId }?.let { " · at ${it.name}" } ?: ""),
-                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-        if (product != null) {
+    Sheet(if (old == null) "Add to ${goal.name}" else product.name, action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
+        PickedFrom(
+            if (old == null) product.name else "Towards ${goal.name}",
+            listOfNotNull(ledger.institutions.firstOrNull { it.id == product.institutionId }?.name?.let { "at $it" }, ledger.assetClasses.firstOrNull { it.id == product.assetClassId }?.name).joinToString(" · "),
+            onBack,
+        )
+        run {
             Label("How much of it is for this goal" + if (c != ledger.currency) ", in $c" else "")
             Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
             // What the goal still needs, in the account's currency: the fill chip and the bar stop there.
@@ -889,9 +903,273 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
                 )
             }
         }
-        if (old != null) DeleteButton("Take it off this goal", "Stop counting ${product?.name ?: "it"} towards ${goal.name}?") {
+        if (old != null) DeleteButton("Take it off this goal", "Stop counting ${product.name} towards ${goal.name}?") {
             session.setGoalSource(goalId, old.productId, java.math.BigDecimal.ZERO, onDone)
         }
+    }
+}
+
+/** Where the amount is for, with a way back to the picker when there is one. */
+@Composable
+private fun PickedFrom(title: String, subtitle: String, onBack: (() -> Unit)?) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if (onBack != null) {
+            Text(
+                "Change", style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onBack).padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+/** Picked, not, or some of what's under it. */
+private enum class Picked { None, Some, All }
+
+private fun pickedOf(ids: List<Long>, picked: Set<Long>): Picked = when (ids.count { it in picked }) {
+    0 -> Picked.None
+    ids.size -> Picked.All
+    else -> Picked.Some
+}
+
+/** A checkbox that can also be partly ticked, for a group. */
+@Composable
+private fun TriCheck(state: Picked, size: androidx.compose.ui.unit.Dp = 24.dp) {
+    val colors = MaterialTheme.colorScheme
+    val on = state != Picked.None
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(7.dp))
+            .background(if (on) colors.primary else Color.Transparent)
+            .then(if (on) Modifier else Modifier.border(2.dp, colors.outline, RoundedCornerShape(7.dp))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (on) Icon(painterResource(if (state == Picked.All) R.drawable.ic_check else R.drawable.ic_minus), null, tint = colors.onPrimary, modifier = Modifier.size(size * 0.7f))
+    }
+}
+
+/**
+ * The accounts a goal can come from, by institution: each a card that opens
+ * to its accounts by kind, with a box to take all of an institution, all of
+ * a kind there, or one account at a time.
+ */
+@Composable
+private fun SourcePicker(ledger: Ledger, goal: Goal, picked: List<Long>, onPicked: (List<Long>) -> Unit, onNext: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val owed = ledger.assetClasses.filter { it.isLiability }.map { it.id }.toSet()
+    // Any open account that isn't a debt and doesn't feed this goal yet.
+    val open = ledger.products.filter { !it.archived && it.assetClassId !in owed && goal.source(it.id) == null }
+    val pickedSet = picked.toSet()
+    var query by rememberSaveable { mutableStateOf("") }
+    val q = query.trim()
+    fun Product.matches(): Boolean = q.isEmpty() || name.contains(q, true) || identifier.contains(q, true) ||
+        ledger.institutions.firstOrNull { it.id == institutionId }?.name?.contains(q, true) == true ||
+        ledger.assetClasses.firstOrNull { it.id == assetClassId }?.name?.contains(q, true) == true
+    val groups = ledger.institutions.mapNotNull { i -> open.filter { it.institutionId == i.id && it.matches() }.takeIf { it.isNotEmpty() }?.let { i to it } }
+    // A short list opens every card; a long one starts closed, so the institutions fit on screen.
+    var openCode by rememberSaveable { mutableStateOf(if (open.size <= 8) groups.joinToString(",") { it.first.id.toString() } else "") }
+    val opened = openCode.split(',').mapNotNull { it.toLongOrNull() }.toSet()
+    fun toggle(ids: List<Long>) {
+        onPicked(if (ids.all { it in pickedSet }) picked.filter { it !in ids } else picked + ids.filter { it !in pickedSet })
+    }
+    val rooms = remember(ledger, goal.id) { open.associate { it.id to Room(ledger, goal.id, it.id) } }
+    // Taller than other sheets: it's a list to look through.
+    val tall = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    Sheet("Add to ${goal.name}", maxHeight = tall, action = { ConfirmButton(true, picked.isNotEmpty(), label = if (picked.isEmpty()) "Next" else "Next · ${picked.size}", onClick = onNext) }) {
+        Text(
+            "Pick the accounts it comes from. You'll set how much of each next.",
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 12.dp),
+        )
+        if (open.isEmpty()) {
+            Text(
+                "Every account already feeds this goal, or there are none to use yet. Debts can't feed goals.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+        if (open.size > 8) {
+            SearchField(query, { query = it }, "Search accounts, tickers or kinds")
+            Spacer(Modifier.height(12.dp))
+        }
+        if (open.isNotEmpty() && groups.isEmpty()) {
+            Text("Nothing matches \"$q\".", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            groups.forEach { (inst, products) ->
+                val ids = products.map { it.id }
+                val isOpen = q.isNotEmpty() || inst.id in opened
+                val freeMain = products.mapNotNull { p -> rooms[p.id]?.free?.let { ledger.fx.convert(it, p.currency, ledger.currency) } }
+                    .fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+                val count = ids.count { it in pickedSet }
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).testTag("pick-inst-${inst.id}"),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(onClickLabel = if (isOpen) "Close" else "Open") { openCode = (if (inst.id in opened) opened - inst.id else opened + inst.id).joinToString(",") }
+                            .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Monogram(inst.name, 40.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(inst.name, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                            Text(
+                                (if (products.size == 1) "1 account" else "${products.size} accounts") + (if (freeMain.signum() > 0) " · ${money(freeMain.toDouble())} free" else " · nothing free") + if (count > 0) " · $count picked" else "",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
+                            )
+                        }
+                        Icon(
+                            painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = if (isOpen) 90f else 0f },
+                        )
+                        Box(
+                            Modifier.clip(CircleShape)
+                                .toggleable(value = count == ids.size, role = androidx.compose.ui.semantics.Role.Checkbox) { toggle(ids) }
+                                .semantics { contentDescription = "All at ${inst.name}" }
+                                .padding(10.dp),
+                        ) { TriCheck(pickedOf(ids, pickedSet)) }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(isOpen) {
+                        Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(colors.outlineVariant.copy(alpha = 0.5f)))
+                            val kinds = ledger.assetClasses.mapNotNull { k -> products.filter { it.assetClassId == k.id }.takeIf { it.isNotEmpty() }?.let { k to it } }
+                            kinds.forEachIndexed { i, (kind, items) ->
+                                val kindIds = items.map { it.id }
+                                // A kind with more than one account can be taken whole.
+                                if (kinds.size > 1 || items.size > 1) Row(
+                                    Modifier.fillMaxWidth()
+                                        .then(if (items.size > 1) Modifier.toggleable(value = kindIds.all { it in pickedSet }, role = androidx.compose.ui.semantics.Role.Checkbox) { toggle(kindIds) } else Modifier)
+                                        .padding(start = 14.dp, end = 18.dp, top = if (i == 0) 12.dp else 16.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(kind.series.color))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "${kind.name} · ${items.size}", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (items.size > 1) {
+                                        Text(if (kindIds.all { it in pickedSet }) "All picked" else "Pick all", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                                        Spacer(Modifier.width(10.dp))
+                                        TriCheck(pickedOf(kindIds, pickedSet), 20.dp)
+                                    }
+                                }
+                                items.forEach { p ->
+                                    val room = rooms[p.id]
+                                    val free = room?.free
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .toggleable(value = p.id in pickedSet, role = androidx.compose.ui.semantics.Role.Checkbox) { toggle(listOf(p.id)) }
+                                            .padding(start = 14.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            Text(
+                                                when {
+                                                    room?.held == null -> "No snapshot yet"
+                                                    free == null || free.signum() == 0 -> "Nothing free"
+                                                    room.elsewhere.signum() > 0 -> "${money(free.toDouble(), currency = p.currency)} free of ${money(room.held.value.toDouble(), currency = p.currency)}"
+                                                    else -> "${money(free.toDouble(), currency = p.currency)} free"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
+                                            )
+                                        }
+                                        TriCheck(if (p.id in pickedSet) Picked.All else Picked.None, 22.dp)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * How much of each picked account goes towards the goal, each in its own
+ * currency: all that's free to start with, or just what the goal needs.
+ */
+@Composable
+private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBack: () -> Unit, onDone: () -> Unit) {
+    val session = LocalSession.current
+    val colors = MaterialTheme.colorScheme
+    val products = picked.mapNotNull { id -> ledger.products.firstOrNull { it.id == id } }
+    val rooms = remember(ledger, goal.id, picked) { products.associate { it.id to Room(ledger, goal.id, it.id) } }
+    fun allFree() = products.associate { p -> p.id to (rooms[p.id]?.free?.takeIf { it.signum() > 0 }?.setScale(2, java.math.RoundingMode.DOWN)?.let(::plain).orEmpty()) }
+    // What the goal still needs, taken from each account in turn until it's met.
+    val needs = (goal.target - goal.saved).max(java.math.BigDecimal.ZERO)
+    fun justNeeded(): Map<Long, String> {
+        var left = needs
+        return products.associate { p ->
+            val free = rooms[p.id]?.free ?: java.math.BigDecimal.ZERO
+            val freeInGoal = ledger.fx.convert(free, p.currency, goal.currency, rounding = java.math.RoundingMode.DOWN) ?: java.math.BigDecimal.ZERO
+            val take = if (left.signum() <= 0) java.math.BigDecimal.ZERO else if (freeInGoal <= left) free.setScale(2, java.math.RoundingMode.DOWN)
+            else ledger.fx.convert(left, goal.currency, p.currency, rounding = java.math.RoundingMode.UP) ?: java.math.BigDecimal.ZERO
+            left -= freeInGoal.min(left.max(java.math.BigDecimal.ZERO))
+            p.id to (take.takeIf { it.signum() > 0 }?.let(::plain).orEmpty())
+        }
+    }
+    var codes by rememberSaveable { mutableStateOf(allFree().entries.joinToString(";") { "${it.key}=${it.value}" }) }
+    val values = codes.split(';').mapNotNull { e -> e.split('=').takeIf { it.size == 2 }?.let { (k, v) -> k.toLongOrNull()?.let { it to v } } }.toMap()
+    fun set(id: Long, v: String) { codes = (values + (id to v)).entries.joinToString(";") { "${it.key}=${it.value}" } }
+    val amounts = products.associate { p -> p.id to values[p.id]?.replace(",", ".")?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } }
+    val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+    val ready = amounts.values.any { it != null }
+    val c = goal.currency
+    fun save() = session.setGoalSources(goal.id, products.mapNotNull { p -> amounts[p.id]?.let { p.id to it } }, onDone)
+    Sheet("Add to ${goal.name}", action = { ConfirmButton(true, ready, onClick = ::save) }) {
+        PickedFrom("${products.size} accounts", products.mapNotNull { p -> ledger.institutions.firstOrNull { it.id == p.institutionId }?.name }.distinct().joinToString(", "), onBack)
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Fact("Together", money(together.toDouble(), currency = c))
+            Fact("The goal still needs", money(needs.toDouble(), currency = c))
+            val beyond = together - needs
+            if (needs.signum() > 0 && beyond.signum() > 0) {
+                Text("That's ${money(beyond.toDouble(), currency = c)} more than it needs, held for it all the same.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val all = allFree()
+            Chip("All that's free", products.all { (values[it.id] ?: "") == all[it.id] }) { codes = all.entries.joinToString(";") { "${it.key}=${it.value}" } }
+            if (needs.signum() > 0) {
+                val just = justNeeded()
+                Chip("Just what it needs", products.all { (values[it.id] ?: "") == just[it.id] }) { codes = just.entries.joinToString(";") { "${it.key}=${it.value}" } }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(vertical = 6.dp)) {
+            products.forEach { p ->
+                val room = rooms[p.id]
+                val amount = amounts[p.id]
+                val over = if (room?.free != null && amount != null) (amount - room.free).takeIf { it.signum() > 0 } else null
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(
+                            when {
+                                over != null -> "${money(over.toDouble(), currency = p.currency)} more than is free"
+                                room?.held == null -> "No snapshot yet"
+                                else -> "${money((room.free ?: java.math.BigDecimal.ZERO).toDouble(), currency = p.currency)} free"
+                            } + (ledger.institutions.firstOrNull { it.id == p.institutionId }?.let { " · ${it.name}" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall, color = if (over != null) colors.error else colors.onSecondaryContainer,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.width(140.dp)) {
+                        Field(values[p.id].orEmpty(), { v -> set(p.id, decimalInput(v, signed = false)) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(p.currency).trim())
+                    }
+                }
+            }
+        }
+        Note("Leave one at 0 to skip it.")
     }
 }
 
@@ -1067,14 +1345,14 @@ private fun CurrencyForm(ledger: Ledger, onDone: () -> Unit) {
 // Pieces of a form.
 
 @Composable
-private fun Sheet(title: String, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+private fun Sheet(title: String, action: (@Composable () -> Unit)? = null, maxHeight: androidx.compose.ui.unit.Dp = 640.dp, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     val session = LocalSession.current
     LaunchedEffect(Unit) { session.clearError() }
     Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(max = 640.dp)
+            .heightIn(max = maxHeight)
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .background(colors.surface)
             .clickable(remember { MutableInteractionSource() }, indication = null) {}
@@ -1152,11 +1430,12 @@ private fun SaveButton(creating: Boolean, ready: Boolean, onClick: () -> Unit) {
 
 /** Save, small, beside a sheet's title: a check and the word, filled once there is something to save. */
 @Composable
-private fun ConfirmButton(creating: Boolean, ready: Boolean, onClick: () -> Unit) {
+private fun ConfirmButton(creating: Boolean, ready: Boolean, label: String? = null, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val session = LocalSession.current
     val label = when {
         session.busy -> "Saving…"
+        label != null -> label
         creating -> "Add"
         else -> "Save"
     }

@@ -376,24 +376,42 @@ class Session(
      * takes it off. Other goals' warnings can change with it, so the ledger is
      * fetched again.
      */
-    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = run {
-        val goal = if (demoMode) {
-            val l = (finance as? FinanceState.Loaded)?.ledger
-            val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
-            val p = l.products.firstOrNull { it.id == productId }
-            demoCheck(p != null, "there is no such product")
-            demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
-            demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
-            demoCheck(amount.signum() >= 0, "the amount can't be below 0")
-            val rest = g.sources.filter { it.productId != productId }
-            g.copy(
-                sources = if (amount.signum() == 0) rest
-                else rest + (g.source(productId)?.copy(amount = amount) ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, amount, p!!.currency, null)),
-            )
-        } else server { if (amount.signum() == 0) it.removeGoalSource(goalId, productId) else it.setGoalSource(goalId, productId, amount) }
-        updateGoalInLedger(goal)
+    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = setGoalSources(goalId, listOf(productId to amount), onDone)
+
+    /**
+     * Several accounts towards one goal at once, each with its amount in its own
+     * currency. They go one by one; if one fails, the ledger is fetched again so
+     * it shows the ones that landed.
+     */
+    fun setGoalSources(goalId: Long, amounts: List<Pair<Long, BigDecimal>>, onDone: () -> Unit = {}) = run {
+        try {
+            for ((productId, amount) in amounts) {
+                val goal = if (demoMode) demoGoalSource(goalId, productId, amount)
+                else server { if (amount.signum() == 0) it.removeGoalSource(goalId, productId) else it.setGoalSource(goalId, productId, amount) }
+                updateGoalInLedger(goal)
+            }
+        } catch (e: Exception) {
+            if (!demoMode && e !is SignedOut) refresh()
+            throw e
+        }
         if (!demoMode) refresh()
         onDone()
+    }
+
+    /** What the server would make of one source, for a demo. */
+    private fun demoGoalSource(goalId: Long, productId: Long, amount: BigDecimal): Goal {
+        val l = (finance as? FinanceState.Loaded)?.ledger
+        val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
+        val p = l.products.firstOrNull { it.id == productId }
+        demoCheck(p != null, "there is no such product")
+        demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
+        demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
+        demoCheck(amount.signum() >= 0, "the amount can't be below 0")
+        val rest = g.sources.filter { it.productId != productId }
+        return g.copy(
+            sources = if (amount.signum() == 0) rest
+            else rest + (g.source(productId)?.copy(amount = amount) ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, amount, p!!.currency, null)),
+        )
     }
 
     private fun updateGoalInLedger(g: Goal) = updateLedger { l -> l.copy(goals = l.goals.map { if (it.id == g.id) g else it }) }

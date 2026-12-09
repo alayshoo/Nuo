@@ -21,6 +21,38 @@ object DemoLedger {
 
     val ledger: Ledger by lazy { build() }
 
+    /**
+     * The demo with a second broker holding many positions: a dozen stocks,
+     * two bonds and its cash, the way a real portfolio fills the pickers.
+     */
+    val broad: Ledger by lazy {
+        val l = ledger
+        val bonds = AssetClass(8, "Bonds", Series.Cobalt, sortOrder = 3)
+        val degiro = Institution(6, "DEGIRO", InstitutionType.Broker)
+        var id = 100L
+        val held = mutableListOf<Pair<Product, Double>>()
+        fun add(inst: Long, cls: Long, name: String, value: Double, identifier: String = "", currency: String = "EUR") {
+            held += Product(id++, inst, cls, name, currency = currency, identifier = identifier) to value
+        }
+        add(6, 1, "Cash", 2_140.0)
+        add(6, 8, "Dutch Government Bond Jan. 2037", 5_000.0, "NL0012818504")
+        add(6, 8, "German Bund 2034", 3_200.0, "DE0001102580")
+        listOf("ASML" to 4_210.0, "SAP" to 2_380.0, "SHELL" to 1_905.0, "INGA" to 1_220.0, "AIR" to 1_610.0, "SIE" to 1_480.0, "KPN" to 640.0, "BBVA" to 910.0)
+            .forEach { (t, v) -> add(6, 3, t, v, t) }
+        listOf("NVDA" to 3_050.0, "MSFT" to 2_760.0, "AMZN" to 1_330.0, "GOOGL" to 1_190.0)
+            .forEach { (t, v) -> add(6, 3, t, v, t, currency = "USD") }
+        add(3, 1, "T212 Card", 820.0)
+        val snaps = held.map { (p, v) -> Snapshot(p.id, today.minusDays(4), money(v)) }
+        GoalMath.recompute(
+            l.copy(
+                institutions = l.institutions + degiro,
+                assetClasses = (l.assetClasses + bonds).sortedBy { it.sortOrder },
+                products = l.products + held.map { it.first },
+                snapshots = l.snapshots + snaps,
+            ),
+        )
+    }
+
     private fun money(v: Double) = BigDecimal(v).setScale(2, RoundingMode.HALF_UP)
 
     private fun build(): Ledger {
