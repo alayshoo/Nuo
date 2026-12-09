@@ -2053,9 +2053,23 @@ async fn exchange_rates_are_fetched_and_convert_goals() {
         ),
         (&json!("500"), &json!("500"), &json!(false))
     );
-    // More than the account holds: allowed, and flagged.
-    let (_, g) = h.authed("PUT", &uri, Some(json!({"amount": "1500"}))).await;
-    assert_eq!(g["sources"][0]["over_committed"], true);
+    // More than the account holds: refused, saying how much can go.
+    let (status, b) = h.authed("PUT", &uri, Some(json!({"amount": "1500"}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(
+        b.to_string()
+            .contains("at most 1000 USD can go to this goal"),
+        "{b}"
+    );
+
+    // The account falls below it later: kept, and flagged.
+    post(
+        "/v1/finance/snapshots",
+        json!({"product_id": account["id"], "date": "2026-12-06", "value": "400"}),
+    )
+    .await;
+    let (_, gs) = h.authed("GET", "/v1/finance/goals", None).await;
+    assert_eq!(gs[0]["sources"][0]["over_committed"], true, "{gs}");
 
     // The ledger carries the rate history of the currencies in use and the
     // main currency (GBP here), from the first snapshot on.
@@ -2069,7 +2083,7 @@ async fn exchange_rates_are_fetched_and_convert_goals() {
     );
     assert_eq!(
         l["commitments"],
-        json!([{"product_id": account["id"], "currency": "USD", "committed": "1500",
-                "value": "1000", "value_date": "2026-12-04", "over_by": "500"}])
+        json!([{"product_id": account["id"], "currency": "USD", "committed": "600",
+                "value": "400", "value_date": "2026-12-06", "over_by": "200"}])
     );
 }

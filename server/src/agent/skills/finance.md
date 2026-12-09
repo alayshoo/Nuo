@@ -20,7 +20,7 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
   - `fx_rate`: the rate the institution applied, units of this currency per 1 EUR.
 - **categories**: spending and income categories, one level of sub-categories (`parent_id`). A transaction carries the most specific one.
 - **goals**: what the user is saving towards: a `target` in `currency`.
-- **goal_sources**: what feeds each goal, as it stands now: an `amount` of a product put towards a goal, in the product's currency, or a number of its `units` (shares, fund units) whose worth floats with the product's latest unit price (value over quantity of its latest snapshot with a quantity; see `v_unit_prices`). A goal has saved the sum of its sources, converted to the goal's currency. A product whose latest value is below the total it feeds to goals is over-committed: point it out and suggest lowering sources.
+- **goal_sources**: what feeds each goal, as it stands now: an `amount` of a product put towards a goal, in the product's currency, or a number of its `units` (shares, fund units) whose worth floats with the product's unit price today (see `v_unit_prices`). A goal has saved the sum of its sources, converted to the goal's currency. A product that holds less today (`v_held`) than the total it feeds to goals is over-committed: point it out and suggest lowering sources. A change that would make goals ask more of a product than it holds is refused, so check `v_held` and `v_commitments` before proposing one; lowering is always allowed. Changes are checked in the order you list them: to move an amount between goals, or to commit money a new transaction brings in, put the lowering or the transaction first.
 - **fx_rates**: the European Central Bank's daily exchange rates, `rate` = units of `currency` per 1 EUR on `date` (working days only: a date without one takes the last one before it). Fetched automatically.
 - **records**: each batch of changes made to the ledger (an import, an approved proposal), with a `summary`. Rows a batch added carry its `record_id`.
 
@@ -35,11 +35,12 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
 
 - **v_transactions**: every transaction with `product`, `institution`, `currency`, `category`, `parent_category`, and `top_category` / `top_category_id` (the top-level category, for totals by category).
 - **v_products**: every product with its `institution`, `institution_type`, `asset_class` and `is_liability`.
-- **v_latest_snapshots**: each product's most recent snapshot, with `signed_value` (negative for liabilities) for net worth, and `eur_rate` / `signed_value_eur` at the latest rate (rounded, for overviews).
+- **v_held**: what each product holds today, in its own currency (`value`, to the cent; for a holding also its `units`), and `value_date`, the last day on record behind it: its latest snapshot rolled on by the transactions since, so a sale or deposit after the snapshot counts. Use it, not the latest snapshot, for what an account holds now. Liabilities are positive (what is owed).
+- **v_latest_snapshots**: each product's most recent snapshot (what it held on that date; later transactions aren't in it), with `signed_value` (negative for liabilities) for net worth, and `eur_rate` / `signed_value_eur` at the latest rate (rounded, for overviews).
 - **v_fx_latest**: each currency's latest `rate` and its `date`, EUR included.
 - **v_goal_sources**: every goal source with `goal`, `goal_currency`, `product`, `institution`, `currency`, `amount`, `units` and `current_amount` (what it is worth now: units at the latest unit price, or the fixed amount).
-- **v_unit_prices**: each product's latest `price` per unit and its `date`.
-- **v_commitments**: per product that feeds goals: `committed` (now) across goals, its latest `value` and `value_date`, and `over_committed` (compared in cents).
+- **v_unit_prices**: each holding's `price` per unit today and the `date` it comes from: the latest of a snapshot's value over its units and a trade's amount over its units.
+- **v_commitments**: per product that feeds goals: `committed` (now) across goals, the `value` it holds today and its `value_date` (as in `v_held`), and `over_committed` (compared in cents).
 - **v_categories**: every category with `parent_name`, `full_name` ("Food › Groceries") and its colour.
 
 To see a table's or view's columns: `SELECT sql FROM sqlite_schema WHERE name = 'transactions'`.

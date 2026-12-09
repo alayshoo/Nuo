@@ -1075,6 +1075,13 @@ fn run(
         if let Some(msg) = semantic_check(conn, entity, change.op, id)? {
             return Err(at(msg));
         }
+        // A goal may not be promised more than a product holds; lowering one is fine.
+        if entity == Entity::GoalSource
+            && change.op != Op::Delete
+            && let Some(msg) = super::goals::source_row_refusal(conn, id, before.as_ref())?
+        {
+            return Err(at(msg));
+        }
         let after = row(conn, table, id)?;
         if mode == Mode::Preview {
             ran.items.push(item(conn, change, id, shown_before)?);
@@ -1843,6 +1850,12 @@ mod tests {
     #[test]
     fn goal_sources_are_proposed_changed_removed_and_reverted() {
         let c = db();
+        // 5000, less the 20 spent since: 4980.
+        c.execute(
+            "INSERT INTO snapshots (product_id, date, value) VALUES (1, '2026-11-01', '5000')",
+            [],
+        )
+        .unwrap();
         let (batch, view) = preview(
             &c,
             "Holiday",
@@ -1862,6 +1875,19 @@ mod tests {
             .query_row("SELECT id FROM goal_sources", [], |r| r.get(0))
             .unwrap();
 
+        // More than the account holds is refused, saying how much can go.
+        let err = preview(
+            &c,
+            "x",
+            changes(json!([{"op": "update", "entity": "goal_source", "id": source, "fields": {"amount": "4980.01"}}])),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("more than Current holds: 4980 EUR today, so at most 4980 EUR"),
+            "{err}"
+        );
+        preview(&c, "x", changes(json!([{"op": "update", "entity": "goal_source", "id": source, "fields": {"amount": "4980"}}]))).unwrap();
         // The same pair again is refused, pointing at the update.
         preview(&c, "x", changes(json!([{"op": "update", "entity": "goal_source", "id": source, "fields": {"amount": "1000"}}]))).unwrap();
         let err = preview(

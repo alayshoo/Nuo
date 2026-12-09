@@ -2,6 +2,7 @@ package com.alayshoo.nuo.finance
 
 import com.alayshoo.nuo.ui.theme.Series
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 
 /*
@@ -175,12 +176,16 @@ data class Commitment(
     val productId: Long,
     val currency: String,
     val committed: BigDecimal,
-    /** Its latest snapshot's value; null if it has none. */
+    /** What it holds today, its latest snapshot rolled on by the transactions since; null if nothing values it. */
     val value: BigDecimal?,
+    /** The last day on record behind [value]: its latest snapshot or a later transaction. */
     val valueDate: LocalDate?,
     /** How much more is promised than it holds; null unless over-committed. */
     val overBy: BigDecimal?,
 )
+
+/** What a product holds: its [value] today, and the last day on record behind it. */
+data class Held(val value: BigDecimal, val date: LocalDate)
 
 /** Everything in the ledger at once. Plain lists for now; Room comes later. */
 data class Ledger(
@@ -222,6 +227,42 @@ data class Ledger(
     fun goal(id: Long): Goal? = goals.firstOrNull { it.id == id }
 
     fun commitment(productId: Long): Commitment? = commitments.firstOrNull { it.productId == productId }
+
+    /**
+     * What [productId] holds today, to the cent, as the rest of the app values
+     * it: its latest snapshot plus the transactions since, so a sale after the
+     * snapshot counts. Null when nothing on record values it.
+     */
+    fun holds(productId: Long): Held? {
+        // Nothing of its own on record yet (all of it still to come): nothing to go by, as on the server.
+        val last = listOfNotNull(
+            snapshots.filter { it.productId == productId && it.date <= today }.maxOfOrNull { it.date },
+            transactions.filter { it.productId == productId && it.date <= today }.maxOfOrNull { it.date },
+        ).maxOrNull() ?: return null
+        val value = valuator.valueAt(productId, today)?.setScale(2, RoundingMode.HALF_UP) ?: return null
+        return Held(value, last)
+    }
+
+    /**
+     * Commitments and their sources' warnings measured against what each
+     * product [holds] on this ledger's [today], as the server measures them on
+     * its own day: so they stay right across midnight, after a change made
+     * here before the next fetch, and against an older server that read the
+     * latest snapshot alone.
+     */
+    fun valued(): Ledger {
+        if (commitments.isEmpty()) return this
+        val cs = commitments.map { c ->
+            // Nothing here values it: the server's figures stand.
+            val h = holds(c.productId) ?: return@map c
+            c.copy(value = h.value, valueDate = h.date, overBy = (c.committed - h.value).takeIf { it.signum() > 0 })
+        }
+        val over = cs.filter { it.overBy != null }.map { it.productId }.toSet()
+        return copy(
+            commitments = cs,
+            goals = goals.map { g -> g.copy(sources = g.sources.map { s -> s.copy(overCommitted = s.productId in over) }) },
+        )
+    }
 
     /** Every goal [productId] feeds, with how much of it each takes. */
     fun goalsFedBy(productId: Long): List<Pair<Goal, GoalSource>> =

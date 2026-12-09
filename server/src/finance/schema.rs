@@ -16,6 +16,7 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE INDEX records_proposal ON records (proposal_id);",
     GOAL_SOURCES_AND_FX,
     GOAL_SOURCE_UNITS,
+    HELD,
 ];
 
 const LEDGER: &str = "
@@ -335,6 +336,180 @@ SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
 FROM v_goal_sources gs
 JOIN v_products vp ON vp.id = gs.product_id
 LEFT JOIN v_latest_snapshots ls ON ls.product_id = gs.product_id
+GROUP BY gs.product_id;
+";
+
+/// What each product holds today, as the app values it (`valuation.rs`):
+/// its latest snapshot rolled on by the transactions since, so a sale after
+/// a snapshot counts; holdings roll on units at the latest known price, a
+/// trade's included. Goals are checked against it instead of the latest
+/// snapshot alone.
+const HELD: &str = "
+-- Products counted in units: a snapshot carries units, or there are no
+-- snapshots and a trade does.
+CREATE VIEW v_in_units AS
+SELECT p.id AS product_id
+FROM products p
+WHERE EXISTS (SELECT 1 FROM snapshots s WHERE s.product_id = p.id AND s.quantity IS NOT NULL)
+   OR (NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.product_id = p.id)
+       AND EXISTS (SELECT 1 FROM transactions t
+                   WHERE t.product_id = p.id AND CAST(t.quantity AS REAL) <> 0));
+
+-- Every price per unit on record for a holding: a snapshot's value over its
+-- units (over the units held that day, for one without them), or a trade's
+-- amount over its units. `ord` orders a day: units leaving, units arriving,
+-- then the balance; `tx_id` orders trades alike on one day, as entered (as
+-- the app and the server take the last of them).
+CREATE INDEX transactions_product_date ON transactions (product_id, date);
+
+CREATE VIEW v_price_points AS
+SELECT s.product_id, s.date, 2 AS ord, NULL AS tx_id, CAST(s.value AS REAL) / CAST(s.quantity AS REAL) AS price
+FROM snapshots s
+WHERE CAST(s.quantity AS REAL) <> 0
+UNION ALL
+SELECT product_id, date, 2, NULL, value / units FROM (
+    SELECT s.product_id, s.date, CAST(s.value AS REAL) AS value,
+           coalesce(
+               (SELECT CAST(q.quantity AS REAL)
+                       + (SELECT total(CAST(t.quantity AS REAL)) FROM transactions t
+                          WHERE t.product_id = q.product_id AND t.date > q.date AND t.date <= s.date)
+                FROM snapshots q
+                WHERE q.product_id = s.product_id AND q.quantity IS NOT NULL AND q.date < s.date
+                ORDER BY q.date DESC LIMIT 1),
+               (SELECT CAST(q.quantity AS REAL)
+                       - (SELECT total(CAST(t.quantity AS REAL)) FROM transactions t
+                          WHERE t.product_id = q.product_id AND t.date > s.date AND t.date <= q.date)
+                FROM snapshots q
+                WHERE q.product_id = s.product_id AND q.quantity IS NOT NULL AND q.date > s.date
+                ORDER BY q.date LIMIT 1)) AS units
+    FROM snapshots s
+    WHERE s.quantity IS NULL AND s.product_id IN (SELECT product_id FROM v_in_units))
+WHERE units <> 0
+UNION ALL
+SELECT t.product_id, t.date, CASE WHEN CAST(t.quantity AS REAL) < 0 THEN 0 ELSE 1 END, t.id,
+       abs(CAST(t.amount AS REAL) / CAST(t.quantity AS REAL))
+FROM transactions t
+WHERE CAST(t.quantity AS REAL) <> 0 AND CAST(t.amount AS REAL) <> 0
+  AND t.product_id IN (SELECT product_id FROM v_in_units);
+
+-- Each holding's price per unit today, when above 0: the latest on record,
+-- or the first one when every price is still to come.
+DROP VIEW v_unit_prices;
+CREATE VIEW v_unit_prices AS
+SELECT product_id, date, price FROM (
+    SELECT product_id, date, price,
+           row_number() OVER (
+               PARTITION BY product_id
+               ORDER BY date <= today DESC,
+                        CASE WHEN date <= today THEN date END DESC,
+                        CASE WHEN date <= today THEN ord END DESC,
+                        CASE WHEN date <= today THEN tx_id END DESC,
+                        date, ord, tx_id) AS n
+    FROM v_price_points, (SELECT date('now', 'localtime') AS today))
+WHERE n = 1 AND price > 0;
+
+-- What each product holds today, in its own currency, rounded to the cent;
+-- `value_date` is the last day on record behind it. NULL before anything is
+-- on record, or for a holding nothing prices.
+CREATE VIEW v_held AS
+WITH today AS (SELECT date('now', 'localtime') AS d),
+base AS (
+    SELECT p.id AS product_id, a.is_liability,
+           p.id IN (SELECT product_id FROM v_in_units) AS in_units,
+           (SELECT max(date) FROM (
+                SELECT date FROM snapshots WHERE product_id = p.id AND date <= (SELECT d FROM today)
+                UNION ALL
+                SELECT date FROM transactions WHERE product_id = p.id AND date <= (SELECT d FROM today)))
+               AS value_date
+    FROM products p JOIN asset_classes a ON a.id = p.asset_class_id
+),
+measured AS (
+    SELECT b.*,
+        -- Money: the latest balance plus the flows since; else the next one
+        -- less the flows before it; else the flows alone.
+        coalesce(
+            (SELECT CAST(s.value AS REAL)
+                    + (SELECT total(CASE WHEN b.is_liability THEN -CAST(t.amount AS REAL) ELSE CAST(t.amount AS REAL) END)
+                       FROM transactions t
+                       WHERE t.product_id = b.product_id AND t.date > s.date AND t.date <= (SELECT d FROM today))
+             FROM snapshots s WHERE s.product_id = b.product_id AND s.date <= (SELECT d FROM today)
+             ORDER BY s.date DESC LIMIT 1),
+            (SELECT CAST(s.value AS REAL)
+                    - (SELECT total(CASE WHEN b.is_liability THEN -CAST(t.amount AS REAL) ELSE CAST(t.amount AS REAL) END)
+                       FROM transactions t
+                       WHERE t.product_id = b.product_id AND t.date > (SELECT d FROM today) AND t.date <= s.date)
+             FROM snapshots s WHERE s.product_id = b.product_id AND s.date > (SELECT d FROM today)
+             ORDER BY s.date LIMIT 1),
+            (SELECT total(CASE WHEN b.is_liability THEN -CAST(t.amount AS REAL) ELSE CAST(t.amount AS REAL) END)
+             FROM transactions t WHERE t.product_id = b.product_id AND t.date <= (SELECT d FROM today))
+        ) AS money,
+        -- Units the same way, from the snapshots that carry them.
+        coalesce(
+            (SELECT CAST(s.quantity AS REAL)
+                    + (SELECT total(CAST(t.quantity AS REAL)) FROM transactions t
+                       WHERE t.product_id = b.product_id AND t.date > s.date AND t.date <= (SELECT d FROM today))
+             FROM snapshots s
+             WHERE s.product_id = b.product_id AND s.quantity IS NOT NULL AND s.date <= (SELECT d FROM today)
+             ORDER BY s.date DESC LIMIT 1),
+            (SELECT CAST(s.quantity AS REAL)
+                    - (SELECT total(CAST(t.quantity AS REAL)) FROM transactions t
+                       WHERE t.product_id = b.product_id AND t.date > (SELECT d FROM today) AND t.date <= s.date)
+             FROM snapshots s
+             WHERE s.product_id = b.product_id AND s.quantity IS NOT NULL AND s.date > (SELECT d FROM today)
+             ORDER BY s.date LIMIT 1),
+            -- A holding sold before the ledger saw it bought opens with the
+            -- least that keeps it at or above zero units at the end of each day.
+            (SELECT total(CAST(t.quantity AS REAL)) FROM transactions t
+             WHERE t.product_id = b.product_id AND t.date <= (SELECT d FROM today))
+            - (SELECT min(0, coalesce(min(c), 0)) FROM (
+                   SELECT sum(dq) OVER (ORDER BY date) AS c FROM (
+                       SELECT date, total(CAST(quantity AS REAL)) AS dq FROM transactions
+                       WHERE product_id = b.product_id GROUP BY date)))
+        ) AS units
+    FROM base b
+)
+SELECT m.product_id,
+       CASE WHEN m.value_date IS NULL THEN NULL
+            WHEN NOT m.in_units THEN round(m.money, 2)
+            WHEN round(m.units, 9) = 0 THEN 0.0
+            ELSE round(m.units * up.price, 2) END AS value,
+       m.value_date,
+       CASE WHEN m.in_units THEN m.units END AS units
+FROM measured m
+-- The latest price as it is, below 0 too (an account worth less than nothing
+-- is valued so, as the app does); v_unit_prices keeps only prices above 0.
+LEFT JOIN (
+    SELECT product_id, price FROM (
+        SELECT product_id, price,
+               row_number() OVER (
+                   PARTITION BY product_id
+                   ORDER BY date <= today DESC,
+                            CASE WHEN date <= today THEN date END DESC,
+                            CASE WHEN date <= today THEN ord END DESC,
+                            CASE WHEN date <= today THEN tx_id END DESC,
+                            date, ord, tx_id) AS n
+        FROM v_price_points, (SELECT date('now', 'localtime') AS today))
+    WHERE n = 1) up ON up.product_id = m.product_id;
+
+DROP VIEW v_commitments;
+CREATE VIEW v_commitments AS
+SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
+       count(*) AS goals, round(total(gs.worth), 2) AS committed,
+       h.value AS value, h.value_date AS value_date,
+       -- Summed before rounding, so units split between goals add up to what
+       -- the product holds; in cents, so floating-point sums don't flag an
+       -- exact commitment.
+       h.value IS NOT NULL
+         AND round(total(gs.worth) * 100) > round(h.value * 100)
+         AS over_committed
+FROM (SELECT g.product_id,
+             CASE WHEN g.units IS NOT NULL AND up.price IS NOT NULL
+                  THEN CAST(g.units AS REAL) * up.price
+                  ELSE CAST(g.amount AS REAL) END AS worth
+      FROM goal_sources g
+      LEFT JOIN v_unit_prices up ON up.product_id = g.product_id) gs
+JOIN v_products vp ON vp.id = gs.product_id
+LEFT JOIN v_held h ON h.product_id = gs.product_id
 GROUP BY gs.product_id;
 ";
 

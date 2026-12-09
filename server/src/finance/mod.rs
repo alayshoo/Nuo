@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod model;
 pub mod schema;
 pub mod strata;
+pub mod valuation;
 
 /// An empty finance database with every migration, for tests.
 #[cfg(test)]

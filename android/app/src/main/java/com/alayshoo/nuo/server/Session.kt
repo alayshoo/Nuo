@@ -619,7 +619,7 @@ class Session(
     private fun updateLedger(change: (Ledger) -> Ledger) {
         edits++
         // A demo works out goals as the server would: any change can move what a goal has saved.
-        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger).let { l -> if (demoMode) GoalMath.recompute(l) else l }) }
+        (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger).let { l -> if (demoMode) GoalMath.recompute(l) else l.valued() }) }
         followCurrency()
     }
 

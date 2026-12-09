@@ -53,7 +53,7 @@ object LedgerJson {
             commitments = list("commitments").map(::commitment),
             fx = (o["fx"] as? JsonObject)?.let(::fx) ?: Fx.None,
             currency = currency,
-        )
+        ).valued()
     }
 
     fun institution(o: JsonObject) =

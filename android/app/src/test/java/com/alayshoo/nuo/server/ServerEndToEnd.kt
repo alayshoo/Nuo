@@ -124,12 +124,16 @@ class ServerEndToEnd {
         assertTrue(api.ledger().transactions.none { it.id == lunch.id })
         assertEquals(BigDecimal("1250.5"), snap.value)
         assertEquals("Statement", snap.note)
-        // The account feeds the goal: saved follows the source, and promising more than it holds is flagged.
+        // The account feeds the goal: saved follows the source, and promising more than it holds is refused.
         val fed = api.setGoalSource(goal.id, acct.id, BigDecimal("200"))
         assertEquals(0, BigDecimal("200").compareTo(fed.saved))
         assertEquals(acct.id, fed.sources.single().productId)
-        val over = api.setGoalSource(goal.id, acct.id, BigDecimal("2000"))
-        assertTrue(over.sources.single().overCommitted)
+        val refused = try { api.setGoalSource(goal.id, acct.id, BigDecimal("2000")); null } catch (e: ServerError) { e.code }
+        assertEquals("invalid_goal", refused)
+        // When the account later holds less than it was promised for, the goal is flagged.
+        api.setGoalSource(goal.id, acct.id, BigDecimal("1000"))
+        api.saveSnapshot(snap.copy(value = BigDecimal("250.50")))
+        assertTrue(api.ledger().goals.single { it.id == goal.id }.sources.single().overCommitted)
         val c = api.ledger().commitments.single { it.productId == acct.id }
         assertEquals(0, BigDecimal("749.5").compareTo(c.overBy))
         assertEquals(0, api.removeGoalSource(goal.id, acct.id).sources.size)
