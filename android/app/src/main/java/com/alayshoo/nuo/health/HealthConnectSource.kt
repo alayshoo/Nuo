@@ -49,7 +49,10 @@ import java.time.LocalDate
 import java.time.ZoneId
 import android.util.Log
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
@@ -92,25 +95,30 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         return types.map { HealthPermission.getReadPermission(it) }.toSet() + history
     }
 
-    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int): HealthData = coroutineScope {
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (done: Int, total: Int) -> Unit): HealthData = coroutineScope {
         val start = today.minusDays(days - 1L)
         val began = System.nanoTime()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
         val values = mutableMapOf<HealthMetric, List<DayValue>>()
+        // Every read is a step, counted before any starts, so the screen can say how far along it is.
+        val steps = mutableListOf<Deferred<*>>()
+        val finished = AtomicInteger()
+        fun <T> step(block: suspend () -> T): Deferred<T> =
+            async(start = CoroutineStart.LAZY) { try { block() } finally { progress(finished.incrementAndGet(), steps.size) } }.also { steps += it }
 
         // Cumulative types, one aggregation per record type.
         val sums = Sums.filter { can(it.type) }.map { s ->
-            async { attempt { daily(s.metrics.map { it.second }.toSet(), start, today) }?.let { s to it } }
+            step { attempt { daily(s.metrics.map { it.second }.toSet(), start, today) }?.let { s to it } }
         }
-        val heart = if (can(HeartRateRecord::class)) async { attempt { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) } } else null
+        val heart = if (can(HeartRateRecord::class)) step { attempt { daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), start, today) } } else null
 
         // Measured types, read as records.
         val measured = Measures.filter { can(it.type) }.map { m ->
-            async { attempt { m.read(this@HealthConnectSource, start, today) }.orEmpty() }
+            step { attempt { m.read(this@HealthConnectSource, start, today) }.orEmpty() }
         }
-        val sleep = if (can(SleepSessionRecord::class)) async { attempt { nights(start, today) }.orEmpty() } else null
-        val workouts = if (can(ExerciseSessionRecord::class)) async { attempt { workouts(start, today) }.orEmpty() } else null
-        val mindful = if (can(MindfulnessSessionRecord::class)) async {
+        val sleep = if (can(SleepSessionRecord::class)) step { attempt { nights(start, today) }.orEmpty() } else null
+        val workouts = if (can(ExerciseSessionRecord::class)) step { attempt { workouts(start, today) }.orEmpty() } else null
+        val mindful = if (can(MindfulnessSessionRecord::class)) step {
             attempt {
                 records(MindfulnessSessionRecord::class, start, today)
                     .groupBy { date(it.startTime) }
@@ -118,7 +126,9 @@ class HealthConnectSource(private val context: Context) : HealthSource {
                     .sortedBy { it.date }
             }.orEmpty()
         } else null
-        val cycle = async { cycle(granted, start, today) }
+        val cycle = step { cycle(granted, start, today) }
+        progress(0, steps.size)
+        steps.forEach { it.start() }
 
         sums.awaitAll().filterNotNull().forEach { (s, groups) ->
             s.metrics.forEach { (metric, aggregate, convert) ->

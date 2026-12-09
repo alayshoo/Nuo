@@ -119,10 +119,18 @@ object DemoHealth {
     }
 }
 
-/** A Health Connect that already said yes, with the demo year in it. */
-class DemoHealthSource(private val data: HealthData = DemoHealth.data(), private val state: HealthAvailability = HealthAvailability.Available, private val allowed: Boolean = true) : HealthSource {
+/** A Health Connect that already said yes, with the demo year in it. With [stuckAt], the read gets that far and waits. */
+class DemoHealthSource(
+    private val data: HealthData = DemoHealth.data(),
+    private val state: HealthAvailability = HealthAvailability.Available,
+    private val allowed: Boolean = true,
+    private val stuckAt: Pair<Int, Int>? = null,
+) : HealthSource {
     override suspend fun wanted() = setOf("android.permission.health.READ_STEPS", "android.permission.health.READ_SLEEP")
     override suspend fun availability() = state
     override suspend fun granted() = if (allowed) wanted() else emptySet()
-    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int) = data
+    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (Int, Int) -> Unit): HealthData {
+        stuckAt?.let { (done, total) -> progress(done, total); kotlinx.coroutines.awaitCancellation() }
+        return data
+    }
 }
