@@ -132,7 +132,8 @@ fun RangeBars(buckets: List<Bucket>, color: Color, modifier: Modifier = Modifier
                 }
             }
             if (!ends && b.value != null) drawCircle(color.copy(alpha = if (last) 1f else 0.75f), w / 2 * 0.9f, Offset(cx, y(b.value)))
-            if (b.value == null && b.low == null) drawCircle(color.copy(alpha = 0.2f), 2.dp.toPx(), Offset(cx, size.height / 2))
+            // A day with nothing gets a faint dot at the foot, except where readings are occasional anyway (blood pressure).
+            if (!ends && b.value == null && b.low == null) drawCircle(color.copy(alpha = 0.2f), 2.dp.toPx(), Offset(cx, size.height - 2.dp.toPx()))
         }
     }
 }

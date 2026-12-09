@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -110,9 +111,11 @@ class HealthShots {
         compose.onNodeWithContentDescription("Health").performTouchInput { longClick() }
         advance(2_000)
         save("light_10_arrange")
-        compose.onNodeWithTag("health").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
-        compose.onNodeWithTag("health").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
-        advance(2_000)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Add widget").performScrollTo()
+        compose.mainClock.autoAdvance = false
+        advance(1_000)
+        save("light_10b_arrange_end")
         compose.onNodeWithText("Add widget").performClick()
         advance(1_500)
         save("light_11_picker")

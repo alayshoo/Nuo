@@ -98,13 +98,21 @@ private fun Panel(area: HealthArea, modifier: Modifier = Modifier, content: @Com
 }
 
 @Composable
-private fun Stats(area: HealthArea, items: List<Pair<String, String>>) {
+private fun Stats(area: HealthArea, items: List<Pair<String, String>>) = StatsWith(area, items.map { (l, v) -> Triple(l, v, "") })
+
+/** As [Stats], for a metric: the figure, its unit small after it, or left off where it would crowd the tile. */
+@Composable
+private fun MetricStats(area: HealthArea, metric: HealthMetric, items: List<Pair<String, Double>>) =
+    StatsWith(area, items.map { (l, v) -> Triple(l, metric.figure(v), metric.unitAfter(v).takeIf { it.length <= 4 }.orEmpty()) })
+
+@Composable
+private fun StatsWith(area: HealthArea, items: List<Triple<String, String, String>>) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items.forEach { (label, value) ->
+        items.forEach { (label, value, unit) ->
             Panel(area, Modifier.weight(1f)) {
                 Quiet(label)
                 Spacer(Modifier.height(2.dp))
-                Text(value, style = FigureSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Figure(value, unit, FigureSmall)
             }
         }
     }
@@ -157,18 +165,18 @@ private fun ColumnScope.metricDetail(metric: HealthMetric, range: HealthRange, t
     val stats = buildList {
         when (metric.daily) {
             Daily.Sum -> {
-                range.average(metric)?.let { add("A day" to metric.format(it)) }
-                range.total(metric)?.let { add("In ${range.period.label}" to metric.format(it)) }
-                range.highest(metric)?.let { add("Best day" to metric.format(it)) }
+                range.average(metric)?.let { add("A day" to it) }
+                range.total(metric)?.let { add("In ${range.period.label}" to it) }
+                range.highest(metric)?.let { add("Best day" to it) }
             }
             else -> {
-                range.average(metric)?.let { add("Average" to metric.format(it)) }
-                range.lowest(metric)?.let { add("Lowest" to metric.format(it)) }
-                range.highest(metric)?.let { add("Highest" to metric.format(it)) }
+                range.average(metric)?.let { add("Average" to it) }
+                range.lowest(metric)?.let { add("Lowest" to it) }
+                range.highest(metric)?.let { add("Highest" to it) }
             }
         }
     }
-    if (stats.isNotEmpty()) Stats(metric.area, stats)
+    if (stats.isNotEmpty()) MetricStats(metric.area, metric, stats)
     val buckets = range.buckets(metric).filter { it.value != null }.asReversed()
     if (buckets.isNotEmpty()) {
         SectionTitle(when (range.period) { HealthPeriod.HalfYear -> "By week"; HealthPeriod.Year -> "By month"; else -> "By day" })

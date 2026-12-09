@@ -316,12 +316,12 @@ private fun androidx.compose.foundation.layout.ColumnScope.StatBody(widget: Heal
     val latest = headline(data, metric)!!
     val small = widget.w == 1
     val caption = if (metric == HealthMetric.Sleep) "Last night" else dayLabel(latest.date, data.today)
-    AreaTitle(metric.area, metric.label)
+    // One row high there's room for the title and the figure only: when it was goes beside the title.
+    AreaTitle(metric.area, metric.label, trailing = if (widget.h == 1 && !small) caption else null)
     if (widget.h == 1) Spacer(Modifier.weight(1f)) else Spacer(Modifier.height(4.dp))
     Figure(metric.figure(latest.value), if (small) "" else metric.unitAfter(latest.value), if (small) FigureSmall else FigureLarge)
     if (widget.h == 1) {
-        if (!small) Quiet(listOfNotNull(caption, rangeNote(range, metric)).joinToString("  ·  "))
-        else Quiet(metric.unitAfter(latest.value).ifEmpty { caption })
+        if (small) Quiet(metric.unitAfter(latest.value).ifEmpty { caption })
     } else {
         Quiet(caption)
         Spacer(Modifier.height(10.dp))
@@ -361,7 +361,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.NightBody(widget: Hea
 
 @Composable
 internal fun StageLegend(night: Night) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(SleepStage.Deep, SleepStage.Light, SleepStage.Rem, SleepStage.Awake).forEach { s ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(s.color))
@@ -406,6 +407,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.WorkoutsBody(widget: 
                 Text(w.title ?: w.type, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Quiet(dayLabel(w.date, data.today))
             }
+            Spacer(Modifier.width(8.dp))
             Text(hoursMinutes(w.length), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
         }
     }
