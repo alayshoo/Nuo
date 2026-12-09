@@ -244,8 +244,10 @@ data class Ledger(
 
     /**
      * Commitments and their sources' warnings measured against what each
-     * product [holds] today. The server only reads the latest snapshot, so a
-     * sale or a deposit since would otherwise go unseen.
+     * product [holds] on this ledger's [today], as the server measures them on
+     * its own day: so they stay right across midnight, after a change made
+     * here before the next fetch, and against an older server that read the
+     * latest snapshot alone.
      */
     fun valued(): Ledger {
         if (commitments.isEmpty()) return this

@@ -1,7 +1,6 @@
 package com.alayshoo.nuo.finance
 
 import java.math.BigDecimal
-import java.math.MathContext
 import java.math.RoundingMode
 
 /**
@@ -11,13 +10,11 @@ import java.math.RoundingMode
  */
 object GoalMath {
     /**
-     * The product's latest price per unit: the value over the quantity of its
-     * latest snapshot that has one, as the server works it out. Null without.
+     * The product's price per unit today, as the server and the rest of the
+     * app work it out: the latest of its snapshots' and trades' prices. Null
+     * for a product not counted in units.
      */
-    fun unitPrice(l: Ledger, productId: Long): BigDecimal? =
-        l.snapshots.filter { it.productId == productId && it.quantity != null && it.quantity.signum() != 0 }
-            .maxByOrNull { it.date }?.let { it.value.divide(it.quantity, MathContext.DECIMAL128) }
-            ?.takeIf { it.signum() > 0 }
+    fun unitPrice(l: Ledger, productId: Long): BigDecimal? = l.valuator.unitPriceAt(productId, l.today)
 
     /** [units] at [price] each, to the cent. */
     fun worth(units: BigDecimal, price: BigDecimal): BigDecimal = units.multiply(price).setScale(2, RoundingMode.HALF_UP)

@@ -413,6 +413,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_model_sees_what_a_holding_holds_after_a_sale() {
+        let (_dir, vaults) = vaults();
+        vaults
+            .with_conn(Domain::Finance, |c| {
+                c.execute_batch(
+                    "INSERT INTO institutions (id, name, type, created_at) VALUES (901, 'Test broker 901', 'broker', 0);
+                     INSERT INTO asset_classes (id, name, series) VALUES (901, 'Test ETFs 901', 'jade');
+                     INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+                       VALUES (901, 901, 901, 'ETF', 'EUR', 0);
+                     INSERT INTO snapshots (product_id, date, value, quantity) VALUES (901, '2026-01-01', '300', '3');
+                     INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+                       VALUES (901, '2026-01-15', '-46.20', 'Sell', 'trade', '-0.44', 0);
+                     INSERT INTO goals (id, name, target, currency, series, created_at)
+                       VALUES (901, 'House', '10000', 'EUR', 'teal', 0);
+                     INSERT INTO goal_sources (goal_id, product_id, amount, currency, units)
+                       VALUES (901, 901, '315', 'EUR', '3');",
+                )
+            })
+            .unwrap();
+        let mut ctx = ctx(&vaults);
+        let r = FinanceQuery
+            .call(&mut ctx, json!({"sql": "SELECT value, round(units, 2), value_date FROM v_held WHERE product_id = 901"}))
+            .await
+            .unwrap();
+        assert_eq!(r["rows"], json!([[268.8, 2.56, "2026-01-15"]]), "{r}");
+        let r = FinanceQuery
+            .call(
+                &mut ctx,
+                json!({"sql": "SELECT price FROM v_unit_prices WHERE product_id = 901"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["rows"], json!([[105.0]]), "{r}");
+        // Three units promised, 2.56 left.
+        let r = FinanceQuery
+            .call(&mut ctx, json!({"sql": "SELECT committed, value, over_committed FROM v_commitments WHERE product_id = 901"}))
+            .await
+            .unwrap();
+        assert_eq!(r["rows"], json!([[315.0, 268.8, 1]]), "{r}");
+    }
+
+    #[tokio::test]
     async fn many_rows_are_previewed_or_saved() {
         let (_dir, vaults) = vaults();
         let mut ctx = ctx(&vaults);

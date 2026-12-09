@@ -817,7 +817,7 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
 }
 
 /** What an account holds today (its latest snapshot and the transactions since), and what other goals than [goalId] already take from it. */
-private class Room(ledger: Ledger, goalId: Long, productId: Long) {
+internal class Room(ledger: Ledger, goalId: Long, productId: Long) {
     val held = ledger.holds(productId)
     val elsewhere: BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
         .fold(BigDecimal.ZERO, BigDecimal::add)
@@ -827,14 +827,15 @@ private class Room(ledger: Ledger, goalId: Long, productId: Long) {
 
 /**
  * How an account's share can be counted in units (shares, fund units) at its
- * latest price, as the server prices them. Null [price] when no snapshot has
- * a quantity: then it can only be an amount.
+ * latest price, as the server prices them. Null [price] when nothing prices
+ * its units: then it can only be an amount.
  */
-private class Pricing(ledger: Ledger, productId: Long) {
+internal class Pricing(ledger: Ledger, productId: Long) {
     val price: BigDecimal? = GoalMath.unitPrice(ledger, productId)?.takeIf { it.signum() > 0 }
-    /** Decimals its units come in: whole ones, unless a snapshot holds a fraction. */
-    val scale: Int = ledger.snapshots.filter { it.productId == productId }
-        .mapNotNull { it.quantity?.stripTrailingZeros()?.scale()?.coerceIn(0, 6) }.maxOrNull() ?: 0
+    /** Decimals its units come in: whole ones, unless a snapshot or a trade holds a fraction. */
+    val scale: Int = (ledger.snapshots.filter { it.productId == productId }.mapNotNull { it.quantity } +
+        ledger.transactions.filter { it.productId == productId }.mapNotNull { it.quantity })
+        .maxOfOrNull { it.stripTrailingZeros().scale().coerceIn(0, 6) } ?: 0
     fun units(amount: BigDecimal, rounding: RoundingMode = RoundingMode.DOWN): BigDecimal =
         amount.divide(price!!, scale, rounding).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
     fun worth(units: BigDecimal): BigDecimal = GoalMath.worth(units, price!!)

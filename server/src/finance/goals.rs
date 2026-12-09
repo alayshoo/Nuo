@@ -5,9 +5,11 @@
 //! stands now: a fixed amount in the product's currency, not a share of its
 //! value. Setting a source's amount to 0 removes it. What a goal has saved is
 //! the sum of its sources, each converted to the goal's currency at the
-//! latest exchange rate. A product whose latest value is below what its
-//! sources commit, across all goals, is over-committed: the user should
-//! lower some of them.
+//! latest exchange rate. A product that holds less than its sources commit,
+//! across all goals, is over-committed: the user should lower some of them.
+//! What it holds is valued as the app does (see `valuation`): its latest
+//! snapshot rolled on by the transactions since, so a sale after the
+//! snapshot counts.
 
 use std::{collections::HashMap, str::FromStr};
 
@@ -15,8 +17,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use chrono::NaiveDate;
+
 use super::fx::{self, Latest};
 use super::model::Series;
+use super::valuation;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Goal {
@@ -51,11 +56,11 @@ pub struct Source {
     pub currency: String,
     /// `amount` in the goal's currency, to the cent; None without a rate.
     pub amount_in_goal_currency: Option<String>,
-    /// The product's latest value is below what all its sources commit.
+    /// The product holds less than all its sources commit.
     pub over_committed: bool,
 }
 
-/// What a product commits to goals, against its latest value.
+/// What a product commits to goals, against what it holds.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Commitment {
     pub product_id: i64,
@@ -63,7 +68,9 @@ pub struct Commitment {
     pub currency: String,
     /// The sum of its sources' amounts, across goals.
     pub committed: String,
-    /// Its latest snapshot's value and date; None if it has none.
+    /// What it holds today (its latest snapshot rolled on by the
+    /// transactions since), to the cent, and the last day on record behind
+    /// that; None when nothing values it.
     pub value: Option<String>,
     pub value_date: Option<String>,
     /// How far `committed` is above `value`; None when it isn't.
@@ -115,14 +122,22 @@ const NO_SAVED: &str =
 /// Every goal with its sources, oldest first, and what each product feeding
 /// them commits.
 pub fn list_all(conn: &Connection) -> rusqlite::Result<(Vec<Goal>, Vec<Commitment>)> {
+    list_all_on(conn, today())
+}
+
+/// [`list_all`] with products valued on `today`.
+pub fn list_all_on(
+    conn: &Connection,
+    today: NaiveDate,
+) -> rusqlite::Result<(Vec<Goal>, Vec<Commitment>)> {
     let latest = Latest::load(conn)?;
-    let commitments = commitments(conn)?;
+    let commitments = commitments(conn, today)?;
     let over: HashMap<i64, bool> = commitments
         .iter()
         .map(|c| (c.product_id, c.over_by.is_some()))
         .collect();
     let mut sources: HashMap<i64, Vec<(Source, Decimal)>> = HashMap::new();
-    for r in source_rows(conn)? {
+    for r in source_rows(conn, today)? {
         sources.entry(r.goal_id).or_default().push((
             Source {
                 id: r.id,
@@ -177,14 +192,11 @@ fn with_sources(mut goal: Goal, sources: Vec<(Source, Decimal)>, latest: &Latest
     goal
 }
 
-/// Products that feed goals: the sum of their sources against their latest
-/// value, compared exactly.
-pub fn commitments(conn: &Connection) -> rusqlite::Result<Vec<Commitment>> {
-    let mut rows = source_rows(conn)?;
+/// Products that feed goals: the sum of their sources against what each
+/// holds on `today`, compared exactly.
+pub fn commitments(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Commitment>> {
+    let mut rows = source_rows(conn, today)?;
     rows.sort_by_key(|r| (r.product_id, r.id));
-    let mut latest = conn.prepare(
-        "SELECT value, date FROM snapshots WHERE product_id = ?1 ORDER BY date DESC LIMIT 1",
-    )?;
     let mut out: Vec<(Commitment, Decimal)> = Vec::new();
     for r in rows {
         let (product_id, currency, amount) = (r.product_id, r.currency, r.amount);
@@ -194,15 +206,13 @@ pub fn commitments(conn: &Connection) -> rusqlite::Result<Vec<Commitment>> {
                 *sum = sum.checked_add(amount).unwrap_or(Decimal::MAX)
             }
             _ => {
-                let (value, value_date) = latest
-                    .query_row([product_id], |r| {
-                        Ok((
-                            r.get::<_, Option<String>>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                        ))
-                    })
-                    .optional()?
-                    .unwrap_or((None, None));
+                let (value, value_date) = match valuation::held(conn, product_id, today)? {
+                    Some(h) => (
+                        Some(h.value.normalize().to_string()),
+                        Some(h.date.format("%Y-%m-%d").to_string()),
+                    ),
+                    None => (None, None),
+                };
                 out.push((
                     Commitment {
                         product_id,
@@ -249,7 +259,7 @@ struct SourceRow {
     amount: Decimal,
 }
 
-fn source_rows(conn: &Connection) -> rusqlite::Result<Vec<SourceRow>> {
+fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<SourceRow>> {
     let mut stmt = conn.prepare(
         "SELECT gs.id, gs.goal_id, gs.product_id, gs.amount, p.currency, gs.units
          FROM goal_sources gs JOIN products p ON p.id = gs.product_id ORDER BY gs.id",
@@ -266,14 +276,14 @@ fn source_rows(conn: &Connection) -> rusqlite::Result<Vec<SourceRow>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut prices: HashMap<i64, Option<(Decimal, Decimal)>> = HashMap::new();
+    let mut prices: HashMap<i64, Option<Decimal>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for (id, goal_id, product_id, amount, currency, units) in rows {
         let stored = decimal(&amount).unwrap_or_default();
         let amount = match units.as_deref().and_then(decimal) {
             Some(u) => {
                 if let std::collections::hash_map::Entry::Vacant(e) = prices.entry(product_id) {
-                    e.insert(unit_price(conn, product_id)?);
+                    e.insert(valuation::unit_price(conn, product_id, today)?);
                 }
                 prices[&product_id]
                     .and_then(|p| worth(u, p))
@@ -293,33 +303,14 @@ fn source_rows(conn: &Connection) -> rusqlite::Result<Vec<SourceRow>> {
     Ok(out)
 }
 
-/// The value and quantity of the product's latest snapshot that has a
-/// quantity: its price per unit is one over the other.
-fn unit_price(conn: &Connection, product_id: i64) -> rusqlite::Result<Option<(Decimal, Decimal)>> {
-    let mut stmt = conn.prepare(
-        "SELECT value, quantity FROM snapshots
-         WHERE product_id = ?1 AND quantity IS NOT NULL ORDER BY date DESC",
-    )?;
-    let rows = stmt.query_map([product_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
-    for row in rows {
-        let (value, quantity) = row?;
-        if let (Some(v), Some(q)) = (decimal(&value), decimal(&quantity))
-            && !q.is_zero()
-        {
-            // A price of 0 or below prices nothing.
-            return Ok(
-                (v.is_sign_positive() == q.is_sign_positive() && !v.is_zero()).then_some((v, q)),
-            );
-        }
-    }
-    Ok(None)
+/// `units` at `price` each, to the cent; None if it overflows.
+fn worth(units: Decimal, price: Decimal) -> Option<Decimal> {
+    Some(fx::cents(price.checked_mul(units)?))
 }
 
-/// `units` at value / quantity each, to the cent; None if it overflows.
-fn worth(units: Decimal, (value, quantity): (Decimal, Decimal)) -> Option<Decimal> {
-    Some(fx::cents(value.checked_mul(units)?.checked_div(quantity)?))
+/// The day goals are valued on.
+fn today() -> NaiveDate {
+    chrono::Local::now().date_naive()
 }
 
 pub fn create(conn: &Connection, new: NewGoal, now: i64) -> Result<Goal, GoalError> {
@@ -395,7 +386,7 @@ pub fn set_source(
 
 /// [`set_source`], or with `units` the source commits that many units of the product instead,
 /// and is worth them at its latest unit price: `amount` is then only kept
-/// for a product with no snapshot that has a quantity (it may be 0 when the
+/// for a product nothing prices (no snapshot or trade with a quantity; it may be 0 when the
 /// product has one). Units of 0 remove the source.
 ///
 /// Debts can't feed goals, and an archived product can't start to (one that
@@ -429,12 +420,12 @@ pub fn set_source_units(
         amount = if u.is_zero() {
             Decimal::ZERO
         } else {
-            match unit_price(conn, product_id)? {
+            match valuation::unit_price(conn, product_id, today())? {
                 Some(p) => worth(u, p)
                     .ok_or_else(|| GoalError::Invalid("units are too many to price".into()))?,
                 None if amount.is_zero() => {
                     return Err(GoalError::Invalid(
-                        "this product has no snapshot with a quantity to price its units: give an amount too".into(),
+                        "nothing prices this product's units (no snapshot or trade with a quantity): give an amount too".into(),
                     ));
                 }
                 None => amount,
@@ -891,17 +882,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(view, 411.52);
-        // A snapshot without a quantity doesn't change the price.
+        // A snapshot without a quantity values the 12 units held then: 2000 / 12 each.
         c.execute(
             "INSERT INTO snapshots (product_id, date, value) VALUES (5, '2026-12-05', '2000')",
             [],
         )
         .unwrap();
-        assert_eq!(get(&c, g.id).unwrap().unwrap().saved, "411.52");
+        assert_eq!(get(&c, g.id).unwrap().unwrap().saved, "666.67");
         // More units than held is over-committed.
-        set_source_units(&c, g.id, 5, "0", Some("19")).unwrap();
+        set_source_units(&c, g.id, 5, "0", Some("12")).unwrap();
         assert!(list_all(&c).unwrap().1[0].over_by.is_none());
-        set_source_units(&c, g.id, 5, "0", Some("25")).unwrap();
+        set_source_units(&c, g.id, 5, "0", Some("12.01")).unwrap();
         assert!(list_all(&c).unwrap().1[0].over_by.is_some());
         // Back to a fixed amount.
         let g = set_source(&c, g.id, 5, "300").unwrap().unwrap();
@@ -1050,5 +1041,199 @@ mod tests {
             .query_row("SELECT count(*) FROM v_goal_sources", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 3);
+    }
+
+    /// A day `n` days before the real today, which the views value on.
+    fn ago(n: i64) -> String {
+        (chrono::Local::now().date_naive() - chrono::Duration::days(n))
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    /// Product 5, an ETF: 3 units on a snapshot, then 0.44 sold at 105, so 2.56 are left, worth 268.80.
+    fn etf(c: &Connection) {
+        holdings(c);
+        c.execute_batch(&format!(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (5, 1, 1, 'ETF', 'EUR', 0);
+             INSERT INTO snapshots (product_id, date, value, quantity) VALUES (5, '{}', '300', '3');
+             INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+               VALUES (5, '{}', '-46.20', 'Sell', 'trade', '-0.44', 0);",
+            ago(30),
+            ago(10),
+        ))
+        .unwrap();
+    }
+
+    /// Over-commitment per product, from the API and from the model's view, which must agree.
+    fn over(c: &Connection) -> Vec<(i64, Option<String>)> {
+        let (goals, commitments) = list_all(c).unwrap();
+        let flags: HashMap<i64, bool> = commitments
+            .iter()
+            .map(|x| (x.product_id, x.over_by.is_some()))
+            .collect();
+        for s in goals.iter().flat_map(|g| &g.sources) {
+            assert_eq!(
+                s.over_committed, flags[&s.product_id],
+                "source of {}",
+                s.product_id
+            );
+        }
+        let view: Vec<(i64, bool)> = c
+            .prepare("SELECT product_id, over_committed FROM v_commitments ORDER BY product_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut api: Vec<(i64, bool)> = flags.into_iter().collect();
+        api.sort();
+        assert_eq!(view, api, "v_commitments disagrees with the API");
+        commitments
+            .into_iter()
+            .map(|x| (x.product_id, x.over_by))
+            .collect()
+    }
+
+    #[test]
+    fn a_sale_after_the_snapshot_leaves_nothing_to_commit() {
+        let c = db();
+        holdings(&c);
+        c.execute_batch(&format!(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (6, 1, 1, 'Fund', 'EUR', 0);
+             INSERT INTO snapshots (product_id, date, value, quantity) VALUES (6, '{}', '343.64', '4');",
+            ago(30)
+        ))
+        .unwrap();
+        let g = create(&c, new("Trip", "1000"), 0).unwrap();
+        set_source(&c, g.id, 6, "343.64").unwrap();
+        assert_eq!(over(&c), [(6, None)]);
+        // Sold in full: what it held is gone.
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+             VALUES (6, ?1, '-350', 'Sell', 'trade', '-4', 0)",
+            [ago(5)],
+        )
+        .unwrap();
+        assert_eq!(over(&c), [(6, Some("343.64".into()))]);
+        let (_, commitments) = list_all(&c).unwrap();
+        assert_eq!(
+            (
+                commitments[0].value.as_deref(),
+                commitments[0].value_date.clone()
+            ),
+            (Some("0"), Some(ago(5)))
+        );
+    }
+
+    #[test]
+    fn committing_more_units_than_are_left_is_over() {
+        let c = db();
+        etf(&c);
+        let g = create(&c, new("House", "10000"), 0).unwrap();
+        // Priced at the sale's 105, not the snapshot's 100.
+        let got = set_source_units(&c, g.id, 5, "0", Some("2.56"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.sources[0].amount, "268.8");
+        assert_eq!(over(&c), [(5, None)]);
+        set_source_units(&c, g.id, 5, "0", Some("3")).unwrap();
+        assert_eq!(over(&c), [(5, Some("46.2".into()))]);
+        // As amounts, to the cent.
+        set_source(&c, g.id, 5, "268.80").unwrap();
+        assert_eq!(over(&c), [(5, None)]);
+        set_source(&c, g.id, 5, "268.81").unwrap();
+        assert_eq!(over(&c), [(5, Some("0.01".into()))]);
+    }
+
+    #[test]
+    fn goals_sharing_a_product_are_over_together() {
+        let c = db();
+        etf(&c);
+        let a = create(&c, new("A", "1000"), 0).unwrap();
+        let b = create(&c, new("B", "1000"), 0).unwrap();
+        set_source_units(&c, a.id, 5, "0", Some("1.56")).unwrap();
+        set_source_units(&c, b.id, 5, "0", Some("1")).unwrap();
+        assert_eq!(over(&c), [(5, None)]);
+        set_source_units(&c, b.id, 5, "0", Some("1.01")).unwrap();
+        assert_eq!(over(&c), [(5, Some("1.05".into()))]);
+    }
+
+    #[test]
+    fn a_deposit_after_the_snapshot_makes_room() {
+        let c = db();
+        holdings(&c);
+        let g = create(&c, new("Car", "10000"), 0).unwrap();
+        // Savings: 3000 by its latest snapshot.
+        set_source(&c, g.id, 1, "3500").unwrap();
+        assert_eq!(over(&c), [(1, Some("500".into()))]);
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, created_at)
+             VALUES (1, ?1, '600', 'Salary', 'income', 0)",
+            [ago(1)],
+        )
+        .unwrap();
+        assert_eq!(over(&c), [(1, None)]);
+        // A transaction still to come doesn't count yet.
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, created_at)
+             VALUES (1, ?1, '-2000', 'Rent', 'expense', 0)",
+            [
+                (chrono::Local::now().date_naive() + chrono::Duration::days(3))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(over(&c), [(1, None)]);
+    }
+
+    #[test]
+    fn a_holding_with_only_trades_can_be_committed_in_units() {
+        let c = db();
+        holdings(&c);
+        c.execute_batch(&format!(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (7, 1, 1, 'Shares', 'EUR', 0);
+             INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+               VALUES (7, '{}', '200', 'Buy', 'trade', '2', 0), (7, '{}', '330', 'Buy', 'trade', '3', 0);",
+            ago(60),
+            ago(20)
+        ))
+        .unwrap();
+        let g = create(&c, new("Bike", "1000"), 0).unwrap();
+        let got = set_source_units(&c, g.id, 7, "0", Some("5"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.sources[0].amount, "550");
+        assert_eq!(over(&c), [(7, None)]);
+        set_source_units(&c, g.id, 7, "0", Some("5.5")).unwrap();
+        assert_eq!(over(&c), [(7, Some("55".into()))]);
+        // A product nothing prices still needs an amount.
+        assert!(set_source_units(&c, g.id, 1, "0", Some("1")).is_err());
+    }
+
+    #[test]
+    fn a_product_with_nothing_on_record_is_never_over() {
+        let c = db();
+        holdings(&c);
+        c.execute(
+            "INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+             VALUES (8, 1, 1, 'New', 'EUR', 0)",
+            [],
+        )
+        .unwrap();
+        let g = create(&c, new("Later", "1000"), 0).unwrap();
+        set_source(&c, g.id, 8, "100").unwrap();
+        assert_eq!(over(&c), [(8, None)]);
+        let (_, commitments) = list_all(&c).unwrap();
+        assert_eq!(
+            (
+                commitments[0].value.clone(),
+                commitments[0].value_date.clone()
+            ),
+            (None, None)
+        );
     }
 }

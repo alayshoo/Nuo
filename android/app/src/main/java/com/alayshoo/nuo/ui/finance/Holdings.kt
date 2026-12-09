@@ -386,7 +386,7 @@ internal fun plain(d: BigDecimal): String = d.stripTrailingZeros().toPlainString
 
 /**
  * The goals a product feeds, with how much each takes, and what is left of it:
- * or, when goals take more than its latest snapshot, by how much.
+ * or, when goals take more than it holds, by how much.
  */
 @Composable
 private fun GoalsFedCard(ledger: Ledger, p: Product, fed: List<Pair<com.alayshoo.nuo.finance.Goal, com.alayshoo.nuo.finance.GoalSource>>, onForm: (String) -> Unit) {

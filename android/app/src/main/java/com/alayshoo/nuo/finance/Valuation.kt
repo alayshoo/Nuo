@@ -135,11 +135,13 @@ class Valuator(
      * Known unit prices per product, by date. Within a day, units leaving come first, then units
      * arriving, then the balance: after a split the new units' price applies, and a balance is exact on its date.
      */
-    private val prices: Map<Long, List<Pair<LocalDate, BigDecimal>>> = buildMap {
+    private val prices: Map<Long, List<Pair<LocalDate, BigDecimal>>> by lazy { buildMap {
         val all = HashMap<Long, MutableList<Triple<LocalDate, Int, BigDecimal>>>()
-        for (s in snapshots) {
+        for (s in history.values.flatten()) {
             // Value over units, never a quoted unit price, which brokers give in the trading currency or unit.
-            val price = s.quantity?.takeIf { it.signum() != 0 }?.let { s.value.divide(it, MathContext.DECIMAL64) }
+            // A holding's snapshot without units is over the units held that day: its value is exact then too.
+            val units = s.quantity ?: if (s.productId in unitBased) unitsAt(s.productId, s.date) else null
+            val price = units?.takeIf { it.signum() != 0 }?.let { s.value.divide(it, MathContext.DECIMAL64) }
             if (price != null) all.getOrPut(s.productId) { mutableListOf() } += Triple(s.date, 2, price)
         }
         for (f in flows) {
@@ -148,24 +150,28 @@ class Valuator(
             all.getOrPut(f.productId) { mutableListOf() } += Triple(f.date, if (q.signum() < 0) 0 else 1, f.amount.divide(q, MathContext.DECIMAL64).abs())
         }
         all.forEach { (id, list) -> put(id, list.sortedWith(compareBy({ it.first }, { it.second })).map { it.first to it.third }) }
-    }
+    } }
 
     /** The first date anything is on record. */
     val earliest: LocalDate? = firstSeen.values.minOrNull()
 
-    private fun latestOnOrBefore(productId: Long, date: LocalDate): Snapshot? {
+    /** The latest snapshot on or before [date] that [measure] reads, with what it reads. */
+    private fun latestOnOrBefore(productId: Long, date: LocalDate, measure: (Snapshot) -> BigDecimal?): Pair<Snapshot, BigDecimal>? {
         val list = history[productId] ?: return null
         var lo = 0
         var hi = list.lastIndex
-        var found: Snapshot? = null
+        var found = -1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            if (list[mid].date <= date) { found = list[mid]; lo = mid + 1 } else hi = mid - 1
+            if (list[mid].date <= date) { found = mid; lo = mid + 1 } else hi = mid - 1
         }
-        return found
+        for (i in found downTo 0) measure(list[i])?.let { return list[i] to it }
+        return null
     }
 
-    private fun firstAfter(productId: Long, date: LocalDate): Snapshot? = history[productId]?.firstOrNull { it.date > date }
+    /** The first snapshot after [date] that [measure] reads, with what it reads. */
+    private fun firstAfter(productId: Long, date: LocalDate, measure: (Snapshot) -> BigDecimal?): Pair<Snapshot, BigDecimal>? =
+        history[productId]?.firstNotNullOfOrNull { s -> if (s.date > date) measure(s)?.let { s to it } else null }
 
     /** Value in the product's own currency on [date], or null before its first record. */
     fun valueAt(productId: Long, date: LocalDate): BigDecimal? {
@@ -173,7 +179,7 @@ class Valuator(
         if (date < first) return null
         val f = flows[productId]
         return if (productId in unitBased) {
-            val units = anchored(productId, date, f, units = true, opening = openingUnits[productId]) ?: return null
+            val units = unitsAt(productId, date) ?: return null
             if (units.signum() == 0) return BigDecimal.ZERO
             val price = priceAt(productId, date) ?: return null
             units.multiply(price, MathContext.DECIMAL64)
@@ -182,16 +188,23 @@ class Valuator(
         }
     }
 
+    private fun unitsAt(productId: Long, date: LocalDate): BigDecimal? =
+        anchored(productId, date, flows[productId], units = true, opening = openingUnits[productId])
+
+    /**
+     * What one unit of a holding is worth on [date]: the latest known price,
+     * as [valueAt] prices it. Null for a product not counted in units, or
+     * with no price above 0.
+     */
+    fun unitPriceAt(productId: Long, date: LocalDate): BigDecimal? =
+        if (productId in unitBased) priceAt(productId, date)?.takeIf { it.signum() > 0 } else null
+
     private fun anchored(productId: Long, date: LocalDate, f: Flows?, units: Boolean, opening: BigDecimal? = null): BigDecimal? {
         fun through(d: LocalDate) = if (f == null) BigDecimal.ZERO else if (units) f.unitsThrough(d) else f.amountThrough(d)
         fun measure(s: Snapshot): BigDecimal? = if (units) s.quantity else s.value
-        val previous = latestOnOrBefore(productId, date)
-        if (previous != null) {
-            // A holding's snapshot without units can't anchor units; the next one may.
-            measure(previous)?.let { return it + through(date) - through(previous.date) }
-        }
-        val next = firstAfter(productId, date)
-        if (next != null) measure(next)?.let { return it - (through(next.date) - through(date)) }
+        // A holding's snapshot without units can't anchor units: the nearest one with them does.
+        latestOnOrBefore(productId, date, ::measure)?.let { (s, m) -> return m + through(date) - through(s.date) }
+        firstAfter(productId, date, ::measure)?.let { (s, m) -> return m - (through(s.date) - through(date)) }
         return if (f != null) through(date) + (opening ?: BigDecimal.ZERO) else null
     }
 
