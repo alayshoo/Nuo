@@ -427,6 +427,7 @@ class Session(
     fun saveAssetClass(c: AssetClass, onDone: (AssetClass) -> Unit = {}) = run {
         val saved = if (demoMode) {
             demoCheck(ledgerNow.assetClasses.none { it.id != c.id && it.name == c.name }, "an asset class with that name already exists")
+            demoCheck(!c.isLiability || ledgerNow.products.none { p -> p.assetClassId == c.id && ledgerNow.goalsFedBy(p.id).isNotEmpty() }, "its products feed goals, so it can't become a debt")
             if (c.id != 0L) c else c.copy(id = nextId(ledgerNow.assetClasses.map { it.id }), sortOrder = (ledgerNow.assetClasses.maxOfOrNull { it.sortOrder } ?: -1) + 1)
         } else holding(c.id) { it.saveAssetClass(c) }
         updateLedger { l -> l.copy(assetClasses = l.assetClasses.upsert(saved) { it.id }.sortedWith(compareBy({ it.sortOrder }, { it.id }))) }
@@ -636,6 +637,11 @@ class Session(
         if (gen != generation) return
         // Fetched before a change made here: it would undo it, so fetch again.
         if (edits != editsBefore) return loadFinance()
+        // A refresh that fails keeps the ledger on screen, and says why.
+        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) {
+            error = loaded.message
+            return
+        }
         finance = loaded
         followCurrency()
         if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()

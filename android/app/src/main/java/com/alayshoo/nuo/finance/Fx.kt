@@ -39,12 +39,12 @@ class Fx(
         return v / a.toDouble() * b.toDouble()
     }
 
-    /** As [convert], exactly, to the cent. */
-    fun convert(v: BigDecimal, from: String, to: String, date: LocalDate? = null): BigDecimal? {
-        if (from == to) return v
+    /** As [convert], exactly, to the cent: half away from zero, as the server rounds. */
+    fun convert(v: BigDecimal, from: String, to: String, date: LocalDate? = null, rounding: RoundingMode = RoundingMode.HALF_UP): BigDecimal? {
+        if (from == to) return v.setScale(2, rounding)
         val a = rate(from, date) ?: return null
         val b = rate(to, date) ?: return null
-        return v.divide(a, MathContext.DECIMAL64).multiply(b).setScale(2, RoundingMode.HALF_EVEN)
+        return v.divide(a, MathContext.DECIMAL64).multiply(b).setScale(2, rounding)
     }
 
     companion object {

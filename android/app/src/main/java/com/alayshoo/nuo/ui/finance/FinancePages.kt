@@ -82,6 +82,8 @@ fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, mod
     // A goal opened from the Goals page, by id.
     var goal by rememberSaveable { mutableStateOf<Long?>(null) }
     val open = goal?.let { ledger.goal(it) }
+    // A goal deleted while open is forgotten, so a new one with its id doesn't open by itself.
+    androidx.compose.runtime.LaunchedEffect(goal, open) { if (goal != null && open == null) goal = null }
     BackHandler(onBack = { if (open != null) goal = null else onBack() })
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     Box(modifier.fillMaxSize()) {

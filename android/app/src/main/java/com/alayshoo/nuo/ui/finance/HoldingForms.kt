@@ -840,15 +840,18 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
             Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
             // What the goal still needs, in the account's currency: the fill chip and the bar stop there.
             val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: java.math.BigDecimal.ZERO)).takeIf { it.signum() > 0 }
-                ?.let { ledger.fx.convert(it, goal.currency, c) }?.setScale(2, java.math.RoundingMode.UP)
+                ?.let { ledger.fx.convert(it, goal.currency, c, rounding = java.math.RoundingMode.UP) }
             // In the goal's own currency too, when that differs.
             if (amount != null && c != goal.currency) ledger.fx.convert(amount, c, goal.currency)?.let {
                 Note("About ${money(it.toDouble(), currency = goal.currency)} towards the goal, at today's rate.")
             }
             Spacer(Modifier.height(12.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (held == null || held.value.signum() <= 0) {
+                if (held == null) {
                     Text("No snapshot yet, so there's nothing to check this against.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
+                } else if (held.value.signum() <= 0) {
+                    Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
+                    Text("Nothing in it to set aside.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
                 } else {
                     Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
                     Spacer(Modifier.height(10.dp))
