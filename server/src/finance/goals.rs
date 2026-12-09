@@ -313,6 +313,113 @@ fn today() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
+/// [`room_refusal`] for a goal source just written as row `id`, which was
+/// `before` (None: new). For a change the model proposes.
+pub(crate) fn source_row_refusal(
+    conn: &Connection,
+    id: i64,
+    before: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> rusqlite::Result<Option<String>> {
+    let row: Option<(i64, String, Option<String>)> = conn
+        .query_row(
+            "SELECT product_id, amount, units FROM goal_sources WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((product_id, amount, units)) = row else {
+        return Ok(None);
+    };
+    let worth_of = |amount: &str, units: Option<&str>| {
+        source_worth(
+            conn,
+            product_id,
+            decimal(amount).unwrap_or_default(),
+            units.and_then(decimal),
+        )
+    };
+    let now = worth_of(&amount, units.as_deref())?;
+    // What this row took from the same product before, if anything.
+    let was = match before {
+        Some(b) if b.get("product_id").and_then(|v| v.as_i64()) == Some(product_id) => worth_of(
+            b.get("amount").and_then(|v| v.as_str()).unwrap_or("0"),
+            b.get("units").and_then(|v| v.as_str()),
+        )?,
+        _ => Decimal::ZERO,
+    };
+    let others = committed_total(conn, product_id, None)?.saturating_sub(now);
+    room_refusal(conn, product_id, others, was, now)
+}
+
+/// What a source of `product_id` is worth now: `units` at its unit price,
+/// or the fixed `amount` (also for units nothing prices).
+fn source_worth(
+    conn: &Connection,
+    product_id: i64,
+    amount: Decimal,
+    units: Option<Decimal>,
+) -> rusqlite::Result<Decimal> {
+    Ok(match units {
+        Some(u) => valuation::unit_price(conn, product_id, today())?
+            .and_then(|p| worth(u, p))
+            .unwrap_or(amount),
+        None => amount,
+    })
+}
+
+/// What `product_id`'s sources commit across goals, each at its worth now,
+/// leaving out the one that feeds `except_goal`.
+fn committed_total(
+    conn: &Connection,
+    product_id: i64,
+    except_goal: Option<i64>,
+) -> rusqlite::Result<Decimal> {
+    Ok(source_rows(conn, today())?
+        .into_iter()
+        .filter(|r| r.product_id == product_id && Some(r.goal_id) != except_goal)
+        .fold(Decimal::ZERO, |a, r| a.saturating_add(r.amount)))
+}
+
+/// Why changing one source of `product_id` from `old` to `new` (worth now,
+/// in its currency), while its other sources take `others`, is refused: it
+/// raises what goals ask of the product above what it holds today.
+/// Lowering is always fine, even while still above (a sale since can leave
+/// goals asking too much: the user lowers them in steps), and so is
+/// anything against a product nothing values.
+pub(crate) fn room_refusal(
+    conn: &Connection,
+    product_id: i64,
+    others: Decimal,
+    old: Decimal,
+    new: Decimal,
+) -> rusqlite::Result<Option<String>> {
+    if new <= old {
+        return Ok(None);
+    }
+    let Some(held) = valuation::held(conn, product_id, today())? else {
+        return Ok(None);
+    };
+    if others.saturating_add(new) <= held.value {
+        return Ok(None);
+    }
+    let (name, currency): (String, String) = conn.query_row(
+        "SELECT name, currency FROM products WHERE id = ?1",
+        [product_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let most = (held.value - others).max(Decimal::ZERO);
+    let taken = if others.is_zero() {
+        String::new()
+    } else {
+        format!(", {} of it already for other goals", others.normalize())
+    };
+    Ok(Some(format!(
+        "more than {name} holds: {} {currency} today{taken}, so at most {} {currency} can go to this goal",
+        held.value.normalize(),
+        most.normalize(),
+    )))
+}
+
 pub fn create(conn: &Connection, new: NewGoal, now: i64) -> Result<Goal, GoalError> {
     if new.saved.is_some() {
         return Err(GoalError::Invalid(NO_SAVED.into()));
@@ -390,8 +497,9 @@ pub fn set_source(
 /// product has one). Units of 0 remove the source.
 ///
 /// Debts can't feed goals, and an archived product can't start to (one that
-/// already does can still be changed or removed). An amount above the
-/// product's value is allowed: the product shows as over-committed.
+/// already does can still be changed or removed). A change that raises what
+/// goals take from a product above what it holds today is refused (see
+/// [`room_refusal`]); one that lowers it is fine, even while still above.
 pub fn set_source_units(
     conn: &Connection,
     goal_id: i64,
@@ -476,6 +584,11 @@ pub fn set_source_units(
         return Err(GoalError::Invalid(
             "an archived product can't start feeding a goal".into(),
         ));
+    }
+    let others = committed_total(conn, product_id, Some(goal_id))?;
+    let old = committed_total(conn, product_id, None)?.saturating_sub(others);
+    if let Some(msg) = room_refusal(conn, product_id, others, old, amount)? {
+        return Err(GoalError::Invalid(msg));
     }
     conn.execute(
         "INSERT INTO goal_sources (goal_id, product_id, amount, units) VALUES (?1, ?2, ?3, ?4)
@@ -892,8 +1005,7 @@ mod tests {
         // More units than held is over-committed.
         set_source_units(&c, g.id, 5, "0", Some("12")).unwrap();
         assert!(list_all(&c).unwrap().1[0].over_by.is_none());
-        set_source_units(&c, g.id, 5, "0", Some("12.01")).unwrap();
-        assert!(list_all(&c).unwrap().1[0].over_by.is_some());
+        assert!(set_source_units(&c, g.id, 5, "0", Some("12.01")).is_err());
         // Back to a fixed amount.
         let g = set_source(&c, g.id, 5, "300").unwrap().unwrap();
         assert_eq!(
@@ -918,9 +1030,14 @@ mod tests {
             [],
         )
         .unwrap();
-        let g = set_source_units(&c, g.id, 5, "70", Some("2"))
-            .unwrap()
-            .unwrap();
+        // An account worth -50 can't take a new commitment; one already there stays.
+        assert!(set_source_units(&c, g.id, 5, "70", Some("2")).is_err());
+        c.execute(
+            "INSERT INTO goal_sources (goal_id, product_id, amount, units) VALUES (?1, 5, '70', '2')",
+            [g.id],
+        )
+        .unwrap();
+        let g = get(&c, g.id).unwrap().unwrap();
         let s = g.sources.iter().find(|s| s.product_id == 5).unwrap();
         assert_eq!(s.amount, "70");
         let view: f64 = c
@@ -950,14 +1067,27 @@ mod tests {
         goal.currency = Some("IDR".into());
         let a = create(&c, goal, 0).unwrap();
         let huge = "9000000000000000000000000000";
-        // Converted, a dollar source is beyond what a decimal holds.
-        let g = set_source(&c, a.id, 2, huge).unwrap().unwrap();
+        // Asking it is refused, without overflowing on the way.
+        assert!(set_source(&c, a.id, 2, huge).is_err());
+        // Rows put there anyway (an older server let them be):
+        // converted, a dollar source is beyond what a decimal holds.
+        let feed = |goal: i64, product: i64| {
+            c.execute(
+                "INSERT INTO goal_sources (goal_id, product_id, amount) VALUES (?1, ?2, ?3)",
+                params![goal, product, huge],
+            )
+            .unwrap();
+        };
+        feed(a.id, 2);
+        let g = get(&c, a.id).unwrap().unwrap();
         assert!(g.missing_rates);
         // Nine goals' worth of one product is past what a decimal holds.
         for _ in 0..9 {
             let g = create(&c, new("B", "1"), 0).unwrap();
-            set_source(&c, g.id, 1, huge).unwrap();
+            feed(g.id, 1);
         }
+        // And lowering one still works.
+        assert!(set_source(&c, a.id, 2, "1").is_ok());
         let (_, commitments) = list_all(&c).unwrap();
         assert!(commitments[0].over_by.is_some());
         // And with the account overdrawn, the shortfall can't be subtracted.
@@ -1138,13 +1268,23 @@ mod tests {
             .unwrap();
         assert_eq!(got.sources[0].amount, "268.8");
         assert_eq!(over(&c), [(5, None)]);
-        set_source_units(&c, g.id, 5, "0", Some("3")).unwrap();
-        assert_eq!(over(&c), [(5, Some("46.2".into()))]);
+        // Three units are more than are left: refused, saying how much can go.
+        let err = set_source_units(&c, g.id, 5, "0", Some("3"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "more than ETF holds: 268.8 EUR today, so at most 268.8 EUR can go to this goal"
+        );
+        assert_eq!(
+            get(&c, g.id).unwrap().unwrap().sources[0].units.as_deref(),
+            Some("2.56")
+        );
         // As amounts, to the cent.
         set_source(&c, g.id, 5, "268.80").unwrap();
         assert_eq!(over(&c), [(5, None)]);
-        set_source(&c, g.id, 5, "268.81").unwrap();
-        assert_eq!(over(&c), [(5, Some("0.01".into()))]);
+        assert!(set_source(&c, g.id, 5, "268.81").is_err());
+        assert_eq!(over(&c), [(5, None)]);
     }
 
     #[test]
@@ -1156,8 +1296,30 @@ mod tests {
         set_source_units(&c, a.id, 5, "0", Some("1.56")).unwrap();
         set_source_units(&c, b.id, 5, "0", Some("1")).unwrap();
         assert_eq!(over(&c), [(5, None)]);
-        set_source_units(&c, b.id, 5, "0", Some("1.01")).unwrap();
-        assert_eq!(over(&c), [(5, Some("1.05".into()))]);
+        // A's 1.56 units leave B at most 105.
+        let err = set_source_units(&c, b.id, 5, "0", Some("1.01"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.ends_with(
+                "163.8 of it already for other goals, so at most 105 EUR can go to this goal"
+            ),
+            "{err}"
+        );
+        // Sold since: both goals are over together, and either can come down.
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, quantity, created_at)
+             VALUES (5, ?1, '-105', 'Sell', 'trade', '-1', 0)",
+            [ago(2)],
+        )
+        .unwrap();
+        assert_eq!(over(&c), [(5, Some("105".into()))]);
+        set_source_units(&c, b.id, 5, "0", Some("0.5")).unwrap();
+        assert_eq!(over(&c), [(5, Some("52.5".into()))]);
+        // Still over, but lower: fine. Raising it while over isn't.
+        assert!(set_source_units(&c, a.id, 5, "0", Some("1.6")).is_err());
+        set_source_units(&c, b.id, 5, "0", Some("0")).unwrap();
+        assert_eq!(over(&c), [(5, None)]);
     }
 
     #[test]
@@ -1166,14 +1328,14 @@ mod tests {
         holdings(&c);
         let g = create(&c, new("Car", "10000"), 0).unwrap();
         // Savings: 3000 by its latest snapshot.
-        set_source(&c, g.id, 1, "3500").unwrap();
-        assert_eq!(over(&c), [(1, Some("500".into()))]);
+        assert!(set_source(&c, g.id, 1, "3500").is_err());
         c.execute(
             "INSERT INTO transactions (product_id, date, amount, description, kind, created_at)
              VALUES (1, ?1, '600', 'Salary', 'income', 0)",
             [ago(1)],
         )
         .unwrap();
+        set_source(&c, g.id, 1, "3500").unwrap();
         assert_eq!(over(&c), [(1, None)]);
         // A transaction still to come doesn't count yet.
         c.execute(
@@ -1187,6 +1349,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(over(&c), [(1, None)]);
+        // Spent since: over, and the goal has to come down.
+        c.execute(
+            "INSERT INTO transactions (product_id, date, amount, description, kind, created_at)
+             VALUES (1, ?1, '-1000', 'Repair', 'expense', 0)",
+            [ago(0)],
+        )
+        .unwrap();
+        assert_eq!(over(&c), [(1, Some("900".into()))]);
     }
 
     #[test]
@@ -1208,8 +1378,7 @@ mod tests {
             .unwrap();
         assert_eq!(got.sources[0].amount, "550");
         assert_eq!(over(&c), [(7, None)]);
-        set_source_units(&c, g.id, 7, "0", Some("5.5")).unwrap();
-        assert_eq!(over(&c), [(7, Some("55".into()))]);
+        assert!(set_source_units(&c, g.id, 7, "0", Some("5.5")).is_err());
         // A product nothing prices still needs an amount.
         assert!(set_source_units(&c, g.id, 1, "0", Some("1")).is_err());
     }

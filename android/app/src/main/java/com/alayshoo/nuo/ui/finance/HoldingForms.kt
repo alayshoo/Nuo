@@ -823,6 +823,23 @@ internal class Room(ledger: Ledger, goalId: Long, productId: Long) {
         .fold(BigDecimal.ZERO, BigDecimal::add)
     /** What's left for this goal; null with no snapshot, and never below 0. */
     val free: BigDecimal? = held?.value?.minus(elsewhere)?.max(BigDecimal.ZERO)
+
+    /**
+     * How far asking [amount] of this account, where this goal took [old]
+     * before, goes past what it holds, counting the other goals; null when it
+     * fits. A sale since can leave goals asking too much: it still says by
+     * how much, so the form can warn.
+     */
+    fun over(amount: BigDecimal): BigDecimal? =
+        held?.let { (amount + elsewhere - it.value).takeIf { o -> o.signum() > 0 } }
+
+    /**
+     * Whether asking [amount] is refused, as the server refuses it: it raises
+     * what goals take from the account past what it holds. Lowering is fine,
+     * even while still over; so is anything against an account nothing values.
+     */
+    fun refuses(amount: BigDecimal, old: BigDecimal?): Boolean =
+        amount > (old ?: BigDecimal.ZERO) && over(amount) != null
 }
 
 /**
@@ -872,8 +889,9 @@ internal fun roundStep(span: Double, finest: BigDecimal): BigDecimal {
 /**
  * How much of one account goes towards a goal, in the account's currency, or
  * as a number of its units whose worth floats with the price. It shows what
- * the account holds and what other goals already take from it, and warns,
- * without refusing, when the goals would take more than it holds.
+ * the account holds and what other goals already take from it, and refuses
+ * more than it holds; a share already over (the account fell since) can be
+ * lowered, and warns until it fits.
  */
 @Composable
 private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalSource?, onBack: (() -> Unit)?, onDone: () -> Unit) {
@@ -897,13 +915,15 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         old.units != null && pricing.price != null -> true
         else -> amount?.compareTo(old.amount) != 0
     }
-    val ready = amount != null && changed
     // What it holds today, and what the other goals take.
     val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
     val held = room.held
     val elsewhere = room.elsewhere
     val free = room.free?.takeIf { it.signum() > 0 }
-    val over = if (held != null && amount != null) (amount + elsewhere - held.value).takeIf { it.signum() > 0 } else null
+    val over = amount?.let(room::over)
+    // More than it holds can't be asked; an amount already over (a sale since) can only come down.
+    val refused = amount != null && room.refuses(amount, old?.amount)
+    val ready = amount != null && changed && !refused
     val c = product.currency
     fun save() = session.setGoalSources(goalId, listOf(SourceSet(productId, amount!!, share.units)), onDone)
     Sheet(if (old == null) "Add to ${goal.name}" else product.name, maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp, action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
@@ -972,7 +992,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         }
         if (over != null) {
             Text(
-                "That's ${money(over.toDouble(), currency = c)} more than ${product.name} holds, counting the other goals. You can save it anyway, and lower one later.",
+                if (refused) "That's ${money(over.toDouble(), currency = c)} more than ${product.name} holds, counting the other goals. At most ${money((room.free ?: BigDecimal.ZERO).toDouble(), currency = c)} can go to this goal."
+                else "${product.name} holds less than its goals ask since it changed: still ${money(over.toDouble(), currency = c)} too much. Lower this or another goal's share.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp),
             )
         }
@@ -1243,7 +1264,9 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
     val shares = products.associate { p -> p.id to Share(typedOf(values[p.id].orEmpty()), p.id in inUnits, pricings.getValue(p.id)) }
     val amounts = shares.mapValues { (_, s) -> s.amount?.takeIf { it.signum() > 0 } }
     val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(BigDecimal.ZERO, BigDecimal::add)
-    val ready = amounts.values.any { it != null }
+    // New sources all: none may ask more than is free.
+    val refused = products.any { p -> amounts[p.id]?.let { rooms.getValue(p.id).refuses(it, null) } == true }
+    val ready = amounts.values.any { it != null } && !refused
     val c = goal.currency
     fun save() = session.setGoalSources(goal.id, products.mapNotNull { p -> amounts[p.id]?.let { SourceSet(p.id, it, shares[p.id]?.units) } }, onDone)
     Sheet("Add to ${goal.name}", maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp, action = { ConfirmButton(true, ready, onClick = ::save) }) {
@@ -1316,6 +1339,12 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
                     }
                 }
             }
+        }
+        if (refused) {
+            Text(
+                "An account can't give more than is free in it. Lower the ones in red.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
+            )
         }
         Note("Leave one at 0 to skip it. Units count for whatever they're worth as the price moves.")
     }

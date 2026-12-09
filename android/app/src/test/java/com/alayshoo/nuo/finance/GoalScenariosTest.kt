@@ -176,6 +176,42 @@ class GoalScenariosTest {
         assertTrue(l.goal(1)!!.sources.single().overCommitted)
     }
 
+    @Test fun theFormRefusesMoreThanAnAccountHolds() {
+        val room = Room(ledger(), goalId = 1, productId = 5)
+        val p = Pricing(ledger(), 5)
+        // 3 units of the 2.56 left: refused, 46.20 too much.
+        assertTrue(room.refuses(p.worth(bd("3")), old = null))
+        same("46.20", room.over(p.worth(bd("3"))))
+        // All 2.56, or 268.80 to the cent: fine; a cent more isn't.
+        assertFalse(room.refuses(p.worth(bd("2.56")), old = null))
+        assertFalse(room.refuses(bd("268.80"), old = null))
+        assertTrue(room.refuses(bd("268.81"), old = null))
+    }
+
+    @Test fun theFormCountsWhatOtherGoalsTake() {
+        val l = ledger(listOf(goal(1, units(5, "1.56"))))
+        val room = Room(l, goalId = 2, productId = 5)
+        assertFalse(room.refuses(bd("105.00"), old = null))
+        assertTrue(room.refuses(bd("105.01"), old = null))
+        // Goal 1's own form doesn't count its own share against it.
+        assertFalse(Room(l, goalId = 1, productId = 5).refuses(bd("268.80"), old = bd("163.80")))
+    }
+
+    @Test fun aShareAlreadyOverCanComeDownButNotGoUp() {
+        // 100 promised from the fund, sold in full since.
+        val l = ledger(listOf(goal(1, amount(6, "100"))))
+        val room = Room(l, goalId = 1, productId = 6)
+        assertFalse(room.refuses(bd("50"), old = bd("100")))
+        same("50.00", room.over(bd("50")))
+        assertTrue(room.refuses(bd("100.01"), old = bd("100")))
+        // Another goal can't start taking from it either.
+        assertTrue(Room(l, goalId = 2, productId = 6).refuses(bd("1"), old = null))
+    }
+
+    @Test fun anAccountNothingValuesIsNeverRefused() {
+        assertFalse(Room(ledger(), goalId = 1, productId = 8).refuses(bd("1000000"), old = null))
+    }
+
     @Test fun theDemoStillAgreesWithItself() {
         val l = DemoLedger.ledger
         for (c in l.commitments) {
