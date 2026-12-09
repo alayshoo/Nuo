@@ -1,0 +1,136 @@
+package com.alayshoo.nuo
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.alayshoo.nuo.health.DemoHealth
+import com.alayshoo.nuo.health.DemoHealthSource
+import com.alayshoo.nuo.health.HealthAvailability
+import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
+import com.alayshoo.nuo.ui.shell.Destination
+import com.alayshoo.nuo.ui.shell.NuoShell
+import com.alayshoo.nuo.ui.theme.NuoTheme
+import java.io.File
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The Health tab on the demo year. Run: ./gradlew :app:testDebugUnitTest --tests '*HealthShots*' */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w411dp-h914dp-420dpi")
+class HealthShots {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots", "health").apply { mkdirs() }
+
+    private fun save(name: String) {
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun advance(ms: Long) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(ms)
+    }
+
+    private fun session() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+
+    private fun scroll(up: Boolean) = compose.onNodeWithTag("health").performTouchInput {
+        if (up) swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) else swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300)
+    }
+
+    @Test
+    fun health() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(remember { session() }, initial = Destination.Health, healthSource = remember { DemoHealthSource(DemoHealth.data(cycle = true)) })
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(3_000)
+            save("${theme}_1_top")
+            scroll(true); advance(2_000)
+            save("${theme}_2_mid")
+            scroll(true); advance(2_000)
+            save("${theme}_3_end")
+            scroll(false); scroll(false); scroll(false); advance(3_000)
+        }
+        dark = false
+        advance(2_000)
+        compose.onNodeWithText("1Y").performClick()
+        advance(1_500)
+        save("light_4_year")
+        compose.onNodeWithText("1W").performClick()
+        advance(1_500)
+        save("light_5_week")
+        compose.onNodeWithText("1M").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("widget-h-night").performClick()
+        advance(2_000)
+        save("light_6_sleep_detail")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        compose.onNodeWithTag("widget-h-heart").performClick()
+        advance(2_000)
+        save("light_7_heart_detail")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        compose.onNodeWithTag("widget-h-steps").performClick()
+        advance(2_000)
+        save("light_8_steps_detail")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("light_9_menu")
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Health").performTouchInput { longClick() }
+        advance(2_000)
+        save("light_10_arrange")
+        compose.onNodeWithTag("health").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        compose.onNodeWithTag("health").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_000)
+        compose.onNodeWithText("Add widget").performClick()
+        advance(1_500)
+        save("light_11_picker")
+    }
+
+    @Test
+    fun statuses() {
+        var source by mutableStateOf(DemoHealthSource(allowed = false))
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                androidx.compose.runtime.key(source) { NuoShell(remember { session() }, initial = Destination.Health, healthSource = source) }
+            }
+        }
+        advance(3_000)
+        save("status_allow")
+        source = DemoHealthSource(state = HealthAvailability.Missing)
+        advance(3_000)
+        save("status_missing")
+    }
+}

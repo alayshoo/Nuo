@@ -265,7 +265,12 @@ internal fun sinceLabel(p: Period) = when (p) {
 
 /** All, 1Y, YTD, 6M, 3M on a track; the chosen one sits on a raised pill that slides between them. */
 @Composable
-internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
+internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) =
+    SlidingToggle(Period.choices.map { it.label }, Period.choices.indexOf(selected)) { onSelect(Period.choices[it]) }
+
+/** Choices on a track; the chosen one sits on a raised pill that slides between them. */
+@Composable
+internal fun SlidingToggle(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints(
@@ -276,8 +281,8 @@ internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
             .background(colors.surfaceContainer)
             .padding(4.dp),
     ) {
-        val slot = maxWidth / Period.choices.size
-        val x by animateDpAsState(slot * selected.ordinal, motion.fastSpatialSpec(), label = "period")
+        val slot = maxWidth / labels.size
+        val x by animateDpAsState(slot * selected, motion.fastSpatialSpec(), label = "period")
         Box(
             Modifier
                 .offset(x = x)
@@ -287,19 +292,19 @@ internal fun PeriodToggle(selected: Period, onSelect: (Period) -> Unit) {
                 .background(colors.surfaceContainerHigh),
         )
         Row(Modifier.fillMaxSize()) {
-            Period.choices.forEach { p ->
+            labels.forEachIndexed { i, label ->
                 val tint by animateColorAsState(
-                    if (p == selected) colors.onSurface else colors.onSurfaceVariant,
+                    if (i == selected) colors.onSurface else colors.onSurfaceVariant,
                     motion.fastEffectsSpec(), label = "periodTint",
                 )
                 Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onSelect(p) },
+                        .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onSelect(i) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(p.label, style = MaterialTheme.typography.labelLarge, color = tint)
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
                 }
             }
         }
