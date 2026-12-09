@@ -270,10 +270,11 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.goalDetail(goal: com
                         trailingSub = if (s.currency != c) s.inGoalCurrency?.let { "≈ " + money(it.toDouble(), currency = c) } ?: "no rate yet" else null,
                         leading = {
                             val cls = ledger.assetClasses.firstOrNull { it.id == p?.assetClassId }
-                            HueBadge(if (s.overCommitted) MaterialTheme.colorScheme.error else cls?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant, 32.dp)
+                            if (s.overCommitted) WarningBadge(32.dp) else HueBadge(cls?.series?.color ?: MaterialTheme.colorScheme.onSurfaceVariant, 32.dp)
                         },
                         onClick = { onForm(Form.Source(goal.id, s.productId).code) },
                         onClickLabel = "Change",
+                        warn = s.overCommitted,
                     )
                 }
             }

@@ -9,6 +9,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -831,23 +839,38 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
         if (product != null) {
             Label("How much of it is for this goal" + if (c != ledger.currency) ", in $c" else "")
             Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
+            // What the goal still needs, in the account's currency: the fill chip and the bar stop there.
+            val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: java.math.BigDecimal.ZERO)).takeIf { it.signum() > 0 }
+                ?.let { ledger.fx.convert(it, goal.currency, c) }?.setScale(2, java.math.RoundingMode.UP)
             // In the goal's own currency too, when that differs.
             if (amount != null && c != goal.currency) ledger.fx.convert(amount, c, goal.currency)?.let {
                 Note("About ${money(it.toDouble(), currency = goal.currency)} towards the goal, at today's rate.")
             }
             Spacer(Modifier.height(12.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (held == null) {
+                if (held == null || held.value.signum() <= 0) {
                     Text("No snapshot yet, so there's nothing to check this against.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
                 } else {
-                    Pair("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}").let { (l, v) -> Fact(l, v) }
-                    if (elsewhere.signum() > 0) Fact("Other goals take", money(elsewhere.toDouble(), currency = c))
-                    Fact("Free for this one", money((free ?: java.math.BigDecimal.ZERO).toDouble(), currency = c))
+                    Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
+                    Spacer(Modifier.height(10.dp))
+                    CommitBar(
+                        held = held.value, elsewhere = elsewhere, amount = amount ?: java.math.BigDecimal.ZERO,
+                        color = goal.series.color, currency = c,
+                        snaps = listOfNotNull(free, needs),
+                        onAmount = { value = plain(it) },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val mine = amount ?: java.math.BigDecimal.ZERO
+                    val left = (held.value - elsewhere - mine).max(java.math.BigDecimal.ZERO)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Key(goal.series.color, "This goal", money(mine.toDouble(), currency = c))
+                        Key(colors.surface, "Free", money(left.toDouble(), currency = c), outlined = true)
+                        if (elsewhere.signum() > 0) Key(colors.onSurfaceVariant.copy(alpha = 0.45f), "Other goals", money(elsewhere.toDouble(), currency = c))
+                        if (over != null) Key(colors.error, "Short", money(over.toDouble(), currency = c))
+                    }
                 }
             }
             // What's free, but never past what the goal still needs: the rest stays free for other goals.
-            val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: java.math.BigDecimal.ZERO)).takeIf { it.signum() > 0 }
-                ?.let { ledger.fx.convert(it, goal.currency, c) }?.setScale(2, java.math.RoundingMode.UP)
             val fill = when {
                 free == null || free.signum() <= 0 -> null
                 needs != null && needs < free -> needs to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
@@ -867,6 +890,98 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
         if (old != null) DeleteButton("Take it off this goal", "Stop counting ${product?.name ?: "it"} towards ${goal.name}?") {
             session.setGoalSource(goalId, old.productId, java.math.BigDecimal.ZERO, onDone)
         }
+    }
+}
+
+/**
+ * What an account holds, as a bar: this goal's share from the left, in the
+ * goal's colour, what's still free in the middle, and what other goals hold
+ * on the right. Dragging along it sets the amount; it catches on what's free
+ * and on what the goal still needs. Asking more than is free reaches into the
+ * other goals' part, in red.
+ */
+@Composable
+private fun CommitBar(
+    held: java.math.BigDecimal,
+    elsewhere: java.math.BigDecimal,
+    amount: java.math.BigDecimal,
+    color: Color,
+    currency: String,
+    snaps: List<java.math.BigDecimal>,
+    onAmount: (java.math.BigDecimal) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val total = held.toDouble()
+    val others = elsewhere.toDouble().coerceIn(0.0, total)
+    val mine = amount.toDouble()
+    val freeEnd = total - others
+    val onAmountNow by rememberUpdatedState(onAmount)
+    val snapsNow by rememberUpdatedState(snaps)
+    // Whole units, or cents when the account holds very little.
+    val step = if (total >= 200) java.math.BigDecimal.ONE else java.math.BigDecimal("0.01")
+    fun at(x: Float, width: Float) {
+        val raw = (x / width).coerceIn(0f, 1f).toDouble() * total
+        val near = snapsNow.firstOrNull { kotlin.math.abs(it.toDouble() - raw) <= total * 0.025 }
+        onAmountNow(near ?: java.math.BigDecimal(raw).divide(step, 0, java.math.RoundingMode.HALF_UP).multiply(step).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it })
+    }
+    val track = colors.surface
+    val otherColor = colors.onSurfaceVariant.copy(alpha = 0.45f)
+    val over = colors.error
+    val thumb = colors.onSurface
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .testTag("commit-bar")
+            .pointerInput(Unit) {
+                detectTapGestures { at(it.x, size.width.toFloat()) }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(onDragStart = { at(it.x, size.width.toFloat()) }) { change, _ ->
+                    change.consume()
+                    at(change.position.x, size.width.toFloat())
+                }
+            }
+            .semantics {
+                contentDescription = "This goal takes ${money(mine, currency = currency)} of ${money(total, currency = currency)}"
+                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(mine.toFloat().coerceIn(0f, total.toFloat()), 0f..total.toFloat())
+                setProgress { v -> onAmountNow(java.math.BigDecimal(v.toDouble()).setScale(2, java.math.RoundingMode.HALF_UP)); true }
+            },
+    ) {
+        val h = 18.dp.toPx()
+        val top = (size.height - h) / 2
+        val r = androidx.compose.ui.geometry.CornerRadius(h / 2)
+        fun x(v: Double) = (v / total).toFloat().coerceIn(0f, 1f) * size.width
+        val clip = androidx.compose.ui.graphics.Path().apply {
+            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, top, size.width, top + h, r))
+        }
+        clipPath(clip) {
+            drawRect(track, androidx.compose.ui.geometry.Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, h))
+            drawRect(otherColor, androidx.compose.ui.geometry.Offset(x(freeEnd), top), androidx.compose.ui.geometry.Size(size.width - x(freeEnd), h))
+            drawRect(color, androidx.compose.ui.geometry.Offset(0f, top), androidx.compose.ui.geometry.Size(x(minOf(mine, freeEnd)), h))
+            // Past what's free: it reaches into what other goals hold.
+            if (mine > freeEnd) drawRect(over, androidx.compose.ui.geometry.Offset(x(freeEnd), top), androidx.compose.ui.geometry.Size(x(mine) - x(freeEnd), h))
+        }
+        // The handle, where this goal's share ends.
+        val cx = x(mine).coerceIn(h / 2 + 2, size.width - h / 2 - 2)
+        drawCircle(track, radius = size.height / 2 - 2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, size.height / 2))
+        drawCircle(if (mine > freeEnd) over else thumb, radius = size.height / 2 - 2.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+    }
+}
+
+/** A swatch, its name and its amount, under the commit bar. */
+@Composable
+private fun Key(color: Color, label: String, value: String, outlined: Boolean = false) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(10.dp).clip(CircleShape).background(color)
+                    .then(if (outlined) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape) else Modifier),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 16.dp))
     }
 }
 

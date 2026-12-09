@@ -107,7 +107,7 @@ class Shots {
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
         "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
-        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
+        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_source_drag", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -648,6 +648,12 @@ class Shots {
         compose.onNodeWithText("Use the ", substring = true).performClick()
         advance(600)
         save("goal_source_free")
+        // Dragged along the bar to about half of what it holds.
+        compose.onNodeWithTag("commit-bar", useUnmergedTree = true).performTouchInput { swipe(centerLeft, androidx.compose.ui.geometry.Offset(right * 0.5f, centerY), durationMillis = 600) }
+        advance(800)
+        save("goal_source_drag")
+        compose.onNodeWithText("Use the ", substring = true).performClick()
+        advance(600)
         compose.onNodeWithText("Add").performClick()
         advance(2_500)
         save("goal_source_added")

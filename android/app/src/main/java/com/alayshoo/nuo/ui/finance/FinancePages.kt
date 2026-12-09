@@ -153,13 +153,19 @@ internal fun Line(
     onClick: (() -> Unit)? = null,
     /** What tapping does, for TalkBack ("Change category"). */
     onClickLabel: String? = null,
+    /** Marks the row as needing a look: a soft red behind it, inset so its text stays in line with the others. */
+    warn: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
+            .then(
+                if (warn) Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(18.dp)).background(colors.error.copy(alpha = 0.09f))
+                else Modifier,
+            )
             .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = if (warn) 8.dp else 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
