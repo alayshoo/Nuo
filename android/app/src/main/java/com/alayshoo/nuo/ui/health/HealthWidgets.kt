@@ -288,7 +288,7 @@ fun HealthWidgetBody(widget: HealthWidget, range: HealthRange, modifier: Modifie
         when (kind) {
             is HealthWidgetKind.Stat -> StatBody(widget, kind.metric, range)
             is HealthWidgetKind.Trend -> {
-                AreaTitle(kind.area, kind.metric.label, trailing = rangeNote(range, kind.metric))
+                AreaTitle(kind.area, if (widget.w <= 2) kind.metric.shortLabel else kind.metric.label, trailing = rangeNote(range, kind.metric))
                 Spacer(Modifier.height(4.dp))
                 val latest = headline(data, kind.metric)!!
                 Figure(kind.metric.figure(latest.value), kind.metric.unitAfter(latest.value), FigureSmall)
@@ -312,7 +312,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.StatBody(widget: Heal
     val small = widget.w == 1
     val caption = if (metric == HealthMetric.Sleep) "Last night" else dayLabel(latest.date, data.today)
     // One row high there's room for the title and the figure only: when it was goes beside the title.
-    AreaTitle(metric.area, metric.label, trailing = if (widget.h == 1 && !small) caption else null)
+    AreaTitle(metric.area, if (widget.w <= 2) metric.shortLabel else metric.label, trailing = if (widget.h == 1 && !small) caption else null)
     if (widget.h == 1) Spacer(Modifier.weight(1f)) else Spacer(Modifier.height(4.dp))
     Figure(metric.figure(latest.value), if (small) "" else metric.unitAfter(latest.value), if (small) FigureSmall else FigureLarge)
     if (widget.h == 1) {

@@ -83,6 +83,27 @@ enum class HealthMetric(
     Mindfulness("mindfulness", "Mindful minutes", HealthArea.Mind, "min", Daily.Sum),
     ;
 
+    /** For cards too narrow for [label]. */
+    val shortLabel: String get() = when (this) {
+        ActiveEnergy -> "Active"
+        TotalEnergy -> "Burned"
+        Floors -> "Floors"
+        Elevation -> "Elevation"
+        WheelchairPushes -> "Pushes"
+        RestingHeartRate -> "Resting HR"
+        Hrv -> "HRV"
+        Bmr -> "BMR"
+        Respiratory -> "Breathing"
+        BodyTemperature -> "Temperature"
+        BasalTemperature -> "Basal temp"
+        SkinTemperature -> "Skin temp"
+        Glucose -> "Glucose"
+        Calories -> "Eaten"
+        Carbs -> "Carbs"
+        Mindfulness -> "Mindful"
+        else -> label
+    }
+
     /** Skin temperature is read as the change from the wearer's own baseline. */
     val signed: Boolean get() = this == SkinTemperature
 
