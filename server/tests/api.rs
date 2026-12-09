@@ -504,7 +504,25 @@ async fn the_ledger_and_goals_come_back_from_the_finance_vault() {
         json!([{"id": g["sources"][0]["id"], "product_id": pid, "amount": "60", "currency": "EUR",
                 "amount_in_goal_currency": "60", "over_committed": false}])
     );
+    // Units instead of an amount: the amount is kept when nothing prices them.
+    let (status, u) = h
+        .authed(
+            "PUT",
+            &source_uri,
+            Some(json!({"amount": "60", "units": "2.5"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &u["sources"][0]["units"], &u["saved"]),
+        (StatusCode::OK, &json!("2.5"), &json!("60")),
+        "{u}"
+    );
+    let (_, g) = h
+        .authed("PUT", &source_uri, Some(json!({"amount": "60.00"})))
+        .await;
+    assert_eq!(g["sources"][0].get("units"), None, "{g}");
     for (bad, code) in [
+        (json!({"amount": "1", "units": "-2"}), "invalid_goal"),
         (json!({"amount": "-1"}), "invalid_goal"),
         (json!({"amount": 5}), "invalid_goal"),
         (json!({}), "invalid_goal"),

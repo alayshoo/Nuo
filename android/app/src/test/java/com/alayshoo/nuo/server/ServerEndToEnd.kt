@@ -138,6 +138,12 @@ class ServerEndToEnd {
         val moved = api.saveSnapshot(snap.copy(value = BigDecimal("1300"), quantity = BigDecimal("2")))
         assertEquals(snap.id, moved.id)
         assertEquals(BigDecimal("2"), moved.quantity)
+        // Units float with the price: 1300 for 2 units is 650 each.
+        val shares = api.createGoal("Shares", BigDecimal("1000"), "EUR", Series.Jade)
+        val inUnits = api.setGoalSource(shares.id, acct.id, BigDecimal.ZERO, units = BigDecimal("1.5"))
+        assertEquals(0, BigDecimal("1.5").compareTo(inUnits.sources.single().units))
+        assertEquals(0, BigDecimal("975").compareTo(inUnits.saved))
+        api.deleteGoal(shares.id)
         assertEquals(null, api.saveSnapshot(moved.copy(quantity = null)).quantity)
         val renamed = api.saveInstitution(bank.copy(name = "E2E bank renamed", notes = "Salary"))
         assertEquals("Salary", renamed.notes)

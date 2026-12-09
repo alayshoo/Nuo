@@ -263,11 +263,15 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.goalDetail(goal: com
                     val held = ledger.commitment(s.productId)
                     Line(
                         p?.name ?: "Account",
-                        subtitle = when {
-                            s.overCommitted && held?.overBy != null -> "Short by ${money(held.overBy.toDouble(), currency = s.currency)} across goals"
-                            held?.value != null -> "${percent(s.amount.toDouble() / held.value.toDouble().coerceAtLeast(0.01))} of the ${money(held.value.toDouble(), currency = s.currency)} it holds"
-                            else -> ledger.institutions.firstOrNull { it.id == p?.institutionId }?.name
-                        },
+                        subtitle = listOfNotNull(
+                            // Units float with the price: say how many, so the amount moving makes sense.
+                            s.units?.let(::unitsText),
+                            when {
+                                s.overCommitted && held?.overBy != null -> "Short by ${money(held.overBy.toDouble(), currency = s.currency)} across goals"
+                                held?.value != null -> "${percent(s.amount.toDouble() / held.value.toDouble().coerceAtLeast(0.01))} of the ${money(held.value.toDouble(), currency = s.currency)} it holds"
+                                else -> ledger.institutions.firstOrNull { it.id == p?.institutionId }?.name
+                            },
+                        ).joinToString(" · ").ifEmpty { null },
                         trailing = money(s.amount.toDouble(), currency = s.currency),
                         trailingSub = if (s.currency != c) s.inGoalCurrency?.let { "≈ " + money(it.toDouble(), currency = c) } ?: "no rate yet" else null,
                         leading = {
@@ -285,7 +289,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.goalDetail(goal: com
 }
 
 @Composable
-internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keyboard: KeyboardOptions, prefix: String? = null) {
+internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keyboard: KeyboardOptions, prefix: String? = null, suffix: String? = null) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     BasicTextField(
@@ -308,6 +312,10 @@ internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keybo
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) Text(hint, style = style.copy(color = colors.onSurfaceVariant))
                     field()
+                }
+                if (suffix != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(suffix, style = style.copy(color = colors.onSurfaceVariant))
                 }
             }
         },

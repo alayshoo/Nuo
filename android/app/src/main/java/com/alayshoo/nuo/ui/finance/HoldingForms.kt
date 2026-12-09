@@ -77,6 +77,10 @@ import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.FlowKind
 import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.GoalSource
+import com.alayshoo.nuo.finance.GoalMath
+import com.alayshoo.nuo.finance.SourceSet
+import java.math.BigDecimal
+import java.math.RoundingMode
 import com.alayshoo.nuo.finance.currencyName
 import com.alayshoo.nuo.finance.shortDate
 import com.alayshoo.nuo.finance.InstitutionType
@@ -815,26 +819,75 @@ private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: (
 /** What an account holds by its latest snapshot, and what other goals than [goalId] already take from it. */
 private class Room(ledger: Ledger, goalId: Long, productId: Long) {
     val held = ledger.snapshots.filter { it.productId == productId }.maxByOrNull { it.date }
-    val elsewhere: java.math.BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
-        .fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+    val elsewhere: BigDecimal = ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(productId)?.amount }
+        .fold(BigDecimal.ZERO, BigDecimal::add)
     /** What's left for this goal; null with no snapshot, and never below 0. */
-    val free: java.math.BigDecimal? = held?.value?.minus(elsewhere)?.max(java.math.BigDecimal.ZERO)
+    val free: BigDecimal? = held?.value?.minus(elsewhere)?.max(BigDecimal.ZERO)
 }
 
 /**
- * How much of one account goes towards a goal, in the account's currency.
- * It shows what the account holds and what other goals already take from it,
- * and warns, without refusing, when the goals would take more than it holds.
+ * How an account's share can be counted in units (shares, fund units) at its
+ * latest price, as the server prices them. Null [price] when no snapshot has
+ * a quantity: then it can only be an amount.
+ */
+private class Pricing(ledger: Ledger, productId: Long) {
+    val price: BigDecimal? = GoalMath.unitPrice(ledger, productId)?.takeIf { it.signum() > 0 }
+    /** Decimals its units come in: whole ones, unless a snapshot holds a fraction. */
+    val scale: Int = ledger.snapshots.filter { it.productId == productId }
+        .mapNotNull { it.quantity?.stripTrailingZeros()?.scale()?.coerceIn(0, 6) }.maxOrNull() ?: 0
+    fun units(amount: BigDecimal, rounding: RoundingMode = RoundingMode.DOWN): BigDecimal =
+        amount.divide(price!!, scale, rounding).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
+    fun worth(units: BigDecimal): BigDecimal = GoalMath.worth(units, price!!)
+}
+
+/** One account's share as typed: units or an amount, and what it comes to in the account's currency. */
+private class Share(typed: BigDecimal?, inUnits: Boolean, pricing: Pricing) {
+    val units: BigDecimal? = if (inUnits && pricing.price != null) typed else null
+    val amount: BigDecimal? = if (units != null) pricing.worth(units) else if (inUnits) null else typed
+}
+
+private fun typedOf(value: String) = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+
+/** "12 units", "1 unit", "0.5 units". */
+internal fun unitsText(u: BigDecimal) = plain(u) + if (u.compareTo(BigDecimal.ONE) == 0) " unit" else " units"
+
+/** The typed value moved to the other way of counting: an amount to units at today's price, or back. */
+private fun switched(value: String, toUnits: Boolean, pricing: Pricing): String {
+    val typed = typedOf(value) ?: return ""
+    return if (toUnits) plain(pricing.units(typed)) else plain(pricing.worth(typed))
+}
+
+/**
+ * A round step for a bar spanning [span]: the power of ten that splits it
+ * into 20 to 200 steps (€10 on a €1,500 account, €1,000 on €40,000), never
+ * finer than [finest].
+ */
+internal fun roundStep(span: Double, finest: BigDecimal): BigDecimal {
+    if (span <= 0 || span.isNaN() || span.isInfinite()) return finest
+    val exp = kotlin.math.floor(kotlin.math.log10(span / 20)).toInt()
+    return BigDecimal.ONE.scaleByPowerOfTen(exp).max(finest)
+}
+
+/**
+ * How much of one account goes towards a goal, in the account's currency, or
+ * as a number of its units whose worth floats with the price. It shows what
+ * the account holds and what other goals already take from it, and warns,
+ * without refusing, when the goals would take more than it holds.
  */
 @Composable
 private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalSource?, onBack: (() -> Unit)?, onDone: () -> Unit) {
     val session = LocalSession.current
     val colors = MaterialTheme.colorScheme
     val goalId = goal.id
-    var value by rememberSaveable { mutableStateOf(old?.amount?.let(::plain).orEmpty()) }
+    var value by rememberSaveable { mutableStateOf((old?.units ?: old?.amount)?.let(::plain).orEmpty()) }
+    var inUnits by rememberSaveable { mutableStateOf(old?.units != null) }
     val product = ledger.products.firstOrNull { it.id == productId } ?: return
-    val amount = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
-    val ready = amount != null && (old == null || amount.compareTo(old.amount) != 0)
+    val pricing = remember(ledger, productId) { Pricing(ledger, productId) }
+    val share = Share(typedOf(value), inUnits, pricing)
+    val amount = share.amount?.takeIf { it.signum() > 0 }
+    val changed = old == null || (share.units?.compareTo(old.units ?: BigDecimal.ZERO) != 0 || (old.units != null) != (share.units != null)) ||
+        (share.units == null && amount?.compareTo(old.amount) != 0)
+    val ready = amount != null && changed
     // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
     val room = remember(ledger, productId) { Room(ledger, goalId, productId) }
     val held = room.held
@@ -842,70 +895,119 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
     val free = room.free?.takeIf { it.signum() > 0 }
     val over = if (held != null && amount != null) (amount + elsewhere - held.value).takeIf { it.signum() > 0 } else null
     val c = product.currency
-    fun save() = session.setGoalSource(goalId, productId, amount!!, onDone)
-    Sheet(if (old == null) "Add to ${goal.name}" else product.name, action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
+    fun save() = session.setGoalSources(goalId, listOf(SourceSet(productId, amount!!, share.units)), onDone)
+    Sheet(if (old == null) "Add to ${goal.name}" else product.name, maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp, action = { ConfirmButton(old == null, ready, onClick = ::save) }) {
         PickedFrom(
             if (old == null) product.name else "Towards ${goal.name}",
             listOfNotNull(ledger.institutions.firstOrNull { it.id == product.institutionId }?.name?.let { "at $it" }, ledger.assetClasses.firstOrNull { it.id == product.assetClassId }?.name).joinToString(" · "),
             onBack,
         )
-        run {
-            Label("How much of it is for this goal" + if (c != ledger.currency) ", in $c" else "")
-            Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
-            // What the goal still needs, in the account's currency: the fill chip and the bar stop there.
-            val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: java.math.BigDecimal.ZERO)).takeIf { it.signum() > 0 }
-                ?.let { ledger.fx.convert(it, goal.currency, c, rounding = java.math.RoundingMode.UP) }
-            // In the goal's own currency too, when that differs.
-            if (amount != null && c != goal.currency) ledger.fx.convert(amount, c, goal.currency)?.let {
-                Note("About ${money(it.toDouble(), currency = goal.currency)} towards the goal, at today's rate.")
+        // What the goal still needs, in the account's currency: the fill chip and the bar catch there.
+        val needs = (goal.target - goal.saved + (old?.inGoalCurrency ?: BigDecimal.ZERO)).takeIf { it.signum() > 0 }
+            ?.let { ledger.fx.convert(it, goal.currency, c, rounding = RoundingMode.UP) }
+        if (pricing.price != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("An amount", !inUnits) { if (inUnits) { value = switched(value, false, pricing); inUnits = false } }
+                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(value, true, pricing); inUnits = true } }
             }
-            Spacer(Modifier.height(12.dp))
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (held == null) {
-                    Text("No snapshot yet, so there's nothing to check this against.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
-                } else if (held.value.signum() <= 0) {
-                    Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
-                    Text("Nothing in it to set aside.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
-                } else {
-                    Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
-                    Spacer(Modifier.height(10.dp))
-                    CommitBar(
-                        held = held.value, elsewhere = elsewhere, amount = amount ?: java.math.BigDecimal.ZERO,
-                        currency = c,
-                        snaps = listOfNotNull(free, needs),
-                        onAmount = { value = plain(it) },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    val mine = amount ?: java.math.BigDecimal.ZERO
-                    val left = (held.value - elsewhere - mine).max(java.math.BigDecimal.ZERO)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Key(com.alayshoo.nuo.ui.theme.Series.Teal.color, "This goal", money(mine.toDouble(), currency = c))
-                        Key(com.alayshoo.nuo.ui.theme.Series.Jade.color.copy(alpha = 0.55f), "Free", money(left.toDouble(), currency = c))
-                        if (elsewhere.signum() > 0) Key(com.alayshoo.nuo.ui.theme.Series.Saffron.color.copy(alpha = 0.7f), "Other goals", money(elsewhere.toDouble(), currency = c))
-                        if (over != null) Key(colors.error, "Short", money(over.toDouble(), currency = c))
-                    }
+        }
+        Label(
+            if (inUnits) "How many units are for this goal"
+            else "How much of it is for this goal" + if (c != ledger.currency) ", in $c" else "",
+        )
+        if (inUnits) Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), suffix = "units")
+        else Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
+        if (inUnits && pricing.price != null) {
+            Note(
+                (if (amount != null) "Worth ${money(amount.toDouble(), currency = c)} now, at ${money(pricing.price.toDouble(), withCents = true, currency = c)} each. "
+                else "${money(pricing.price.toDouble(), withCents = true, currency = c)} each now. ") +
+                    "What they count for moves with the price.",
+            )
+        } else if (amount != null && c != goal.currency) ledger.fx.convert(amount, c, goal.currency)?.let {
+            // In the goal's own currency too, when that differs.
+            Note("About ${money(it.toDouble(), currency = goal.currency)} towards the goal, at today's rate.")
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            if (held == null) {
+                Text("No snapshot yet, so there's nothing to check this against.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
+            } else if (held.value.signum() <= 0) {
+                Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
+                Text("Nothing in it to set aside.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
+            } else {
+                Fact("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}")
+                Spacer(Modifier.height(10.dp))
+                ShareBar(room, pricing, inUnits, share, c, free, needs) { value = it }
+                Spacer(Modifier.height(10.dp))
+                val mine = amount ?: BigDecimal.ZERO
+                val left = (held.value - elsewhere - mine).max(BigDecimal.ZERO)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key(MineColor, "This goal", money(mine.toDouble(), currency = c))
+                    Key(FreeColor, "Free", money(left.toDouble(), currency = c))
+                    if (elsewhere.signum() > 0) Key(OtherColor, "Other goals", money(elsewhere.toDouble(), currency = c))
+                    if (over != null) Key(colors.error, "Short", money(over.toDouble(), currency = c))
                 }
             }
-            // What's free, but never past what the goal still needs: the rest stays free for other goals.
-            val fill = when {
-                free == null || free.signum() <= 0 -> null
-                needs != null && needs < free -> needs to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
-                else -> free.setScale(2, java.math.RoundingMode.DOWN) to "Use all that's free"
-            }
-            if (fill != null && (amount == null || amount.compareTo(fill.first) != 0)) {
-                Spacer(Modifier.height(10.dp))
-                Row { Chip(fill.second, false) { value = plain(fill.first) } }
-            }
-            if (over != null) {
-                Text(
-                    "That's ${money(over.toDouble(), currency = c)} more than ${product.name} holds, counting the other goals. You can save it anyway, and lower one later.",
-                    style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp),
-                )
-            }
+        }
+        // What's free, but never past what the goal still needs: the rest stays free for other goals.
+        val fill = when {
+            free == null || free.signum() <= 0 -> null
+            needs != null && needs < free -> (if (inUnits) plain(pricing.units(needs, RoundingMode.UP)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
+            else -> (if (inUnits) plain(pricing.units(free)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
+        }
+        if (fill != null && typedOf(value)?.compareTo(BigDecimal(fill.first)) != 0) {
+            Spacer(Modifier.height(10.dp))
+            Row { Chip(fill.second, false) { value = fill.first } }
+        }
+        if (over != null) {
+            Text(
+                "That's ${money(over.toDouble(), currency = c)} more than ${product.name} holds, counting the other goals. You can save it anyway, and lower one later.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp),
+            )
         }
         if (old != null) DeleteButton("Take it off this goal", "Stop counting ${product.name} towards ${goal.name}?") {
-            session.setGoalSource(goalId, old.productId, java.math.BigDecimal.ZERO, onDone)
+            session.setGoalSource(goalId, old.productId, BigDecimal.ZERO, onDone)
         }
+    }
+}
+
+private val MineColor @Composable get() = com.alayshoo.nuo.ui.theme.Series.Teal.color
+private val FreeColor @Composable get() = com.alayshoo.nuo.ui.theme.Series.Jade.color.copy(alpha = 0.55f)
+private val OtherColor @Composable get() = com.alayshoo.nuo.ui.theme.Series.Saffron.color.copy(alpha = 0.7f)
+
+/**
+ * The commit bar for one account, in money or in its units. It catches on
+ * what's free and on what the goal still needs ([needs], in the account's
+ * currency), and otherwise moves in round steps for its size.
+ */
+@Composable
+private fun ShareBar(room: Room, pricing: Pricing, inUnits: Boolean, share: Share, currency: String, free: BigDecimal?, needs: BigDecimal?, height: androidx.compose.ui.unit.Dp = 48.dp, onValue: (String) -> Unit) {
+    val held = room.held?.value?.takeIf { it.signum() > 0 } ?: return
+    val price = pricing.price
+    if (inUnits && price != null) {
+        val total = held.divide(price, java.math.MathContext.DECIMAL64)
+        CommitBar(
+            total = total,
+            elsewhere = room.elsewhere.divide(price, java.math.MathContext.DECIMAL64),
+            amount = share.units ?: BigDecimal.ZERO,
+            step = roundStep(total.toDouble(), BigDecimal.ONE.scaleByPowerOfTen(-pricing.scale)),
+            snaps = listOfNotNull(free?.let { pricing.units(it) }, needs?.let { pricing.units(it, RoundingMode.UP) }),
+            describe = { unitsText(it) },
+            height = height,
+            onAmount = { onValue(plain(it)) },
+        )
+    } else {
+        CommitBar(
+            total = held,
+            elsewhere = room.elsewhere,
+            amount = share.amount ?: BigDecimal.ZERO,
+            step = roundStep(held.toDouble(), BigDecimal("0.01")),
+            snaps = listOfNotNull(free?.setScale(2, RoundingMode.DOWN), needs),
+            describe = { money(it.toDouble(), currency = currency) },
+            height = height,
+            onAmount = { onValue(plain(it)) },
+        )
     }
 }
 
@@ -1101,29 +1203,40 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
     val colors = MaterialTheme.colorScheme
     val products = picked.mapNotNull { id -> ledger.products.firstOrNull { it.id == id } }
     val rooms = remember(ledger, goal.id, picked) { products.associate { it.id to Room(ledger, goal.id, it.id) } }
-    fun allFree() = products.associate { p -> p.id to (rooms[p.id]?.free?.takeIf { it.signum() > 0 }?.setScale(2, java.math.RoundingMode.DOWN)?.let(::plain).orEmpty()) }
+    val pricings = remember(ledger, picked) { products.associate { it.id to Pricing(ledger, it.id) } }
+    // Accounts counted in units, saved as ids joined by commas.
+    var unitsCode by rememberSaveable { mutableStateOf("") }
+    val inUnits = unitsCode.split(',').mapNotNull { it.toLongOrNull() }.toSet()
+    /** An amount in the account's currency, typed the way that account is counted. */
+    fun typed(id: Long, amount: BigDecimal?, rounding: RoundingMode = RoundingMode.DOWN): String {
+        if (amount == null || amount.signum() <= 0) return ""
+        val p = pricings[id]
+        return if (id in inUnits && p?.price != null) plain(p.units(amount, rounding)) else plain(amount.setScale(2, rounding))
+    }
+    fun allFree() = products.associate { p -> p.id to typed(p.id, rooms[p.id]?.free) }
     // What the goal still needs, taken from each account in turn until it's met.
-    val needs = (goal.target - goal.saved).max(java.math.BigDecimal.ZERO)
+    val needs = (goal.target - goal.saved).max(BigDecimal.ZERO)
     fun justNeeded(): Map<Long, String> {
         var left = needs
         return products.associate { p ->
-            val free = rooms[p.id]?.free ?: java.math.BigDecimal.ZERO
-            val freeInGoal = ledger.fx.convert(free, p.currency, goal.currency, rounding = java.math.RoundingMode.DOWN) ?: java.math.BigDecimal.ZERO
-            val take = if (left.signum() <= 0) java.math.BigDecimal.ZERO else if (freeInGoal <= left) free.setScale(2, java.math.RoundingMode.DOWN)
-            else ledger.fx.convert(left, goal.currency, p.currency, rounding = java.math.RoundingMode.UP) ?: java.math.BigDecimal.ZERO
-            left -= freeInGoal.min(left.max(java.math.BigDecimal.ZERO))
-            p.id to (take.takeIf { it.signum() > 0 }?.let(::plain).orEmpty())
+            val free = rooms[p.id]?.free ?: BigDecimal.ZERO
+            val freeInGoal = ledger.fx.convert(free, p.currency, goal.currency, rounding = RoundingMode.DOWN) ?: BigDecimal.ZERO
+            val take = if (left.signum() <= 0) null else if (freeInGoal <= left) typed(p.id, free)
+            else typed(p.id, ledger.fx.convert(left, goal.currency, p.currency, rounding = RoundingMode.UP), RoundingMode.UP)
+            left -= freeInGoal.min(left.max(BigDecimal.ZERO))
+            p.id to take.orEmpty()
         }
     }
     var codes by rememberSaveable { mutableStateOf(allFree().entries.joinToString(";") { "${it.key}=${it.value}" }) }
     val values = codes.split(';').mapNotNull { e -> e.split('=').takeIf { it.size == 2 }?.let { (k, v) -> k.toLongOrNull()?.let { it to v } } }.toMap()
     fun set(id: Long, v: String) { codes = (values + (id to v)).entries.joinToString(";") { "${it.key}=${it.value}" } }
-    val amounts = products.associate { p -> p.id to values[p.id]?.replace(",", ".")?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } }
-    val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+    val shares = products.associate { p -> p.id to Share(typedOf(values[p.id].orEmpty()), p.id in inUnits, pricings.getValue(p.id)) }
+    val amounts = shares.mapValues { (_, s) -> s.amount?.takeIf { it.signum() > 0 } }
+    val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(BigDecimal.ZERO, BigDecimal::add)
     val ready = amounts.values.any { it != null }
     val c = goal.currency
-    fun save() = session.setGoalSources(goal.id, products.mapNotNull { p -> amounts[p.id]?.let { p.id to it } }, onDone)
-    Sheet("Add to ${goal.name}", action = { ConfirmButton(true, ready, onClick = ::save) }) {
+    fun save() = session.setGoalSources(goal.id, products.mapNotNull { p -> amounts[p.id]?.let { SourceSet(p.id, it, shares[p.id]?.units) } }, onDone)
+    Sheet("Add to ${goal.name}", maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp, action = { ConfirmButton(true, ready, onClick = ::save) }) {
         PickedFrom("${products.size} accounts", products.mapNotNull { p -> ledger.institutions.firstOrNull { it.id == p.institutionId }?.name }.distinct().joinToString(", "), onBack)
         Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -1144,76 +1257,110 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
             }
         }
         Spacer(Modifier.height(12.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(vertical = 6.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             products.forEach { p ->
-                val room = rooms[p.id]
+                val room = rooms.getValue(p.id)
+                val pricing = pricings.getValue(p.id)
+                val share = shares.getValue(p.id)
+                val units = p.id in inUnits && pricing.price != null
                 val amount = amounts[p.id]
-                val over = if (room?.free != null && amount != null) (amount - room.free).takeIf { it.signum() > 0 } else null
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(p.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text(
-                            when {
-                                over != null -> "${money(over.toDouble(), currency = p.currency)} more than is free"
-                                room?.held == null -> "No snapshot yet"
-                                else -> "${money((room.free ?: java.math.BigDecimal.ZERO).toDouble(), currency = p.currency)} free"
-                            } + (ledger.institutions.firstOrNull { it.id == p.institutionId }?.let { " · ${it.name}" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall, color = if (over != null) colors.error else colors.onSecondaryContainer,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
+                val over = if (room.free != null && amount != null) (amount - room.free).takeIf { it.signum() > 0 } else null
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(
+                                when {
+                                    over != null -> "${money(over.toDouble(), currency = p.currency)} more than is free"
+                                    room.held == null -> "No snapshot yet"
+                                    units && amount != null -> "Worth ${money(amount.toDouble(), currency = p.currency)} now"
+                                    else -> "${money((room.free ?: BigDecimal.ZERO).toDouble(), currency = p.currency)} free"
+                                } + (ledger.institutions.firstOrNull { it.id == p.institutionId }?.let { " · ${it.name}" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall, color = if (over != null) colors.error else colors.onSecondaryContainer,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.width(140.dp)) {
+                            if (units) Field(values[p.id].orEmpty(), { v -> set(p.id, decimalInput(v, signed = false)) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), suffix = "units")
+                            else Field(values[p.id].orEmpty(), { v -> set(p.id, decimalInput(v, signed = false)) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(p.currency).trim())
+                        }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Box(Modifier.width(140.dp)) {
-                        Field(values[p.id].orEmpty(), { v -> set(p.id, decimalInput(v, signed = false)) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(p.currency).trim())
+                    val needsHere = ledger.fx.convert(needs, goal.currency, p.currency, rounding = RoundingMode.UP)?.takeIf { it.signum() > 0 }
+                    ShareBar(room, pricing, units, share, p.currency, room.free?.takeIf { it.signum() > 0 }, needsHere, height = 40.dp) { set(p.id, it) }
+                    if (room.elsewhere.signum() > 0 || pricing.price != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (room.elsewhere.signum() > 0) "${money(room.elsewhere.toDouble(), currency = p.currency)} with other goals" else "",
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.weight(1f),
+                        )
+                        if (pricing.price != null) {
+                            Text(
+                                if (units) "Count as an amount" else "Count in units",
+                                style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                                modifier = Modifier.clip(CircleShape).clickable {
+                                    set(p.id, switched(values[p.id].orEmpty(), !units, pricing))
+                                    unitsCode = (if (units) inUnits - p.id else inUnits + p.id).joinToString(",")
+                                }.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
         }
-        Note("Leave one at 0 to skip it.")
+        Note("Leave one at 0 to skip it. Units count for whatever they're worth as the price moves.")
     }
 }
 
 /**
  * What an account holds, as a bar: this goal's share from the left, in the
  * goal's colour, what's still free in the middle, and what other goals hold
- * on the right. Dragging along it sets the amount; it catches on what's free
- * and on what the goal still needs. Asking more than is free reaches into the
- * other goals' part, in red.
+ * on the right. Dragging along it sets the amount, in round [step]s; it
+ * catches on [snaps] (what's free, what the goal still needs). Asking more
+ * than is free reaches into the other goals' part, in red. [total],
+ * [elsewhere] and [amount] are all in the bar's measure: money or units.
  */
 @Composable
 private fun CommitBar(
-    held: java.math.BigDecimal,
-    elsewhere: java.math.BigDecimal,
-    amount: java.math.BigDecimal,
-    currency: String,
-    snaps: List<java.math.BigDecimal>,
-    onAmount: (java.math.BigDecimal) -> Unit,
+    total: BigDecimal,
+    elsewhere: BigDecimal,
+    amount: BigDecimal,
+    step: BigDecimal,
+    snaps: List<BigDecimal>,
+    describe: (BigDecimal) -> String,
+    height: androidx.compose.ui.unit.Dp = 48.dp,
+    onAmount: (BigDecimal) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val total = held.toDouble()
-    val others = elsewhere.toDouble().coerceIn(0.0, total)
+    val whole = total.toDouble()
+    val others = elsewhere.toDouble().coerceIn(0.0, whole)
     val mine = amount.toDouble()
-    val freeEnd = total - others
+    val freeEnd = whole - others
     val onAmountNow by rememberUpdatedState(onAmount)
     val snapsNow by rememberUpdatedState(snaps)
-    // Read when a touch lands, not when the touch handlers were made: picking another account changes it.
+    // Read when a touch lands, not when the touch handlers were made: switching to units changes them.
     val totalNow by rememberUpdatedState(total)
-    fun at(x: Float, width: Float) {
-        val total = totalNow
-        // Whole units, or cents when the account holds very little.
-        val step = if (total >= 200) java.math.BigDecimal.ONE else java.math.BigDecimal("0.01")
-        val raw = (x / width).coerceIn(0f, 1f).toDouble() * total
-        val near = snapsNow.firstOrNull { kotlin.math.abs(it.toDouble() - raw) <= total * 0.025 }
-        onAmountNow(near ?: java.math.BigDecimal(raw).divide(step, 0, java.math.RoundingMode.HALF_UP).multiply(step).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it })
+    val stepNow by rememberUpdatedState(step)
+    fun rounded(raw: Double): BigDecimal {
+        val t = totalNow
+        val s = stepNow
+        val r = BigDecimal(raw).divide(s, 0, RoundingMode.HALF_UP).multiply(s)
+        // The far end is all of it, even when that isn't a round number.
+        return (if (r > t) t else r).max(BigDecimal.ZERO).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
     }
-    val mineColor = com.alayshoo.nuo.ui.theme.Series.Teal.color
-    val freeColor = com.alayshoo.nuo.ui.theme.Series.Jade.color
-    val otherColor = com.alayshoo.nuo.ui.theme.Series.Saffron.color
+    fun at(x: Float, width: Float) {
+        val t = totalNow.toDouble()
+        val raw = (x / width).coerceIn(0f, 1f).toDouble() * t
+        val near = snapsNow.firstOrNull { kotlin.math.abs(it.toDouble() - raw) <= t * 0.025 }
+        onAmountNow(near ?: rounded(raw))
+    }
     val over = colors.error
+    val mineColor = MineColor
+    val freeColor = FreeColor
+    val otherColor = OtherColor
     androidx.compose.foundation.Canvas(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(height)
             .testTag("commit-bar")
             .pointerInput(Unit) {
                 detectTapGestures { at(it.x, size.width.toFloat()) }
@@ -1225,13 +1372,13 @@ private fun CommitBar(
                 }
             }
             .semantics {
-                contentDescription = "This goal takes ${money(mine, currency = currency)} of ${money(total, currency = currency)}"
-                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(mine.toFloat().coerceIn(0f, total.toFloat()), 0f..total.toFloat())
-                setProgress { v -> onAmountNow(java.math.BigDecimal(v.toDouble()).setScale(2, java.math.RoundingMode.HALF_UP)); true }
+                contentDescription = "This goal takes ${describe(amount)} of ${describe(total)}"
+                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(mine.toFloat().coerceIn(0f, whole.toFloat()), 0f..whole.toFloat())
+                setProgress { v -> onAmountNow(rounded(v.toDouble())); true }
             },
     ) {
         // Material 3 Expressive: a thick track in rounded pieces, a slim upright handle with a gap either side.
-        val h = 24.dp.toPx()
+        val h = (size.height / 2).coerceAtMost(24.dp.toPx())
         val top = (size.height - h) / 2
         val handleW = 4.dp.toPx()
         val gap = 6.dp.toPx()
@@ -1239,7 +1386,7 @@ private fun CommitBar(
         val outer = h / 2
         val inner = 6.dp.toPx()
         val w = size.width
-        fun x(v: Double) = (v / total).toFloat().coerceIn(0f, 1f) * w
+        fun x(v: Double) = (v / whole).toFloat().coerceIn(0f, 1f) * w
         val hx = x(mine).coerceIn(handleW / 2, w - handleW / 2)
         // A piece of track from [l] to [r]; the ends that are the track's own are fully round, the others only a little.
         fun piece(l: Float, r: Float, c: Color) {
@@ -1264,8 +1411,8 @@ private fun CommitBar(
             piece(freeEndX + split / 2, beforeHandle, over)
         } else piece(0f, beforeHandle, mineColor)
         // Right of the handle: what's free, then what other goals hold.
-        if (afterHandle < freeEndX - split / 2) piece(afterHandle, freeEndX - split / 2, freeColor.copy(alpha = 0.55f))
-        piece(maxOf(afterHandle, freeEndX + split / 2), w, otherColor.copy(alpha = 0.7f))
+        if (afterHandle < freeEndX - split / 2) piece(afterHandle, freeEndX - split / 2, freeColor)
+        piece(maxOf(afterHandle, freeEndX + split / 2), w, otherColor)
         // The handle: an upright pill, taller than the track.
         drawRoundRect(
             if (mine > freeEnd) over else mineColor,

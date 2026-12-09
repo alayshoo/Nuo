@@ -185,6 +185,7 @@ const GOAL_SOURCE: &[Field] = &[
     f("goal", "goal_id", Kind::Ref(Entity::Goal), true),
     f("product", "product_id", Kind::Ref(Entity::Product), true),
     f("amount", "amount", Kind::Positive, true),
+    opt("units", "units", Kind::Positive),
 ];
 
 impl Entity {
@@ -321,7 +322,8 @@ impl Entity {
             }
             Entity::Goal => "SELECT id, name, target, currency, series FROM goals WHERE id = ?1",
             Entity::GoalSource => {
-                "SELECT id, goal, goal_currency, product, institution, currency, amount
+                "SELECT id, goal, goal_currency, product, institution, currency, amount, units,
+                        current_amount
                  FROM v_goal_sources WHERE id = ?1"
             }
         }

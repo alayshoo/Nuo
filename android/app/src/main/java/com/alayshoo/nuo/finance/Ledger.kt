@@ -163,7 +163,12 @@ data class GoalSource(
     val inGoalCurrency: BigDecimal?,
     /** The product holds less than its sources ask for, across every goal. */
     val overCommitted: Boolean = false,
+    /** Units of the product committed (shares, fund units): [amount] is what they're worth at its latest price. Null for a fixed amount. */
+    val units: BigDecimal? = null,
 )
+
+/** What to put towards a goal from one product: an [amount] in its currency, or [units] whose worth floats with its price. */
+data class SourceSet(val productId: Long, val amount: BigDecimal, val units: BigDecimal? = null)
 
 /** What one product has promised to goals, against what it holds. */
 data class Commitment(

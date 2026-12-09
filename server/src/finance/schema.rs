@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE records ADD COLUMN proposal_id INTEGER;
      CREATE INDEX records_proposal ON records (proposal_id);",
     GOAL_SOURCES_AND_FX,
+    GOAL_SOURCE_UNITS,
 ];
 
 const LEDGER: &str = "
@@ -286,6 +287,51 @@ SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
          AND round(total(CAST(gs.amount AS REAL)) * 100) > round(CAST(ls.value AS REAL) * 100)
          AS over_committed
 FROM goal_sources gs
+JOIN v_products vp ON vp.id = gs.product_id
+LEFT JOIN v_latest_snapshots ls ON ls.product_id = gs.product_id
+GROUP BY gs.product_id;
+";
+
+/// A goal source can commit units of a product (shares, fund units) instead
+/// of an amount: what it is worth then floats with the product's price.
+const GOAL_SOURCE_UNITS: &str = "
+-- Units of the product committed, or NULL for a fixed `amount`. With units,
+-- the source is worth units × the latest unit price (see v_unit_prices), and
+-- `amount` keeps what they were worth when last set, for a product with no
+-- snapshot that has a quantity.
+ALTER TABLE goal_sources ADD COLUMN units TEXT;
+
+-- Each product's latest price per unit: the value over the quantity of its
+-- latest snapshot that has a quantity.
+CREATE VIEW v_unit_prices AS
+SELECT s.product_id, s.date, CAST(s.value AS REAL) / CAST(s.quantity AS REAL) AS price
+FROM snapshots s
+WHERE CAST(s.quantity AS REAL) <> 0
+  AND s.date = (SELECT max(date) FROM snapshots s2
+                WHERE s2.product_id = s.product_id AND CAST(s2.quantity AS REAL) <> 0);
+
+DROP VIEW v_goal_sources;
+CREATE VIEW v_goal_sources AS
+SELECT gs.id, gs.goal_id, g.name AS goal, g.currency AS goal_currency,
+       gs.product_id, vp.name AS product, vp.institution, vp.currency, gs.amount, gs.units,
+       CASE WHEN gs.units IS NOT NULL AND up.price IS NOT NULL
+            THEN round(CAST(gs.units AS REAL) * up.price, 2)
+            ELSE CAST(gs.amount AS REAL) END AS current_amount
+FROM goal_sources gs
+JOIN goals g ON g.id = gs.goal_id
+JOIN v_products vp ON vp.id = gs.product_id
+LEFT JOIN v_unit_prices up ON up.product_id = gs.product_id;
+
+DROP VIEW v_commitments;
+CREATE VIEW v_commitments AS
+SELECT gs.product_id, vp.name AS product, vp.institution, vp.currency,
+       count(*) AS goals, round(total(gs.current_amount), 2) AS committed,
+       ls.value AS value, ls.date AS value_date,
+       -- In cents, so floating-point sums don't flag an exact commitment.
+       ls.value IS NOT NULL
+         AND round(total(gs.current_amount) * 100) > round(CAST(ls.value AS REAL) * 100)
+         AS over_committed
+FROM v_goal_sources gs
 JOIN v_products vp ON vp.id = gs.product_id
 LEFT JOIN v_latest_snapshots ls ON ls.product_id = gs.product_id
 GROUP BY gs.product_id;

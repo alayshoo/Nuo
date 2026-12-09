@@ -8,6 +8,7 @@ import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.Goal
 import com.alayshoo.nuo.finance.GoalMath
 import com.alayshoo.nuo.finance.GoalSource
+import com.alayshoo.nuo.finance.SourceSet
 import com.alayshoo.nuo.finance.Money
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Product
@@ -376,18 +377,19 @@ class Session(
      * takes it off. Other goals' warnings can change with it, so the ledger is
      * fetched again.
      */
-    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = setGoalSources(goalId, listOf(productId to amount), onDone)
+    fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal, onDone: () -> Unit = {}) = setGoalSources(goalId, listOf(SourceSet(productId, amount)), onDone)
 
     /**
      * Several accounts towards one goal at once, each with its amount in its own
      * currency. They go one by one; if one fails, the ledger is fetched again so
      * it shows the ones that landed.
      */
-    fun setGoalSources(goalId: Long, amounts: List<Pair<Long, BigDecimal>>, onDone: () -> Unit = {}) = run {
+    fun setGoalSources(goalId: Long, amounts: List<SourceSet>, onDone: () -> Unit = {}) = run {
         try {
-            for ((productId, amount) in amounts) {
-                val goal = if (demoMode) demoGoalSource(goalId, productId, amount)
-                else server { if (amount.signum() == 0) it.removeGoalSource(goalId, productId) else it.setGoalSource(goalId, productId, amount) }
+            for (s in amounts) {
+                val gone = if (s.units != null) s.units.signum() == 0 else s.amount.signum() == 0
+                val goal = if (demoMode) demoGoalSource(goalId, s)
+                else server { if (gone) it.removeGoalSource(goalId, s.productId) else it.setGoalSource(goalId, s.productId, s.amount, s.units) }
                 updateGoalInLedger(goal)
             }
         } catch (e: Exception) {
@@ -399,7 +401,8 @@ class Session(
     }
 
     /** What the server would make of one source, for a demo. */
-    private fun demoGoalSource(goalId: Long, productId: Long, amount: BigDecimal): Goal {
+    private fun demoGoalSource(goalId: Long, set: SourceSet): Goal {
+        val (productId, amount, units) = set
         val l = (finance as? FinanceState.Loaded)?.ledger
         val g = l?.goal(goalId) ?: throw ServerError(404, "goal_not_found", null)
         val p = l.products.firstOrNull { it.id == productId }
@@ -407,10 +410,18 @@ class Session(
         demoCheck(g.source(productId) != null || !p!!.archived, "an archived product can't start feeding a goal")
         demoCheck(l.assetClasses.none { it.id == p!!.assetClassId && it.isLiability }, "a debt can't feed a goal")
         demoCheck(amount.signum() >= 0, "the amount can't be below 0")
+        demoCheck(units == null || units.signum() >= 0, "units can't be below 0")
+        val worth = units?.let { u -> GoalMath.unitPrice(l, productId)?.let { GoalMath.worth(u, it) } }
+        demoCheck(units == null || units.signum() == 0 || worth != null || amount.signum() > 0, "this product has no snapshot with a quantity to price its units: give an amount too")
+        val gone = if (units != null) units.signum() == 0 else amount.signum() == 0
+        val value = worth ?: amount
         val rest = g.sources.filter { it.productId != productId }
         return g.copy(
-            sources = if (amount.signum() == 0) rest
-            else rest + (g.source(productId)?.copy(amount = amount) ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, amount, p!!.currency, null)),
+            sources = if (gone) rest
+            else rest + (
+                g.source(productId)?.copy(amount = value, units = units)
+                    ?: GoalSource((l.goals.flatMap { it.sources }.maxOfOrNull { it.id } ?: 0) + 1, productId, value, p!!.currency, null, units = units)
+                ),
         )
     }
 

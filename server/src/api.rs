@@ -626,6 +626,9 @@ async fn sync_fx(State(state): State<AppState>) -> Result<Json<FxStatus>, ApiErr
 struct SourceBody {
     /// In the product's currency; "0" removes the source.
     amount: String,
+    /// Units of the product instead, so the amount floats with its price.
+    #[serde(default)]
+    units: Option<String>,
 }
 
 /// Set how much of a product feeds a goal (0 removes it); the goal as it now is.
@@ -637,7 +640,13 @@ async fn set_goal_source(
     let (id, product_id) = ids.map(|Path(p)| p).map_err(|_| ApiError::GoalNotFound)?;
     let body = goal_body(body)?;
     finance_db(&state, move |c| {
-        Ok(goals::set_source(c, id, product_id, &body.amount)?)
+        Ok(goals::set_source_units(
+            c,
+            id,
+            product_id,
+            &body.amount,
+            body.units.as_deref(),
+        )?)
     })
     .await?
     .map(Json)

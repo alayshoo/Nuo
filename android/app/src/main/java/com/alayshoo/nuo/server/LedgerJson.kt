@@ -92,6 +92,7 @@ object LedgerJson {
     fun source(o: JsonObject) = GoalSource(
         o.long("id"), o.long("product_id"), BigDecimal(o.str("amount")), o.str("currency"),
         o.strOrNull("amount_in_goal_currency")?.let(::BigDecimal), o["over_committed"]?.let { o.bool("over_committed") } ?: false,
+        o.strOrNull("units")?.let(::BigDecimal),
     )
 
     fun commitment(o: JsonObject) = Commitment(

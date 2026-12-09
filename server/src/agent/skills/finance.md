@@ -20,7 +20,7 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
   - `fx_rate`: the rate the institution applied, units of this currency per 1 EUR.
 - **categories**: spending and income categories, one level of sub-categories (`parent_id`). A transaction carries the most specific one.
 - **goals**: what the user is saving towards: a `target` in `currency`.
-- **goal_sources**: what feeds each goal, as it stands now: an `amount` of a product put towards a goal, in the product's currency. A goal has saved the sum of its sources, converted to the goal's currency. A product whose latest value is below the total it feeds to goals is over-committed: point it out and suggest lowering sources.
+- **goal_sources**: what feeds each goal, as it stands now: an `amount` of a product put towards a goal, in the product's currency, or a number of its `units` (shares, fund units) whose worth floats with the product's latest unit price (value over quantity of its latest snapshot with a quantity; see `v_unit_prices`). A goal has saved the sum of its sources, converted to the goal's currency. A product whose latest value is below the total it feeds to goals is over-committed: point it out and suggest lowering sources.
 - **fx_rates**: the European Central Bank's daily exchange rates, `rate` = units of `currency` per 1 EUR on `date` (working days only: a date without one takes the last one before it). Fetched automatically.
 - **records**: each batch of changes made to the ledger (an import, an approved proposal), with a `summary`. Rows a batch added carry its `record_id`.
 
@@ -37,8 +37,9 @@ You can read the user's finance ledger with `finance_query`, one read-only SQLit
 - **v_products**: every product with its `institution`, `institution_type`, `asset_class` and `is_liability`.
 - **v_latest_snapshots**: each product's most recent snapshot, with `signed_value` (negative for liabilities) for net worth, and `eur_rate` / `signed_value_eur` at the latest rate (rounded, for overviews).
 - **v_fx_latest**: each currency's latest `rate` and its `date`, EUR included.
-- **v_goal_sources**: every goal source with `goal`, `goal_currency`, `product`, `institution`, `currency` and `amount`.
-- **v_commitments**: per product that feeds goals: `committed` across goals, its latest `value` and `value_date`, and `over_committed` (compared in cents).
+- **v_goal_sources**: every goal source with `goal`, `goal_currency`, `product`, `institution`, `currency`, `amount`, `units` and `current_amount` (what it is worth now: units at the latest unit price, or the fixed amount).
+- **v_unit_prices**: each product's latest `price` per unit and its `date`.
+- **v_commitments**: per product that feeds goals: `committed` (now) across goals, its latest `value` and `value_date`, and `over_committed` (compared in cents).
 - **v_categories**: every category with `parent_name`, `full_name` ("Food › Groceries") and its colour.
 
 To see a table's or view's columns: `SELECT sql FROM sqlite_schema WHERE name = 'transactions'`.
@@ -71,6 +72,6 @@ Fields per entity (`*` required when creating):
 - **snapshot**: product*, date*, value*, quantity, unit_price, note
 - **transaction**: product*, date*, amount*, description*, kind*, counterparty, category (only for expense and income, of the same kind), transfer_group, quantity, fx_rate
 - **goal**: name*, target* (above 0), series*, currency (give it, usually {{currency}}, the main currency; EUR if left out)
-- **goal_source**: goal*, product*, amount* (above 0, in the product's currency). One per goal and product: to change how much a product feeds a goal, update its amount; set it to 0 (or delete it) to stop. Debts can't feed goals, and archived products can't start to. Delete a goal's sources before the goal, and a product's before the product.
+- **goal_source**: goal*, product*, amount* (above 0, in the product's currency), units (optional: commit this many units instead, so its worth floats with the price; give amount as what they are worth now). One per goal and product: to change how much a product feeds a goal, update its amount; set it to 0 (or delete it) to stop. Debts can't feed goals, and archived products can't start to. Delete a goal's sources before the goal, and a product's before the product.
 
 Colours (`series`): teal, saffron, magenta, violet, jade, cobalt, lime (shown as turquoise), coral.
