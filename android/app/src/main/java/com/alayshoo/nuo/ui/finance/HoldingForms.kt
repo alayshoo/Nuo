@@ -873,10 +873,12 @@ internal class Pricing(ledger: Ledger, productId: Long) {
      * are counted before rounding, as the server does.
      */
     fun unitsIn(room: Room): BigDecimal {
-        val free = room.free ?: return BigDecimal.ZERO
+        val free = room.free?.takeIf { it.signum() > 0 } ?: return BigDecimal.ZERO
         val step = BigDecimal.ONE.movePointLeft(scale)
+        // Within half a cent of what's free: at most a step or two too many.
         var u = units(free + BigDecimal("0.005"))
-        while (u.signum() > 0 && room.over(u.multiply(price!!)) != null) u -= step
+        repeat(2) { if (u.signum() > 0 && room.over(u.multiply(price!!)) != null) u -= step }
+        if (u.signum() > 0 && room.over(u.multiply(price!!)) != null) u = units(free)
         return u.max(BigDecimal.ZERO).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
     }
     /**
