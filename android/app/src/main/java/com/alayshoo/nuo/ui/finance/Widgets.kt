@@ -340,9 +340,15 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
                         Text(money(c.held), style = FigureLarge, color = colors.onSurface, maxLines = 1)
                         Caption("of ${money(c.netWorth)} · ${money(c.free)} free")
                     }
-                    Spacer(Modifier.weight(1f))
                     val parts = c.slices
-                    SplitBar(parts.map { it.value }, parts.map { committedColor(it) }, Modifier.fillMaxWidth().height(if (widget.h >= 2) 20.dp else 16.dp))
+                    if (widget.h >= 2) {
+                        Spacer(Modifier.weight(1f))
+                        SplitBar(parts.map { it.value }, parts.map { committedColor(it) }, Modifier.fillMaxWidth().height(20.dp))
+                    } else {
+                        // One row high, the bar takes all the room under the title.
+                        Spacer(Modifier.height(8.dp))
+                        SplitBar(parts.map { it.value }, parts.map { committedColor(it) }, Modifier.fillMaxWidth().weight(1f))
+                    }
                     if (widget.h >= 2) {
                         Spacer(Modifier.height(10.dp))
                         Legend(foldGoals(c, rows = 5).map { it.label to committedColor(it) }, wrap = true)
