@@ -70,13 +70,18 @@ class ServerEndToEnd {
         val none = try { api.proposal(999); null } catch (e: ServerError) { e.code }
         assertEquals("proposal_not_found", none)
 
-        val goal = api.createGoal("Winter jacket", BigDecimal("240"), Series.Saffron)
+        val goal = api.createGoal("Winter jacket", BigDecimal("240"), "EUR", Series.Saffron)
         assertEquals(BigDecimal("240"), goal.target)
-        val changed = api.updateGoal(goal.id, saved = BigDecimal("180.50"))
-        assertEquals(BigDecimal("180.5"), changed.saved)
+        assertEquals("EUR", goal.currency)
+        val changed = api.updateGoal(goal.id, name = "Warm jacket", target = BigDecimal("250"))
+        assertEquals("Warm jacket", changed.name)
+        assertEquals(0, BigDecimal("250").compareTo(changed.target))
+        assertEquals(0, changed.saved.signum())
+        // The main currency is a setting; it starts as EUR.
+        assertEquals("EUR", api.settings().currency)
 
         val ledger = api.ledger()
-        assertTrue(ledger.goals.any { it.name == "Winter jacket" && it.series == Series.Saffron })
+        assertTrue(ledger.goals.any { it.name == "Warm jacket" && it.series == Series.Saffron && it.currency == "EUR" })
         if (System.getenv("NUO_E2E_IMPORTED") == "1") {
             assertTrue("institutions", ledger.institutions.isNotEmpty())
             assertTrue("products", ledger.products.isNotEmpty())
@@ -102,9 +107,6 @@ class ServerEndToEnd {
         }
         val noTx = try { api.saveTransaction(com.alayshoo.nuo.finance.Transaction(999_999, 1, java.time.LocalDate.of(2026, 1, 1), BigDecimal.ONE, "Gone", com.alayshoo.nuo.finance.TxKind.Income)); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", noTx)
-        api.deleteGoal(goal.id)
-        assertTrue(api.ledger().goals.none { it.id == goal.id })
-
         // Holdings, as the app edits them: a class, an institution, a product and its snapshots.
         val cls = api.saveAssetClass(com.alayshoo.nuo.finance.AssetClass(0, "E2E cash", Series.Teal, false))
         val bank = api.saveInstitution(com.alayshoo.nuo.finance.Institution(0, "E2E bank", com.alayshoo.nuo.finance.InstitutionType.Bank))
@@ -122,6 +124,17 @@ class ServerEndToEnd {
         assertTrue(api.ledger().transactions.none { it.id == lunch.id })
         assertEquals(BigDecimal("1250.5"), snap.value)
         assertEquals("Statement", snap.note)
+        // The account feeds the goal: saved follows the source, and promising more than it holds is flagged.
+        val fed = api.setGoalSource(goal.id, acct.id, BigDecimal("200"))
+        assertEquals(0, BigDecimal("200").compareTo(fed.saved))
+        assertEquals(acct.id, fed.sources.single().productId)
+        val over = api.setGoalSource(goal.id, acct.id, BigDecimal("2000"))
+        assertTrue(over.sources.single().overCommitted)
+        val c = api.ledger().commitments.single { it.productId == acct.id }
+        assertEquals(0, BigDecimal("749.5").compareTo(c.overBy))
+        assertEquals(0, api.removeGoalSource(goal.id, acct.id).sources.size)
+        api.deleteGoal(goal.id)
+        assertTrue(api.ledger().goals.none { it.id == goal.id })
         val moved = api.saveSnapshot(snap.copy(value = BigDecimal("1300"), quantity = BigDecimal("2")))
         assertEquals(snap.id, moved.id)
         assertEquals(BigDecimal("2"), moved.quantity)

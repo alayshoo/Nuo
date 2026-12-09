@@ -61,6 +61,7 @@ import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.Slice
 import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.TxKind
+import com.alayshoo.nuo.finance.Money
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.monthLabel
@@ -106,7 +107,7 @@ fun WidgetDetail(
                 is WidgetKind.Stacked -> breakdown(kind.breakdown, data, range, stacked = true)
                 is WidgetKind.Ring -> breakdown(kind.breakdown, data, range, stacked = false)
                 is WidgetKind.Rows -> rows(kind.list, data, range)
-                is WidgetKind.Goal -> goal(kind.id, ledger)
+                is WidgetKind.Goal -> ledger.goal(kind.id)?.let { goalDetail(it, ledger, onForm = { c -> form = c }) }
             }
         } }
         NuoTopBar(
@@ -114,6 +115,7 @@ fun WidgetDetail(
             actions = {
                 // Widgets with something to set have a pencil: for now, what they show on the dashboard.
                 if (widget.kind.canUseLastMonth) NuoIconButton(R.drawable.ic_edit, "Edit widget", onClick = { editing = true })
+                (widget.kind as? WidgetKind.Goal)?.let { k -> NuoIconButton(R.drawable.ic_edit, "Edit goal", onClick = { form = Form.Goal(k.id).code }) }
             },
         )
         EditPopover(editing, onDismiss = { editing = false }) {
@@ -268,31 +270,6 @@ private fun LazyListScope.rows(list: TxList, data: Analytics, range: @Composable
     item(key = "txs") { Card { txs.forEach { TxLine(it, data.ledger) } } }
 }
 
-/** A goal has no range: how far along it is, the pie at full size, and the sums behind it. */
-private fun LazyListScope.goal(id: Long, ledger: Ledger) {
-    val goal = ledger.goal(id) ?: return
-    item(key = "hero") {
-        Column(Modifier.padding(horizontal = 4.dp)) {
-            Text(percent(goal.progress), style = Hero, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(4.dp))
-            Text("${money(goal.saved.toDouble())} saved of ${money(goal.target.toDouble())}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
-        }
-    }
-    item(key = "pie") {
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) { Vial(goal.progress, goal.series.color, Modifier.size(ChartHeight)) }
-    }
-    item(key = "sums") {
-        Card {
-            Line("Saved", trailing = money(goal.saved.toDouble()), leading = null)
-            Line("Still to go", trailing = money((goal.target - goal.saved).toDouble().coerceAtLeast(0.0)), leading = null)
-            Line("Price", trailing = money(goal.target.toDouble()), leading = null)
-        }
-    }
-}
-
 // Pieces.
 
 private val ChartHeight = 220.dp
@@ -313,8 +290,8 @@ private fun Hero(metric: Metric, data: Analytics) {
             when {
                 noIncome -> "—"
                 // In parentheses: held at −100%, not the true figure.
-                capped -> "(${figure(metric, data.value(metric))})"
-                else -> figure(metric, data.value(metric))
+                capped -> "(${figure(metric, data.value(metric), data.currency(metric))})"
+                else -> figure(metric, data.value(metric), data.currency(metric))
             },
             style = Hero, color = colors.onSurface,
         )
@@ -323,14 +300,15 @@ private fun Hero(metric: Metric, data: Analytics) {
     }
 }
 
-private fun figure(metric: Metric, v: Double) = if (metric is Metric.Ratio) percent(v) else money(v)
+/** A share as a percentage; money in [currency], which for one product's value is its own. */
+private fun figure(metric: Metric, v: Double, currency: String = Money.main) = if (metric is Metric.Ratio) percent(v) else money(v, currency = currency)
 
 /** "+€17,818 · 21% over the last year", "In total, this year", "€9,800 kept of €32,400". */
 private fun describe(metric: Metric, data: Analytics): String = when (metric) {
     is Metric.Balance -> {
         val change = data.change(metric) ?: 0.0
         val start = data.value(metric) - change
-        "${moneyDelta(change)}${if (start > 0) " · " + percent(change / start) else ""} ${sinceLabel(data.period)}"
+        "${moneyDelta(change, data.currency(metric))}${if (start > 0) " · " + percent(change / start) else ""} ${sinceLabel(data.period)}"
     }
     is Metric.Flow -> "In total, ${sinceLabel(data.period)}"
     Metric.SavingsRate ->
@@ -373,9 +351,9 @@ private fun LinesCard(data: Analytics, metrics: List<Metric>) {
         Readout(
             longDate(first[picked ?: first.lastIndex].date),
             metrics.mapIndexed { i, m ->
-                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { s -> s[nearest(at, s.size)].let { p -> figure(m, p.value).let { v -> if (p.capped) "($v)" else v } } })
+                Reading(ledger.label(m), ledger.seriesOf(m, i).color, series[i].takeIf { it.isNotEmpty() }?.let { s -> s[nearest(at, s.size)].let { p -> figure(m, p.value, data.currency(m)).let { v -> if (p.capped) "($v)" else v } } })
             },
-            widest = metrics.mapIndexed { i, m -> series[i].map { p -> figure(m, p.value).let { if (p.capped) "($it)" else it } }.maxByOrNull { it.length } ?: "" },
+            widest = metrics.mapIndexed { i, m -> series[i].map { p -> figure(m, p.value, data.currency(m)).let { if (p.capped) "($it)" else it } }.maxByOrNull { it.length } ?: "" },
         )
         Spacer(Modifier.height(16.dp))
         val along = { o: Offset, size: Size -> nearest((o.x / size.width).coerceIn(0f, 1f), first.size) }
@@ -651,7 +629,7 @@ internal fun TxLine(t: Transaction, ledger: Ledger) {
     Line(
         title = t.description,
         subtitle = listOfNotNull(categoryPath(top, ledger.category(t.categoryId)) ?: t.kind.label, shortDate(t.date)).joinToString(" · "),
-        trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+        trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true, currency = ledger.currencyOf(t.productId)),
         leading = {
             if (top != null) HueBadge(top.series.color, 32.dp)
             else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 32.dp)

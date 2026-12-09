@@ -108,6 +108,8 @@ class Shots {
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
         "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
+        "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
+        "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -635,9 +637,59 @@ class Shots {
         fields[1].performTextInput("1200")
         advance(800)
         save("goals_new_filled")
-        compose.onNodeWithText("Create").performClick()
+        compose.onNodeWithText("Add").performClick()
         advance(2_500)
+        // A new goal opens on its own page, with nothing feeding it yet.
         save("goals_new_added")
+        compose.onNodeWithContentDescription("Add account").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Savings vault").performClick()
+        advance(600)
+        save("goal_source_new")
+        compose.onNodeWithText("Use all that's free").performClick()
+        advance(600)
+        save("goal_source_free")
+        compose.onNodeWithText("Add").performClick()
+        advance(2_500)
+        save("goal_source_added")
+        // Back to every goal, then one fed by two accounts, one of them short.
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithText("House deposit").performClick()
+        advance(2_500)
+        save("goal_detail")
+        compose.onNodeWithText("Savings vault").performClick()
+        advance(1_500)
+        save("goal_source_edit")
+        // Closed by tapping above the sheet, as a finger would.
+        compose.onRoot().performTouchInput { click(Offset(centerX, 120f)) }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Edit goal").performClick()
+        advance(1_500)
+        save("goal_edit")
+    }
+
+    /** The main currency on Setup, and picking another. */
+    @Test
+    fun mainCurrency() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(demo(), initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Setup")[0].performClick()
+        advance(1_500)
+        save("currency_setup")
+        compose.onNodeWithText("Main currency").performClick()
+        advance(1_500)
+        save("currency_picker")
+        compose.onNodeWithText("Swiss Franc", useUnmergedTree = true).scrolled().performClick()
+        advance(600)
+        compose.onNodeWithText("Save").performClick()
+        advance(2_500)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(2_000)
+        save("currency_dashboard_chf")
     }
 
     /**
@@ -674,8 +726,14 @@ class Shots {
         compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
         advance(2_500)
         save("holdings_snapshots")
-        compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+        // Further down, the goals it feeds.
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
         advance(2_500)
+        save("holdings_product_goals")
+        repeat(2) {
+            compose.onNodeWithTag("page").performTouchInput { swipeDown(startY = top + 80f, endY = bottom * 0.9f, durationMillis = 400) }
+            advance(2_500)
+        }
 
         // A new snapshot starts on today, empty.
         compose.onNodeWithText("Snapshot").performClick()

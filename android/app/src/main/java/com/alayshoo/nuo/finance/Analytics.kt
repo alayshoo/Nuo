@@ -136,6 +136,27 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val classes = ledger.assetClasses.associateBy { it.id }
 
     private val valuator get() = ledger.valuator
+    private val fx = ledger.fx
+    private val mainCurrency = ledger.currency
+
+    /**
+     * What [metric] is counted in: one product's own value stays in its own
+     * currency; every other figure is in the main currency, each product and
+     * transaction converted at the rate on its day.
+     */
+    fun currency(metric: Metric): String = (metric as? Metric.ProductValue)?.let { products[it.id]?.currency } ?: mainCurrency
+
+    /** [v], in [productId]'s currency, in the main currency on [date]; nothing if there is no rate for it. */
+    private fun toMain(productId: Long, v: Double, date: LocalDate): Double {
+        val c = products[productId]?.currency ?: return v
+        return if (c == mainCurrency) v else fx.convert(v, c, mainCurrency, date) ?: 0.0
+    }
+
+    private fun Map<Long, Double>.toMain(date: LocalDate): Map<Long, Double> =
+        if (products.values.all { it.currency == mainCurrency }) this else mapValues { (id, v) -> toMain(id, v, date) }
+
+    /** A transaction's amount in the main currency, at the rate on its day. */
+    private val Transaction.inMain: Double get() = toMain(productId, amount.toDouble(), date)
 
     /**
      * The days balances are drawn at: every day of the range, or every week once
@@ -155,11 +176,14 @@ class Analytics(val ledger: Ledger, val period: Period) {
         }
     }
 
-    /** Every product's value on each of [days]. */
-    private val values: List<Map<Long, Double>> by lazy { days.map(valuator::valuesAt) }
+    /** Every product's value on each of [days], in its own currency. */
+    private val ownValues: List<Map<Long, Double>> by lazy { days.map(valuator::valuesAt) }
 
-    /** Every product's value at the end of the range. */
-    private val latest: Map<Long, Double> by lazy { valuator.valuesAt(until) }
+    /** Every product's value on each of [days], in the main currency. */
+    private val values: List<Map<Long, Double>> by lazy { ownValues.mapIndexed { i, m -> m.toMain(days[i]) } }
+
+    /** Every product's value at the end of the range, in the main currency. */
+    private val latest: Map<Long, Double> by lazy { valuator.valuesAt(until).toMain(until) }
 
     private fun signed(productId: Long, value: Double): Double =
         if (classes[products[productId]?.assetClassId]?.isLiability == true) -value else value
@@ -178,7 +202,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     /** A balance metric on each of [days]. */
     fun balance(metric: Metric.Balance): List<Point> = balances.getOrPut(metric) {
-        days.mapIndexed { i, d -> Point(d, values[i].total(metric)) }
+        // One product goes in its own currency; anything wider adds up in the main one.
+        val source = if (metric is Metric.ProductValue) ownValues else values
+        days.mapIndexed { i, d -> Point(d, source[i].total(metric)) }
     }
 
     val netWorth: List<Point> by lazy { balance(Metric.NetWorth) }
@@ -194,7 +220,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private val inRange = ledger.transactions.filter { (countFrom == null || !it.date.isBefore(countFrom)) && !it.date.isAfter(until) }
 
     private fun Transaction.counts(metric: Metric.Flow): Double {
-        val a = amount.toDouble()
+        val a = inMain
         return when (metric) {
             Metric.Income -> if (kind == TxKind.Income) a else 0.0
             Metric.Spending -> if (kind == TxKind.Expense) -a else 0.0
@@ -270,7 +296,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
     private fun categorySlices(kind: TxKind): List<Slice> =
         inRange.filter { it.kind == kind }
             .groupBy { ledger.topCategory(it.categoryId) }
-            .mapNotNull { (c, t) -> c?.let { Slice("cat-${it.id}", it.name, it.series, kotlin.math.abs(t.sumOf { x -> x.amount.toDouble() })) } }
+            .mapNotNull { (c, t) -> c?.let { Slice("cat-${it.id}", it.name, it.series, kotlin.math.abs(t.sumOf { x -> x.inMain })) } }
             .sortedBy { s -> ledger.categories.indexOfFirst { "cat-${it.id}" == s.key } }
 
     /** The breakdown per bucket: balances at each bucket's end, flows summed within it. */
@@ -278,7 +304,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
         Breakdown.AssetClass, Breakdown.Institution -> {
             val keys = slices(breakdown)
             // Each bucket's balances as they stood on its last day.
-            val ends = buckets.map { b -> valuator.valuesAt(minOf(period.bucket.next(b).minusDays(1), until)) }
+            val ends = buckets.map { b -> minOf(period.bucket.next(b).minusDays(1), until).let { d -> valuator.valuesAt(d).toMain(d) } }
             Stack(
                 buckets,
                 keys.map { s ->
@@ -296,7 +322,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
                     val id = s.key.removePrefix("cat-").toLong()
                     val sign = if (breakdown == Breakdown.IncomeSource) -1 else 1
                     val sums = inRange.filter { ledger.topCategory(it.categoryId)?.id == id }
-                        .groupBy { bucketOf(it.date) }.mapValues { (_, t) -> -sign * t.sumOf { x -> x.amount.toDouble() } }
+                        .groupBy { bucketOf(it.date) }.mapValues { (_, t) -> -sign * t.sumOf { x -> x.inMain } }
                     Stack.Layer(s.key, s.label, s.series, buckets.map { sums[it] ?: 0.0 })
                 },
             )
@@ -328,7 +354,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
         val top = ledger.category(categoryId)
         return inRange.filter { it.kind == TxKind.Expense && ledger.topCategory(it.categoryId)?.id == categoryId }
             .groupBy { ledger.category(it.categoryId) }
-            .map { (c, t) -> Slice("cat-${c?.id}", if (c == null || c.id == categoryId) "Other ${top?.name?.lowercase() ?: ""}".trim() else c.name, null, -t.sumOf { it.amount.toDouble() }) }
+            .map { (c, t) -> Slice("cat-${c?.id}", if (c == null || c.id == categoryId) "Other ${top?.name?.lowercase() ?: ""}".trim() else c.name, null, -t.sumOf { it.inMain }) }
             .sortedByDescending { it.value }
     }
 

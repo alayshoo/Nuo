@@ -66,12 +66,18 @@ import com.alayshoo.nuo.finance.AssetClass
 import com.alayshoo.nuo.finance.Institution
 import com.alayshoo.nuo.finance.Category
 import com.alayshoo.nuo.finance.FlowKind
+import com.alayshoo.nuo.finance.Goal
+import com.alayshoo.nuo.finance.GoalSource
+import com.alayshoo.nuo.finance.currencyName
+import com.alayshoo.nuo.finance.shortDate
 import com.alayshoo.nuo.finance.InstitutionType
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.finance.Product
 import com.alayshoo.nuo.finance.Snapshot
 import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.TxKind
+import com.alayshoo.nuo.finance.Money
+import com.alayshoo.nuo.finance.currencySign
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.ui.theme.Series
@@ -101,6 +107,11 @@ internal sealed interface Form {
     }
     /** A transaction; a new one goes in [productId] when it isn't 0. */
     data class Tx(override val id: Long, val productId: Long = 0) : Form { override val code = "ft$id.$productId" }
+    data class Goal(override val id: Long) : Form { override val code = "fg$id" }
+    /** What one product puts towards goal [goalId]; [id] is the product, and 0 picks one. */
+    data class Source(val goalId: Long, override val id: Long) : Form { override val code = "fo$goalId.$id" }
+    /** The main currency: there is always one, so it is never new. */
+    data object Currency : Form { override val code = "fm1"; override val id = 1L }
 
     companion object {
         fun of(code: String): Form? {
@@ -113,6 +124,9 @@ internal sealed interface Form {
                 "fk" -> Cat(a, b, FlowKind.Expense)
                 "fn" -> Cat(a, b, FlowKind.Income)
                 "ft" -> Tx(a, b)
+                "fg" -> Goal(a)
+                "fo" -> Source(a, b)
+                "fm" -> Currency
                 else -> null
             }
         }
@@ -185,6 +199,9 @@ private fun FormLayer(form: Form?, ledger: Ledger, onDismiss: () -> Unit, onOpen
                         is Form.Snap -> SnapshotForm(ledger, row as Snapshot?, f.productId, onDismiss)
                         is Form.Cat -> CategoryForm(ledger, row as Category?, f.parentId, f.kind, onDismiss)
                         is Form.Tx -> TransactionForm(ledger, row as Transaction?, f.productId, onDismiss, onOpen)
+                        is Form.Goal -> GoalForm(ledger, row as Goal?, onDismiss)
+                        is Form.Source -> SourceForm(ledger, f.goalId, row as GoalSource?, onDismiss)
+                        is Form.Currency -> CurrencyForm(ledger, onDismiss)
                     }
                 }
             }
@@ -197,6 +214,7 @@ private fun Form.parentThere(ledger: Ledger): Boolean = when (this) {
     is Form.Snap -> id != 0L || ledger.products.any { it.id == productId }
     is Form.Prod -> id != 0L || ledger.institutions.any { it.id == institutionId }
     is Form.Cat -> id != 0L || parentId == 0L || ledger.categories.any { it.id == parentId }
+    is Form.Source -> ledger.goal(goalId) != null
     else -> true
 }
 
@@ -207,6 +225,9 @@ private fun Form.row(ledger: Ledger): Any? = when (this) {
     is Form.Snap -> ledger.snapshots.firstOrNull { it.id == id }
     is Form.Cat -> ledger.categories.firstOrNull { it.id == id }
     is Form.Tx -> ledger.transactions.firstOrNull { it.id == id }
+    is Form.Goal -> ledger.goal(id)
+    is Form.Source -> ledger.goal(goalId)?.source(id)
+    is Form.Currency -> ledger.currency
 }
 
 // The forms.
@@ -354,7 +375,7 @@ private fun TransactionForm(ledger: Ledger, old: Transaction?, productId: Long, 
         Spacer(Modifier.height(8.dp))
         Field(
             value, { v -> value = decimalInput(v, signed = false) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            prefix = if (account == null || account.currency == "EUR") "€" else null,
+            prefix = currencySign(account?.currency ?: Money.main).trim(),
         )
         Label("Kind")
         FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -656,7 +677,7 @@ private fun SnapshotForm(ledger: Ledger, old: Snapshot?, productId: Long, onDone
         Label((if (owed) "Owed on that date" else "Value on that date") + if (product.currency == "EUR") "" else ", in ${product.currency}")
         Field(
             value, { v -> value = decimalInput(v) }, "0.00", KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            prefix = if (product.currency == "EUR") "€" else null,
+            prefix = currencySign(product.currency).trim(),
         )
         Label("Units held, if it has any")
         Field(quantity, { v -> quantity = decimalInput(v, signed = false) }, "Like 12.5 shares", KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -716,6 +737,179 @@ private fun groupsThousands(t: String, sep: Char): Boolean {
 private fun decimalInput(v: String, signed: Boolean = true): String {
     val kept = v.filter { it.isDigit() || it == '.' || it == ',' }
     return if (signed && v.trimStart().startsWith('-')) "-$kept" else kept
+}
+
+// Goals.
+
+/** A goal's name, price, currency and colour. A new one opens on its own page, to add what feeds it. */
+@Composable
+private fun GoalForm(ledger: Ledger, old: Goal?, onDone: () -> Unit) {
+    val session = LocalSession.current
+    val openGoal = LocalOpenGoal.current
+    var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
+    var price by rememberSaveable { mutableStateOf(old?.target?.let(::plain).orEmpty()) }
+    var currency by rememberSaveable { mutableStateOf(old?.currency ?: ledger.currency) }
+    val unused = Series.entries.firstOrNull { s -> ledger.goals.none { it.series == s } } ?: Series.Teal
+    var series by rememberSaveable { mutableStateOf(old?.series ?: unused) }
+    val target = price.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+    val ready = name.isNotBlank() && target != null &&
+        (old == null || name.trim() != old.name || target.compareTo(old.target) != 0 || currency != old.currency || series != old.series)
+    fun save() {
+        if (old == null) session.createGoal(name.trim(), target!!, currency, series) { g -> onDone(); openGoal?.invoke(g.id) }
+        else session.updateGoal(old.copy(name = name.trim(), target = target!!, currency = currency, series = series), was = old, onDone)
+    }
+    Sheet(if (old == null) "New goal" else "Edit goal", action = { ConfirmButton(old == null, ready, ::save) }) {
+        Label("What it's for")
+        Field(name, { name = it }, "Like a new bike", KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+        Label("Price")
+        Field(price, { v -> price = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(currency).trim())
+        // The main currency, the goal's own, and those its accounts could be in: anything with a rate.
+        val choices = (listOf(ledger.currency, currency) + ledger.products.filter { !it.archived }.map { it.currency })
+            .distinct().filter { ledger.fx.canConvert(it) || it == currency }
+        if (choices.size > 1) {
+            Label("Currency")
+            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                choices.forEach { c -> Chip(currencyName(c), c == currency) { currency = c } }
+            }
+        }
+        Label("Colour")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { SeriesRow(series) { series = it } }
+        }
+        if (old != null) {
+            Note("Deleting a goal leaves its accounts as they are: only what was set aside for it goes.")
+            DeleteButton("Delete goal", "Delete ${old.name}?") { session.deleteGoal(old.id, onDone) }
+        }
+    }
+}
+
+/**
+ * How much of one account goes towards a goal, in the account's currency.
+ * It shows what the account holds and what other goals already take from it,
+ * and warns, without refusing, when the goals would take more than it holds.
+ */
+@Composable
+private fun SourceForm(ledger: Ledger, goalId: Long, old: GoalSource?, onDone: () -> Unit) {
+    val session = LocalSession.current
+    val colors = MaterialTheme.colorScheme
+    val goal = ledger.goal(goalId) ?: return
+    val owed = ledger.assetClasses.filter { it.isLiability }.map { it.id }.toSet()
+    // A new source can come from any open account that isn't a debt and doesn't feed this goal yet.
+    val open = ledger.products.filter { !it.archived && it.assetClassId !in owed && goal.source(it.id) == null }
+    var productId by rememberSaveable { mutableStateOf(old?.productId ?: 0L) }
+    var value by rememberSaveable { mutableStateOf(old?.amount?.let(::plain).orEmpty()) }
+    val product = ledger.products.firstOrNull { it.id == productId }
+    val amount = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+    val ready = product != null && amount != null && (old == null || amount.compareTo(old.amount) != 0)
+    // What it holds, from its latest snapshot as the server counts it, and what the other goals take.
+    val held = product?.let { p -> ledger.snapshots.filter { it.productId == p.id }.maxByOrNull { it.date } }
+    val elsewhere = product?.let { p ->
+        ledger.goals.filter { it.id != goalId }.mapNotNull { it.source(p.id)?.amount }.fold(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)
+    } ?: java.math.BigDecimal.ZERO
+    val free = held?.value?.minus(elsewhere)?.takeIf { it.signum() > 0 }
+    val over = if (held != null && amount != null) (amount + elsewhere - held.value).takeIf { it.signum() > 0 } else null
+    val c = product?.currency ?: ledger.currency
+    fun save() = session.setGoalSource(goalId, productId, amount!!, onDone)
+    Sheet(if (old == null) "Add to ${goal.name}" else (product?.name ?: "Source"), action = { ConfirmButton(old == null, ready, ::save) }) {
+        if (old == null) {
+            Label("From")
+            if (open.isEmpty()) {
+                Text(
+                    "Every account already feeds this goal, or there are none to use yet. Debts can't feed goals.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                open.forEach { p -> Chip(p.name, p.id == productId) { productId = p.id } }
+            }
+        } else {
+            Text(
+                "Towards ${goal.name}" + (ledger.institutions.firstOrNull { it.id == product?.institutionId }?.let { " · at ${it.name}" } ?: ""),
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+        if (product != null) {
+            Label("How much of it is for this goal" + if (c != ledger.currency) ", in $c" else "")
+            Field(value, { v -> value = decimalInput(v, signed = false) }, "0", KeyboardOptions(keyboardType = KeyboardType.Decimal), prefix = currencySign(c).trim())
+            // In the goal's own currency too, when that differs.
+            if (amount != null && c != goal.currency) ledger.fx.convert(amount, c, goal.currency)?.let {
+                Note("About ${money(it.toDouble(), currency = goal.currency)} towards the goal, at today's rate.")
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                if (held == null) {
+                    Text("No snapshot yet, so there's nothing to check this against.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
+                } else {
+                    Pair("Holds", money(held.value.toDouble(), currency = c) + " on ${shortDate(held.date)}").let { (l, v) -> Fact(l, v) }
+                    if (elsewhere.signum() > 0) Fact("Other goals take", money(elsewhere.toDouble(), currency = c))
+                    Fact("Free for this one", money((free ?: java.math.BigDecimal.ZERO).toDouble(), currency = c))
+                }
+            }
+            if (free != null && (amount == null || amount.compareTo(free) != 0)) {
+                Spacer(Modifier.height(10.dp))
+                Row { Chip("Use all that's free", false) { value = plain(free.setScale(2, java.math.RoundingMode.DOWN)) } }
+            }
+            if (over != null) {
+                Text(
+                    "That's ${money(over.toDouble(), currency = c)} more than ${product.name} holds, counting the other goals. You can save it anyway, and lower one later.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp),
+                )
+            }
+        }
+        if (old != null) DeleteButton("Take it off this goal", "Stop counting ${product?.name ?: "it"} towards ${goal.name}?") {
+            session.setGoalSource(goalId, old.productId, java.math.BigDecimal.ZERO, onDone)
+        }
+    }
+}
+
+@Composable
+private fun Fact(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** The main currency: totals, charts and the agent's answers come in it. Only those with a rate can be picked. */
+@Composable
+private fun CurrencyForm(ledger: Ledger, onDone: () -> Unit) {
+    val session = LocalSession.current
+    var picked by rememberSaveable { mutableStateOf(ledger.currency) }
+    var query by rememberSaveable { mutableStateOf("") }
+    // In use first (the main one and the accounts'), then every other one with a rate, by name.
+    val used = (listOf(ledger.currency) + ledger.products.map { it.currency }).distinct()
+    val all = (used + ledger.fx.latest.keys.sortedBy(::currencyName)).distinct().filter { ledger.fx.canConvert(it) || it == ledger.currency }
+    val shown = all.filter { query.isBlank() || currencyName(it).contains(query.trim(), ignoreCase = true) || it.contains(query.trim(), ignoreCase = true) }
+    Sheet("Main currency", action = { ConfirmButton(false, picked != ledger.currency) { session.setMainCurrency(picked, onDone) } }) {
+        Note("Net worth, charts and spending add up in it, each account converted at the European Central Bank's rate on the day. Accounts keep their own currency.")
+        Spacer(Modifier.height(12.dp))
+        SearchField(query, { query = it }, "Search currencies")
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.selectableGroup()) {
+            shown.forEach { c ->
+                val on = c == picked
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .then(if (on) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                        .selectable(on, role = androidx.compose.ui.semantics.Role.RadioButton) { picked = c }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(currencySign(c).trim(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(52.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(currencyName(c), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            c + if (c in used && c != ledger.currency) " · used by an account" else if (c == ledger.currency) " · now" else "",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (on) Icon(painterResource(R.drawable.ic_check), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
 }
 
 // Pieces of a form.

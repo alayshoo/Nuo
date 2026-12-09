@@ -79,26 +79,34 @@ private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy
 fun FinancePageScreen(page: FinancePage, ledger: Ledger, onBack: () -> Unit, modifier: Modifier = Modifier) {
     // Holdings goes deeper than one page, and has its own bar and back.
     if (page == FinancePage.Holdings) return HoldingsScreen(ledger, onBack)
-    BackHandler(onBack = onBack)
-    var creating by rememberSaveable { mutableStateOf(false) }
+    // A goal opened from the Goals page, by id.
+    var goal by rememberSaveable { mutableStateOf<Long?>(null) }
+    val open = goal?.let { ledger.goal(it) }
+    BackHandler(onBack = { if (open != null) goal = null else onBack() })
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     Box(modifier.fillMaxSize()) {
-        when (page) {
-            FinancePage.Holdings -> {}
-            FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
-            FinancePage.Goals -> GoalsPage(ledger)
-            FinancePage.Records -> RecordsPage(ledger)
-            FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
+        androidx.compose.runtime.CompositionLocalProvider(LocalOpenGoal provides { goal = it }) {
+            when (page) {
+                FinancePage.Holdings -> {}
+                FinancePage.Transactions -> TransactionsPage(ledger, onForm = { form = it })
+                FinancePage.Goals -> androidx.compose.animation.AnimatedContent(open?.id, label = "goal") { id ->
+                    val g = id?.let { ledger.goal(it) }
+                    if (g == null) GoalsPage(ledger, onGoal = { goal = it }, onForm = { form = it })
+                    else Box(Modifier.fillMaxSize().testTag("goal-${g.id}")) { Page { goalDetail(g, ledger, onForm = { form = it }) } }
+                }
+                FinancePage.Records -> RecordsPage(ledger)
+                FinancePage.Setup -> SetupPage(ledger, onForm = { form = it })
+            }
+            NuoTopBar(
+                title = open?.name ?: page.title, onOpenMenu = { if (open != null) goal = null else onBack() }, icon = R.drawable.ic_back, iconDescription = "Back",
+                actions = {
+                    if (page == FinancePage.Goals && open != null) NuoIconButton(R.drawable.ic_edit, "Edit goal", onClick = { form = Form.Goal(open.id).code })
+                    else if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { form = Form.Goal(0).code })
+                    if (page == FinancePage.Transactions) NuoIconButton(R.drawable.ic_plus, "New transaction", onClick = { form = Form.Tx(0).code })
+                },
+            )
+            HoldingForm(form, ledger, onCode = { form = it })
         }
-        NuoTopBar(
-            title = page.title, onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back",
-            actions = {
-                if (page == FinancePage.Goals) NuoIconButton(R.drawable.ic_plus, "New goal", onClick = { creating = true })
-                if (page == FinancePage.Transactions) NuoIconButton(R.drawable.ic_plus, "New transaction", onClick = { form = Form.Tx(0).code })
-            },
-        )
-        if (page == FinancePage.Goals) NewGoalSheet(creating, ledger, onDismiss = { creating = false })
-        if (page == FinancePage.Setup || page == FinancePage.Transactions) HoldingForm(form, ledger, onCode = { form = it })
     }
 }
 
@@ -216,7 +224,7 @@ private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
         }
         months.forEach { (month, txs) ->
             item(key = "m-$month") {
-                val net = txs.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sumOf { it.amount.toDouble() }
+                val net = txs.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sumOf { ledger.inMain(it) }
                 Row(Modifier.padding(horizontal = 4.dp).padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
                     Text(MonthHeader.format(month), style = SectionStyle, color = colors.primary, modifier = Modifier.weight(1f))
                     Text("${if (net >= 0) "+" else ""}${money(net)} net", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
@@ -235,7 +243,7 @@ private fun TransactionsPage(ledger: Ledger, onForm: (String) -> Unit) {
                                 where,
                                 shortDate(t.date),
                             ).joinToString(" · "),
-                            trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true),
+                            trailing = (if (t.amount.signum() > 0) "+" else "") + money(t.amount.toDouble(), withCents = true, currency = ledger.currencyOf(t.productId)),
                             leading = {
                                 if (top != null) HueBadge(top.series.color, 36.dp)
                                 else IconBadge(if (t.amount.signum() > 0) R.drawable.ic_arrow_down else R.drawable.ic_arrow_up, 36.dp)
@@ -366,6 +374,32 @@ private fun SetupPage(ledger: Ledger, onForm: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Page {
         item { Intro("The structure your finances live in. Nuo files things into it but never changes it; only you do.") }
+
+        item { Section("Currency") }
+        item {
+            Card {
+                Line(
+                    "Main currency",
+                    "${com.alayshoo.nuo.finance.currencyName(ledger.currency)} · totals and charts add up in it",
+                    trailing = com.alayshoo.nuo.finance.currencySign(ledger.currency).trim(),
+                    leading = { IconBadge(R.drawable.ic_coins) },
+                    onClick = { onForm(Form.Currency.code) },
+                    onClickLabel = "Change",
+                )
+                // Accounts in a currency with no rate can't be added up with the rest.
+                val stuck = ledger.products.filter { !ledger.fx.canConvert(it.currency) || !ledger.fx.canConvert(ledger.currency) }.map { it.currency }.distinct()
+                Text(
+                    when {
+                        stuck.isNotEmpty() -> "No exchange rate for ${stuck.joinToString(", ")} yet, so totals leave those accounts out."
+                        ledger.fx.asOf != null -> "Exchange rates from the European Central Bank, as of ${shortDate(ledger.fx.asOf)}."
+                        else -> "No exchange rates yet: the server fetches them while it's unlocked."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stuck.isNotEmpty()) colors.error else colors.onSecondaryContainer,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                )
+            }
+        }
 
         item { SetupHeader("Institutions", "Add institution") { onForm(Form.Inst(0).code) } }
         item {

@@ -63,6 +63,8 @@ data class ServerSettings(
     val searchReasoning: String? = null,
     /** Whether the server can search the web: one from before that has no search settings at all. */
     val searchSupported: Boolean = true,
+    /** The main currency totals are shown in; EUR on a server from before it had one. */
+    val currency: String = "EUR",
 ) {
     /** The model searches actually run on, as the server falls back. */
     val searchModelUsed: String? get() = searchModel ?: titleModel ?: chatModel
@@ -117,28 +119,40 @@ class ServerApi(address: String, var token: String? = null) {
     suspend fun updateSettings(changes: Map<String, String?>): ServerSettings =
         parseSettings(request("PATCH", "/v1/settings", JsonObject(changes.mapValues { (_, v) -> v?.let(::JsonPrimitive) ?: JsonNull })).jsonObject)
 
-    suspend fun ledger(): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject)
+    suspend fun ledger(currency: String = "EUR"): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject, currency = currency)
 
-    suspend fun createGoal(name: String, target: BigDecimal, series: Series): Goal =
+    suspend fun createGoal(name: String, target: BigDecimal, currency: String, series: Series): Goal =
         LedgerJson.goal(
             request(
                 "POST", "/v1/finance/goals",
-                buildJsonObject { put("name", name); put("target", target.toPlainString()); put("series", series.name.lowercase()) },
+                buildJsonObject {
+                    put("name", name); put("target", target.toPlainString()); put("currency", currency); put("series", series.name.lowercase())
+                },
             ).jsonObject,
         )
 
-    suspend fun updateGoal(id: Long, name: String? = null, target: BigDecimal? = null, saved: BigDecimal? = null, series: Series? = null): Goal =
+    /** Changes only the fields given. */
+    suspend fun updateGoal(id: Long, name: String? = null, target: BigDecimal? = null, currency: String? = null, series: Series? = null): Goal =
         LedgerJson.goal(
             request(
                 "PATCH", "/v1/finance/goals/$id",
                 buildJsonObject {
                     name?.let { put("name", it) }
                     target?.let { put("target", it.toPlainString()) }
-                    saved?.let { put("saved", it.toPlainString()) }
+                    currency?.let { put("currency", it) }
                     series?.let { put("series", it.name.lowercase()) }
                 },
             ).jsonObject,
         )
+
+    /** Puts [amount] of a product, in its own currency, towards a goal; 0 stops it. The goal comes back as it now is. */
+    suspend fun setGoalSource(goalId: Long, productId: Long, amount: BigDecimal): Goal =
+        LedgerJson.goal(
+            request("PUT", "/v1/finance/goals/$goalId/sources/$productId", buildJsonObject { put("amount", amount.toPlainString()) }).jsonObject,
+        )
+
+    suspend fun removeGoalSource(goalId: Long, productId: Long): Goal =
+        LedgerJson.goal(request("DELETE", "/v1/finance/goals/$goalId/sources/$productId").jsonObject)
 
     suspend fun deleteGoal(id: Long) {
         request("DELETE", "/v1/finance/goals/$id")
@@ -341,6 +355,7 @@ class ServerApi(address: String, var token: String? = null) {
         o.strOrNull("search_model"), o.strOrNull("search_reasoning"),
         // The server sends every setting, null or not.
         searchSupported = "search_model" in o,
+        currency = o.strOrNull("currency") ?: "EUR",
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =
