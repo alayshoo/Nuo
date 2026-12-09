@@ -212,6 +212,19 @@ class GoalScenariosTest {
         assertFalse(Room(ledger(), goalId = 1, productId = 8).refuses(bd("1000000"), old = null))
     }
 
+    @Test fun whatTheFormSuggestsIsNeverRefused() {
+        val p = Pricing(ledger(), 5)
+        // 105 a unit, in hundredths: 100 needed of 268.80 free is 0.96 units, 100.80.
+        same("0.96", p.unitsFor(bd("100"), bd("268.80")))
+        // Rounded up past what's free, it takes what's free instead.
+        same("2.56", p.unitsFor(bd("268.79"), bd("268.80")))
+        same("2.55", p.unitsFor(bd("268.79"), bd("268.70")))
+        val room = Room(ledger(), goalId = 1, productId = 5)
+        for (needs in listOf("1", "100", "268.79", "268.80", "500")) {
+            assertFalse(needs, room.refuses(p.worth(p.unitsFor(bd(needs), room.free!!)), old = null))
+        }
+    }
+
     @Test fun theDemoStillAgreesWithItself() {
         val l = DemoLedger.ledger
         for (c in l.commitments) {

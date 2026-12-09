@@ -358,13 +358,16 @@ WHERE EXISTS (SELECT 1 FROM snapshots s WHERE s.product_id = p.id AND s.quantity
 -- Every price per unit on record for a holding: a snapshot's value over its
 -- units (over the units held that day, for one without them), or a trade's
 -- amount over its units. `ord` orders a day: units leaving, units arriving,
--- then the balance.
+-- then the balance; `tx_id` orders trades alike on one day, as entered (as
+-- the app and the server take the last of them).
+CREATE INDEX transactions_product_date ON transactions (product_id, date);
+
 CREATE VIEW v_price_points AS
-SELECT s.product_id, s.date, 2 AS ord, CAST(s.value AS REAL) / CAST(s.quantity AS REAL) AS price
+SELECT s.product_id, s.date, 2 AS ord, NULL AS tx_id, CAST(s.value AS REAL) / CAST(s.quantity AS REAL) AS price
 FROM snapshots s
 WHERE CAST(s.quantity AS REAL) <> 0
 UNION ALL
-SELECT product_id, date, 2, value / units FROM (
+SELECT product_id, date, 2, NULL, value / units FROM (
     SELECT s.product_id, s.date, CAST(s.value AS REAL) AS value,
            coalesce(
                (SELECT CAST(q.quantity AS REAL)
@@ -383,7 +386,7 @@ SELECT product_id, date, 2, value / units FROM (
     WHERE s.quantity IS NULL AND s.product_id IN (SELECT product_id FROM v_in_units))
 WHERE units <> 0
 UNION ALL
-SELECT t.product_id, t.date, CASE WHEN CAST(t.quantity AS REAL) < 0 THEN 0 ELSE 1 END,
+SELECT t.product_id, t.date, CASE WHEN CAST(t.quantity AS REAL) < 0 THEN 0 ELSE 1 END, t.id,
        abs(CAST(t.amount AS REAL) / CAST(t.quantity AS REAL))
 FROM transactions t
 WHERE CAST(t.quantity AS REAL) <> 0 AND CAST(t.amount AS REAL) <> 0
@@ -400,7 +403,8 @@ SELECT product_id, date, price FROM (
                ORDER BY date <= today DESC,
                         CASE WHEN date <= today THEN date END DESC,
                         CASE WHEN date <= today THEN ord END DESC,
-                        date, ord) AS n
+                        CASE WHEN date <= today THEN tx_id END DESC,
+                        date, ord, tx_id) AS n
     FROM v_price_points, (SELECT date('now', 'localtime') AS today))
 WHERE n = 1 AND price > 0;
 
@@ -482,7 +486,8 @@ LEFT JOIN (
                    ORDER BY date <= today DESC,
                             CASE WHEN date <= today THEN date END DESC,
                             CASE WHEN date <= today THEN ord END DESC,
-                            date, ord) AS n
+                            CASE WHEN date <= today THEN tx_id END DESC,
+                            date, ord, tx_id) AS n
         FROM v_price_points, (SELECT date('now', 'localtime') AS today))
     WHERE n = 1) up ON up.product_id = m.product_id;
 

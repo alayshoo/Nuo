@@ -856,6 +856,12 @@ internal class Pricing(ledger: Ledger, productId: Long) {
     fun units(amount: BigDecimal, rounding: RoundingMode = RoundingMode.DOWN): BigDecimal =
         amount.divide(price!!, scale, rounding).stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
     fun worth(units: BigDecimal): BigDecimal = GoalMath.worth(units, price!!)
+    /**
+     * Units enough for [needs], rounded up, when they fit in [free]; else all
+     * the units [free] holds, rounded down: never more than the form allows.
+     */
+    fun unitsFor(needs: BigDecimal, free: BigDecimal): BigDecimal =
+        units(needs, RoundingMode.UP).takeIf { worth(it) <= free } ?: units(free)
 }
 
 /** One account's share as typed: units or an amount, and what it comes to in the account's currency. */
@@ -983,7 +989,7 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         // What's free, but never past what the goal still needs: the rest stays free for other goals.
         val fill = when {
             free == null || free.signum() <= 0 -> null
-            needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.units(needs, RoundingMode.UP)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
+            needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.unitsFor(needs, free)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
             else -> (if (inUnits && pricing.price != null) plain(pricing.units(free)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
         }
         if (fill != null && typedOf(value)?.compareTo(BigDecimal(fill.first)) != 0) {
@@ -1023,7 +1029,8 @@ private fun ShareBar(room: Room, pricing: Pricing, inUnits: Boolean, share: Shar
             elsewhere = room.elsewhere.divide(price, java.math.MathContext.DECIMAL64),
             amount = share.units ?: BigDecimal.ZERO,
             step = roundStep(total.toDouble(), BigDecimal.ONE.scaleByPowerOfTen(-pricing.scale)),
-            snaps = listOfNotNull(free?.let { pricing.units(it) }, needs?.let { pricing.units(it, RoundingMode.UP) }),
+            // Only what can be saved: what the goal needs, as far as there's room for it.
+            snaps = listOfNotNull(free?.let { pricing.units(it) }, free?.let { f -> needs?.let { pricing.unitsFor(it, f) } }),
             describe = { unitsText(it) },
             height = height,
             onAmount = { onValue(plain(it)) },
@@ -1034,7 +1041,7 @@ private fun ShareBar(room: Room, pricing: Pricing, inUnits: Boolean, share: Shar
             elsewhere = room.elsewhere,
             amount = share.amount ?: BigDecimal.ZERO,
             step = roundStep(held.toDouble(), BigDecimal("0.01")),
-            snaps = listOfNotNull(free?.setScale(2, RoundingMode.DOWN), needs),
+            snaps = listOfNotNull(free?.setScale(2, RoundingMode.DOWN), needs?.takeIf { free != null && it <= free }),
             describe = { money(it.toDouble(), currency = currency) },
             height = height,
             onAmount = { onValue(plain(it)) },
@@ -1253,7 +1260,13 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
             val free = rooms[p.id]?.free ?: BigDecimal.ZERO
             val freeInGoal = ledger.fx.convert(free, p.currency, goal.currency, rounding = RoundingMode.DOWN) ?: BigDecimal.ZERO
             val take = if (left.signum() <= 0) null else if (freeInGoal <= left) typed(p.id, free)
-            else typed(p.id, ledger.fx.convert(left, goal.currency, p.currency, rounding = RoundingMode.UP), RoundingMode.UP)
+            else {
+                // What's left to find, rounded up, but never past what's free here.
+                val want = (ledger.fx.convert(left, goal.currency, p.currency, rounding = RoundingMode.UP) ?: free).min(free)
+                val pricing = pricings[p.id]
+                if (p.id in inUnits && pricing?.price != null) plain(pricing.unitsFor(want, free)).takeIf { BigDecimal(it).signum() > 0 }
+                else typed(p.id, want.setScale(2, RoundingMode.UP).min(free.setScale(2, RoundingMode.DOWN)))
+            }
             left -= freeInGoal.min(left.max(BigDecimal.ZERO))
             p.id to take.orEmpty()
         }

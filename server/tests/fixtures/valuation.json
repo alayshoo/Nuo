@@ -127,6 +127,18 @@
       "held": "100.01", "date": "2026-12-01", "unit_price": "33.335"
     },
     {
+      "name": "holding: two buys on one day, the later one's price counts",
+      "snapshots": [["2026-11-01", "100", "1"]],
+      "transactions": [["2026-11-20", "200", "1"], ["2026-11-20", "300", "1"]],
+      "held": "900.00", "date": "2026-11-20", "unit_price": "300"
+    },
+    {
+      "name": "holding: two sells on one day, the later one's price counts",
+      "snapshots": [["2026-11-01", "1000", "10"]],
+      "transactions": [["2026-11-20", "-150", "-1"], ["2026-11-20", "-120", "-1"]],
+      "held": "960.00", "date": "2026-11-20", "unit_price": "120"
+    },
+    {
       "name": "debt: spending raises what's owed, a repayment lowers it",
       "liability": true,
       "snapshots": [["2026-11-01", "500", null]],
