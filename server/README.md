@@ -15,6 +15,7 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 | `chat` | Conversations in the chat vault: turns, messages, traces, files |
 | `settings` | What the phone sets, in the settings vault: the OpenRouter API key and the chat and title models |
 | `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
+| `health` | What the phone backs up from Health Connect, in the health vault: one row per kind and day (or night or workout), with the phone's summary as JSON and its own digest of it |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
 | `finance` | Finance vault schema (`schema.rs`), its value types, the ledger read (`ledger.rs`), goals and their sources (`goals.rs`), exchange rates (`fx.rs`), editing holdings (`holdings.rs`), and the Strata-V2 backup import (`strata.rs`) |
@@ -55,6 +56,8 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | PATCH | `/v1/conversations/{id}` | `{"title": "..."}` | 204 |
 | DELETE | `/v1/conversations/{id}` | | 204; the conversation, its turns, messages and files |
 | GET | `/v1/conversations/{id}/files/{file_id}` | | the file's bytes, with its content type |
+| POST | `/v1/health/upload` | `{"rows": [{"kind": "steps", "key": "2026-12-01", "date": "2026-12-01", "digest": "9f2c41aa", "data": {...}}]}`: up to 2,000 rows. `kind` is a metric key or `nights`, `workouts`, `cycle` (lower-case letters, digits, dashes); `key` is the day, or a night's or workout's start; `date` the local day it belongs to; `digest` the phone's own fingerprint of the row (letters and digits, up to 64); `data` a JSON object of up to 64 KiB. A row with the same kind and key replaces the stored one | `stored` (new or changed) and `unchanged`; `invalid_health` 422 (with `detail`; nothing from the batch is kept), `locked` 423 |
+| GET | `/v1/health/backup?from=2025-12-10&to=2026-12-10` | | `kinds` (kind → key → digest, for every row whose day is in the range), `rows`, `last_received_at` (ms, or null); `invalid_health` 422, `locked` 423 |
 | GET | `/v1/finance/ledger` | | the whole ledger in one response (below); `locked` 423 |
 | GET | `/v1/finance/goals` | | every goal, oldest first, with its sources (see Goals below); `locked` 423 |
 | POST | `/v1/finance/goals` | `{"name": "Jacket", "target": "180", "series": "jade", "currency": "EUR"}` (`currency` optional: the main currency from the settings if left out) | 201 and the goal; `invalid_goal` 422 with a `detail` for any bad body (a value out of range, a name with control characters, an amount sent as a number instead of a string, an unknown colour or field, `saved`, which now comes from the sources), `locked` 423 |

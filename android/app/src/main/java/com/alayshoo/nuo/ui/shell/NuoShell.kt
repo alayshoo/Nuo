@@ -94,6 +94,7 @@ import com.alayshoo.nuo.health.HealthModel
 import com.alayshoo.nuo.health.HealthSource
 import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
 import com.alayshoo.nuo.ui.health.HealthDrawer
+import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
 import com.alayshoo.nuo.ui.health.HealthWidget
 import com.alayshoo.nuo.ui.health.HealthWidgetStore
@@ -151,8 +152,12 @@ fun NuoShell(
     /** Where health data comes from: Health Connect, unless the screenshots bring their own. */
     healthSource: HealthSource? = null,
     defaultHealthWidgets: List<HealthWidget> = DefaultHealthWidgets,
+    /** Where health data is backed up: the session's server, unless the screenshots bring their own. */
+    healthBackup: com.alayshoo.nuo.health.HealthBackupServer? = null,
+    /** Back up after each full read; the screenshots turn it off to show what's still to send. */
+    autoBackup: Boolean = true,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup) }
 }
 
 @Composable
@@ -164,6 +169,8 @@ private fun Shell(
     defaultWidgets: List<Widget>,
     healthSource: HealthSource?,
     defaultHealthWidgets: List<HealthWidget>,
+    healthBackup: com.alayshoo.nuo.health.HealthBackupServer?,
+    autoBackup: Boolean,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
@@ -183,9 +190,16 @@ private fun Shell(
     // Widgets whose account, category or goal is gone from the ledger stay saved but aren't shown.
     val widgets = remember(arranged, ledger) { ledger?.let { l -> arranged.filter { l.has(it.kind) } } ?: arranged }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
-    // Health: read from Health Connect while the app is open, kept on the phone.
+    // Health: read from Health Connect while the app is open, and backed up to the server after each full read.
     val healthScope = rememberCoroutineScope()
     val health = remember { HealthModel(healthSource ?: HealthConnectSource(context), healthScope) }
+    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(healthBackup ?: session.healthBackup, healthScope) }
+    var syncOpen by rememberSaveable { mutableStateOf(false) }
+    val healthData = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.data
+    val fullyRead = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.refreshing == false
+    androidx.compose.runtime.LaunchedEffect(healthData, fullyRead) {
+        if (autoBackup && fullyRead && healthData != null) healthSync.sync(healthData)
+    }
     val healthStore = remember { HealthWidgetStore(context, defaultHealthWidgets) }
     var healthArranged by remember { mutableStateOf(healthStore.load()) }
     var editingHealth by rememberSaveable { mutableStateOf(false) }
@@ -460,6 +474,14 @@ private fun Shell(
                 ) {
                     SettingsScreen(session, onBack = { settingsOpen = false })
                 }
+                // The health backup covers the sheet too, from the Health menu.
+                androidx.compose.animation.AnimatedVisibility(
+                    syncOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.health.HealthSyncScreen(healthSync, healthData, onBack = { syncOpen = false })
+                }
                 // Memories cover the sheet too, from the chat menu.
                 androidx.compose.animation.AnimatedVisibility(
                     memoriesOpen,
@@ -522,6 +544,8 @@ private fun Shell(
                         onAllow = { setMenu(false); allowHealth() },
                         onRefresh = { health.refresh() },
                         onOpenHealthConnect = { health.expire(); open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
+                        syncLine = if (healthData != null) healthSync.summary() else null,
+                        onSync = { syncOpen = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

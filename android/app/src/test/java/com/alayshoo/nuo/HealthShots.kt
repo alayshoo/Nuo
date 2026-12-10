@@ -139,4 +139,49 @@ class HealthShots {
         advance(3_000)
         save("status_reading")
     }
+
+    /** The sync page, with a server that has most of the year but not the last weeks, nor the nights. */
+    @Test
+    fun sync() {
+        val data = DemoHealth.data(cycle = true)
+        val server = com.alayshoo.nuo.health.MemoryHealthBackup()
+        val cut = data.today.minusDays(20)
+        kotlinx.coroutines.runBlocking {
+            server.upload(
+                com.alayshoo.nuo.health.HealthBackup.rows(data).filter { r ->
+                    r.kind != com.alayshoo.nuo.health.HealthBackup.Nights && (r.kind.length % 2 == 0 || r.date.isBefore(cut))
+                },
+            )
+        }
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(
+                    remember { session() }, initial = Destination.Health,
+                    healthSource = remember { DemoHealthSource(data) },
+                    healthBackup = server, autoBackup = false,
+                )
+            }
+        }
+        advance(3_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("sync_0_menu")
+        compose.onNodeWithText("Sync").performClick()
+        advance(3_000)
+        save("sync_1_light")
+        dark = true
+        advance(1_500)
+        save("sync_1_dark")
+        dark = false
+        compose.onNodeWithTag("health-sync").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
+        advance(2_000)
+        save("sync_2_list")
+        compose.onNodeWithTag("health-sync").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithTag("health-sync-send").performClick()
+        advance(4_000)
+        save("sync_3_done")
+    }
 }

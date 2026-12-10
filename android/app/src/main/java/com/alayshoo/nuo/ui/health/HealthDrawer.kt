@@ -47,6 +47,9 @@ fun HealthDrawer(
     onAllow: () -> Unit,
     onRefresh: () -> Unit,
     onOpenHealthConnect: () -> Unit,
+    /** How the backup to the server stands, in a few words; null before anything was read. */
+    syncLine: String? = null,
+    onSync: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -87,7 +90,7 @@ fun HealthDrawer(
             }
             loaded?.let {
                 Text(
-                    "Read at ${clockLabel(it.data.readAt)}. Nuo only reads; nothing leaves your phone.",
+                    "Read at ${clockLabel(it.data.readAt)}. Nuo only reads, and backs up to your own server.",
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
                 )
@@ -95,6 +98,21 @@ fun HealthDrawer(
         }
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (syncLine != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(RowHeight)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainer)
+                        .clickable(onClick = onSync)
+                        .padding(start = 18.dp, end = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sync", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Text(syncLine, style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer, maxLines = 1)
+                }
+            }
             if (state is HealthState.Loaded && state.partial || state == HealthState.NotAllowed) {
                 Action(if (state == HealthState.NotAllowed) "Choose what to share" else "Share more with Nuo", primary = true, onClick = onAllow)
             }

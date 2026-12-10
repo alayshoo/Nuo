@@ -2087,3 +2087,36 @@ async fn exchange_rates_are_fetched_and_convert_goals() {
                 "value": "400", "value_date": "2026-12-06", "over_by": "200"}])
     );
 }
+
+#[tokio::test]
+async fn health_rows_are_backed_up_and_listed_by_day() {
+    let h = harness(true);
+    let (status, _) = h.authed("GET", "/v1/health/backup?from=2026-01-01&to=2026-12-31", None).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    h.unlock().await;
+
+    let rows = json!({"rows": [
+        {"kind": "steps", "key": "2026-12-01", "date": "2026-12-01", "digest": "a1", "data": {"value": 8123}},
+        {"kind": "nights", "key": "2026-11-30T23:10:00Z", "date": "2026-12-01", "digest": "b2",
+         "data": {"start": "2026-11-30T23:10:00Z", "end": "2026-12-01T06:40:00Z", "stages": []}}
+    ]});
+    let (status, body) = h.authed("POST", "/v1/health/upload", Some(rows.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"stored": 2, "unchanged": 0}));
+    let (_, body) = h.authed("POST", "/v1/health/upload", Some(rows)).await;
+    assert_eq!(body, json!({"stored": 0, "unchanged": 2}));
+
+    let (status, body) = h.authed("GET", "/v1/health/backup?from=2026-12-01&to=2026-12-31", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["rows"], 2);
+    assert_eq!(body["kinds"]["steps"]["2026-12-01"], "a1");
+    assert_eq!(body["kinds"]["nights"]["2026-11-30T23:10:00Z"], "b2");
+
+    let (status, body) = h
+        .authed("POST", "/v1/health/upload", Some(json!({"rows": [{"kind": "Steps", "key": "x", "date": "2026-12-01", "digest": "a", "data": {}}]})))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], "invalid_health");
+    let (status, _) = h.authed("GET", "/v1/health/backup?from=yesterday&to=2026-12-31", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

@@ -43,7 +43,7 @@ class HealthRationaleActivity : ComponentActivity() {
                         val color = MaterialTheme.colorScheme.onSurface
                         Text("Nuo reads what Health Connect already knows about you, so it can show it in one place: activity, heart, sleep, body measurements, vitals, nutrition, cycle and mindfulness.", style = body, color = color)
                         Spacer(Modifier.height(16.dp))
-                        Text("It only reads. Nothing is written back to Health Connect, and for now nothing leaves your phone: your health data isn't sent to your Nuo server or to any model.", style = body, color = color)
+                        Text("It only reads. Nothing is written back to Health Connect, and what it reads is backed up to your own Nuo server, in its encrypted health vault. It isn't sent to any model.", style = body, color = color)
                         Spacer(Modifier.height(16.dp))
                         Text("You can choose which kinds of data Nuo may read, and change that at any time in Health Connect.", style = body, color = color)
                     }

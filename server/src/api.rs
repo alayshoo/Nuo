@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use crate::health::{self, HealthError};
 use crate::{
     agent::{
         Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
@@ -199,6 +200,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
         .route("/v1/proposals/{id}/reject", post(reject_proposal))
         .route("/v1/finance/records/{id}/revert", post(revert_record))
+        .route(
+            "/v1/health/upload",
+            post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
+        )
+        .route("/v1/health/backup", get(health_backup))
         .route("/v1/memories", get(list_memories).post(create_memory))
         .route("/v1/memories/changes", get(memory_changes))
         .route(
@@ -1469,6 +1475,49 @@ impl From<MemoryError> for ApiError {
     }
 }
 
+/// A year of rows comes in a few batches of up to `health::MAX_ROWS`; a night with its stages is the biggest.
+const HEALTH_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+impl From<HealthError> for ApiError {
+    fn from(e: HealthError) -> Self {
+        match e {
+            HealthError::Invalid(why) => ApiError::InvalidHealth(why),
+            HealthError::Db(e) => e.into(),
+        }
+    }
+}
+
+/// Rows the phone read from Health Connect, written to the health vault.
+async fn upload_health(
+    State(state): State<AppState>,
+    body: Result<Json<health::Upload>, JsonRejection>,
+) -> Result<Json<health::Stored>, ApiError> {
+    let Json(upload) = body.map_err(|e| ApiError::InvalidHealth(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    vault_db(&state, Domain::Health, move |c| Ok(health::store(c, upload, now)?))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupQuery {
+    from: String,
+    to: String,
+}
+
+/// What the health vault holds between two days, by kind: each key and its digest.
+async fn health_backup(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<BackupQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<health::Backup>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidHealth(e.body_text()))?;
+    let (from, to) = (health::parse_date(&q.from)?, health::parse_date(&q.to)?);
+    vault_db(&state, Domain::Health, move |c| Ok(health::backup(c, from, to)?))
+        .await
+        .map(Json)
+}
+
 async fn memory_db<R: Send + 'static>(
     state: &AppState,
     f: impl FnOnce(&rusqlite::Connection) -> Result<R, MemoryError> + Send + 'static,
@@ -1632,6 +1681,8 @@ pub enum ApiError {
     HoldingConflict(String),
     InvalidSettings(String),
     InvalidKdf(String),
+    /// A health upload or query that doesn't make sense: why.
+    InvalidHealth(String),
     /// The server doesn't fetch exchange rates (turned off in its config).
     FxUnavailable,
     /// Fetching exchange rates failed: why.
@@ -1731,6 +1782,10 @@ impl ApiError {
             ApiError::InvalidMemory(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_memory")
+            }
+            ApiError::InvalidHealth(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
             }
             ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
             ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),
