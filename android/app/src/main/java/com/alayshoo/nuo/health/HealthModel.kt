@@ -73,9 +73,14 @@ class MemoryReadMemo : HealthReadMemo {
  * to a new phone: a new phone must start with no memo, or it could take the server's days as gone.
  */
 class PrefsReadMemo(context: android.content.Context) : HealthReadMemo {
-    private val file = java.io.File(context.noBackupFilesDir, "health_reads.properties")
-    private val props = java.util.Properties().apply { runCatching { file.inputStream().use { load(it) } } }
-    private fun save() { runCatching { file.outputStream().use { props.store(it, null) } } }
+    private val file = android.util.AtomicFile(java.io.File(context.noBackupFilesDir, "health_reads.properties"))
+    private val props by lazy { java.util.Properties().apply { runCatching { file.openRead().use { load(it) } } } }
+    private fun save() {
+        runCatching {
+            val out = file.startWrite()
+            try { props.store(out, null); file.finishWrite(out) } catch (e: Exception) { file.failWrite(out) }
+        }
+    }
     private fun put(key: String, value: String?) { if (value == null) props.remove(key) else props.setProperty(key, value); save() }
 
     override var granted: Set<String>
@@ -282,7 +287,7 @@ internal fun HealthData.with(recent: HealthData, from: LocalDate, trusted: Local
             val d = date(k)
             !d.isBefore(oldest) && (d.isBefore(from) || (key(k) !in replaced && !overlapsFresh(k) && d.isBefore(dropFrom)))
         }
-        return (kept + fresh).sortedBy(date)
+        return (kept + fresh).sortedWith(compareBy(date).thenBy { span?.invoke(it)?.second })
     }
     fun kindOf(m: HealthMetric): String? = when (m) {
         HealthMetric.Sleep -> HealthBackup.Nights
