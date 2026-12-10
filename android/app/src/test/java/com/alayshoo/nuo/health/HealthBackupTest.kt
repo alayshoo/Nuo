@@ -215,4 +215,30 @@ class HealthBackupTest {
         assertTrue(later.workouts.isEmpty())
         assertEquals(today.minusDays(29), later.readFrom)
     }
+
+    @Test
+    fun nothingIsForgottenWhenNothingIsTrusted() {
+        val server = MemoryHealthBackup()
+        val swim = Workout(t0, t0.plusSeconds(600), today.minusDays(2), "Swim")
+        kotlinx.coroutines.runBlocking { server.upload(HealthBackup.rows(HealthData(today, emptyMap(), workouts = listOf(swim)))) }
+        // A first read on a new install: trusted from tomorrow, so nothing at all.
+        val data = HealthData(today, emptyMap(), complete = setOf(HealthBackup.Workouts), readFrom = today.plusDays(1))
+        val sync = HealthSync(server, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+        sync.sync(data)
+        var waited = 0
+        while (sync.state !is SyncState.Synced && sync.state !is SyncState.Failed && waited++ < 500) Thread.sleep(10)
+        assertTrue("${sync.state}", sync.state is SyncState.Synced)
+        assertEquals(1, kotlinx.coroutines.runBlocking { server.rows(today.minusDays(365), today) }.size)
+    }
+
+    @Test
+    fun aMovedNightReplacesTheOneItOverlaps() {
+        val before = Night(t0, t0.plusSeconds(8 * 3600), today.minusDays(60), emptyList())
+        val moved = Night(t0.plusSeconds(600), t0.plusSeconds(8 * 3600), today.minusDays(60), emptyList())
+        val known = HealthData(today, emptyMap(), nights = listOf(before))
+        val read = HealthData(today, emptyMap(), nights = listOf(moved), complete = setOf(HealthBackup.Nights))
+        val merged = known.with(read, today.minusDays(365), today.minusDays(29))
+        assertEquals(listOf(moved.start), merged.nights.map { it.start })
+        assertEquals(1, merged.days[HealthMetric.Sleep]!!.size)
+    }
 }

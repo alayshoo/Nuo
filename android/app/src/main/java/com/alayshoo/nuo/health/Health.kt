@@ -179,7 +179,7 @@ data class HealthData(
      */
     val complete: Set<String>? = null,
     val readFrom: LocalDate? = null,
-    /** Whether the read that made this left anything out: too many records of a type, or one that failed. */
+    /** Whether part of the read that made this failed, so it's worth reading again. */
     val missed: Boolean = false,
 ) {
     fun has(metric: HealthMetric) = !days[metric].isNullOrEmpty()

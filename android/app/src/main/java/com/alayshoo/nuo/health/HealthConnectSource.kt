@@ -112,6 +112,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         val start = today.minusDays(days - 1L)
         val began = System.nanoTime()
         short.clear()
+        failed.clear()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
         val values = mutableMapOf<HealthMetric, List<DayValue>>()
 
@@ -230,7 +231,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             if (mindful?.await() != null && MindfulnessSessionRecord::class !in short) add(HealthMetric.Mindfulness.key)
             if (cycle?.await() != null && CycleTypes.all { can(it) && it !in short }) add(HealthBackup.Cycle)
         }
-        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start, missed = short.isNotEmpty())
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start, missed = failed.isNotEmpty())
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */
@@ -245,6 +246,8 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
     /** Record types the current read didn't get all of: too many records, or a read that failed. */
     private val short: MutableSet<KClass<*>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Of those, the ones that failed: a read worth doing again, unlike one that's simply too big. */
+    private val failed: MutableSet<KClass<*>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
     internal suspend fun <T : Record> records(type: KClass<T>, start: LocalDate, end: LocalDate): List<T> {
@@ -294,7 +297,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         fun update(d: LocalDate, f: (CycleDay) -> CycleDay) { days[d] = f(days[d] ?: CycleDay(d)) }
         // Each type on its own: one that fails doesn't take the others with it.
         suspend fun <T : Record> each(type: KClass<T>, f: (T) -> Unit) {
-            if (can(type)) (attempt { records(type, start, end) } ?: run { short += type; null })?.forEach(f)
+            if (can(type)) (attempt { records(type, start, end) } ?: run { short += type; failed += type; null })?.forEach(f)
         }
         each(MenstruationPeriodRecord::class) { p ->
             var d = date(p.startTime)

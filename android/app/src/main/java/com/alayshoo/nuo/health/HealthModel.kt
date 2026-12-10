@@ -68,18 +68,25 @@ class MemoryReadMemo : HealthReadMemo {
     override var since: LocalDate? = null
 }
 
-/** [HealthReadMemo] kept on the phone, across starts. */
+/**
+ * [HealthReadMemo] kept on this phone, across starts, in a file Android never backs up or carries
+ * to a new phone: a new phone must start with no memo, or it could take the server's days as gone.
+ */
 class PrefsReadMemo(context: android.content.Context) : HealthReadMemo {
-    private val prefs = context.getSharedPreferences("health_reads", android.content.Context.MODE_PRIVATE)
+    private val file = java.io.File(context.noBackupFilesDir, "health_reads.properties")
+    private val props = java.util.Properties().apply { runCatching { file.inputStream().use { load(it) } } }
+    private fun save() { runCatching { file.outputStream().use { props.store(it, null) } } }
+    private fun put(key: String, value: String?) { if (value == null) props.remove(key) else props.setProperty(key, value); save() }
+
     override var granted: Set<String>
-        get() = prefs.getStringSet("granted", null).orEmpty().toSet()
-        set(v) { prefs.edit().putStringSet("granted", v).apply() }
+        get() = props.getProperty("granted").orEmpty().split('\n').filter { it.isNotEmpty() }.toSet()
+        set(v) = put("granted", v.joinToString("\n"))
     override var fullAt: Instant?
-        get() = prefs.getLong("full_at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
-        set(v) { prefs.edit().apply { if (v == null) remove("full_at") else putLong("full_at", v.toEpochMilli()) }.apply() }
+        get() = props.getProperty("full_at")?.toLongOrNull()?.let(Instant::ofEpochMilli)
+        set(v) = put("full_at", v?.toEpochMilli()?.toString())
     override var since: LocalDate?
-        get() = prefs.getString("since", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        set(v) { prefs.edit().apply { if (v == null) remove("since") else putString("since", v.toString()) }.apply() }
+        get() = props.getProperty("since")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        set(v) = put("since", v?.toString())
 }
 
 sealed interface HealthState {
@@ -178,7 +185,8 @@ class HealthModel(
                     val first = source.read(granted, now, HealthSource.FirstDays) { kinds ->
                         scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) }
                     }
-                    state = HealthState.Loaded(first, partial, refreshing = true)
+                    // Shown while the year comes in, and backed up if it never does: trusted no more than the year's read.
+                    state = HealthState.Loaded(first.copy(readFrom = first.readFrom?.let(::trusted)), partial, refreshing = true)
                     readYear = true
                     // A kind the year's read lost (a timeout, say) keeps what the month's read found.
                     source.read(granted, now, HealthSource.FullDays, watch).also { if (it.missed) whole = false }.orFrom(first).let { d ->
@@ -260,14 +268,19 @@ internal fun recentDays(known: HealthData, today: LocalDate): Int {
  */
 internal fun HealthData.with(recent: HealthData, from: LocalDate, trusted: LocalDate = from): HealthData {
     val oldest = recent.today.minusDays(HealthSource.FullDays - 1L)
-    fun <T> lay(kind: String?, known: List<T>, read: List<T>, date: (T) -> LocalDate, key: (T) -> Any): List<T> {
+    fun <T> lay(
+        kind: String?, known: List<T>, read: List<T>, date: (T) -> LocalDate, key: (T) -> Any,
+        span: ((T) -> Pair<Instant, Instant>)? = null,
+    ): List<T> {
         val finished = kind != null && recent.complete?.contains(kind) == true
         val fresh = read.filter { !date(it).isBefore(from) }
         val replaced = fresh.mapTo(HashSet(), key)
+        // A night or workout the read has again, moved or rewritten: the read's one stands, not both.
+        fun overlapsFresh(k: T): Boolean = span != null && span(k).let { (s, e) -> fresh.any { f -> span(f).let { (fs, fe) -> s < fe && fs < e } } }
         val dropFrom = if (finished) trusted else recent.today.plusDays(1)
         val kept = known.filter { k ->
             val d = date(k)
-            !d.isBefore(oldest) && (d.isBefore(from) || (key(k) !in replaced && d.isBefore(dropFrom)))
+            !d.isBefore(oldest) && (d.isBefore(from) || (key(k) !in replaced && !overlapsFresh(k) && d.isBefore(dropFrom)))
         }
         return (kept + fresh).sortedBy(date)
     }
@@ -277,8 +290,8 @@ internal fun HealthData.with(recent: HealthData, from: LocalDate, trusted: Local
         else -> m.key
     }
     val metrics = days.keys + recent.days.keys - HealthMetric.Sleep - HealthMetric.Exercise
-    val mergedNights = lay(HealthBackup.Nights, nights, recent.nights, { it.date }, { it.start })
-    val mergedWorkouts = lay(HealthBackup.Workouts, workouts, recent.workouts, { it.date }, { it.start })
+    val mergedNights = lay(HealthBackup.Nights, nights, recent.nights, { it.date }, { it.start }) { it.start to it.end }
+    val mergedWorkouts = lay(HealthBackup.Workouts, workouts, recent.workouts, { it.date }, { it.start }) { it.start to it.end }
     val merged = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty(), { it.date }, { it.date }) }.toMutableMap()
     // Sleep hours and exercise minutes worked out again from the merged nights and workouts, as a read does.
     merged[HealthMetric.Sleep] = mergedNights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
