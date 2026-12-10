@@ -2091,7 +2091,13 @@ async fn exchange_rates_are_fetched_and_convert_goals() {
 #[tokio::test]
 async fn health_rows_are_backed_up_and_listed_by_day() {
     let h = harness(true);
-    let (status, _) = h.authed("GET", "/v1/health/backup?from=2026-01-01&to=2026-12-31", None).await;
+    let (status, _) = h
+        .authed(
+            "GET",
+            "/v1/health/backup?from=2026-01-01&to=2026-12-31",
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::LOCKED);
     h.unlock().await;
 
@@ -2100,13 +2106,21 @@ async fn health_rows_are_backed_up_and_listed_by_day() {
         {"kind": "nights", "key": "2026-11-30T23:10:00Z", "date": "2026-12-01", "digest": "b2",
          "data": {"start": "2026-11-30T23:10:00Z", "end": "2026-12-01T06:40:00Z", "stages": []}}
     ]});
-    let (status, body) = h.authed("POST", "/v1/health/upload", Some(rows.clone())).await;
+    let (status, body) = h
+        .authed("POST", "/v1/health/upload", Some(rows.clone()))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({"stored": 2, "unchanged": 0}));
     let (_, body) = h.authed("POST", "/v1/health/upload", Some(rows)).await;
     assert_eq!(body, json!({"stored": 0, "unchanged": 2}));
 
-    let (status, body) = h.authed("GET", "/v1/health/backup?from=2026-12-01&to=2026-12-31", None).await;
+    let (status, body) = h
+        .authed(
+            "GET",
+            "/v1/health/backup?from=2026-12-01&to=2026-12-31",
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["rows"], 2);
     assert_eq!(body["kinds"]["steps"]["2026-12-01"], "a1");
@@ -2117,6 +2131,12 @@ async fn health_rows_are_backed_up_and_listed_by_day() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], "invalid_health");
-    let (status, _) = h.authed("GET", "/v1/health/backup?from=yesterday&to=2026-12-31", None).await;
+    let (status, _) = h
+        .authed(
+            "GET",
+            "/v1/health/backup?from=yesterday&to=2026-12-31",
+            None,
+        )
+        .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

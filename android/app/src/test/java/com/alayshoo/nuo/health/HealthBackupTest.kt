@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.put
 import org.junit.Test
 
 class HealthBackupTest {
@@ -34,5 +35,16 @@ class HealthBackupTest {
         val rows = HealthBackup.rows(data)
         assertTrue(rows.none { it.kind == HealthBackup.Nights })
         assertEquals(1, rows.size)
+    }
+
+    @Test
+    fun uploadsAreCappedByRowsAndBytes() {
+        val small = (0 until 1200).map { BackupRow("steps", "k$it", today, kotlinx.serialization.json.buildJsonObject { put("value", it) }) }
+        assertEquals(listOf(500, 500, 200), HealthSync.batches(small).map { it.size })
+        val big = "x".repeat(40_000)
+        val large = (0 until 300).map { BackupRow("nights", "k$it", today, kotlinx.serialization.json.buildJsonObject { put("note", big) }) }
+        val batches = HealthSync.batches(large)
+        assertEquals(300, batches.sumOf { it.size })
+        assertTrue(batches.all { b -> b.sumOf { it.data.toString().length } <= HealthSync.BatchBytes })
     }
 }

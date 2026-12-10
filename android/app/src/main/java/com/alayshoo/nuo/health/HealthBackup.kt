@@ -129,7 +129,8 @@ object HealthBackup {
         }
         // The server takes at most MaxData bytes of data a row and turns the whole batch down
         // otherwise: leave such a row out rather than block the backup of everything else.
-        return out.filter { it.data.toString().toByteArray().size <= MaxData }
+        // A little under the limit: the server may write numbers a few bytes longer than this does.
+        return out.filter { it.data.toString().toByteArray().size <= MaxData - 1024 }
     }
 
     /** The server's limit on a row's data. */
@@ -222,7 +223,7 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
             if (send && missing.isNotEmpty()) {
                 var sent = 0
                 state = SyncState.Sending(0, missing.size)
-                missing.chunked(Batch).forEach { batch ->
+                batches(missing).forEach { batch ->
                     server.upload(batch)
                     sent += batch.size
                     // What the server now has, without asking again for every batch.
@@ -255,8 +256,29 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
     }
 
     companion object {
-        /** Rows per upload: a few hundred kilobytes at most. */
+        /** Rows per upload, at most. */
         const val Batch = 500
+        /** Bytes of data per upload, at most: well under the server's 16 MiB a request. */
+        const val BatchBytes = 4 * 1024 * 1024
+
+        /** [rows] in uploads of at most [Batch] rows and about [BatchBytes] of data. */
+        internal fun batches(rows: List<BackupRow>): List<List<BackupRow>> {
+            val out = mutableListOf<List<BackupRow>>()
+            var current = mutableListOf<BackupRow>()
+            var bytes = 0
+            rows.forEach { r ->
+                val size = r.data.toString().toByteArray().size
+                if (current.isNotEmpty() && (current.size >= Batch || bytes + size > BatchBytes)) {
+                    out += current
+                    current = mutableListOf()
+                    bytes = 0
+                }
+                current += r
+                bytes += size
+            }
+            if (current.isNotEmpty()) out += current
+            return out
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -52,6 +53,18 @@ class HealthShots {
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
+    }
+
+    /** Waits out the sync's work off the main thread (rows and their fingerprints) until it says where it stands. */
+    private fun settle() {
+        repeat(500) {
+            val busy = compose.onAllNodesWithText("Comparing with the server…").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText("Backing up…").fetchSemanticsNodes().isNotEmpty()
+            if (!busy) return
+            Thread.sleep(20)
+            advance(16)
+        }
+        error("The sync never settled")
     }
 
     private fun session() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
@@ -170,6 +183,7 @@ class HealthShots {
         save("sync_0_menu")
         compose.onNodeWithText("Sync").performClick()
         advance(3_000)
+        settle()
         save("sync_1_light")
         dark = true
         advance(1_500)
@@ -181,7 +195,9 @@ class HealthShots {
         compose.onNodeWithTag("health-sync").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
         advance(1_500)
         compose.onNodeWithTag("health-sync-send").performClick()
-        advance(4_000)
+        advance(500)
+        settle()
+        advance(3_000)
         save("sync_3_done")
     }
 }

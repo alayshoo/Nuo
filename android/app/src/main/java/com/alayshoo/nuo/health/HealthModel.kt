@@ -73,7 +73,7 @@ sealed interface HealthState {
 
 /**
  * The Health tab's state: checks for Health Connect, what Nuo may read, and
- * reads it. Nothing leaves the phone; this only reads and shows.
+ * reads it. This only reads and shows; HealthSync backs it up to the user's own server.
  */
 class HealthModel(private val source: HealthSource, private val scope: CoroutineScope, private val today: () -> LocalDate = LocalDate::now) {
     var state: HealthState by mutableStateOf(HealthState.Checking)

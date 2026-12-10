@@ -1494,9 +1494,11 @@ async fn upload_health(
 ) -> Result<Json<health::Stored>, ApiError> {
     let Json(upload) = body.map_err(|e| ApiError::InvalidHealth(e.body_text()))?;
     let now = chrono::Utc::now().timestamp_millis();
-    vault_db(&state, Domain::Health, move |c| Ok(health::store(c, upload, now)?))
-        .await
-        .map(Json)
+    vault_db(&state, Domain::Health, move |c| {
+        Ok(health::store(c, upload, now)?)
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1513,9 +1515,11 @@ async fn health_backup(
 ) -> Result<Json<health::Backup>, ApiError> {
     let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidHealth(e.body_text()))?;
     let (from, to) = (health::parse_date(&q.from)?, health::parse_date(&q.to)?);
-    vault_db(&state, Domain::Health, move |c| Ok(health::backup(c, from, to)?))
-        .await
-        .map(Json)
+    vault_db(&state, Domain::Health, move |c| {
+        Ok(health::backup(c, from, to)?)
+    })
+    .await
+    .map(Json)
 }
 
 async fn memory_db<R: Send + 'static>(

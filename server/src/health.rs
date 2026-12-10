@@ -8,7 +8,7 @@
 //! numbers are written.
 
 use chrono::NaiveDate;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -85,33 +85,59 @@ fn check_kind(kind: &str) -> Result<(), HealthError> {
     let ok = !kind.is_empty()
         && kind.len() <= 40
         && kind.starts_with(|c: char| c.is_ascii_lowercase())
-        && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if ok {
         Ok(())
     } else {
-        Err(invalid(format!("kind {kind:?}: lower-case letters, digits and dashes, up to 40")))
+        Err(invalid(format!(
+            "kind {kind:?}: lower-case letters, digits and dashes, up to 40"
+        )))
     }
 }
 
 pub fn parse_date(date: &str) -> Result<NaiveDate, HealthError> {
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| invalid(format!("date {date:?}: YYYY-MM-DD")))
+    // Only the plain form: dates are stored and compared as text, so "2026-1-5" or " 2026-01-05"
+    // (which chrono's parser lets through) would sort into the wrong days.
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .filter(|d| d.format("%Y-%m-%d").to_string() == date)
+        .ok_or_else(|| invalid(format!("date {date:?}: YYYY-MM-DD")))
 }
 
 fn check(row: &Row) -> Result<String, HealthError> {
     check_kind(&row.kind)?;
     if row.key.is_empty() || row.key.len() > 64 || row.key.chars().any(char::is_control) {
-        return Err(invalid(format!("{} key: 1 to 64 characters, no control characters", row.kind)));
+        return Err(invalid(format!(
+            "{} key: 1 to 64 bytes, no control characters",
+            row.kind
+        )));
     }
     parse_date(&row.date)?;
-    if row.digest.is_empty() || row.digest.len() > 64 || !row.digest.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(invalid(format!("{} {}: digest is 1 to 64 letters and digits", row.kind, row.key)));
+    if row.digest.is_empty()
+        || row.digest.len() > 64
+        || !row.digest.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(invalid(format!(
+            "{} {}: digest is 1 to 64 letters and digits",
+            row.kind, row.key
+        )));
     }
     if !row.data.is_object() {
-        return Err(invalid(format!("{} {}: data is a JSON object", row.kind, row.key)));
+        return Err(invalid(format!(
+            "{} {}: data is a JSON object",
+            row.kind, row.key
+        )));
     }
     let data = row.data.to_string();
     if data.len() > MAX_DATA_BYTES {
-        return Err(invalid(format!("{} {}: data over {} KiB", row.kind, row.key, MAX_DATA_BYTES / 1024)));
+        return Err(invalid(format!(
+            "{} {}: data over {} KiB",
+            row.kind,
+            row.key,
+            MAX_DATA_BYTES / 1024
+        )));
     }
     Ok(data)
 }
@@ -119,7 +145,10 @@ fn check(row: &Row) -> Result<String, HealthError> {
 /// Writes the rows, replacing any with the same kind and key, all or none.
 pub fn store(c: &Connection, upload: Upload, now: i64) -> Result<Stored, HealthError> {
     if upload.rows.len() > MAX_ROWS {
-        return Err(invalid(format!("{} rows: up to {MAX_ROWS} at a time", upload.rows.len())));
+        return Err(invalid(format!(
+            "{} rows: up to {MAX_ROWS} at a time",
+            upload.rows.len()
+        )));
     }
     let rows = upload
         .rows
@@ -130,7 +159,9 @@ pub fn store(c: &Connection, upload: Upload, now: i64) -> Result<Stored, HealthE
     let mut stored = 0;
     let mut unchanged = 0;
     {
-        let mut same = tx.prepare("SELECT 1 FROM backup_row WHERE kind = ?1 AND key = ?2 AND digest = ?3 AND date = ?4")?;
+        let mut same = tx.prepare(
+            "SELECT 1 FROM backup_row WHERE kind = ?1 AND key = ?2 AND digest = ?3 AND date = ?4",
+        )?;
         let mut put = tx.prepare(
             "INSERT INTO backup_row (kind, key, date, digest, data, received_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (kind, key) DO UPDATE SET date = excluded.date, digest = excluded.digest,
@@ -154,18 +185,25 @@ pub fn backup(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Backup, 
     if from > to {
         return Err(invalid("from is after to"));
     }
-    let mut q = c.prepare("SELECT kind, key, digest, received_at FROM backup_row WHERE date >= ?1 AND date <= ?2")?;
+    let mut q = c.prepare(
+        "SELECT kind, key, digest, received_at FROM backup_row WHERE date >= ?1 AND date <= ?2",
+    )?;
     let mut kinds: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut rows = 0;
     let mut last: Option<i64> = None;
     let mut it = q.query(params![from.to_string(), to.to_string()])?;
     while let Some(r) = it.next()? {
-        let (kind, key, digest, at): (String, String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+        let (kind, key, digest, at): (String, String, String, i64) =
+            (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
         kinds.entry(kind).or_default().insert(key, digest);
         rows += 1;
         last = Some(last.map_or(at, |l| l.max(at)));
     }
-    Ok(Backup { kinds, rows, last_received_at: last })
+    Ok(Backup {
+        kinds,
+        rows,
+        last_received_at: last,
+    })
 }
 
 #[cfg(test)]
@@ -180,17 +218,52 @@ mod tests {
     }
 
     fn row(kind: &str, key: &str, date: &str, digest: &str) -> Row {
-        Row { kind: kind.into(), key: key.into(), date: date.into(), digest: digest.into(), data: json!({"value": 1}) }
+        Row {
+            kind: kind.into(),
+            key: key.into(),
+            date: date.into(),
+            digest: digest.into(),
+            data: json!({"value": 1}),
+        }
     }
 
     #[test]
     fn stores_replaces_and_skips_unchanged() {
         let c = db();
         let up = |rows| store(&c, Upload { rows }, 10).unwrap();
-        assert_eq!(up(vec![row("steps", "2026-12-01", "2026-12-01", "a1"), row("nights", "2026-12-01T23:00:00Z", "2026-12-02", "b2")]), Stored { stored: 2, unchanged: 0 });
-        assert_eq!(up(vec![row("steps", "2026-12-01", "2026-12-01", "a1"), row("steps", "2026-12-02", "2026-12-02", "c3")]), Stored { stored: 1, unchanged: 1 });
-        assert_eq!(up(vec![row("steps", "2026-12-01", "2026-12-01", "a9")]), Stored { stored: 1, unchanged: 0 });
-        let b = backup(&c, parse_date("2026-12-01").unwrap(), parse_date("2026-12-31").unwrap()).unwrap();
+        assert_eq!(
+            up(vec![
+                row("steps", "2026-12-01", "2026-12-01", "a1"),
+                row("nights", "2026-12-01T23:00:00Z", "2026-12-02", "b2")
+            ]),
+            Stored {
+                stored: 2,
+                unchanged: 0
+            }
+        );
+        assert_eq!(
+            up(vec![
+                row("steps", "2026-12-01", "2026-12-01", "a1"),
+                row("steps", "2026-12-02", "2026-12-02", "c3")
+            ]),
+            Stored {
+                stored: 1,
+                unchanged: 1
+            }
+        );
+        assert_eq!(
+            up(vec![row("steps", "2026-12-01", "2026-12-01", "a9")]),
+            Stored {
+                stored: 1,
+                unchanged: 0
+            }
+        );
+        let b = backup(
+            &c,
+            parse_date("2026-12-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
         assert_eq!(b.rows, 3);
         assert_eq!(b.kinds["steps"]["2026-12-01"], "a9");
         assert_eq!(b.kinds["nights"]["2026-12-01T23:00:00Z"], "b2");
@@ -200,10 +273,32 @@ mod tests {
     #[test]
     fn backup_is_by_day_range() {
         let c = db();
-        store(&c, Upload { rows: vec![row("steps", "2025-01-01", "2025-01-01", "a"), row("steps", "2026-06-01", "2026-06-01", "b")] }, 1).unwrap();
-        let b = backup(&c, parse_date("2026-01-01").unwrap(), parse_date("2026-12-31").unwrap()).unwrap();
+        store(
+            &c,
+            Upload {
+                rows: vec![
+                    row("steps", "2025-01-01", "2025-01-01", "a"),
+                    row("steps", "2026-06-01", "2026-06-01", "b"),
+                ],
+            },
+            1,
+        )
+        .unwrap();
+        let b = backup(
+            &c,
+            parse_date("2026-01-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
         assert_eq!(b.rows, 1);
-        assert!(backup(&c, parse_date("2026-02-01").unwrap(), parse_date("2026-01-01").unwrap()).is_err());
+        assert!(
+            backup(
+                &c,
+                parse_date("2026-02-01").unwrap(),
+                parse_date("2026-01-01").unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -213,17 +308,33 @@ mod tests {
             row("Steps", "2026-12-01", "2026-12-01", "a"),
             row("steps", "", "2026-12-01", "a"),
             row("steps", "2026-12-01", "1 Dec", "a"),
+            row("steps", "2026-12-01", "2026-1-5", "a"),
+            row("steps", "2026-12-01", " 2026-01-05", "a"),
+            row("steps", "2026-12-01", "+2026-01-05", "a"),
             row("steps", "2026-12-01", "2026-12-01", "not hex!"),
         ] {
-            let r = store(&c, Upload { rows: vec![row("steps", "2026-11-30", "2026-11-30", "ok"), bad] }, 1);
+            let r = store(
+                &c,
+                Upload {
+                    rows: vec![row("steps", "2026-11-30", "2026-11-30", "ok"), bad],
+                },
+                1,
+            );
             assert!(matches!(r, Err(HealthError::Invalid(_))));
         }
         let mut list = row("steps", "2026-12-01", "2026-12-01", "a");
         list.data = json!([1, 2]);
         assert!(store(&c, Upload { rows: vec![list] }, 1).is_err());
-        let b = backup(&c, parse_date("2026-01-01").unwrap(), parse_date("2026-12-31").unwrap()).unwrap();
+        let b = backup(
+            &c,
+            parse_date("2026-01-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
         assert_eq!(b.rows, 0, "nothing from a refused upload is kept");
-        let many = (0..=MAX_ROWS).map(|i| row("steps", &format!("k{i}"), "2026-12-01", "a")).collect();
+        let many = (0..=MAX_ROWS)
+            .map(|i| row("steps", &format!("k{i}"), "2026-12-01", "a"))
+            .collect();
         assert!(store(&c, Upload { rows: many }, 1).is_err());
     }
 }
