@@ -831,6 +831,16 @@ class Session(
         }
     }
 
+    /** Where the Health tab backs up to: the health vault, or for a demo, memory. */
+    val healthBackup: com.alayshoo.nuo.health.HealthBackupServer = object : com.alayshoo.nuo.health.HealthBackupServer {
+        override suspend fun backedUp(from: java.time.LocalDate, to: java.time.LocalDate) =
+            if (demoMode) demoHealth.backedUp(from, to) else server { it.healthBackup(from, to) }
+
+        override suspend fun upload(rows: List<com.alayshoo.nuo.health.BackupRow>) =
+            if (demoMode) demoHealth.upload(rows) else server { it.uploadHealth(rows) }
+    }
+    private val demoHealth = com.alayshoo.nuo.health.MemoryHealthBackup()
+
     /** A demo session has no server: goal changes apply to the ledger in memory. */
     private var demoMode = false
     val isDemo: Boolean get() = demoMode

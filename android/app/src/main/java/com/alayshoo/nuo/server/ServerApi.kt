@@ -12,6 +12,7 @@ import com.alayshoo.nuo.ui.theme.Series
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -243,6 +244,34 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     // Chat.
+
+    /** What the health vault holds for the days from [from] to [to]: kind → key → digest. */
+    suspend fun healthBackup(from: java.time.LocalDate, to: java.time.LocalDate): com.alayshoo.nuo.health.ServerBackup {
+        val o = request("GET", "/v1/health/backup?from=$from&to=$to", slow = true).jsonObject
+        val kinds = o["kinds"]!!.jsonObject.mapValues { (_, keys) -> keys.jsonObject.mapValues { it.value.jsonPrimitive.content } }
+        return com.alayshoo.nuo.health.ServerBackup(kinds, o.longOrNull("last_received_at")?.let(java.time.Instant::ofEpochMilli))
+    }
+
+    /** Sends rows to the health vault; the number it wrote (new or changed). */
+    suspend fun uploadHealth(rows: List<com.alayshoo.nuo.health.BackupRow>): Int {
+        val body = buildJsonObject {
+            put(
+                "rows",
+                JsonArray(
+                    rows.map { r ->
+                        buildJsonObject {
+                            put("kind", r.kind)
+                            put("key", r.key)
+                            put("date", r.date.toString())
+                            put("digest", r.digest)
+                            put("data", r.data)
+                        }
+                    },
+                ),
+            )
+        }
+        return request("POST", "/v1/health/upload", body, slow = true).jsonObject.long("stored").toInt()
+    }
 
     suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(request("GET", "/v1/conversations"))
 

@@ -9,6 +9,7 @@ pub mod finance;
 pub mod fsutil;
 pub mod gateway;
 pub mod hardening;
+pub mod health;
 pub mod keys;
 pub mod memory;
 pub mod proposals;

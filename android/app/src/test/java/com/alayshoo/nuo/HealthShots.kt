@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -52,6 +53,18 @@ class HealthShots {
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
+    }
+
+    /** Waits out the sync's work off the main thread (rows and their fingerprints) until it says where it stands. */
+    private fun settle() {
+        repeat(500) {
+            val busy = compose.onAllNodesWithText("Comparing with the server…").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText("Backing up…").fetchSemanticsNodes().isNotEmpty()
+            if (!busy) return
+            Thread.sleep(20)
+            advance(16)
+        }
+        error("The sync never settled")
     }
 
     private fun session() = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
@@ -138,5 +151,54 @@ class HealthShots {
         source = DemoHealthSource(stuckAt = com.alayshoo.nuo.health.demoReading(android.os.SystemClock.elapsedRealtime()))
         advance(3_000)
         save("status_reading")
+    }
+
+    /** The sync page, with a server that has most of the year but not the last weeks, nor the nights. */
+    @Test
+    fun sync() {
+        val data = DemoHealth.data(cycle = true)
+        val server = com.alayshoo.nuo.health.MemoryHealthBackup()
+        val cut = data.today.minusDays(20)
+        kotlinx.coroutines.runBlocking {
+            server.upload(
+                com.alayshoo.nuo.health.HealthBackup.rows(data).filter { r ->
+                    r.kind != com.alayshoo.nuo.health.HealthBackup.Nights && (r.kind.length % 2 == 0 || r.date.isBefore(cut))
+                },
+            )
+        }
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(
+                    remember { session() }, initial = Destination.Health,
+                    healthSource = remember { DemoHealthSource(data) },
+                    healthBackup = server, autoBackup = false,
+                )
+            }
+        }
+        advance(3_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("sync_0_menu")
+        compose.onNodeWithText("Sync").performClick()
+        advance(3_000)
+        settle()
+        advance(1_500)
+        save("sync_1_light")
+        dark = true
+        advance(1_500)
+        save("sync_1_dark")
+        dark = false
+        compose.onNodeWithTag("health-sync").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
+        advance(2_000)
+        save("sync_2_list")
+        compose.onNodeWithTag("health-sync").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithTag("health-sync-send").performClick()
+        advance(500)
+        settle()
+        advance(3_000)
+        save("sync_3_done")
     }
 }

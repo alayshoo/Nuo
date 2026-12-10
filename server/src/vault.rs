@@ -546,6 +546,7 @@ const HEALTH_MIGRATIONS: &[&str] = &[
         text TEXT NOT NULL,
         created_at TEXT NOT NULL
     )",
+    crate::health::MIGRATION,
 ];
 
 #[cfg(test)]

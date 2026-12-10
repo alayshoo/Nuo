@@ -288,7 +288,7 @@ private fun HealthStatus(state: HealthState, onOpenMenu: () -> Unit, onAllow: ()
                     if (state.unsupported) "Health Connect needs a newer Android" to "It works from Android 9 on. This phone's version is too old to have it."
                     else if (state.updateNeeded) "Health Connect needs an update" to "Update it from the Play Store, then come back here."
                     else "Health Connect isn't on this phone" to "It's where apps and watches keep steps, sleep, heart rate and the rest. Install it, then come back here."
-                HealthState.NotAllowed -> "Your health, in one place" to "Nuo can read what Health Connect already knows: activity, heart, sleep, body, vitals, nutrition and more. It only reads, and for now nothing leaves your phone."
+                HealthState.NotAllowed -> "Your health, in one place" to "Nuo can read what Health Connect already knows: activity, heart, sleep, body, vitals, nutrition and more. It only reads, and what it reads is backed up to your own Nuo server, encrypted."
                 is HealthState.Failed -> "Couldn't read Health Connect" to state.message
                 is HealthState.Loaded -> "" to ""
             }
