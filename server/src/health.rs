@@ -76,6 +76,44 @@ pub struct Backup {
     pub last_received_at: Option<i64>,
 }
 
+/// Rows gone from Health Connect: by kind and key, and only if their day is within `from..=to`,
+/// the stretch the phone just read in full.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forget {
+    pub from: String,
+    pub to: String,
+    pub rows: Vec<Gone>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gone {
+    pub kind: String,
+    pub key: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Forgotten {
+    pub forgotten: usize,
+}
+
+/// One row as kept, for the phone to rebuild what it read without reading it again.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Kept {
+    pub kind: String,
+    pub key: String,
+    pub date: String,
+    pub digest: String,
+    pub data: serde_json::Value,
+}
+
+/// Everything the server holds between two days, data and all.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Rows {
+    pub rows: Vec<Kept>,
+}
+
 fn invalid(what: impl Into<String>) -> HealthError {
     HealthError::Invalid(what.into())
 }
@@ -206,6 +244,66 @@ pub fn backup(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Backup, 
     })
 }
 
+/// Deletes the rows named, all or none, but only those dated inside the range: a row outside
+/// it wasn't part of the read that found it gone.
+pub fn forget(c: &Connection, f: Forget) -> Result<Forgotten, HealthError> {
+    let (from, to) = (parse_date(&f.from)?, parse_date(&f.to)?);
+    if from > to {
+        return Err(invalid("from is after to"));
+    }
+    if f.rows.len() > MAX_ROWS {
+        return Err(invalid(format!(
+            "{} rows: up to {MAX_ROWS} at a time",
+            f.rows.len()
+        )));
+    }
+    for g in &f.rows {
+        check_kind(&g.kind)?;
+        if g.key.is_empty() || g.key.len() > 64 {
+            return Err(invalid(format!("{} key: 1 to 64 bytes", g.kind)));
+        }
+    }
+    let tx = c.unchecked_transaction()?;
+    let mut forgotten = 0;
+    {
+        let mut del = tx.prepare(
+            "DELETE FROM backup_row WHERE kind = ?1 AND key = ?2 AND date >= ?3 AND date <= ?4",
+        )?;
+        for g in &f.rows {
+            forgotten += del.execute(params![g.kind, g.key, from.to_string(), to.to_string()])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Forgotten { forgotten })
+}
+
+/// The rows themselves between two days, oldest day first.
+pub fn rows(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Rows, HealthError> {
+    if from > to {
+        return Err(invalid("from is after to"));
+    }
+    let mut q = c.prepare(
+        "SELECT kind, key, date, digest, data FROM backup_row WHERE date >= ?1 AND date <= ?2 ORDER BY date, kind, key",
+    )?;
+    let mut rows = Vec::new();
+    let mut it = q.query(params![from.to_string(), to.to_string()])?;
+    while let Some(r) = it.next()? {
+        let data: String = r.get(4)?;
+        rows.push(Kept {
+            kind: r.get(0)?,
+            key: r.get(1)?,
+            date: r.get(2)?,
+            digest: r.get(3)?,
+            // Written by `store` from a JSON object: a row that no longer parses is left out, not fatal.
+            data: match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+        });
+    }
+    Ok(Rows { rows })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +366,90 @@ mod tests {
         assert_eq!(b.kinds["steps"]["2026-12-01"], "a9");
         assert_eq!(b.kinds["nights"]["2026-12-01T23:00:00Z"], "b2");
         assert_eq!(b.last_received_at, Some(10));
+        let all = rows(
+            &c,
+            parse_date("2026-12-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(all.rows.len(), 3);
+        assert_eq!(all.rows[0].kind, "steps");
+        assert_eq!(all.rows[0].digest, "a9");
+        assert!(
+            rows(
+                &c,
+                parse_date("2026-12-31").unwrap(),
+                parse_date("2026-12-01").unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn forgets_only_inside_the_range() {
+        let c = db();
+        store(
+            &c,
+            Upload {
+                rows: vec![
+                    row("steps", "2026-11-01", "2026-11-01", "a"),
+                    row("steps", "2026-12-01", "2026-12-01", "b"),
+                ],
+            },
+            1,
+        )
+        .unwrap();
+        let gone = |k: &str| Gone {
+            kind: "steps".into(),
+            key: k.into(),
+        };
+        let f = forget(
+            &c,
+            Forget {
+                from: "2026-11-15".into(),
+                to: "2026-12-31".into(),
+                rows: vec![gone("2026-11-01"), gone("2026-12-01"), gone("nope")],
+            },
+        )
+        .unwrap();
+        assert_eq!(f, Forgotten { forgotten: 1 });
+        let left = rows(
+            &c,
+            parse_date("2026-01-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(left.rows.len(), 1);
+        assert_eq!(left.rows[0].key, "2026-11-01");
+        assert!(
+            forget(
+                &c,
+                Forget {
+                    from: "2026-12-31".into(),
+                    to: "2026-01-01".into(),
+                    rows: vec![]
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn numbers_come_back_exactly() {
+        // The phone fingerprints what it rebuilds from these: a number off by its last digit would
+        // look changed and be sent again on every open.
+        let c = db();
+        let text = r#"{"rows":[{"kind":"distance","key":"2026-12-01","date":"2026-12-01","digest":"a","data":{"value":7.234567891234567,"low":0.1,"high":1.0E-7}}]}"#;
+        store(&c, serde_json::from_str(text).unwrap(), 1).unwrap();
+        let back = rows(
+            &c,
+            parse_date("2026-12-01").unwrap(),
+            parse_date("2026-12-01").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(back.rows[0].data["value"].as_f64(), Some(7.234567891234567));
+        assert_eq!(back.rows[0].data["low"].as_f64(), Some(0.1));
+        assert_eq!(back.rows[0].data["high"].as_f64(), Some(1.0e-7));
     }
 
     #[test]

@@ -838,6 +838,12 @@ class Session(
 
         override suspend fun upload(rows: List<com.alayshoo.nuo.health.BackupRow>) =
             if (demoMode) demoHealth.upload(rows) else server { it.uploadHealth(rows) }
+
+        override suspend fun rows(from: java.time.LocalDate, to: java.time.LocalDate) =
+            if (demoMode) demoHealth.rows(from, to) else server { it.healthRows(from, to) }
+
+        override suspend fun forget(from: java.time.LocalDate, to: java.time.LocalDate, rows: List<Pair<String, String>>) =
+            if (demoMode) demoHealth.forget(from, to, rows) else server { it.forgetHealth(from, to, rows) }
     }
     private val demoHealth = com.alayshoo.nuo.health.MemoryHealthBackup()
 

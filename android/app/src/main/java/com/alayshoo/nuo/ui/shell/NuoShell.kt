@@ -192,8 +192,19 @@ private fun Shell(
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
     // Health: read from Health Connect while the app is open, and backed up to the server after each full read.
     val healthScope = rememberCoroutineScope()
-    val health = remember { HealthModel(healthSource ?: HealthConnectSource(context), healthScope) }
-    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(healthBackup ?: session.healthBackup, healthScope) }
+    val backupServer = healthBackup ?: session.healthBackup
+    val health = remember {
+        HealthModel(
+            healthSource ?: HealthConnectSource(context), healthScope,
+            saved = { today ->
+                // The year the server kept from earlier reads: only the days since then are read again.
+                val (from, to) = com.alayshoo.nuo.health.HealthBackup.window(today)
+                com.alayshoo.nuo.health.HealthBackup.data(today, backupServer.rows(from, to))
+            },
+            memo = if (healthSource == null) com.alayshoo.nuo.health.PrefsReadMemo(context) else com.alayshoo.nuo.health.MemoryReadMemo(),
+        )
+    }
+    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthScope) }
     var syncOpen by rememberSaveable { mutableStateOf(false) }
     val healthData = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.data
     val fullyRead = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.refreshing == false
@@ -542,7 +553,7 @@ private fun Shell(
                     HealthDrawer(
                         state = health.state,
                         onAllow = { setMenu(false); allowHealth() },
-                        onRefresh = { health.refresh() },
+                        onRefresh = { health.refresh(full = true) },
                         onOpenHealthConnect = { health.expire(); open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
                         syncLine = if (healthData != null) healthSync.summary() else null,
                         onSync = { syncOpen = true; setMenu(false) },
