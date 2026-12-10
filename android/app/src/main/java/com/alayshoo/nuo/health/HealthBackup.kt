@@ -66,8 +66,8 @@ object HealthBackup {
             BackupKind(Cycle, "Cycle", HealthArea.Cycle, "days"),
         )
 
-    /** Everything in [data] inside the window, as rows for the server. */
-    fun rows(data: HealthData): List<BackupRow> {
+    /** Everything in [data] inside the window, as rows for the server; [all] keeps rows too big to send. */
+    fun rows(data: HealthData, all: Boolean = false): List<BackupRow> {
         val (from, to) = window(data.today)
         fun inside(d: LocalDate) = !d.isBefore(from) && !d.isAfter(to)
         val out = mutableListOf<BackupRow>()
@@ -136,7 +136,7 @@ object HealthBackup {
         // The server takes at most MaxData bytes of data a row and turns the whole batch down
         // otherwise: leave such a row out rather than block the backup of everything else.
         // A little under the limit: the server may write numbers a few bytes longer than this does.
-        return out.filter { it.data.toString().toByteArray().size <= MaxData - 1024 }
+        return if (all) out else out.filter { it.data.toString().toByteArray().size <= MaxData - 1024 }
     }
 
     /**
@@ -289,7 +289,8 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
             val readFrom = data.readFrom
             val complete = data.complete
             if (send && readFrom != null && complete != null) {
-                val mine = rows.mapTo(HashSet()) { it.kind to it.key }
+                // Rows too big to send still count as there: the server may hold an older one of them.
+                val mine = withContext(Dispatchers.Default) { HealthBackup.rows(data, all = true).mapTo(HashSet()) { it.kind to it.key } }
                 val gone = held.kinds.filterKeys { it in complete }.flatMap { (kind, keys) -> keys.keys.map { kind to it } }.filter { it !in mine }
                 if (gone.isNotEmpty()) {
                     gone.chunked(Forget).forEach { server.forget(maxOf(readFrom, from), to, it) }

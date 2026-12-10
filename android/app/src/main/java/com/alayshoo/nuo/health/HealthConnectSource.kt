@@ -111,6 +111,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
     private suspend fun readAll(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData = coroutineScope {
         val start = today.minusDays(days - 1L)
         val began = System.nanoTime()
+        short.clear()
         fun can(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
         val values = mutableMapOf<HealthMetric, List<DayValue>>()
 
@@ -217,11 +218,12 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         val complete = buildSet {
             Sums.filter { can(it.type) }.zip(sumResults).forEach { (s, r) -> if (r != null) s.metrics.forEach { add(it.first.key) } }
             if (heart?.await() != null) add(HealthMetric.HeartRate.key)
-            measured.forEach { d -> d.await()?.keys?.forEach { add(it.key) } }
-            if (sleep?.await() != null) add(HealthBackup.Nights)
-            if (workouts?.await() != null) add(HealthBackup.Workouts)
-            if (mindful?.await() != null) add(HealthMetric.Mindfulness.key)
-            if (cycle?.await() != null) add(HealthBackup.Cycle)
+            // Not a kind whose records ran past what a read takes, nor the cycle unless every type of it came in.
+            Measures.filter { can(it.type) }.zip(measured).forEach { (m, d) -> if (m.type !in short) d.await()?.keys?.forEach { add(it.key) } }
+            if (sleep?.await() != null && SleepSessionRecord::class !in short) add(HealthBackup.Nights)
+            if (workouts?.await() != null && ExerciseSessionRecord::class !in short) add(HealthBackup.Workouts)
+            if (mindful?.await() != null && MindfulnessSessionRecord::class !in short) add(HealthMetric.Mindfulness.key)
+            if (cycle?.await() != null && CycleTypes.all { can(it) && it !in short }) add(HealthBackup.Cycle)
         }
         HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start)
     }
@@ -237,6 +239,9 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         ).map { it.startTime.toLocalDate() to it.result }
 
     /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
+    /** Record types the current read didn't get all of: too many records, or a read that failed. */
+    private val short: MutableSet<KClass<*>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     internal suspend fun <T : Record> records(type: KClass<T>, start: LocalDate, end: LocalDate): List<T> {
         val filter = TimeRangeFilter.between(start.atStartOfDay(zone).toInstant(), end.plusDays(1).atStartOfDay(zone).toInstant())
         val out = mutableListOf<T>()
@@ -248,6 +253,8 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             onPage?.invoke(type, response.records.size)
             token = response.pageToken
         } while (token != null && ++pages < MaxPages)
+        // Stopped with more to come: the oldest records of the stretch weren't read.
+        if (token != null) short += type
         return out
     }
 
@@ -282,7 +289,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         fun update(d: LocalDate, f: (CycleDay) -> CycleDay) { days[d] = f(days[d] ?: CycleDay(d)) }
         // Each type on its own: one that fails doesn't take the others with it.
         suspend fun <T : Record> each(type: KClass<T>, f: (T) -> Unit) {
-            if (can(type)) attempt { records(type, start, end) }?.forEach(f)
+            if (can(type)) (attempt { records(type, start, end) } ?: run { short += type; null })?.forEach(f)
         }
         each(MenstruationPeriodRecord::class) { p ->
             var d = date(p.startTime)

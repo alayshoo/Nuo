@@ -159,6 +159,13 @@ class HealthModel(
                 var whole = true
                 val watch: (List<KindProgress>) -> Unit = { kinds -> if (kinds.any { it.status == KindStatus.TimedOut || it.status == KindStatus.Failed }) whole = false }
                 var readYear = false
+                // How far back a read can be taken as all there is: Health Connect hands an app without
+                // the history permission only its last 30 days, without saying so, and a phone new to
+                // this server (or just set up again) may not have the old days at all. Before that, what
+                // the read didn't find is kept, not dropped.
+                val hadFull = memo.fullAt != null
+                fun trusted(readStart: LocalDate): LocalDate =
+                    if (HistoryPermission in granted && hadFull) readStart else maxOf(readStart, now.minusDays(29))
                 val data = if (known == null) {
                     // Nothing yet: a first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
@@ -168,7 +175,9 @@ class HealthModel(
                     state = HealthState.Loaded(first, partial, refreshing = true)
                     readYear = true
                     // A kind the year's read lost (a timeout, say) keeps what the month's read found.
-                    source.read(granted, now, HealthSource.FullDays, watch).orFrom(first)
+                    source.read(granted, now, HealthSource.FullDays, watch).orFrom(first).let { d ->
+                        d.copy(readFrom = d.readFrom?.let(::trusted))
+                    }
                 } else {
                     if (shown != null) state = shown.copy(refreshing = true)
                     // The whole year when asked, when a permission is new (history, say, or a kind never read),
@@ -177,7 +186,8 @@ class HealthModel(
                     readYear = full || !memo.granted.containsAll(granted) || lastFull == null ||
                         Duration.between(lastFull, Instant.now()) > Duration.ofDays(7)
                     val days = if (readYear) HealthSource.FullDays else recentDays(known, now)
-                    known.with(source.read(granted, now, days, watch), now.minusDays(days - 1L))
+                    val readStart = now.minusDays(days - 1L)
+                    known.with(source.read(granted, now, days, watch), readStart, trusted(readStart))
                 }
                 if (readYear) {
                     memo.granted = granted
@@ -236,17 +246,23 @@ internal fun recentDays(known: HealthData, today: LocalDate): Int {
 
 /**
  * [recent], read from [from] on, laid over what was known: for each kind, the known days before
- * [from] and the read's from then on. A kind the read finished is taken as it came, even empty
- * (deleted in Health Connect); one it came back without (a timeout, say) keeps everything known.
+ * [from] and the read's from then on. From [trusted] on, a kind the read finished is taken as it
+ * came, even empty (deleted in Health Connect); between [from] and [trusted], and for a kind the
+ * read didn't finish (a timeout, say), whatever was known and the read didn't replace is kept.
  * Anything older than the year is dropped.
  */
-internal fun HealthData.with(recent: HealthData, from: LocalDate): HealthData {
+internal fun HealthData.with(recent: HealthData, from: LocalDate, trusted: LocalDate = from): HealthData {
     val oldest = recent.today.minusDays(HealthSource.FullDays - 1L)
-    fun keep(d: LocalDate) = !d.isBefore(oldest)
-    fun <T> lay(kind: String?, known: List<T>, read: List<T>, date: (T) -> LocalDate): List<T> {
+    fun <T> lay(kind: String?, known: List<T>, read: List<T>, date: (T) -> LocalDate, key: (T) -> Any): List<T> {
         val finished = kind != null && recent.complete?.contains(kind) == true
-        return if (read.isEmpty() && !finished) known.filter { keep(date(it)) }
-        else known.filter { keep(date(it)) && date(it).isBefore(from) } + read.filter { !date(it).isBefore(from) }
+        val fresh = read.filter { !date(it).isBefore(from) }
+        val replaced = fresh.mapTo(HashSet(), key)
+        val dropFrom = if (finished) trusted else recent.today.plusDays(1)
+        val kept = known.filter { k ->
+            val d = date(k)
+            !d.isBefore(oldest) && (d.isBefore(from) || (key(k) !in replaced && d.isBefore(dropFrom)))
+        }
+        return (kept + fresh).sortedBy(date)
     }
     // Sleep hours and exercise minutes follow the nights and workouts.
     fun kindOf(m: HealthMetric): String? = when (m) {
@@ -257,13 +273,13 @@ internal fun HealthData.with(recent: HealthData, from: LocalDate): HealthData {
     val metrics = days.keys + recent.days.keys
     return HealthData(
         today = recent.today,
-        days = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty()) { it.date } }.filterValues { it.isNotEmpty() },
-        nights = lay(HealthBackup.Nights, nights, recent.nights) { it.date },
-        workouts = lay(HealthBackup.Workouts, workouts, recent.workouts) { it.date },
-        cycle = lay(HealthBackup.Cycle, cycle, recent.cycle) { it.date },
+        days = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty(), { it.date }, { it.date }) }.filterValues { it.isNotEmpty() },
+        nights = lay(HealthBackup.Nights, nights, recent.nights, { it.date }, { it.start }),
+        workouts = lay(HealthBackup.Workouts, workouts, recent.workouts, { it.date }, { it.start }),
+        cycle = lay(HealthBackup.Cycle, cycle, recent.cycle, { it.date }, { it.date }),
         readAt = recent.readAt,
         complete = recent.complete,
-        readFrom = recent.complete?.let { from },
+        readFrom = recent.complete?.let { trusted },
     )
 }
 

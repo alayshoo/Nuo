@@ -102,7 +102,9 @@ class HealthBackupTest {
             val (from, to) = HealthBackup.window(t)
             HealthBackup.data(t, server.rows(from, to))
         }, memo = memo)
-        fun HealthModel.settle() {
+        fun HealthModel.settle(reads: Int) {
+            var waited = 0
+            while (asked.size < reads && waited++ < 500) Thread.sleep(10)
             repeat(500) {
                 val s = state
                 if (s is HealthState.Loaded && !s.refreshing) return
@@ -113,27 +115,27 @@ class HealthBackupTest {
 
         // The year read in full lately, with these permissions: only the latest days.
         val m = model()
-        m.refresh(); m.settle()
+        m.refresh(); m.settle(1)
         assertEquals(listOf(HealthSource.FirstDays), asked.toList())
         // "Read again" in the menu still reads the whole year.
-        m.refresh(full = true); m.settle()
+        m.refresh(full = true); m.settle(2)
         assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked.toList())
 
         // A new permission: the whole year, since that kind was never read.
         asked.clear()
         allowed = allowed + "android.permission.health.READ_SLEEP"
-        model().apply { refresh(); settle() }
+        model().apply { refresh(); settle(1) }
         assertEquals(listOf(HealthSource.FullDays), asked.toList())
 
         // A week since the year was last read in full: the whole year again.
         asked.clear()
         memo.fullAt = Instant.now().minus(java.time.Duration.ofDays(8))
-        model().apply { refresh(); settle() }
+        model().apply { refresh(); settle(1) }
         assertEquals(listOf(HealthSource.FullDays), asked.toList())
 
         // With nothing kept, the first read is the month and then the year, as before.
         asked.clear()
-        HealthModel(source, scope, { data.today }, saved = { null }, memo = memo).apply { refresh(); settle() }
+        HealthModel(source, scope, { data.today }, saved = { null }, memo = memo).apply { refresh(); settle(2) }
         assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked.toList())
     }
 
@@ -148,6 +150,19 @@ class HealthBackupTest {
         val merged = known.with(read, today.minusDays(30))
         assertTrue(merged.workouts.isEmpty())
         assertEquals(2, merged.days[HealthMetric.Steps]!!.size)
+    }
+
+    @Test
+    fun beforeTheTrustedStretchWhatTheReadDidntFindIsKept() {
+        // Without the history permission, Health Connect only hands over the last 30 days.
+        val known = HealthData(today, emptyMap(), workouts = listOf(
+            Workout(t0.minus(java.time.Duration.ofDays(200)), t0.minus(java.time.Duration.ofDays(200)).plusSeconds(600), today.minusDays(200), "Run"),
+            Workout(t0.minus(java.time.Duration.ofDays(5)), t0.minus(java.time.Duration.ofDays(5)).plusSeconds(600), today.minusDays(5), "Swim"),
+        ))
+        val read = HealthData(today, emptyMap(), complete = setOf(HealthBackup.Workouts), readFrom = today.minusDays(365))
+        val merged = known.with(read, today.minusDays(365), today.minusDays(29))
+        assertEquals(listOf("Run"), merged.workouts.map { it.type })
+        assertEquals(today.minusDays(29), merged.readFrom)
     }
 
     @Test
