@@ -115,7 +115,7 @@ private fun Summary(sync: HealthSync, onSend: () -> Unit) {
             SyncState.Checking -> "Comparing with the server…" to colors.onSurfaceVariant
             is SyncState.Sending -> "Sending ${grouped(state.sent)} of ${grouped(state.total)}…" to colors.primary
             is SyncState.Synced -> (if (sync.pending == 0) "All backed up" else "${grouped(sync.pending)} to back up") + " · checked ${ago(state.at)}" to colors.onSurfaceVariant
-            is SyncState.Failed -> "Couldn't reach the server: ${state.message}" to colors.error
+            is SyncState.Failed -> "Couldn't back up: ${state.message}" to colors.error
         }
         Text(line, style = MaterialTheme.typography.labelMedium, color = tone)
         sync.window?.let { (from, to) ->
@@ -139,6 +139,7 @@ private fun Summary(sync: HealthSync, onSend: () -> Unit) {
                     busy -> "Backing up…"
                     sync.pending > 0 -> "Back up ${grouped(sync.pending)} now"
                     state is SyncState.Failed -> "Try again"
+                    state == SyncState.Idle -> "Compare with the server"
                     else -> "Everything is backed up"
                 },
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),

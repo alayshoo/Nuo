@@ -7,8 +7,10 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -89,7 +91,7 @@ object HealthBackup {
                     put(
                         "stages",
                         JsonArray(
-                            n.stages.map { s ->
+                            merged(n.stages).map { s ->
                                 buildJsonObject {
                                     put("stage", s.stage.name.lowercase())
                                     put("start", s.start.toString())
@@ -124,6 +126,25 @@ object HealthBackup {
                     put("intimacy", c.intimacy)
                 },
             )
+        }
+        // The server takes at most MaxData bytes of data a row and turns the whole batch down
+        // otherwise: leave such a row out rather than block the backup of everything else.
+        return out.filter { it.data.toString().toByteArray().size <= MaxData }
+    }
+
+    /** The server's limit on a row's data. */
+    const val MaxData = 64 * 1024
+
+    /** Back-to-back spans of the same stage as one: some apps write a span every 30 seconds. */
+    internal fun merged(stages: List<SleepSpan>): List<SleepSpan> {
+        val out = mutableListOf<SleepSpan>()
+        stages.sortedBy { it.start }.forEach { s ->
+            val last = out.lastOrNull()
+            if (last != null && last.stage == s.stage && !s.start.isAfter(last.end)) {
+                out[out.lastIndex] = last.copy(end = maxOf(last.end, s.end))
+            } else {
+                out += s
+            }
         }
         return out
     }
@@ -162,46 +183,64 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
         private set
 
     private var job: Job? = null
+    /** A request that came while one was running: the latest data, and whether any of them wanted to send. */
+    private var queued: Pair<HealthData, Boolean>? = null
 
     val pending: Int get() = kinds.sumOf { it.pending }
     val read: Int get() = kinds.sumOf { it.read }
     val backedUp: Int get() = kinds.sumOf { it.backedUp }
 
-    /** Compares [data] with the server and, if [send], sends what the server is missing. */
+    /**
+     * Compares [data] with the server and, if [send], sends what the server is missing.
+     * A request made while one runs isn't lost: it runs right after, with the newest data.
+     */
     fun sync(data: HealthData, send: Boolean = true) {
-        if (job?.isActive == true) return
+        if (job?.isActive == true) {
+            queued = data to (send || queued?.second == true)
+            return
+        }
         job = scope.launch {
-            try {
-                val (from, to) = HealthBackup.window(data.today)
-                window = from to to
-                val rows = HealthBackup.rows(data)
-                state = SyncState.Checking
-                var held = server.backedUp(from, to)
-                show(rows, held)
-                val missing = rows.filter { held.kinds[it.kind]?.get(it.key) != it.digest }
-                if (send && missing.isNotEmpty()) {
-                    var sent = 0
-                    state = SyncState.Sending(0, missing.size)
-                    missing.chunked(Batch).forEach { batch ->
-                        server.upload(batch)
-                        sent += batch.size
-                        // What the server now has, without asking again for every batch.
-                        val kinds = held.kinds.mapValues { it.value.toMutableMap() }.toMutableMap()
-                        batch.forEach { r -> kinds.getOrPut(r.kind) { mutableMapOf() }[r.key] = r.digest }
-                        held = held.copy(kinds = kinds)
-                        show(rows, held)
-                        state = SyncState.Sending(sent, missing.size)
-                    }
-                    held = server.backedUp(from, to)
-                    show(rows, held)
-                }
-                lastReceivedAt = held.lastReceivedAt
-                state = SyncState.Synced(now())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                state = SyncState.Failed(e.message ?: e.javaClass.simpleName)
+            run(data, send)
+            while (true) {
+                val (next, wants) = queued ?: break
+                queued = null
+                run(next, wants)
             }
+        }
+    }
+
+    private suspend fun run(data: HealthData, send: Boolean) {
+        try {
+            val (from, to) = HealthBackup.window(data.today)
+            window = from to to
+            state = SyncState.Checking
+            // A year of rows and their fingerprints is real work: keep it off the main thread.
+            val rows = withContext(Dispatchers.Default) { HealthBackup.rows(data).onEach { it.digest } }
+            var held = server.backedUp(from, to)
+            show(rows, held)
+            val missing = rows.filter { held.kinds[it.kind]?.get(it.key) != it.digest }
+            if (send && missing.isNotEmpty()) {
+                var sent = 0
+                state = SyncState.Sending(0, missing.size)
+                missing.chunked(Batch).forEach { batch ->
+                    server.upload(batch)
+                    sent += batch.size
+                    // What the server now has, without asking again for every batch.
+                    val kinds = held.kinds.mapValues { it.value.toMutableMap() }.toMutableMap()
+                    batch.forEach { r -> kinds.getOrPut(r.kind) { mutableMapOf() }[r.key] = r.digest }
+                    held = held.copy(kinds = kinds)
+                    show(rows, held)
+                    state = SyncState.Sending(sent, missing.size)
+                }
+                held = server.backedUp(from, to)
+                show(rows, held)
+            }
+            lastReceivedAt = held.lastReceivedAt
+            state = SyncState.Synced(now())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            state = SyncState.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
 
