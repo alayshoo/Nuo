@@ -213,7 +213,17 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
         val cycleDays = cycle?.await().orEmpty()
         Log.i(Tag, "read $days days in ${(System.nanoTime() - began) / 1_000_000} ms")
-        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays)
+        // The kinds this read finished, as the backup names them: for these, what it found is all there is.
+        val complete = buildSet {
+            Sums.filter { can(it.type) }.zip(sumResults).forEach { (s, r) -> if (r != null) s.metrics.forEach { add(it.first.key) } }
+            if (heart?.await() != null) add(HealthMetric.HeartRate.key)
+            measured.forEach { d -> d.await()?.keys?.forEach { add(it.key) } }
+            if (sleep?.await() != null) add(HealthBackup.Nights)
+            if (workouts?.await() != null) add(HealthBackup.Workouts)
+            if (mindful?.await() != null) add(HealthMetric.Mindfulness.key)
+            if (cycle?.await() != null) add(HealthBackup.Cycle)
+        }
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start)
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */

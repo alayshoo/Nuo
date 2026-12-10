@@ -8,6 +8,7 @@ import java.time.Instant
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
@@ -50,6 +51,31 @@ data class KindProgress(
     val error: String? = null,
 )
 
+/**
+ * What the last whole-year read was: the permissions it read with and when it finished with every
+ * kind in. Kept across starts, so a start that only reads the latest days knows when it shouldn't.
+ */
+interface HealthReadMemo {
+    var granted: Set<String>
+    var fullAt: Instant?
+}
+
+class MemoryReadMemo : HealthReadMemo {
+    override var granted: Set<String> = emptySet()
+    override var fullAt: Instant? = null
+}
+
+/** [HealthReadMemo] kept on the phone, across starts. */
+class PrefsReadMemo(context: android.content.Context) : HealthReadMemo {
+    private val prefs = context.getSharedPreferences("health_reads", android.content.Context.MODE_PRIVATE)
+    override var granted: Set<String>
+        get() = prefs.getStringSet("granted", null).orEmpty().toSet()
+        set(v) { prefs.edit().putStringSet("granted", v).apply() }
+    override var fullAt: Instant?
+        get() = prefs.getLong("full_at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+        set(v) { prefs.edit().apply { if (v == null) remove("full_at") else putLong("full_at", v.toEpochMilli()) }.apply() }
+}
+
 sealed interface HealthState {
     data object Checking : HealthState
     /** No Health Connect, one too old to talk to, or an Android too old to have it at all. */
@@ -81,6 +107,7 @@ class HealthModel(
     private val today: () -> LocalDate = LocalDate::now,
     /** The year as the user's server keeps it, so a fresh start reads only the latest days; null where there's none. */
     private val saved: (suspend (LocalDate) -> HealthData?)? = null,
+    private val memo: HealthReadMemo = MemoryReadMemo(),
 ) {
     var state: HealthState by mutableStateOf(HealthState.Checking)
         private set
@@ -128,6 +155,10 @@ class HealthModel(
                 // What's already known: on screen, or else the year the server kept from earlier reads.
                 val known = shown?.data ?: fromServer()?.also { state = HealthState.Loaded(it, partial, refreshing = true) }
                 val now = today()
+                // Whether every kind came in, so the year counts as read.
+                var whole = true
+                val watch: (List<KindProgress>) -> Unit = { kinds -> if (kinds.any { it.status == KindStatus.TimedOut || it.status == KindStatus.Failed }) whole = false }
+                var readYear = false
                 val data = if (known == null) {
                     // Nothing yet: a first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
@@ -135,12 +166,22 @@ class HealthModel(
                         scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) }
                     }
                     state = HealthState.Loaded(first, partial, refreshing = true)
+                    readYear = true
                     // A kind the year's read lost (a timeout, say) keeps what the month's read found.
-                    source.read(granted, now, HealthSource.FullDays).orFrom(first)
+                    source.read(granted, now, HealthSource.FullDays, watch).orFrom(first)
                 } else {
                     if (shown != null) state = shown.copy(refreshing = true)
-                    val days = if (full) HealthSource.FullDays else recentDays(known, now)
-                    known.with(source.read(granted, now, days), now.minusDays(days - 1L))
+                    // The whole year when asked, when a permission is new (history, say, or a kind never read),
+                    // and once a week, to mend what a short read can't see.
+                    val lastFull = memo.fullAt
+                    readYear = full || !memo.granted.containsAll(granted) || lastFull == null ||
+                        Duration.between(lastFull, Instant.now()) > Duration.ofDays(7)
+                    val days = if (readYear) HealthSource.FullDays else recentDays(known, now)
+                    known.with(source.read(granted, now, days, watch), now.minusDays(days - 1L))
+                }
+                if (readYear) {
+                    memo.granted = granted
+                    memo.fullAt = if (whole) Instant.now() else null
                 }
                 readAt = Instant.now()
                 state = HealthState.Loaded(data, partial)
@@ -156,16 +197,17 @@ class HealthModel(
         }
     }
 
-    /** The server's year, if it has anything; a server that's away or locked just means reading it all. */
+    /** The server's year, if it has anything; a server that's away, slow or locked just means reading it all. */
     private suspend fun fromServer(): HealthData? {
         val load = saved ?: return null
-        return try {
-            withTimeoutOrNull(30_000) { load(today()) }?.takeIf { it.hasAny }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
+        val now = today()
+        // On its own job: a blocking call can't be cut short, so stop waiting for it rather than wait it out.
+        val pending = scope.async(kotlinx.coroutines.Dispatchers.IO) {
+            try { load(now) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
         }
+        val got = withTimeoutOrNull(15_000) { pending.await() }
+        if (got == null) pending.cancel()
+        return got?.takeIf { it.hasAny }
     }
 
     /** Health Connect lives in another process: one that doesn't answer is a failure, not a wait. */
@@ -194,23 +236,34 @@ internal fun recentDays(known: HealthData, today: LocalDate): Int {
 
 /**
  * [recent], read from [from] on, laid over what was known: for each kind, the known days before
- * [from] and the read's from then on. A kind the read came back without (a timeout, say) keeps
- * everything known. Anything older than the year is dropped.
+ * [from] and the read's from then on. A kind the read finished is taken as it came, even empty
+ * (deleted in Health Connect); one it came back without (a timeout, say) keeps everything known.
+ * Anything older than the year is dropped.
  */
 internal fun HealthData.with(recent: HealthData, from: LocalDate): HealthData {
     val oldest = recent.today.minusDays(HealthSource.FullDays - 1L)
     fun keep(d: LocalDate) = !d.isBefore(oldest)
-    fun <T> lay(known: List<T>, read: List<T>, date: (T) -> LocalDate): List<T> =
-        if (read.isEmpty()) known.filter { keep(date(it)) }
-        else known.filter { keep(date(it)) && date(it).isBefore(from) } + read
+    fun <T> lay(kind: String?, known: List<T>, read: List<T>, date: (T) -> LocalDate): List<T> {
+        val finished = kind != null && recent.complete?.contains(kind) == true
+        return if (read.isEmpty() && !finished) known.filter { keep(date(it)) }
+        else known.filter { keep(date(it)) && date(it).isBefore(from) } + read.filter { !date(it).isBefore(from) }
+    }
+    // Sleep hours and exercise minutes follow the nights and workouts.
+    fun kindOf(m: HealthMetric): String? = when (m) {
+        HealthMetric.Sleep -> HealthBackup.Nights
+        HealthMetric.Exercise -> HealthBackup.Workouts
+        else -> m.key
+    }
     val metrics = days.keys + recent.days.keys
     return HealthData(
         today = recent.today,
-        days = metrics.associateWith { m -> lay(days[m].orEmpty(), recent.days[m].orEmpty()) { it.date } }.filterValues { it.isNotEmpty() },
-        nights = lay(nights, recent.nights) { it.date },
-        workouts = lay(workouts, recent.workouts) { it.date },
-        cycle = lay(cycle, recent.cycle) { it.date },
+        days = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty()) { it.date } }.filterValues { it.isNotEmpty() },
+        nights = lay(HealthBackup.Nights, nights, recent.nights) { it.date },
+        workouts = lay(HealthBackup.Workouts, workouts, recent.workouts) { it.date },
+        cycle = lay(HealthBackup.Cycle, cycle, recent.cycle) { it.date },
         readAt = recent.readAt,
+        complete = recent.complete,
+        readFrom = recent.complete?.let { from },
     )
 }
 

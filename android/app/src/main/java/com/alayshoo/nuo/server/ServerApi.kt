@@ -266,6 +266,16 @@ class ServerApi(address: String, var token: String? = null) {
             }.getOrNull()
         }
 
+    /** Deletes rows gone from Health Connect, if dated within [from]..[to]; how many went. */
+    suspend fun forgetHealth(from: java.time.LocalDate, to: java.time.LocalDate, rows: List<Pair<String, String>>): Int {
+        val body = buildJsonObject {
+            put("from", from.toString())
+            put("to", to.toString())
+            put("rows", JsonArray(rows.map { (kind, key) -> buildJsonObject { put("kind", kind); put("key", key) } }))
+        }
+        return request("POST", "/v1/health/forget", body, slow = true).jsonObject.long("forgotten").toInt()
+    }
+
     /** Sends rows to the health vault; the number it wrote (new or changed). */
     suspend fun uploadHealth(rows: List<com.alayshoo.nuo.health.BackupRow>): Int {
         val body = buildJsonObject {

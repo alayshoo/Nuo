@@ -194,11 +194,15 @@ private fun Shell(
     val healthScope = rememberCoroutineScope()
     val backupServer = healthBackup ?: session.healthBackup
     val health = remember {
-        HealthModel(healthSource ?: HealthConnectSource(context), healthScope) { today ->
-            // The year the server kept from earlier reads: only the days since then are read again.
-            val (from, to) = com.alayshoo.nuo.health.HealthBackup.window(today)
-            com.alayshoo.nuo.health.HealthBackup.data(today, backupServer.rows(from, to))
-        }
+        HealthModel(
+            healthSource ?: HealthConnectSource(context), healthScope,
+            saved = { today ->
+                // The year the server kept from earlier reads: only the days since then are read again.
+                val (from, to) = com.alayshoo.nuo.health.HealthBackup.window(today)
+                com.alayshoo.nuo.health.HealthBackup.data(today, backupServer.rows(from, to))
+            },
+            memo = if (healthSource == null) com.alayshoo.nuo.health.PrefsReadMemo(context) else com.alayshoo.nuo.health.MemoryReadMemo(),
+        )
     }
     val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthScope) }
     var syncOpen by rememberSaveable { mutableStateOf(false) }

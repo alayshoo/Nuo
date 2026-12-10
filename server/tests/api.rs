@@ -2135,6 +2135,12 @@ async fn health_rows_are_backed_up_and_listed_by_day() {
     assert_eq!(body["rows"][1]["data"]["value"], 8123);
 
     let (status, body) = h
+        .authed("POST", "/v1/health/forget", Some(json!({"from": "2026-12-01", "to": "2026-12-31", "rows": [{"kind": "steps", "key": "2026-12-01"}]})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"forgotten": 1}));
+
+    let (status, body) = h
         .authed("POST", "/v1/health/upload", Some(json!({"rows": [{"kind": "Steps", "key": "x", "date": "2026-12-01", "digest": "a", "data": {}}]})))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

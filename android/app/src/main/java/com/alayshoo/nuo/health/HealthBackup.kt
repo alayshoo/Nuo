@@ -41,6 +41,8 @@ interface HealthBackupServer {
     suspend fun upload(rows: List<BackupRow>): Int
     /** The rows themselves, data and all, for the phone to rebuild what it read. */
     suspend fun rows(from: LocalDate, to: LocalDate): List<BackupRow>
+    /** Deletes the rows named by kind and key, if their day is within [from]..[to]; how many went. */
+    suspend fun forget(from: LocalDate, to: LocalDate, rows: List<Pair<String, String>>): Int
 }
 
 /** The kinds the sync screen lists: each metric, then nights, workouts and the cycle. */
@@ -282,6 +284,19 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
                 held = server.backedUp(from, to)
                 show(rows, held)
             }
+            // What the server has but a read that finished a kind didn't find: gone from Health Connect.
+            // Only for the stretch that read covered, which the server checks too.
+            val readFrom = data.readFrom
+            val complete = data.complete
+            if (send && readFrom != null && complete != null) {
+                val mine = rows.mapTo(HashSet()) { it.kind to it.key }
+                val gone = held.kinds.filterKeys { it in complete }.flatMap { (kind, keys) -> keys.keys.map { kind to it } }.filter { it !in mine }
+                if (gone.isNotEmpty()) {
+                    gone.chunked(Forget).forEach { server.forget(maxOf(readFrom, from), to, it) }
+                    held = server.backedUp(from, to)
+                    show(rows, held)
+                }
+            }
             lastReceivedAt = held.lastReceivedAt
             state = SyncState.Synced(now())
         } catch (e: CancellationException) {
@@ -302,6 +317,8 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
     }
 
     companion object {
+        /** Rows forgotten per call, at most: the server's limit. */
+        const val Forget = 2000
         /** Rows per upload, at most. */
         const val Batch = 500
         /** Bytes of data per upload, at most: well under the server's 16 MiB a request. */
@@ -344,6 +361,10 @@ class MemoryHealthBackup : HealthBackupServer {
         rows.forEach { r -> if (this.rows.put(r.kind to r.key, r)?.digest != r.digest) stored++ }
         lastAt = Instant.now()
         stored
+    }
+
+    override suspend fun forget(from: LocalDate, to: LocalDate, rows: List<Pair<String, String>>): Int = synchronized(this.rows) {
+        rows.count { k -> this.rows[k]?.takeIf { !it.date.isBefore(from) && !it.date.isAfter(to) }?.let { this.rows.remove(k) } != null }
     }
 
     override suspend fun rows(from: LocalDate, to: LocalDate): List<BackupRow> = synchronized(rows) {

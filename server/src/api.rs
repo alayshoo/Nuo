@@ -206,6 +206,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/health/backup", get(health_backup))
         .route("/v1/health/rows", get(health_rows))
+        .route("/v1/health/forget", post(forget_health))
         .route("/v1/memories", get(list_memories).post(create_memory))
         .route("/v1/memories/changes", get(memory_changes))
         .route(
@@ -1521,6 +1522,17 @@ async fn health_backup(
     })
     .await
     .map(Json)
+}
+
+/// Rows the phone found gone from Health Connect, in a stretch it just read in full.
+async fn forget_health(
+    State(state): State<AppState>,
+    body: Result<Json<health::Forget>, JsonRejection>,
+) -> Result<Json<health::Forgotten>, ApiError> {
+    let Json(f) = body.map_err(|e| ApiError::InvalidHealth(e.body_text()))?;
+    vault_db(&state, Domain::Health, move |c| Ok(health::forget(c, f)?))
+        .await
+        .map(Json)
 }
 
 /// The rows the health vault holds between two days, data and all: the phone rebuilds its year from these.

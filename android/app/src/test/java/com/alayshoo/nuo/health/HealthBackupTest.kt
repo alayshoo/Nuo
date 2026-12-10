@@ -83,11 +83,12 @@ class HealthBackupTest {
     @Test
     fun withTheYearKeptOnlyTheLatestDaysAreRead() {
         val data = DemoHealth.data()
-        val asked = mutableListOf<Int>()
+        val asked = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        var allowed = setOf("android.permission.health.READ_STEPS")
         val source = object : HealthSource {
-            override suspend fun wanted() = setOf("android.permission.health.READ_STEPS")
+            override suspend fun wanted() = setOf("android.permission.health.READ_STEPS", "android.permission.health.READ_SLEEP")
             override suspend fun availability() = HealthAvailability.Available
-            override suspend fun granted() = wanted()
+            override suspend fun granted() = allowed
             override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData {
                 asked += days
                 return data
@@ -96,20 +97,73 @@ class HealthBackupTest {
         val server = MemoryHealthBackup()
         kotlinx.coroutines.runBlocking { server.upload(HealthBackup.rows(data)) }
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val model = HealthModel(source, scope, { data.today }) { t ->
+        val memo = MemoryReadMemo().apply { granted = allowed; fullAt = Instant.now() }
+        fun model() = HealthModel(source, scope, { data.today }, saved = { t ->
             val (from, to) = HealthBackup.window(t)
             HealthBackup.data(t, server.rows(from, to))
+        }, memo = memo)
+        fun HealthModel.settle() {
+            repeat(500) {
+                val s = state
+                if (s is HealthState.Loaded && !s.refreshing) return
+                Thread.sleep(10)
+            }
+            error("never settled: $state")
         }
-        model.refresh()
-        assertEquals(listOf(HealthSource.FirstDays), asked)
-        assertTrue(model.state is HealthState.Loaded)
+
+        // The year read in full lately, with these permissions: only the latest days.
+        val m = model()
+        m.refresh(); m.settle()
+        assertEquals(listOf(HealthSource.FirstDays), asked.toList())
         // "Read again" in the menu still reads the whole year.
-        model.refresh(full = true)
-        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked)
+        m.refresh(full = true); m.settle()
+        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked.toList())
+
+        // A new permission: the whole year, since that kind was never read.
+        asked.clear()
+        allowed = allowed + "android.permission.health.READ_SLEEP"
+        model().apply { refresh(); settle() }
+        assertEquals(listOf(HealthSource.FullDays), asked.toList())
+
+        // A week since the year was last read in full: the whole year again.
+        asked.clear()
+        memo.fullAt = Instant.now().minus(java.time.Duration.ofDays(8))
+        model().apply { refresh(); settle() }
+        assertEquals(listOf(HealthSource.FullDays), asked.toList())
 
         // With nothing kept, the first read is the month and then the year, as before.
         asked.clear()
-        HealthModel(source, scope, { data.today }) { null }.refresh()
-        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked)
+        HealthModel(source, scope, { data.today }, saved = { null }, memo = memo).apply { refresh(); settle() }
+        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked.toList())
+    }
+
+    @Test
+    fun aKindReadInFullDropsWhatHealthConnectNoLongerHas() {
+        val known = HealthData(
+            today, mapOf(HealthMetric.Steps to listOf(DayValue(today.minusDays(40), 1.0), DayValue(today.minusDays(3), 2.0))),
+            workouts = listOf(Workout(t0, t0.plusSeconds(600), today.minusDays(2), "Run")),
+        )
+        // Workouts finished reading and found none; steps timed out.
+        val read = HealthData(today, emptyMap(), complete = setOf(HealthBackup.Workouts), readFrom = today.minusDays(30))
+        val merged = known.with(read, today.minusDays(30))
+        assertTrue(merged.workouts.isEmpty())
+        assertEquals(2, merged.days[HealthMetric.Steps]!!.size)
+    }
+
+    @Test
+    fun rowsGoneFromHealthConnectAreForgottenOnlyInTheStretchRead() {
+        val server = MemoryHealthBackup()
+        val old = Workout(t0.minus(java.time.Duration.ofDays(100)), t0.minus(java.time.Duration.ofDays(100)).plusSeconds(600), today.minusDays(100), "Run")
+        val gone = Workout(t0, t0.plusSeconds(600), today.minusDays(2), "Swim")
+        kotlinx.coroutines.runBlocking { server.upload(HealthBackup.rows(HealthData(today, emptyMap(), workouts = listOf(old, gone)))) }
+        // A read of the last month that finished workouts and found none; the old one is known from before.
+        val data = HealthData(today, emptyMap(), workouts = listOf(old), complete = setOf(HealthBackup.Workouts), readFrom = today.minusDays(30))
+        val sync = HealthSync(server, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+        sync.sync(data)
+        var waited = 0
+        while (sync.state !is SyncState.Synced && sync.state !is SyncState.Failed && waited++ < 500) Thread.sleep(10)
+        assertTrue("${sync.state}", sync.state is SyncState.Synced)
+        val left = kotlinx.coroutines.runBlocking { server.rows(today.minusDays(365), today) }
+        assertEquals(listOf(old.start.toString()), left.map { it.key })
     }
 }
