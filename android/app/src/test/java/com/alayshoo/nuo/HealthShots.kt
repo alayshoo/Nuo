@@ -184,6 +184,7 @@ class HealthShots {
         compose.onNodeWithText("Sync").performClick()
         advance(3_000)
         settle()
+        advance(1_500)
         save("sync_1_light")
         dark = true
         advance(1_500)
