@@ -252,6 +252,20 @@ class ServerApi(address: String, var token: String? = null) {
         return com.alayshoo.nuo.health.ServerBackup(kinds, o.longOrNull("last_received_at")?.let(java.time.Instant::ofEpochMilli))
     }
 
+    /** The rows the health vault holds between two days, data and all. */
+    suspend fun healthRows(from: java.time.LocalDate, to: java.time.LocalDate): List<com.alayshoo.nuo.health.BackupRow> =
+        request("GET", "/v1/health/rows?from=$from&to=$to", slow = true).jsonObject["rows"]!!.jsonArray.mapNotNull { e ->
+            val o = e.jsonObject
+            runCatching {
+                com.alayshoo.nuo.health.BackupRow(
+                    o["kind"]!!.jsonPrimitive.content,
+                    o["key"]!!.jsonPrimitive.content,
+                    java.time.LocalDate.parse(o["date"]!!.jsonPrimitive.content),
+                    o["data"]!!.jsonObject,
+                )
+            }.getOrNull()
+        }
+
     /** Sends rows to the health vault; the number it wrote (new or changed). */
     suspend fun uploadHealth(rows: List<com.alayshoo.nuo.health.BackupRow>): Int {
         val body = buildJsonObject {

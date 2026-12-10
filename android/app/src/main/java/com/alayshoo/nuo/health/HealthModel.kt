@@ -75,7 +75,13 @@ sealed interface HealthState {
  * The Health tab's state: checks for Health Connect, what Nuo may read, and
  * reads it. This only reads and shows; HealthSync backs it up to the user's own server.
  */
-class HealthModel(private val source: HealthSource, private val scope: CoroutineScope, private val today: () -> LocalDate = LocalDate::now) {
+class HealthModel(
+    private val source: HealthSource,
+    private val scope: CoroutineScope,
+    private val today: () -> LocalDate = LocalDate::now,
+    /** The year as the user's server keeps it, so a fresh start reads only the latest days; null where there's none. */
+    private val saved: (suspend (LocalDate) -> HealthData?)? = null,
+) {
     var state: HealthState by mutableStateOf(HealthState.Checking)
         private set
 
@@ -87,15 +93,20 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
     private var readAt: Instant? = null
     /** A read asked for while one was running, maybe with other permissions: done once that one ends. */
     private var again = false
+    private var againFull = false
 
     /** The next refresh reads whatever its age: after a trip to Health Connect's settings, say. */
     fun expire() { readAt = null }
 
-    /** Checks and reads again, unless the last read is fresher than [maxAge]. */
-    fun refresh(maxAge: Duration = Duration.ZERO) {
+    /**
+     * Checks and reads again, unless the last read is fresher than [maxAge]. With data already in
+     * hand (shown, or kept on the server), only the latest days are read from Health Connect;
+     * [full] reads the whole year again, to mend anything an earlier read missed.
+     */
+    fun refresh(maxAge: Duration = Duration.ZERO, full: Boolean = false) {
         if (job?.isActive == true) {
             // Only an explicit ask (a grant, "Read again") queues another read; a resume mid-read doesn't.
-            if (maxAge == Duration.ZERO) again = true
+            if (maxAge == Duration.ZERO) { again = true; againFull = againFull || full }
             return
         }
         val last = readAt
@@ -114,17 +125,23 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
                 if (granted.none { it != HistoryPermission }) { state = HealthState.NotAllowed; return@launch }
                 val partial = !granted.containsAll(wanted)
                 val shown = state as? HealthState.Loaded
-                var first: HealthData? = null
-                if (shown == null) {
-                    // A first look at the last month, then the rest of the year behind it.
+                // What's already known: on screen, or else the year the server kept from earlier reads.
+                val known = shown?.data ?: fromServer()?.also { state = HealthState.Loaded(it, partial, refreshing = true) }
+                val now = today()
+                val data = if (known == null) {
+                    // Nothing yet: a first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
-                    first = source.read(granted, today(), HealthSource.FirstDays) { kinds ->
+                    val first = source.read(granted, now, HealthSource.FirstDays) { kinds ->
                         scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) }
                     }
                     state = HealthState.Loaded(first, partial, refreshing = true)
-                } else state = shown.copy(refreshing = true)
-                // A kind the year's read lost (a timeout, say) keeps what the month's read found.
-                val data = source.read(granted, today(), HealthSource.FullDays).let { full -> first?.let(full::orFrom) ?: full }
+                    // A kind the year's read lost (a timeout, say) keeps what the month's read found.
+                    source.read(granted, now, HealthSource.FullDays).orFrom(first)
+                } else {
+                    if (shown != null) state = shown.copy(refreshing = true)
+                    val days = if (full) HealthSource.FullDays else recentDays(known, now)
+                    known.with(source.read(granted, now, days), now.minusDays(days - 1L))
+                }
                 readAt = Instant.now()
                 state = HealthState.Loaded(data, partial)
             } catch (e: CancellationException) {
@@ -135,7 +152,19 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
             }
         }
         job?.invokeOnCompletion { cause ->
-            if (cause == null && again) { again = false; refresh() }
+            if (cause == null && again) { val f = againFull; again = false; againFull = false; refresh(full = f) }
+        }
+    }
+
+    /** The server's year, if it has anything; a server that's away or locked just means reading it all. */
+    private suspend fun fromServer(): HealthData? {
+        val load = saved ?: return null
+        return try {
+            withTimeoutOrNull(30_000) { load(today()) }?.takeIf { it.hasAny }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -146,6 +175,43 @@ class HealthModel(private val source: HealthSource, private val scope: Coroutine
     companion object {
         const val HistoryPermission = "android.permission.health.READ_HEALTH_DATA_HISTORY"
     }
+}
+
+/**
+ * How many days to read when [known] is already in hand: from a week before the newest thing it
+ * has (a watch can sync late) up to today, never less than the quick first read nor more than the year.
+ */
+internal fun recentDays(known: HealthData, today: LocalDate): Int {
+    val newest = listOfNotNull(
+        known.days.values.mapNotNull { it.lastOrNull()?.date }.maxOrNull(),
+        known.nights.maxOfOrNull { it.date },
+        known.workouts.maxOfOrNull { it.date },
+        known.cycle.maxOfOrNull { it.date },
+    ).maxOrNull() ?: return HealthSource.FullDays
+    val days = java.time.temporal.ChronoUnit.DAYS.between(newest.minusDays(7), today) + 1
+    return days.toInt().coerceIn(HealthSource.FirstDays, HealthSource.FullDays)
+}
+
+/**
+ * [recent], read from [from] on, laid over what was known: for each kind, the known days before
+ * [from] and the read's from then on. A kind the read came back without (a timeout, say) keeps
+ * everything known. Anything older than the year is dropped.
+ */
+internal fun HealthData.with(recent: HealthData, from: LocalDate): HealthData {
+    val oldest = recent.today.minusDays(HealthSource.FullDays - 1L)
+    fun keep(d: LocalDate) = !d.isBefore(oldest)
+    fun <T> lay(known: List<T>, read: List<T>, date: (T) -> LocalDate): List<T> =
+        if (read.isEmpty()) known.filter { keep(date(it)) }
+        else known.filter { keep(date(it)) && date(it).isBefore(from) } + read
+    val metrics = days.keys + recent.days.keys
+    return HealthData(
+        today = recent.today,
+        days = metrics.associateWith { m -> lay(days[m].orEmpty(), recent.days[m].orEmpty()) { it.date } }.filterValues { it.isNotEmpty() },
+        nights = lay(nights, recent.nights) { it.date },
+        workouts = lay(workouts, recent.workouts) { it.date },
+        cycle = lay(cycle, recent.cycle) { it.date },
+        readAt = recent.readAt,
+    )
 }
 
 /** This read, with what [earlier] had for any kind this one came back without. */

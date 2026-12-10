@@ -39,6 +39,8 @@ interface HealthBackupServer {
     suspend fun backedUp(from: LocalDate, to: LocalDate): ServerBackup
     /** Rows written, new or changed. */
     suspend fun upload(rows: List<BackupRow>): Int
+    /** The rows themselves, data and all, for the phone to rebuild what it read. */
+    suspend fun rows(from: LocalDate, to: LocalDate): List<BackupRow>
 }
 
 /** The kinds the sync screen lists: each metric, then nights, workouts and the cycle. */
@@ -81,7 +83,9 @@ object HealthBackup {
                 )
             }
         }
-        data.nights.filter { inside(it.date) }.forEach { n ->
+        data.nights.filter { inside(it.date) }.forEach { night ->
+            // Kept as the server will have it, so a night rebuilt from the server comes out the same.
+            val n = night.copy(stages = merged(night.stages))
             out += BackupRow(
                 Nights, n.start.toString(), n.date,
                 buildJsonObject {
@@ -91,7 +95,7 @@ object HealthBackup {
                     put(
                         "stages",
                         JsonArray(
-                            merged(n.stages).map { s ->
+                            n.stages.map { s ->
                                 buildJsonObject {
                                     put("stage", s.stage.name.lowercase())
                                     put("start", s.start.toString())
@@ -131,6 +135,48 @@ object HealthBackup {
         // otherwise: leave such a row out rather than block the backup of everything else.
         // A little under the limit: the server may write numbers a few bytes longer than this does.
         return out.filter { it.data.toString().toByteArray().size <= MaxData - 1024 }
+    }
+
+    /**
+     * What [rows] made, back again: the year as the server keeps it, without a read of Health Connect.
+     * Sleep hours and exercise minutes are worked out from the nights and workouts, as a read does.
+     * A row that doesn't make sense is skipped rather than failing the lot.
+     */
+    fun data(today: LocalDate, rows: List<BackupRow>): HealthData {
+        val days = mutableMapOf<HealthMetric, MutableList<DayValue>>()
+        val nights = mutableListOf<Night>()
+        val workouts = mutableListOf<Workout>()
+        val cycle = mutableListOf<CycleDay>()
+        fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+        fun JsonObject.bool(k: String) = (this[k] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+        rows.forEach { r ->
+            val d = r.data
+            runCatching {
+                when (r.kind) {
+                    Nights -> nights += Night(
+                        Instant.parse(d.str("start")!!), Instant.parse(d.str("end")!!), r.date,
+                        (d["stages"] as? JsonArray).orEmpty().mapNotNull { e ->
+                            val o = e as? JsonObject ?: return@mapNotNull null
+                            val stage = SleepStage.entries.firstOrNull { it.name.lowercase() == o.str("stage") } ?: return@mapNotNull null
+                            SleepSpan(Instant.parse(o.str("start")!!), Instant.parse(o.str("end")!!), stage)
+                        },
+                    )
+                    Workouts -> workouts += Workout(Instant.parse(d.str("start")!!), Instant.parse(d.str("end")!!), r.date, d.str("type")!!, d.str("title"))
+                    Cycle -> cycle += CycleDay(
+                        r.date, d.bool("period") ?: false, d.num("flow")?.toInt(), d.bool("spotting") ?: false, d.bool("ovulation"), d.bool("intimacy") ?: false,
+                    )
+                    else -> {
+                        val metric = HealthMetric.of(r.kind)?.takeIf { it !in derived } ?: return@runCatching
+                        days.getOrPut(metric) { mutableListOf() } += DayValue(r.date, d.num("value")!!, d.num("low"), d.num("high"))
+                    }
+                }
+            }
+        }
+        val values: MutableMap<HealthMetric, List<DayValue>> = days.mapValues { (_, v) -> v.sortedBy { it.date } }.toMutableMap()
+        if (nights.isNotEmpty()) values[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
+        if (workouts.isNotEmpty()) values[HealthMetric.Exercise] = workouts.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
+        return HealthData(today, values, nights.sortedBy { it.end }, workouts.sortedBy { it.start }, cycle.sortedBy { it.date }, readAt = Instant.EPOCH)
     }
 
     /** The server's limit on a row's data. */
@@ -284,19 +330,23 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
 
 /** A health vault in memory: for demos and screenshots. */
 class MemoryHealthBackup : HealthBackupServer {
-    private val rows = mutableMapOf<Pair<String, String>, Pair<LocalDate, String>>()
+    private val rows = mutableMapOf<Pair<String, String>, BackupRow>()
     private var lastAt: Instant? = null
 
     override suspend fun backedUp(from: LocalDate, to: LocalDate): ServerBackup = synchronized(rows) {
         val kinds = mutableMapOf<String, MutableMap<String, String>>()
-        rows.forEach { (k, v) -> if (!v.first.isBefore(from) && !v.first.isAfter(to)) kinds.getOrPut(k.first) { mutableMapOf() }[k.second] = v.second }
+        rows.forEach { (k, v) -> if (!v.date.isBefore(from) && !v.date.isAfter(to)) kinds.getOrPut(k.first) { mutableMapOf() }[k.second] = v.digest }
         ServerBackup(kinds, lastAt)
     }
 
     override suspend fun upload(rows: List<BackupRow>): Int = synchronized(this.rows) {
         var stored = 0
-        rows.forEach { r -> if (this.rows.put(r.kind to r.key, r.date to r.digest)?.second != r.digest) stored++ }
+        rows.forEach { r -> if (this.rows.put(r.kind to r.key, r)?.digest != r.digest) stored++ }
         lastAt = Instant.now()
         stored
+    }
+
+    override suspend fun rows(from: LocalDate, to: LocalDate): List<BackupRow> = synchronized(rows) {
+        rows.values.filter { !it.date.isBefore(from) && !it.date.isAfter(to) }.sortedBy { it.date }
     }
 }

@@ -47,4 +47,69 @@ class HealthBackupTest {
         assertEquals(300, batches.sumOf { it.size })
         assertTrue(batches.all { b -> b.sumOf { it.data.toString().length } <= HealthSync.BatchBytes })
     }
+
+    @Test
+    fun theYearRebuiltFromTheServerFingerprintsTheSame() {
+        // Otherwise every open would send the whole year again.
+        val data = DemoHealth.data(cycle = true)
+        val rows = HealthBackup.rows(data)
+        val back = HealthBackup.data(data.today, rows)
+        val again = HealthBackup.rows(back)
+        assertEquals(rows.associate { (it.kind to it.key) to it.digest }, again.associate { (it.kind to it.key) to it.digest })
+        assertEquals(data.nights.size, back.nights.size)
+        assertEquals(data.days[HealthMetric.Sleep]?.size, back.days[HealthMetric.Sleep]?.size)
+        assertEquals(data.days[HealthMetric.Exercise]?.size, back.days[HealthMetric.Exercise]?.size)
+    }
+
+    @Test
+    fun aRecentReadIsLaidOverWhatWasKnown() {
+        val known = HealthData(
+            today.minusDays(3),
+            mapOf(
+                HealthMetric.Steps to listOf(DayValue(today.minusDays(400), 1.0), DayValue(today.minusDays(40), 2.0), DayValue(today.minusDays(5), 3.0)),
+                HealthMetric.Weight to listOf(DayValue(today.minusDays(100), 70.0)),
+            ),
+        )
+        val from = today.minusDays(30)
+        val read = HealthData(today, mapOf(HealthMetric.Steps to listOf(DayValue(today.minusDays(5), 30.0), DayValue(today, 40.0))))
+        val merged = known.with(read, from)
+        assertEquals(today, merged.today)
+        // Older than the year: gone. Before the read: kept. In the read: the read's.
+        assertEquals(listOf(2.0, 30.0, 40.0), merged.days[HealthMetric.Steps]!!.map { it.value })
+        // A kind the read came back without keeps what was known.
+        assertEquals(listOf(70.0), merged.days[HealthMetric.Weight]!!.map { it.value })
+    }
+
+    @Test
+    fun withTheYearKeptOnlyTheLatestDaysAreRead() {
+        val data = DemoHealth.data()
+        val asked = mutableListOf<Int>()
+        val source = object : HealthSource {
+            override suspend fun wanted() = setOf("android.permission.health.READ_STEPS")
+            override suspend fun availability() = HealthAvailability.Available
+            override suspend fun granted() = wanted()
+            override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData {
+                asked += days
+                return data
+            }
+        }
+        val server = MemoryHealthBackup()
+        kotlinx.coroutines.runBlocking { server.upload(HealthBackup.rows(data)) }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val model = HealthModel(source, scope, { data.today }) { t ->
+            val (from, to) = HealthBackup.window(t)
+            HealthBackup.data(t, server.rows(from, to))
+        }
+        model.refresh()
+        assertEquals(listOf(HealthSource.FirstDays), asked)
+        assertTrue(model.state is HealthState.Loaded)
+        // "Read again" in the menu still reads the whole year.
+        model.refresh(full = true)
+        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked)
+
+        // With nothing kept, the first read is the month and then the year, as before.
+        asked.clear()
+        HealthModel(source, scope, { data.today }) { null }.refresh()
+        assertEquals(listOf(HealthSource.FirstDays, HealthSource.FullDays), asked)
+    }
 }

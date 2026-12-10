@@ -76,6 +76,22 @@ pub struct Backup {
     pub last_received_at: Option<i64>,
 }
 
+/// One row as kept, for the phone to rebuild what it read without reading it again.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Kept {
+    pub kind: String,
+    pub key: String,
+    pub date: String,
+    pub digest: String,
+    pub data: serde_json::Value,
+}
+
+/// Everything the server holds between two days, data and all.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Rows {
+    pub rows: Vec<Kept>,
+}
+
 fn invalid(what: impl Into<String>) -> HealthError {
     HealthError::Invalid(what.into())
 }
@@ -206,6 +222,33 @@ pub fn backup(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Backup, 
     })
 }
 
+/// The rows themselves between two days, oldest day first.
+pub fn rows(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Rows, HealthError> {
+    if from > to {
+        return Err(invalid("from is after to"));
+    }
+    let mut q = c.prepare(
+        "SELECT kind, key, date, digest, data FROM backup_row WHERE date >= ?1 AND date <= ?2 ORDER BY date, kind, key",
+    )?;
+    let mut rows = Vec::new();
+    let mut it = q.query(params![from.to_string(), to.to_string()])?;
+    while let Some(r) = it.next()? {
+        let data: String = r.get(4)?;
+        rows.push(Kept {
+            kind: r.get(0)?,
+            key: r.get(1)?,
+            date: r.get(2)?,
+            digest: r.get(3)?,
+            // Written by `store` from a JSON object: a row that no longer parses is left out, not fatal.
+            data: match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+        });
+    }
+    Ok(Rows { rows })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +311,41 @@ mod tests {
         assert_eq!(b.kinds["steps"]["2026-12-01"], "a9");
         assert_eq!(b.kinds["nights"]["2026-12-01T23:00:00Z"], "b2");
         assert_eq!(b.last_received_at, Some(10));
+        let all = rows(
+            &c,
+            parse_date("2026-12-01").unwrap(),
+            parse_date("2026-12-31").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(all.rows.len(), 3);
+        assert_eq!(all.rows[0].kind, "steps");
+        assert_eq!(all.rows[0].digest, "a9");
+        assert!(
+            rows(
+                &c,
+                parse_date("2026-12-31").unwrap(),
+                parse_date("2026-12-01").unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn numbers_come_back_exactly() {
+        // The phone fingerprints what it rebuilds from these: a number off by its last digit would
+        // look changed and be sent again on every open.
+        let c = db();
+        let text = r#"{"rows":[{"kind":"distance","key":"2026-12-01","date":"2026-12-01","digest":"a","data":{"value":7.234567891234567,"low":0.1,"high":1.0E-7}}]}"#;
+        store(&c, serde_json::from_str(text).unwrap(), 1).unwrap();
+        let back = rows(
+            &c,
+            parse_date("2026-12-01").unwrap(),
+            parse_date("2026-12-01").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(back.rows[0].data["value"].as_f64(), Some(7.234567891234567));
+        assert_eq!(back.rows[0].data["low"].as_f64(), Some(0.1));
+        assert_eq!(back.rows[0].data["high"].as_f64(), Some(1.0e-7));
     }
 
     #[test]

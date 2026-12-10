@@ -175,6 +175,9 @@ data class HealthData(
 ) {
     fun has(metric: HealthMetric) = !days[metric].isNullOrEmpty()
 
+    /** Whether there's anything at all. */
+    val hasAny: Boolean get() = days.values.any { it.isNotEmpty() } || nights.isNotEmpty() || workouts.isNotEmpty() || cycle.isNotEmpty()
+
     /** The metrics with anything in them, in their natural order. */
     val metrics: List<HealthMetric> get() = HealthMetric.entries.filter(::has)
 
