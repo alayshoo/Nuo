@@ -288,7 +288,7 @@ class HealthSync(private val server: HealthBackupServer, private val scope: Coro
             // Only for the stretch that read covered, which the server checks too.
             val readFrom = data.readFrom
             val complete = data.complete
-            if (send && readFrom != null && complete != null) {
+            if (send && readFrom != null && complete != null && !readFrom.isAfter(to)) {
                 // Rows too big to send still count as there: the server may hold an older one of them.
                 val mine = withContext(Dispatchers.Default) { HealthBackup.rows(data, all = true).mapTo(HashSet()) { it.kind to it.key } }
                 val gone = held.kinds.filterKeys { it in complete }.flatMap { (kind, keys) -> keys.keys.map { kind to it } }.filter { it !in mine }

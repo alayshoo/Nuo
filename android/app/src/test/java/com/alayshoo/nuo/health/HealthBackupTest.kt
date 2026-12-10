@@ -181,4 +181,38 @@ class HealthBackupTest {
         val left = kotlinx.coroutines.runBlocking { server.rows(today.minusDays(365), today) }
         assertEquals(listOf(old.start.toString()), left.map { it.key })
     }
+
+    @Test
+    fun aNewInstallNeverTakesTheServersDaysAsGone() {
+        // The server has a workout from the old phone; this phone's Health Connect has none.
+        val swim = Workout(t0.minus(java.time.Duration.ofDays(5)), t0.minus(java.time.Duration.ofDays(5)).plusSeconds(600), today.minusDays(5), "Swim")
+        val server = MemoryHealthBackup()
+        kotlinx.coroutines.runBlocking { server.upload(HealthBackup.rows(HealthData(today, emptyMap(), workouts = listOf(swim)))) }
+        val source = object : HealthSource {
+            override suspend fun wanted() = setOf("android.permission.health.READ_EXERCISE")
+            override suspend fun availability() = HealthAvailability.Available
+            override suspend fun granted() = wanted()
+            override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit) =
+                HealthData(today, emptyMap(), complete = setOf(HealthBackup.Workouts), readFrom = today.minusDays(days - 1L))
+        }
+        val memo = MemoryReadMemo()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        fun loaded(full: Boolean): HealthData {
+            val m = HealthModel(source, scope, { today }, saved = { t -> HealthBackup.data(t, server.rows(t.minusDays(365), t)) }, memo = memo)
+            m.refresh(full = full)
+            var waited = 0
+            while (((m.state as? HealthState.Loaded)?.refreshing != false) && waited++ < 500) Thread.sleep(10)
+            return (m.state as HealthState.Loaded).data
+        }
+        // First full read on this install: the swim stays, and nothing is marked as gone.
+        val first = loaded(full = false)
+        assertEquals(listOf("Swim"), first.workouts.map { it.type })
+        assertTrue(first.readFrom!!.isAfter(today))
+        assertEquals(today, memo.since)
+        // Once this install has read the year, a finished read is trusted for the last 30 days since then.
+        memo.since = today.minusDays(60)
+        val later = loaded(full = true)
+        assertTrue(later.workouts.isEmpty())
+        assertEquals(today.minusDays(29), later.readFrom)
+    }
 }

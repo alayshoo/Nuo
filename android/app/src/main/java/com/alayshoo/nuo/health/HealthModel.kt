@@ -58,11 +58,14 @@ data class KindProgress(
 interface HealthReadMemo {
     var granted: Set<String>
     var fullAt: Instant?
+    /** The day this install first read the year in full: nothing older is ever taken as gone. */
+    var since: LocalDate?
 }
 
 class MemoryReadMemo : HealthReadMemo {
     override var granted: Set<String> = emptySet()
     override var fullAt: Instant? = null
+    override var since: LocalDate? = null
 }
 
 /** [HealthReadMemo] kept on the phone, across starts. */
@@ -74,6 +77,9 @@ class PrefsReadMemo(context: android.content.Context) : HealthReadMemo {
     override var fullAt: Instant?
         get() = prefs.getLong("full_at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
         set(v) { prefs.edit().apply { if (v == null) remove("full_at") else putLong("full_at", v.toEpochMilli()) }.apply() }
+    override var since: LocalDate?
+        get() = prefs.getString("since", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        set(v) { prefs.edit().apply { if (v == null) remove("since") else putString("since", v.toString()) }.apply() }
 }
 
 sealed interface HealthState {
@@ -159,13 +165,13 @@ class HealthModel(
                 var whole = true
                 val watch: (List<KindProgress>) -> Unit = { kinds -> if (kinds.any { it.status == KindStatus.TimedOut || it.status == KindStatus.Failed }) whole = false }
                 var readYear = false
-                // How far back a read can be taken as all there is: Health Connect hands an app without
-                // the history permission only its last 30 days, without saying so, and a phone new to
-                // this server (or just set up again) may not have the old days at all. Before that, what
-                // the read didn't find is kept, not dropped.
-                val hadFull = memo.fullAt != null
+                // From when a read can be taken as all there is, so what it didn't find is gone: only the
+                // last 30 days (all Health Connect is sure to hand over, with or without the history
+                // permission, and well inside any auto-delete), and only since this install first read
+                // the year (a new phone doesn't have the old one's days). Before that, nothing is dropped.
+                val since = memo.since
                 fun trusted(readStart: LocalDate): LocalDate =
-                    if (HistoryPermission in granted && hadFull) readStart else maxOf(readStart, now.minusDays(29))
+                    if (since == null) now.plusDays(1) else maxOf(readStart, now.minusDays(29), since)
                 val data = if (known == null) {
                     // Nothing yet: a first look at the last month, then the rest of the year behind it.
                     state = HealthState.Reading()
@@ -175,7 +181,7 @@ class HealthModel(
                     state = HealthState.Loaded(first, partial, refreshing = true)
                     readYear = true
                     // A kind the year's read lost (a timeout, say) keeps what the month's read found.
-                    source.read(granted, now, HealthSource.FullDays, watch).orFrom(first).let { d ->
+                    source.read(granted, now, HealthSource.FullDays, watch).also { if (it.missed) whole = false }.orFrom(first).let { d ->
                         d.copy(readFrom = d.readFrom?.let(::trusted))
                     }
                 } else {
@@ -187,11 +193,12 @@ class HealthModel(
                         Duration.between(lastFull, Instant.now()) > Duration.ofDays(7)
                     val days = if (readYear) HealthSource.FullDays else recentDays(known, now)
                     val readStart = now.minusDays(days - 1L)
-                    known.with(source.read(granted, now, days, watch), readStart, trusted(readStart))
+                    known.with(source.read(granted, now, days, watch).also { if (it.missed) whole = false }, readStart, trusted(readStart))
                 }
                 if (readYear) {
                     memo.granted = granted
                     memo.fullAt = if (whole) Instant.now() else null
+                    if (whole && memo.since == null) memo.since = now
                 }
                 readAt = Instant.now()
                 state = HealthState.Loaded(data, partial)
@@ -264,18 +271,23 @@ internal fun HealthData.with(recent: HealthData, from: LocalDate, trusted: Local
         }
         return (kept + fresh).sortedBy(date)
     }
-    // Sleep hours and exercise minutes follow the nights and workouts.
     fun kindOf(m: HealthMetric): String? = when (m) {
         HealthMetric.Sleep -> HealthBackup.Nights
         HealthMetric.Exercise -> HealthBackup.Workouts
         else -> m.key
     }
-    val metrics = days.keys + recent.days.keys
+    val metrics = days.keys + recent.days.keys - HealthMetric.Sleep - HealthMetric.Exercise
+    val mergedNights = lay(HealthBackup.Nights, nights, recent.nights, { it.date }, { it.start })
+    val mergedWorkouts = lay(HealthBackup.Workouts, workouts, recent.workouts, { it.date }, { it.start })
+    val merged = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty(), { it.date }, { it.date }) }.toMutableMap()
+    // Sleep hours and exercise minutes worked out again from the merged nights and workouts, as a read does.
+    merged[HealthMetric.Sleep] = mergedNights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
+    merged[HealthMetric.Exercise] = mergedWorkouts.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
     return HealthData(
         today = recent.today,
-        days = metrics.associateWith { m -> lay(kindOf(m), days[m].orEmpty(), recent.days[m].orEmpty(), { it.date }, { it.date }) }.filterValues { it.isNotEmpty() },
-        nights = lay(HealthBackup.Nights, nights, recent.nights, { it.date }, { it.start }),
-        workouts = lay(HealthBackup.Workouts, workouts, recent.workouts, { it.date }, { it.start }),
+        days = merged.filterValues { it.isNotEmpty() },
+        nights = mergedNights,
+        workouts = mergedWorkouts,
         cycle = lay(HealthBackup.Cycle, cycle, recent.cycle, { it.date }, { it.date }),
         readAt = recent.readAt,
         complete = recent.complete,

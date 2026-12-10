@@ -200,7 +200,12 @@ class HealthConnectSource(private val context: Context) : HealthSource {
                 r[HeartRateRecord.BPM_AVG]?.let { DayValue(d, it.toDouble(), r[HeartRateRecord.BPM_MIN]?.toDouble(), r[HeartRateRecord.BPM_MAX]?.toDouble()) }
             }
         }
-        measured.forEach { d -> d.await()?.let { values.putAll(it) } }
+        Measures.filter { can(it.type) }.zip(measured).forEach { (m, d) ->
+            d.await()?.let { found ->
+                // Cut off part way through its oldest day: that day is only part read, so leave it out.
+                values.putAll(if (m.type in short) found.mapValues { (_, v) -> v.minByOrNull { it.date }?.date?.let { oldest -> v.filter { it.date != oldest } } ?: v } else found)
+            }
+        }
         val nights = sleep?.await().orEmpty()
         if (nights.isNotEmpty()) {
             values[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
@@ -225,7 +230,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             if (mindful?.await() != null && MindfulnessSessionRecord::class !in short) add(HealthMetric.Mindfulness.key)
             if (cycle?.await() != null && CycleTypes.all { can(it) && it !in short }) add(HealthBackup.Cycle)
         }
-        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start)
+        HealthData(today, values.filterValues { it.isNotEmpty() }, nights, sessions, cycleDays, complete = complete, readFrom = start, missed = short.isNotEmpty())
     }
 
     /** One aggregation result per day, from [start] to [end], both whole days in local time. */
@@ -238,10 +243,10 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             ),
         ).map { it.startTime.toLocalDate() to it.result }
 
-    /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
     /** Record types the current read didn't get all of: too many records, or a read that failed. */
     private val short: MutableSet<KClass<*>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /** Every record of a type between the two days, newest first so a cut-off drops the oldest. */
     internal suspend fun <T : Record> records(type: KClass<T>, start: LocalDate, end: LocalDate): List<T> {
         val filter = TimeRangeFilter.between(start.atStartOfDay(zone).toInstant(), end.plusDays(1).atStartOfDay(zone).toInstant())
         val out = mutableListOf<T>()
