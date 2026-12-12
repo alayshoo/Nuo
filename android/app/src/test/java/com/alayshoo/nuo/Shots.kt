@@ -93,7 +93,7 @@ class Shots {
      * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
     private val kept = setOf(
-        "light_chat", "chat_light_steps", "chat_light_working", "chat_light_answered", "chat_dark_answered",
+        "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
         "pages_light_menu", "pages_light_transactions",
@@ -246,6 +246,58 @@ class Shots {
             demoChats.hold?.complete(Unit)
             advance(3_000)
             save("chat_${theme}_answered")
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("New chat").performClick()
+            advance(1_500)
+        }
+    }
+
+    /**
+     * Files in chat: the attach menu, a photo and a PDF waiting in the typing box, the message on its way
+     * while Nuo reads them, and a stored conversation with its files above the message and the read steps open.
+     */
+    @Test
+    fun chatFiles() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        lateinit var session: com.alayshoo.nuo.server.Session
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(androidx.compose.runtime.remember { demo().also { session = it } }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets)
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(2_000)
+            compose.onNodeWithTag("attach").performClick()
+            advance(800)
+            save("files_${theme}_menu")
+            compose.onNodeWithTag("attach-photos").performClick()
+            advance(500)
+            session.chats.attach(demoChats.picked())
+            advance(1_200)
+            save("files_${theme}_waiting")
+            compose.onNodeWithTag("composer").performTextInput("What did I spend at the pharmacy?")
+            advance(800)
+            save("files_${theme}_waiting_text")
+            demoChats.hold = kotlinx.coroutines.CompletableDeferred()
+            compose.onNodeWithContentDescription("Send").performClick()
+            advance(1_500)
+            save("files_${theme}_reading")
+            demoChats.hold?.complete(Unit)
+            advance(3_000)
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            compose.onAllNodesWithText("Payslip and a pharmacy receipt")[0].performClick()
+            advance(3_000)
+            save("files_${theme}_stored")
+            compose.onAllNodesWithText("Read 2 files")[0].performClick()
+            advance(800)
+            compose.onAllNodesWithText("Read receipt.jpg")[0].performClick()
+            advance(800)
+            save("files_${theme}_steps")
             compose.onNodeWithContentDescription("Menu").performClick()
             advance(1_500)
             compose.onNodeWithContentDescription("New chat").performClick()

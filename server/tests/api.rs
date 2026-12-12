@@ -15,6 +15,7 @@ use nuo_server::{
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
+        read_file::{ReadConfig, ReadFile},
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
@@ -1160,6 +1161,169 @@ async fn files_from_python_are_stored_and_carried_into_later_turns() {
 }
 
 #[tokio::test]
+async fn files_sent_with_a_message_are_kept_listed_and_read_once() {
+    let model = scripted(vec![
+        tool_call("r1", "read_file", json!({"name": "receipt.jpg"})),
+        // The reader's own request, on the same model here.
+        answer("Farmácia Central. Total 27.15 EUR"),
+        answer("You spent €27.15."),
+        tool_call("r2", "read_file", json!({"name": "receipt.jpg"})),
+        answer("Still €27.15."),
+    ]);
+    let mut tools = Registry::new();
+    tools.register(Arc::new(ReadFile::new(
+        model.clone(),
+        ReadConfig {
+            model: "g/eyes".into(),
+            reasoning: None,
+        },
+    )));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+    let upload = |name: &str, ty: &str, bytes: &[u8]| json!({"name": name, "media_type": ty, "data": STANDARD.encode(bytes)});
+
+    // Files alone, nothing typed.
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"message": "  ", "attachments": [
+                upload("receipt.jpg", "image/jpeg", &jpeg),
+                upload("Extrato Março.csv", "text/csv", b"date,amount\n2026-03-01,-4.20\n"),
+            ]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reply"], "You spent €27.15.");
+    let names: Vec<_> = body["uploads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap(),
+                f["uploaded"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(names, [("receipt.jpg", true), ("Extrato_Marco.csv", true)]);
+    // Files the person sent aren't returned as files the turn made.
+    assert_eq!(body["files"], json!([]));
+    let id = body["conversation_id"].as_i64().unwrap();
+    {
+        let seen = model.seen.lock().unwrap();
+        // The model is told what was sent.
+        assert_eq!(
+            seen[0].messages.last().unwrap().content.as_deref(),
+            Some(
+                "[Files sent with this message: receipt.jpg (4 bytes), Extrato_Marco.csv (29 bytes). Open them with read_file; Python sees them in /work/data.]"
+            )
+        );
+        // Only the picture goes to the reader.
+        let reader = serde_json::to_value(&seen[1]).unwrap();
+        assert_eq!(reader["model"], "g/eyes");
+        assert_eq!(reader["messages"].as_array().unwrap().len(), 1);
+        assert!(
+            reader["messages"][0]["content"][1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        // A conversation of files is named from them.
+        let titled = model.titles_asked.lock().unwrap();
+        assert!(
+            titled[0].messages[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("Files: receipt.jpg, Extrato_Marco.csv")
+        );
+    }
+
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["messages"][0]["content"], "");
+    let sent: Vec<_> = conv["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["uploaded"] == true)
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(sent, ["receipt.jpg", "Extrato_Marco.csv"]);
+
+    // The next turn: a new file with a name in use gets one of its own, and
+    // the receipt is read from what was kept, with no new reading call.
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "And this one?",
+                        "attachments": [upload("receipt.jpg", "image/jpeg", &[0xff, 0xd8, 0xff, 0xe1])]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["uploads"][0]["name"], "receipt-2.jpg");
+    assert_eq!(body["reply"], "Still €27.15.");
+    let read: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(read["text"], "Farmácia Central. Total 27.15 EUR");
+    let seen = model.seen.lock().unwrap();
+    assert_eq!(seen.len(), 5, "two chat calls this turn, no reading");
+    // The earlier message still lists its files when replayed.
+    assert!(
+        seen[3].messages[1]
+            .content
+            .as_deref()
+            .unwrap()
+            .starts_with("[Files sent with this message: receipt.jpg")
+    );
+    assert!(
+        seen[3]
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .as_deref()
+            .unwrap()
+            .starts_with("And this one?\n\n[Files sent with this message: receipt-2.jpg")
+    );
+}
+
+#[tokio::test]
+async fn files_that_cant_be_taken_are_refused_and_nothing_runs() {
+    let model = scripted(vec![answer("never")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+    let file =
+        json!({"name": "a.pdf", "media_type": "application/pdf", "data": STANDARD.encode(b"%PDF")});
+    for (body, code) in [
+        (json!({"message": "", "attachments": []}), "bad_request"),
+        (
+            json!({"message": "x", "attachments": vec![file.clone(); 11]}),
+            "invalid_attachment",
+        ),
+        (
+            json!({"message": "x", "attachments": [{"name": "a.pdf", "media_type": "application/pdf", "data": "%%%"}]}),
+            "invalid_attachment",
+        ),
+        (
+            json!({"message": "x", "attachments": [{"name": "a.pdf", "media_type": "application/pdf", "data": ""}]}),
+            "invalid_attachment",
+        ),
+    ] {
+        let (status, b) = h.authed("POST", "/v1/chat", Some(body)).await;
+        assert_eq!(b["error"], code, "{b}");
+        assert!(status.is_client_error());
+    }
+    assert!(model.seen.lock().unwrap().is_empty());
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
 async fn a_failed_title_falls_back_to_the_first_line() {
     let model = Arc::new(Scripted {
         replies: std::sync::Mutex::new(vec![answer("hello")]),
@@ -1255,7 +1419,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
-               "search_reasoning": null, "currency": "EUR"})
+               "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "currency": "EUR"})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1274,7 +1438,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
-               "search_reasoning": "low", "currency": "GBP"})
+               "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "currency": "GBP"})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");

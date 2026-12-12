@@ -26,7 +26,7 @@ data class Step(
     val heading: String? = null,
     val sources: List<Source> = emptyList(),
 ) {
-    enum class Kind { Reasoning, Tool, Search }
+    enum class Kind { Reasoning, Tool, Search, Read }
 }
 
 /** A page a web search's answer came from. */
@@ -39,7 +39,8 @@ data class Source(val title: String, val url: String) {
 sealed interface Turn {
     val key: String
 
-    data class User(override val key: String, val text: String) : Turn
+    /** The person's message, and the files they sent with it. */
+    data class User(override val key: String, val text: String, val files: List<ChatFile> = emptyList()) : Turn
 
     data class Nuo(
         override val key: String,
@@ -85,7 +86,7 @@ fun turns(
         total += e.costUsd
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
-        add(Turn.User("u$key", e.message))
+        add(Turn.User("u$key", e.message, e.uploads))
         add(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
@@ -95,7 +96,8 @@ fun turns(
     }
 
     if (pending != null) {
-        add(Turn.User("up${pending.id}", pending.message))
+        // Not yet stored, so not yet numbered: each shown from the bytes on the phone, with an id of its own below zero.
+        add(Turn.User("up${pending.id}", pending.message, pending.attachments.mapIndexed { i, a -> a.asFile(-1L - i) }))
         if (pending.error == null) add(working(live, "np${pending.id}"))
         else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost))
     }
@@ -137,6 +139,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
         running?.tool == WEB_SEARCH -> "Searching the web"
+        running?.tool == READ_FILE -> fileArg(running.arguments)?.let { "Reading $it" } ?: "Reading a file"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
@@ -148,6 +151,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
 
 private fun step(t: LiveTool): Step {
     if (t.tool == WEB_SEARCH) return search(t.arguments, t.done, t.ok, t.error, t.result)
+    if (t.tool == READ_FILE) return read(t.arguments, t.done, t.ok, t.error, t.result)
     val args = t.arguments?.let { a ->
         ((a as? JsonObject)?.get("code") as? JsonPrimitive)?.content ?: a.toString()
     }?.trim()?.let(::clip)
@@ -171,6 +175,7 @@ private fun steps(e: Exchange): List<Step> = e.steps.map { s ->
 
 private fun step(t: ToolUse): Step {
     if (t.tool == WEB_SEARCH) return search(t.arguments, done = true, t.ok, t.error, t.result)
+    if (t.tool == READ_FILE) return read(t.arguments, done = true, t.ok, t.error, t.result)
     val args = t.argumentsText()?.trim()?.let { if (it.length > 1_500) it.take(1_500) + "…" else it }
     val out = when {
         !t.ok -> "Failed: ${t.error ?: t.result ?: "no reason given"}"
@@ -183,10 +188,38 @@ private fun step(t: ToolUse): Step {
 fun toolName(tool: String): String = when (tool) {
     "run_python" -> "Python"
     WEB_SEARCH -> "web search"
+    READ_FILE -> "file reader"
     else -> tool.replace('_', ' ')
 }
 
 private const val WEB_SEARCH = "web_search"
+private const val READ_FILE = "read_file"
+
+/** The file a `read_file` call names. */
+private fun fileArg(arguments: kotlinx.serialization.json.JsonElement?): String? =
+    ((arguments as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+
+/**
+ * Nuo opening a file the person sent: which file, then what it found in it
+ * (`{"name", "text", ...}`), or why it couldn't.
+ */
+private fun read(arguments: kotlinx.serialization.json.JsonElement?, done: Boolean, ok: Boolean, error: String?, result: String?): Step {
+    val name = fileArg(arguments)
+    val found = if (done && ok) result?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() } else null
+    val text = (found?.get("text") as? JsonPrimitive)?.contentOrNull?.trim()
+    val detail = when {
+        !done -> ""
+        !ok -> "Failed: ${error ?: result ?: "no reason given"}"
+        text != null -> clip(text)
+        else -> result?.trim()?.let(::clip).orEmpty()
+    }
+    val heading = when {
+        name == null -> if (done) "Read a file" else "Reading a file"
+        done -> "Read ${clip(name, 120)}"
+        else -> "Reading ${clip(name, 120)}"
+    }
+    return Step(Step.Kind.Read, "file reader", detail, heading)
+}
 
 /**
  * A web search: what was searched for, then the short answer the search

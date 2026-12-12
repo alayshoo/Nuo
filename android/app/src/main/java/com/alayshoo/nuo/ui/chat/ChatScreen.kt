@@ -71,6 +71,7 @@ import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import kotlin.random.Random
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * A conversation with Nuo, through the server: the person's messages, and
@@ -129,6 +130,40 @@ fun ChatScreen(
         if (chats.send(text)) chats.draft = ""
     }
 
+    // Picked files are read off the main thread; what can't go is said above the typing box.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var attachProblem by remember { mutableStateOf<String?>(null) }
+    fun take(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        val room = com.alayshoo.nuo.server.Chats.MaxAttachments - chats.attachments.size
+        scope.launch {
+            val problems = mutableListOf<String>()
+            if (uris.size > room) problems += "A message can carry ${com.alayshoo.nuo.server.Chats.MaxAttachments} files at most."
+            val read = uris.take(room.coerceAtLeast(0)).mapNotNull { uri ->
+                try {
+                    readAttachment(context, uri)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: AttachmentProblem) {
+                    problems += e.message.orEmpty()
+                    null
+                } catch (e: Exception) {
+                    problems += "Couldn't open that file."
+                    null
+                }
+            }
+            chats.attach(read)
+            attachProblem = problems.firstOrNull()
+        }
+    }
+    val photos = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(com.alayshoo.nuo.server.Chats.MaxAttachments),
+    ) { take(it) }
+    val documents = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { take(it) }
+
     // The conversation scrolls underneath the top bar, which fades it out.
     Box(modifier.fillMaxSize()) {
         when {
@@ -148,7 +183,7 @@ fun ChatScreen(
             ) {
                 items(turns, key = { it.key }) { turn ->
                     when (turn) {
-                        is Turn.User -> UserMessage(turn.text)
+                        is Turn.User -> UserMessage(turn.text, turn.files) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
                         is Turn.Nuo -> NuoMessage(
                             turn = turn,
                             isLatest = turn === lastTurn,
@@ -181,6 +216,14 @@ fun ChatScreen(
                 .background(Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface))
                 .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin),
         ) {
+            attachProblem?.let { problem ->
+                Text(
+                    problem,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                )
+            }
             if (chats.busyElsewhere) {
                 Text(
                     "Nuo is answering in another chat. You can send this once it's done.",
@@ -193,7 +236,13 @@ fun ChatScreen(
                 text = chats.draft,
                 onText = { chats.draft = it },
                 // One message at a time: while Nuo answers, what is typed waits in the box.
-                onSend = { send(chats.draft) },
+                onSend = { attachProblem = null; send(chats.draft) },
+                files = chats.attachments,
+                onRemove = { attachProblem = null; chats.detach(it) },
+                onPickPhotos = {
+                    photos.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
             )
         }
@@ -319,9 +368,10 @@ private val SettleFast = androidx.compose.animation.core.spring<androidx.compose
 private val ComposerMargin = 12.dp
 
 @Composable
-private fun UserMessage(text: String) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        Text(
+private fun UserMessage(text: String, files: List<ChatFile>, bytes: suspend (ChatFile) -> ByteArray?) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (files.isNotEmpty()) SentFiles(files, bytes)
+        if (text.isNotEmpty()) Text(
             text = text,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
@@ -422,7 +472,7 @@ private fun FileView(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
     }
 }
 
-private fun size(bytes: Long): String = when {
+internal fun size(bytes: Long): String = when {
     bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
     bytes >= 1_000 -> "${bytes / 1_000} KB"
     else -> "$bytes bytes"
@@ -503,7 +553,7 @@ private fun StepRow(step: Step, key: String) {
     val colors = MaterialTheme.colorScheme
     val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
     // A search still under way has nothing to show yet.
-    val openable = step.kind != Step.Kind.Search || step.detail.isNotEmpty() || step.sources.isNotEmpty()
+    val openable = (step.kind != Step.Kind.Search && step.kind != Step.Kind.Read) || step.detail.isNotEmpty() || step.sources.isNotEmpty()
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -518,6 +568,7 @@ private fun StepRow(step: Step, key: String) {
                     Step.Kind.Reasoning -> step.label
                     Step.Kind.Tool -> "Used ${step.label}"
                     Step.Kind.Search -> step.heading ?: "Searched the web"
+                    Step.Kind.Read -> step.heading ?: "Read a file"
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSecondaryContainer,
@@ -615,19 +666,25 @@ private fun summary(turn: Turn.Nuo): String {
     val reasoned = turn.steps.any { it.kind == Step.Kind.Reasoning }
     if (turn.steps.isEmpty()) return ""
     val searched = turn.steps.any { it.kind == Step.Kind.Search }
+    val read = turn.steps.filter { it.kind == Step.Kind.Read }.mapNotNull { it.heading }.distinct().size
+    val readText = when (read) {
+        0 -> null
+        1 -> "read 1 file"
+        else -> "read $read files"
+    }
     val tools = turn.steps.count { it.kind == Step.Kind.Tool }
     val toolText = when (tools) {
         0 -> null
         1 -> "used 1 tool"
         else -> "used $tools tools"
     }
-    return listOfNotNull(if (reasoned) "Thought it through" else null, if (searched) "searched the web" else null, toolText)
+    return listOfNotNull(if (reasoned) "Thought it through" else null, readText, if (searched) "searched the web" else null, toolText)
         .joinToString(", ")
         .replaceFirstChar { it.uppercase() }
 }
 
 /** An image, scaled down on the way in so a large chart can't run the phone out of memory. */
-private fun decode(bytes: ByteArray, max: Int = 2048): android.graphics.Bitmap? {
+internal fun decode(bytes: ByteArray, max: Int = 2048): android.graphics.Bitmap? {
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

@@ -56,6 +56,7 @@ enum class ModelUse(val modelKey: String, val reasoningKey: String) {
     Chat("chat_model", "chat_reasoning"),
     Title("title_model", "title_reasoning"),
     Search("search_model", "search_reasoning"),
+    Reading("reading_model", "reading_reasoning"),
 }
 
 /**
@@ -72,6 +73,7 @@ fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
         ModelUse.Chat -> session.settings?.chatModel
         ModelUse.Title -> session.settings?.titleModel
         ModelUse.Search -> session.settings?.searchModel
+        ModelUse.Reading -> session.settings?.readingModel
     }
     var query by rememberSaveable { mutableStateOf("") }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
@@ -89,7 +91,15 @@ fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
         ModelsState.Loading -> Message(NuoMood.Working, "Fetching models", "From OpenRouter.")
         is ModelsState.Failed -> Message(NuoMood.Idle, "Couldn't get the models", state.message, "Try again") { session.loadModels(force = true) }
         is ModelsState.Loaded -> {
-            val offered = remember(state, use) { state.models.filter { use == ModelUse.Title || it.tools } }
+            val offered = remember(state, use) {
+                state.models.filter {
+                    when (use) {
+                        ModelUse.Title -> true
+                        ModelUse.Reading -> it.images
+                        else -> it.tools
+                    }
+                }
+            }
             val providers = remember(offered) { offered.map { it.provider }.distinctBy { it.slug }.sortedWith(providerOrder) }
             val q = query.trim()
             val shown = offered.filter { m ->
@@ -104,6 +114,7 @@ fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
                         when (use) {
                             ModelUse.Title -> "Names each new conversation from its first message. A small, quick model is plenty."
                             ModelUse.Search -> "Searches the web when Nuo needs current facts, and sums up what it found. A small, quick model is plenty. Each search also costs a little for the search itself."
+                            ModelUse.Reading -> "Reads the photos and scanned PDFs you send in chat, and writes out what they say for Nuo. Only models that take pictures are here. PDFs with text are read for free; scans cost a little per page for the reading itself."
                             ModelUse.Chat -> "Answers in chat. Only models that can use tools are here, since Nuo works through them. Prices are per million tokens."
                         },
                     )
@@ -124,11 +135,14 @@ fun ModelPicker(session: Session, use: ModelUse, onDone: () -> Unit) {
                             val title = use == ModelUse.Search && session.settings?.titleModel != null
                             // Searching needs a model that can use tools; titles can come from one that can't.
                             val cantSearch = title && state.models.firstOrNull { it.id == session.settings?.titleModel }?.tools == false
+                            // Reading needs a model that takes pictures; the chat model may not.
+                            val cantSee = use == ModelUse.Reading && state.models.firstOrNull { it.id == session.settings?.chatModel }?.images == false
                             ModelRow(
                                 badge = { ProviderBadge(null) },
                                 title = if (title) "Same as the title model" else "Same as the chat model",
                                 subtitle = when {
                                     cantSearch -> "It can't use tools, so searches would fail"
+                                    cantSee -> "It can't see pictures, so photos couldn't be read"
                                     title -> "The model that names conversations"
                                     else -> "One model for everything"
                                 },

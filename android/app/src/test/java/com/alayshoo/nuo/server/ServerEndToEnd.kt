@@ -339,9 +339,9 @@ class ServerEndToEnd {
         val chats = Chats(object : ChatBackend {
             override suspend fun conversations() = api.conversations()
             override suspend fun conversation(id: Long) = api.conversation(id)
-            override suspend fun chat(conversationId: Long?, message: String) = api.chat(conversationId, message)
-            override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit) =
-                api.chatStream(conversationId, message, onEvent)
+            override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>) = api.chat(conversationId, message, attachments)
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit) =
+                api.chatStream(conversationId, message, attachments, onEvent)
             override suspend fun rename(id: Long, title: String) = api.renameConversation(id, title)
             override suspend fun delete(id: Long) = api.deleteConversation(id)
             override suspend fun file(conversationId: Long, fileId: Long) = api.file(conversationId, fileId)

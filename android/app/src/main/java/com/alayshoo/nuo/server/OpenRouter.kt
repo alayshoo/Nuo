@@ -31,6 +31,8 @@ data class AiModel(
     val created: Long,
     /** The reasoning levels it takes, or null if it doesn't reason (or OpenRouter doesn't say). */
     val reasoning: ReasoningLevels? = null,
+    /** Whether it takes pictures, which reading photos needs. */
+    val images: Boolean = false,
 )
 
 /** How hard a model can be asked to think, from OpenRouter's list. */
@@ -131,6 +133,8 @@ object OpenRouter {
                 tools = "tools" in params,
                 created = o.longOrNull("created") ?: 0,
                 reasoning = reasoningOf(o["reasoning"] as? JsonObject, params),
+                images = ((o["architecture"] as? JsonObject)?.get("input_modalities") as? JsonArray)
+                    ?.any { (it as? JsonPrimitive)?.contentOrNull == "image" } == true,
             )
         }.sortedByDescending { it.created }
 

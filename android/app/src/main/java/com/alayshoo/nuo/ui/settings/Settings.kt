@@ -56,7 +56,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ChatReasoning, TitleReasoning, SearchReasoning }
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -94,12 +94,15 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                 SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleModel -> ModelPicker(session, ModelUse.Title, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.SearchModel -> ModelPicker(session, ModelUse.Search, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.ReadingModel -> ModelPicker(session, ModelUse.Reading, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ChatReasoning ->
                     ReasoningPicker(session, ModelUse.Chat, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleReasoning ->
                     ReasoningPicker(session, ModelUse.Title, levels = session.levelsOf(session.settings?.let { it.titleModel ?: it.chatModel }), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.SearchReasoning ->
                     ReasoningPicker(session, ModelUse.Search, levels = session.levelsOf(session.settings?.searchModelUsed), onDone = { route = SettingsRoute.Root })
+                SettingsRoute.ReadingReasoning ->
+                    ReasoningPicker(session, ModelUse.Reading, levels = session.levelsOf(session.settings?.readingModelUsed), onDone = { route = SettingsRoute.Root })
             }
             NuoTopBar(
                 title = when (r) {
@@ -108,9 +111,11 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                     SettingsRoute.ChatModel -> "Chat model"
                     SettingsRoute.TitleModel -> "Title model"
                     SettingsRoute.SearchModel -> "Search model"
+                    SettingsRoute.ReadingModel -> "Reading model"
                     SettingsRoute.ChatReasoning -> "Chat reasoning"
                     SettingsRoute.TitleReasoning -> "Title reasoning"
                     SettingsRoute.SearchReasoning -> "Search reasoning"
+                    SettingsRoute.ReadingReasoning -> "Reading reasoning"
                 },
                 onOpenMenu = back, icon = R.drawable.ic_back, iconDescription = "Back",
             )
@@ -171,6 +176,22 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 )
                 if (settings?.searchSupported != false) {
                     ReasoningLine("Search reasoning", session.levelsOf(settings?.searchModelUsed), settings?.searchReasoning) { onOpen(SettingsRoute.SearchReasoning) }
+                }
+                // A server from before files in chat has nothing to set here.
+                if (settings?.readingSupported == true) {
+                    val reading = settings.readingModel
+                    Line(
+                        "Reading model",
+                        when {
+                            reading != null -> nameOf(reading)
+                            // Reading photos needs a model that sees; the chat model may not.
+                            chat != null && models.firstOrNull { it.id == chat }?.images == false -> "Same as the chat model, which can't see pictures"
+                            else -> "Same as the chat model"
+                        },
+                        leading = { ProviderBadge(settings.readingModelUsed?.let { Provider.of(it) }) },
+                        onClick = { onOpen(SettingsRoute.ReadingModel) },
+                    )
+                    ReasoningLine("Reading reasoning", session.levelsOf(settings.readingModelUsed), settings.readingReasoning) { onOpen(SettingsRoute.ReadingReasoning) }
                 }
             }
         }

@@ -20,6 +20,8 @@ const CHAT_REASONING: &str = "chat_reasoning";
 const TITLE_REASONING: &str = "title_reasoning";
 const SEARCH_MODEL: &str = "search_model";
 const SEARCH_REASONING: &str = "search_reasoning";
+const READING_MODEL: &str = "reading_model";
+const READING_REASONING: &str = "reading_reasoning";
 const CURRENCY: &str = "currency";
 
 /// The main currency when none is set.
@@ -42,11 +44,15 @@ pub struct Settings {
     /// The model that runs web searches for the agent; the title model if
     /// unset, then the chat model.
     pub search_model: Option<String>,
+    /// The model that reads the files the person sends (photos, scanned
+    /// PDFs) for the agent; the chat model if unset. It must take images.
+    pub reading_model: Option<String>,
     /// Reasoning effort for each model (one of [`REASONING_EFFORTS`]); the
     /// model's own default if unset.
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
     pub search_reasoning: Option<String>,
+    pub reading_reasoning: Option<String>,
     /// The currency totals are shown and reported in; EUR if unset.
     pub currency: Option<String>,
 }
@@ -64,6 +70,11 @@ impl Settings {
             .or(self.title_model.as_deref())
             .or(self.chat_model.as_deref())
     }
+
+    /// The model files are read with, falling back as [`Settings::reading_model`] says.
+    pub fn reading_model_id(&self) -> Option<&str> {
+        self.reading_model.as_deref().or(self.chat_model.as_deref())
+    }
 }
 
 /// What the phone sees: whether a key is set, never the key.
@@ -73,9 +84,11 @@ pub struct SettingsView {
     pub chat_model: Option<String>,
     pub title_model: Option<String>,
     pub search_model: Option<String>,
+    pub reading_model: Option<String>,
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
     pub search_reasoning: Option<String>,
+    pub reading_reasoning: Option<String>,
     /// Always set: EUR unless the user chose another.
     pub currency: String,
 }
@@ -87,9 +100,11 @@ impl Settings {
             chat_model: self.chat_model.clone(),
             title_model: self.title_model.clone(),
             search_model: self.search_model.clone(),
+            reading_model: self.reading_model.clone(),
             chat_reasoning: self.chat_reasoning.clone(),
             title_reasoning: self.title_reasoning.clone(),
             search_reasoning: self.search_reasoning.clone(),
+            reading_reasoning: self.reading_reasoning.clone(),
             currency: self.currency().to_string(),
         }
     }
@@ -100,7 +115,8 @@ impl Settings {
 /// sets one: a level the old model took may be one the new model refuses.
 /// With no title model set, changing the chat model changes the title model
 /// too, so it clears the title level as well; the same goes for the search
-/// model, which falls back to the title model, then the chat model.
+/// model, which falls back to the title model, then the chat model, and the
+/// reading model, which falls back to the chat model.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsChange {
@@ -118,6 +134,10 @@ pub struct SettingsChange {
     pub search_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub search_reasoning: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub reading_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub reading_reasoning: Option<Option<String>>,
     /// Three letters; `null` goes back to EUR.
     #[serde(default, deserialize_with = "present")]
     pub currency: Option<Option<String>>,
@@ -148,6 +168,8 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         chat_reasoning: get(conn, CHAT_REASONING)?,
         title_reasoning: get(conn, TITLE_REASONING)?,
         search_reasoning: get(conn, SEARCH_REASONING)?,
+        reading_model: get(conn, READING_MODEL)?,
+        reading_reasoning: get(conn, READING_REASONING)?,
         currency: get(conn, CURRENCY)?,
     })
 }
@@ -181,6 +203,14 @@ pub fn apply(
         && change.search_reasoning.is_none()
     {
         change.search_reasoning = Some(None);
+    }
+    let reading_before = get(conn, READING_MODEL)?;
+    let reading_after = trimmed(&change.reading_model).unwrap_or_else(|| reading_before.clone());
+    if reading_after.as_ref().or(chat_after.as_ref())
+        != reading_before.as_ref().or(chat_before.as_ref())
+        && change.reading_reasoning.is_none()
+    {
+        change.reading_reasoning = Some(None);
     }
     if chat_after != chat_before && change.chat_reasoning.is_none() {
         change.chat_reasoning = Some(None);
@@ -219,6 +249,11 @@ pub fn apply(
             change.search_model,
             "search_model must be an OpenRouter model id",
         ),
+        (
+            READING_MODEL,
+            change.reading_model,
+            "reading_model must be an OpenRouter model id",
+        ),
     ] {
         if let Some(v) = value {
             let v = v.map(|m| m.trim().to_string());
@@ -243,6 +278,11 @@ pub fn apply(
             SEARCH_REASONING,
             change.search_reasoning,
             "search_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
+        ),
+        (
+            READING_REASONING,
+            change.reading_reasoning,
+            "reading_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
         ),
     ] {
         if let Some(v) = value {
@@ -353,9 +393,11 @@ mod tests {
                 chat_model: Some("provider/big".into()),
                 title_model: None,
                 search_model: None,
+                reading_model: None,
                 chat_reasoning: None,
                 title_reasoning: None,
                 search_reasoning: None,
+                reading_reasoning: None,
                 currency: "EUR".into(),
             }
         );
@@ -394,6 +436,41 @@ mod tests {
         assert!(load(&c).unwrap().chat_model.is_none());
         assert!(
             serde_json::from_value::<SettingsChange>(serde_json::json!({"model": "x"})).is_err()
+        );
+    }
+
+    #[test]
+    fn the_reading_model_falls_back_to_chat_and_its_level_follows_the_model_used() {
+        let c = db();
+        let s = apply(
+            &c,
+            change(serde_json::json!({"chat_model": "a/big", "reading_reasoning": "low"})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.reading_model_id(), Some("a/big"));
+        assert_eq!(s.reading_reasoning.as_deref(), Some("low"));
+        // A title model doesn't touch reading.
+        let s = apply(&c, change(serde_json::json!({"title_model": "a/small"})), 2).unwrap();
+        assert_eq!(s.reading_reasoning.as_deref(), Some("low"));
+        let s = apply(
+            &c,
+            change(serde_json::json!({"reading_model": "g/eyes"})),
+            3,
+        )
+        .unwrap();
+        assert_eq!(s.reading_model_id(), Some("g/eyes"));
+        assert_eq!(s.reading_reasoning, None);
+        assert_eq!(s.view().reading_model.as_deref(), Some("g/eyes"));
+        let s = apply(&c, change(serde_json::json!({"chat_model": "b/other"})), 4).unwrap();
+        assert_eq!(s.reading_model_id(), Some("g/eyes"));
+        assert!(
+            apply(
+                &c,
+                change(serde_json::json!({"reading_model": "has space"})),
+                5
+            )
+            .is_err()
         );
     }
 

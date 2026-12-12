@@ -2,6 +2,7 @@ package com.alayshoo.nuo.server
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -55,6 +56,26 @@ class ChatJsonTest {
         assertEquals("Done.", reply.exchange.reply)
         assertEquals(0.01, reply.exchange.costUsd, 1e-9)
         assertArrayEquals("a,b".toByteArray(), reply.exchange.files.single().data)
+    }
+
+    @Test fun keepsTheFilesSentApartFromTheFilesMade() {
+        val c = ChatJson.conversation(ChatJson.parse("""
+            {"id": 1, "title": "T",
+             "messages": [{"turn_id": 5, "role": "user", "content": ""}, {"turn_id": 5, "role": "assistant", "content": "Read it."}],
+             "turns": [{"id": 5, "stop": "done", "trace": []}],
+             "files": [{"id": 1, "turn_id": 5, "name": "receipt.jpg", "media_type": "image/jpeg", "size": 4, "uploaded": true},
+                       {"id": 2, "turn_id": 5, "name": "chart.png", "media_type": "image/png", "size": 9, "uploaded": false}]}
+        """.trimIndent()))
+        val e = c.exchanges.single()
+        assertEquals(listOf("receipt.jpg"), e.uploads.map { it.name })
+        assertEquals(listOf("chart.png"), e.files.map { it.name })
+        val reply = ChatJson.reply(ChatJson.parse("""
+            {"conversation_id": 4, "turn_id": 12, "reply": "Done.", "stop": "done", "messages": [], "trace": [], "usage": {},
+             "files": [], "uploads": [{"id": 7, "turn_id": 12, "name": "a.pdf", "media_type": "application/pdf", "size": 3, "uploaded": true}]}
+        """.trimIndent()), "")
+        assertEquals(listOf(7L), reply.exchange.uploads.map { it.id })
+        assertTrue(reply.exchange.uploads.single().uploaded)
+        assertTrue(reply.exchange.files.isEmpty())
     }
 
     @Test fun readsTheList() {

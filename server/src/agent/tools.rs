@@ -78,6 +78,11 @@ pub struct TurnContext {
     /// Model calls tools made themselves (a web search), counted with the
     /// turn's usage and budget.
     pub model_calls: Vec<crate::gateway::Usage>,
+    /// What the file reader found in this conversation's files, by digest:
+    /// `(how, text)`, from earlier turns and this one.
+    pub file_texts: std::collections::HashMap<String, (String, String)>,
+    /// Those it found during this turn, stored with it.
+    pub read_files: Vec<super::read_file::FileText>,
 }
 
 impl From<Workspace> for TurnContext {
@@ -128,6 +133,18 @@ impl Workspace {
             }
         }
         ws
+    }
+
+    /// Add the files sent with this turn's message. They are the person's,
+    /// not the turn's: not counted as written, and stored apart
+    /// (`chat::save_turn`). Names are already unique in the conversation.
+    pub fn add_uploads(&mut self, uploads: &[File]) {
+        for f in uploads {
+            match self.files.iter().position(|e| e.name == f.name) {
+                Some(i) => self.files[i] = f.clone(),
+                None => self.files.push(f.clone()),
+            }
+        }
     }
 
     /// Earlier files that didn't fit and aren't in `/work/data`.

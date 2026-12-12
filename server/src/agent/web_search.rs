@@ -74,6 +74,7 @@ impl WebSearch {
             max_tokens: Some(MAX_TOKENS),
             temperature: None,
             reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
+            plugins: Vec::new(),
         }
     }
 }

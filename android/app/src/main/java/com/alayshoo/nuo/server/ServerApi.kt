@@ -64,11 +64,19 @@ data class ServerSettings(
     val searchReasoning: String? = null,
     /** Whether the server can search the web: one from before that has no search settings at all. */
     val searchSupported: Boolean = true,
+    /** The model that reads photos and scans sent in chat; the chat model if null. */
+    val readingModel: String? = null,
+    val readingReasoning: String? = null,
+    /** Whether the server reads files sent in chat: one from before has no reading settings. */
+    val readingSupported: Boolean = false,
     /** The main currency totals are shown in; EUR on a server from before it had one. */
     val currency: String = "EUR",
 ) {
     /** The model searches actually run on, as the server falls back. */
     val searchModelUsed: String? get() = searchModel ?: titleModel ?: chatModel
+
+    /** The model files are actually read with, as the server falls back. */
+    val readingModelUsed: String? get() = readingModel ?: chatModel
 }
 
 /**
@@ -297,16 +305,33 @@ class ServerApi(address: String, var token: String? = null) {
         return request("POST", "/v1/health/upload", body, slow = true).jsonObject.long("stored").toInt()
     }
 
+    /** A chat request: the message, its conversation, and the files sent with it, their bytes in base64. */
+    private fun chatBody(conversationId: Long?, message: String, attachments: List<Attachment>) = buildJsonObject {
+        put("message", message)
+        conversationId?.let { put("conversation_id", it) }
+        if (attachments.isNotEmpty()) {
+            put(
+                "attachments",
+                JsonArray(
+                    attachments.map { a ->
+                        buildJsonObject {
+                            put("name", a.name)
+                            put("media_type", a.mediaType)
+                            put("data", java.util.Base64.getEncoder().encodeToString(a.bytes))
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
     suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(request("GET", "/v1/conversations"))
 
     suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
 
     /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
-    suspend fun chat(conversationId: Long?, message: String): ChatReply {
-        val body = buildJsonObject {
-            put("message", message)
-            conversationId?.let { put("conversation_id", it) }
-        }
+    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList()): ChatReply {
+        val body = chatBody(conversationId, message, attachments)
         return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message)
     }
 
@@ -316,11 +341,8 @@ class ServerApi(address: String, var token: String? = null) {
      * the plain call instead. A stream that breaks off is [Unreachable]:
      * the turn may still finish, and is stored if it does.
      */
-    suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
-        val body = buildJsonObject {
-            put("message", message)
-            conversationId?.let { put("conversation_id", it) }
-        }
+    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), onEvent: (TurnEvent) -> Unit): ChatReply {
+        val body = chatBody(conversationId, message, attachments)
         val req = Request.Builder().url("$base/v1/chat/stream")
             .header("Accept", "application/x-ndjson")
             .apply { token?.let { header("Authorization", "Bearer $it") } }
@@ -418,6 +440,8 @@ class ServerApi(address: String, var token: String? = null) {
         o.strOrNull("search_model"), o.strOrNull("search_reasoning"),
         // The server sends every setting, null or not.
         searchSupported = "search_model" in o,
+        readingModel = o.strOrNull("reading_model"), readingReasoning = o.strOrNull("reading_reasoning"),
+        readingSupported = "reading_model" in o,
         currency = o.strOrNull("currency") ?: "EUR",
     )
 
