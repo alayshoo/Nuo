@@ -177,13 +177,9 @@ const val MaxAttachmentBytes = 20 * 1024 * 1024
 /** Photos are sent no larger than this on their longer side: plenty to read, and quick to send. */
 private const val MaxImageSide = 2048
 
-/** The picture types models take as they are; anything else (HEIC, say) becomes a JPEG. */
-private val ModelImageTypes = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
-
 /**
- * Reads a file the person picked into an [Attachment]. Photos that are large
- * or of a type models don't take are re-encoded as JPEG, at most
- * [MaxImageSide] across. Throws [AttachmentProblem] for what can't go.
+ * Reads a file the person picked into an [Attachment]. Photos are mostly
+ * re-encoded as upright JPEGs, at most [MaxImageSide] across (see [image]). Throws [AttachmentProblem] for what can't go.
  */
 suspend fun readAttachment(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
@@ -214,26 +210,56 @@ suspend fun readAttachment(context: Context, uri: Uri): Attachment = withContext
     attachment
 }
 
-/** A photo as models take it: re-encoded only when it is large or of a type they don't read. */
+/**
+ * A photo as models take it. Camera photos (JPEG, WebP) are always drawn again
+ * upright, which also leaves their EXIF (place, device) behind; PNG and GIF go
+ * as they are when small, and anything else is re-encoded as JPEG.
+ */
 private fun image(name: String, type: String, bytes: ByteArray): Attachment {
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw AttachmentProblem("Couldn't read $name as a picture.")
     val fits = maxOf(bounds.outWidth, bounds.outHeight) <= MaxImageSide && bytes.size <= 4 * 1024 * 1024
-    if (type in ModelImageTypes && fits) return Attachment(name, type, bytes)
-    val bitmap = decode(bytes, max = MaxImageSide * 2) ?: throw AttachmentProblem("Couldn't read $name as a picture.")
-    val scale = MaxImageSide.toFloat() / maxOf(bitmap.width, bitmap.height)
-    val scaled = if (scale < 1f) {
-        Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
-    } else {
-        bitmap
+    if ((type == "image/png" || type == "image/gif") && fits) return Attachment(name, type, bytes)
+    return try {
+        val bitmap = decode(bytes, max = MaxImageSide * 2) ?: throw AttachmentProblem("Couldn't read $name as a picture.")
+        val scale = minOf(1f, MaxImageSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+        val matrix = upright(bytes).apply { postScale(scale, scale) }
+        val drawn = if (!matrix.isIdentity) {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } else {
+            bitmap
+        }
+        val out = ByteArrayOutputStream()
+        drawn.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        if (drawn !== bitmap) drawn.recycle()
+        bitmap.recycle()
+        val jpeg = name.substringBeforeLast('.', name) + ".jpg"
+        Attachment(jpeg, "image/jpeg", out.toByteArray())
+    } catch (e: OutOfMemoryError) {
+        throw AttachmentProblem("$name is too large a picture to send from this phone.")
     }
-    val out = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-    if (scaled !== bitmap) scaled.recycle()
-    bitmap.recycle()
-    val jpeg = name.substringBeforeLast('.', name) + ".jpg"
-    return Attachment(jpeg, "image/jpeg", out.toByteArray())
+}
+
+/** The turn (and flip) a photo's EXIF asks for, so it is seen the right way up. */
+private fun upright(bytes: ByteArray): android.graphics.Matrix {
+    val m = android.graphics.Matrix()
+    val orientation = try {
+        android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+    } catch (e: Exception) {
+        android.media.ExifInterface.ORIENTATION_NORMAL
+    }
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(-90f); m.postScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(-90f)
+    }
+    return m
 }
 
 private fun isPdf(bytes: ByteArray) =

@@ -151,8 +151,25 @@ class ChatsTest {
         assertEquals(listOf(listOf(receipt), listOf(receipt), listOf(receipt)), fake.sent)
         assertNull(chats.pending)
         // No more than a message can carry.
-        chats.attach(List(Chats.MaxAttachments + 3) { Attachment("f$it.csv", "text/csv", byteArrayOf(it.toByte())) })
+        assertEquals(
+            "A message can carry 10 files at most.",
+            chats.attach(List(Chats.MaxAttachments + 3) { Attachment("f$it.csv", "text/csv", byteArrayOf(it.toByte())) }),
+        )
         assertEquals(Chats.MaxAttachments, chats.attachments.size)
+        // Nor more than the server takes in all.
+        chats.send(""); settle()
+        val big = Attachment("big.pdf", "application/pdf", ByteArray(16 * 1024 * 1024))
+        assertNull(chats.attach(listOf(big)))
+        assertEquals(
+            "big2.pdf didn't fit: a message's files can weigh 30 MB together.",
+            chats.attach(listOf(big.copy(name = "big2.pdf"))),
+        )
+        assertEquals(listOf(big), chats.attachments)
+        // While picked files are still being read, the message waits for them.
+        chats.readingFiles = 1
+        assertFalse(chats.send("These"))
+        chats.readingFiles = 0
+        assertTrue(chats.send("These"))
     }
 
     @Test

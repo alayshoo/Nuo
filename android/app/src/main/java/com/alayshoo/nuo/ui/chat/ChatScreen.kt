@@ -136,24 +136,34 @@ fun ChatScreen(
     var attachProblem by remember { mutableStateOf<String?>(null) }
     fun take(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
-        val room = com.alayshoo.nuo.server.Chats.MaxAttachments - chats.attachments.size
+        // Sending waits until these are read, so they go with the message they were picked for.
+        chats.readingFiles++
         scope.launch {
             val problems = mutableListOf<String>()
-            if (uris.size > room) problems += "A message can carry ${com.alayshoo.nuo.server.Chats.MaxAttachments} files at most."
-            val read = uris.take(room.coerceAtLeast(0)).mapNotNull { uri ->
-                try {
-                    readAttachment(context, uri)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: AttachmentProblem) {
-                    problems += e.message.orEmpty()
-                    null
-                } catch (e: Exception) {
-                    problems += "Couldn't open that file."
-                    null
+            try {
+                val max = com.alayshoo.nuo.server.Chats.MaxAttachments
+                if (uris.size > max) problems += "A message can carry $max files at most."
+                val read = uris.take(max).mapNotNull { uri ->
+                    try {
+                        readAttachment(context, uri)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: AttachmentProblem) {
+                        problems += e.message.orEmpty()
+                        null
+                    } catch (e: Exception) {
+                        problems += "Couldn't open that file."
+                        null
+                    } catch (e: OutOfMemoryError) {
+                        problems += "That file is too large to open on this phone."
+                        null
+                    }
                 }
+                // Counted here, after reading, so two quick picks can't go past the limits together.
+                chats.attach(read)?.let { problems += it }
+            } finally {
+                chats.readingFiles--
             }
-            chats.attach(read)
             attachProblem = problems.firstOrNull()
         }
     }
@@ -236,7 +246,10 @@ fun ChatScreen(
                 text = chats.draft,
                 onText = { chats.draft = it },
                 // One message at a time: while Nuo answers, what is typed waits in the box.
-                onSend = { attachProblem = null; send(chats.draft) },
+                onSend = {
+                    attachProblem = if (chats.readingFiles > 0) "One moment: the files are still being read." else null
+                    send(chats.draft)
+                },
                 files = chats.attachments,
                 onRemove = { attachProblem = null; chats.detach(it) },
                 onPickPhotos = {

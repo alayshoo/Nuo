@@ -168,9 +168,28 @@ class Chats(
     var attachments: List<Attachment> by mutableStateOf(emptyList())
         private set
 
-    /** Adds files to the next message, up to [MaxAttachments]; the same file twice is kept once. */
-    fun attach(files: List<Attachment>) {
-        attachments = (attachments + files).distinct().take(MaxAttachments)
+    /** Picked files still being read off the phone; the message waits for them. */
+    var readingFiles by mutableStateOf(0)
+
+    /**
+     * Adds files to the next message, up to [MaxAttachments] files and
+     * [MaxAttachmentTotal] in all; the same file twice is kept once. Says why,
+     * when some were left out.
+     */
+    fun attach(files: List<Attachment>): String? {
+        var kept = attachments
+        var problem: String? = null
+        for (f in files) {
+            if (f in kept) continue
+            when {
+                kept.size >= MaxAttachments -> problem = problem ?: "A message can carry $MaxAttachments files at most."
+                kept.sumOf { it.size } + f.size > MaxAttachmentTotal ->
+                    problem = problem ?: "${f.name} didn't fit: a message's files can weigh 30 MB together."
+                else -> kept = kept + f
+            }
+        }
+        attachments = kept
+        return problem
     }
 
     fun detach(file: Attachment) {
@@ -275,7 +294,7 @@ class Chats(
     fun send(text: String): Boolean {
         val message = text.trim()
         val files = attachments
-        if ((message.isEmpty() && files.isEmpty()) || !canSend) return false
+        if ((message.isEmpty() && files.isEmpty()) || !canSend || readingFiles > 0) return false
         attachments = emptyList()
         sendTo(openId, message, files, after = exchanges.lastOrNull()?.turnId ?: -1)
         return true
@@ -622,13 +641,20 @@ class Chats(
     }
 
     private fun keep(text: String, sent: List<Attachment> = emptyList()) {
-        if (sent.isNotEmpty()) attachments = (sent + attachments).distinct().take(MaxAttachments)
+        if (sent.isNotEmpty()) {
+            val waiting = attachments
+            attachments = emptyList()
+            attach(sent + waiting)
+        }
         draft = if (draft.isBlank()) text else if (draft.contains(text)) draft else "$text\n\n$draft"
     }
 
     companion object {
         /** Files one message may carry. */
         const val MaxAttachments = 10
+
+        /** The most the files of one message may weigh together; the server takes no more. */
+        const val MaxAttachmentTotal = 30 * 1024 * 1024
         private const val WatchEveryMs = 5_000L
         /** About six minutes: longer than the server lets a turn run. */
         private const val WatchTries = 72
@@ -653,7 +679,7 @@ class Chats(
             e is ServerError && e.code == "conversation_not_found" -> "This conversation is gone from the server."
             e is ServerError && e.code == "bad_request" -> "The server couldn't take that message. It may be too long."
             e is ServerError && e.code == "invalid_attachment" -> e.detail?.replaceFirstChar { it.uppercase() }?.let { "Couldn't send the files: $it." } ?: "The server couldn't take those files."
-            e is ServerError && e.code == "http_413" -> "Those files are too large to send together."
+            e is ServerError && e.code == "http_413" -> "The server couldn't take files this large. If it hasn't been updated lately, update it to the latest version."
             // A server from before files in chat refuses a message that carries some.
             e is ServerError && e.code == "http_422" -> "The server couldn't take that message. If it had files, update your server to the latest version."
             e is ServerError && e.code in setOf("invalid_memory", "proposal_stale", "revert_conflict") ->
