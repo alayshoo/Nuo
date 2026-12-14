@@ -68,6 +68,7 @@ import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.percent
+import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
 import com.alayshoo.nuo.ui.theme.NuoPalette
@@ -98,6 +99,8 @@ fun FinanceScreen(
     period: Period = Period.Year,
     onPeriod: (Period) -> Unit = {},
     onOpen: (Widget) -> Unit = {},
+    sync: LedgerSync = LedgerSync.Synced,
+    onSync: () -> Unit = {},
 ) {
     val data = remember(ledger, period) { Analytics(ledger, period) }
     val scroll = rememberScrollState()
@@ -140,7 +143,12 @@ fun FinanceScreen(
                 ) { WidgetBody(it, data) }
             }
         }
-        NuoTopBar(title = if (editing) "Arrange widgets" else "Finance", onOpenMenu = { onEditing(false); onOpenMenu() })
+        NuoTopBar(
+            title = if (editing) "Arrange widgets" else "Finance",
+            onOpenMenu = { onEditing(false); onOpenMenu() },
+            // While arranging, Done takes this corner.
+            actions = { if (!editing) SyncBadge(sync, onSync, Modifier.offset(x = 10.dp)) },
+        )
         AnimatedVisibility(
             editing,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),

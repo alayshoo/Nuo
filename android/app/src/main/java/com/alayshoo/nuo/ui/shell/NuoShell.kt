@@ -457,6 +457,8 @@ private fun Shell(
                                             period = financePeriod,
                                             onPeriod = { financePeriod = it },
                                             onOpen = { openCount++; openWidget = it.id },
+                                            sync = session.sync,
+                                            onSync = session::refresh,
                                         )
                                         v is FinanceView.Page -> FinancePageScreen(v.page, ledger, onBack = { financePage = null })
                                         v is FinanceView.Detail -> (widgets + NetWorthWidget).firstOrNull { it.id == v.id }?.let { w ->
