@@ -494,6 +494,8 @@ class Shots {
         advance(2_000)
         val pieces = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         demoChats.writing = pieces
+        // Held until the stream ends, so the answer lands on the test's clock.
+        demoChats.hold = kotlinx.coroutines.CompletableDeferred()
         compose.onNodeWithTag("composer").performTextInput("What's my savings rate this year?")
         advance(500)
         compose.onNodeWithContentDescription("Send").performClick()
@@ -515,7 +517,9 @@ class Shots {
         pieces.close()
         repeat(12) { advance(100); save("stream_${"%03d".format(frame++)}") }
         demoChats.writing = null
+        demoChats.hold?.complete(Unit)
         advance(3_000)
+        compose.onNodeWithTag("footer").assertExists()
         save("stream_landed")
     }
 
