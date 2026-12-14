@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 
 /** The row the burger and title sit in, right under the status bar. */
-private val TopBarHeight = 48.dp
+val TopBarHeight = 48.dp
 
 /** The bar's solid band, a little deeper than its row, so the title has room below it too. */
 private val TopSolid = 60.dp

@@ -585,7 +585,7 @@ private fun EditPopover(visible: Boolean, onDismiss: () -> Unit, content: @Compo
             visible,
             enter = fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)),
             exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)),
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 56.dp, start = 16.dp, end = 12.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = com.alayshoo.nuo.ui.components.TopBarHeight, start = 16.dp, end = 12.dp),
         ) {
             Box(
                 Modifier
