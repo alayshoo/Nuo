@@ -18,6 +18,9 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     /** When set, the answer is written from what is sent here, piece by piece, until it is closed. */
     var writing: kotlinx.coroutines.channels.Channel<String>? = null
 
+    /** What was written from [writing], which the answer then lands as. */
+    private var written = ""
+
     private val now = System.currentTimeMillis()
     private fun daysAgo(d: Int, hours: Int = 0) = now - d * 86_400_000L - hours * 3_600_000L
 
@@ -283,7 +286,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
         onEvent(TurnEvent.Round(2))
-        writing?.let { pieces -> for (piece in pieces) onEvent(TurnEvent.Text(2, piece)) }
+        writing?.let { pieces -> for (piece in pieces) { written += piece; onEvent(TurnEvent.Text(2, piece)) } }
             ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
         return chat(conversationId, message, attachments)
     }
@@ -294,7 +297,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
-            "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out.",
+            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" },
             Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
             uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
         )

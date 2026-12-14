@@ -2,6 +2,7 @@ package com.alayshoo.nuo.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -430,7 +431,8 @@ private fun NuoMessage(
             visible = turn.answer != null,
             // No sliding open: the text fades in from the top down as it is written, and nothing else moves.
             enter = EnterTransition.None,
-            exit = fadeOut(motion.fastEffectsSpec()),
+            // Nothing to fade: the text is already gone when the answer empties.
+            exit = ExitTransition.None,
         ) {
             Markdown(turn.answer.orEmpty(), Modifier.revealDown(streaming = turn.working))
         }

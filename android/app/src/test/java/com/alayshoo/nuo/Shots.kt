@@ -507,6 +507,8 @@ class Shots {
             "was August, at 2%, with the holiday and the car's service in the same few weeks.\n\n" +
             "If you keep to the pace of the last three months, you'd end the year near 20%, which would cover " +
             "the emergency fund goal by November."
+        fun question() = compose.onAllNodesWithText("What's my savings rate this year?").fetchSemanticsNodes().maxOf { it.boundsInRoot.top } // the message, below the title
+        val before = question()
         val words = answer.split(" ")
         var frame = 0
         words.chunked(3).forEachIndexed { i, chunk ->
@@ -520,6 +522,9 @@ class Shots {
         demoChats.hold?.complete(Unit)
         advance(3_000)
         compose.onNodeWithTag("footer").assertExists()
+        // The answer landed as it was written, and the list never moved under the reader.
+        compose.onAllNodesWithText("the emergency fund goal by November.", substring = true)[0].assertExists()
+        org.junit.Assert.assertEquals(before, question(), 1f)
         save("stream_landed")
     }
 
