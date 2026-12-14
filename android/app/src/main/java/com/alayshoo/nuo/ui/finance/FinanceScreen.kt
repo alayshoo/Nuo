@@ -110,6 +110,8 @@ fun FinanceScreen(
     val scope = rememberCoroutineScope()
     var adding by rememberSaveable { mutableStateOf(false) }
     var explaining by rememberSaveable { mutableStateOf(false) }
+    // Synced meanwhile: the explanation closes, and a later failure doesn't open it by itself.
+    androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
     var rootTop by remember { mutableFloatStateOf(0f) }
 
     BackHandler(enabled = editing) { onEditing(false) }

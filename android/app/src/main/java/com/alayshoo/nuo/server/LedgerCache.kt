@@ -30,7 +30,10 @@ interface LedgerCache {
     fun clear()
 }
 
-/** Seals the cache with AES-256-GCM under HMAC-SHA256(master key, a fixed label). */
+/**
+ * Seals the cache with AES-256-GCM under HMAC-SHA256(master key, a fixed
+ * label), the format's version bound in as associated data.
+ */
 object LedgerSeal {
     private const val Version: Byte = 1
     private const val IvLength = 12
@@ -43,14 +46,17 @@ object LedgerSeal {
             put("ledger", ledger.json)
         }.toString().toByteArray()
         val iv = ByteArray(IvLength).also(random::nextBytes)
-        val sealed = cipher(masterKey, Cipher.ENCRYPT_MODE, iv).doFinal(plain)
+        val sealed = cipher(masterKey, Cipher.ENCRYPT_MODE, iv).run { updateAAD(byteArrayOf(Version)); doFinal(plain) }
         return byteArrayOf(Version) + iv + sealed
     }
 
     fun open(masterKey: ByteArray, blob: ByteArray): CachedLedger? {
         if (blob.size <= 1 + IvLength || blob[0] != Version) return null
         val plain = try {
-            cipher(masterKey, Cipher.DECRYPT_MODE, blob.copyOfRange(1, 1 + IvLength)).doFinal(blob, 1 + IvLength, blob.size - 1 - IvLength)
+            cipher(masterKey, Cipher.DECRYPT_MODE, blob.copyOfRange(1, 1 + IvLength)).run {
+                updateAAD(byteArrayOf(Version))
+                doFinal(blob, 1 + IvLength, blob.size - 1 - IvLength)
+            }
         } catch (e: Exception) {
             return null
         }
@@ -84,10 +90,11 @@ class FileLedgerCache(context: Context) : LedgerCache {
     override fun write(masterKey: ByteArray, ledger: CachedLedger) {
         val tmp = File(file.parentFile, "ledger.sealed.tmp")
         tmp.writeBytes(LedgerSeal.seal(masterKey, ledger))
-        tmp.renameTo(file)
+        if (!tmp.renameTo(file)) tmp.delete()
     }
 
     override fun clear() {
+        File(file.parentFile, "ledger.sealed.tmp").delete()
         file.delete()
     }
 }
