@@ -12,7 +12,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -34,10 +36,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.LedgerSync
+import com.alayshoo.nuo.ui.theme.NuoPalette
 
 /**
  * Where the ledger on screen stands, opposite the title: a turning arc while
- * a fresh one comes, a tick once it has, a warning if the server couldn't be
+ * a fresh one comes, a tick on a pink disc once it has, a warning if the server couldn't be
  * reached. A tap syncs again.
  */
 @Composable
@@ -76,7 +79,10 @@ fun SyncBadge(sync: LedgerSync, onSync: () -> Unit, modifier: Modifier = Modifie
         ) { s ->
             when (s) {
                 LedgerSync.Syncing -> Spinner(Modifier.size(18.dp))
-                LedgerSync.Synced -> Icon(painterResource(R.drawable.ic_check), null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                // A pink disc the size of the arc, with Nuo's ink for the tick.
+                LedgerSync.Synced -> Box(Modifier.size(18.dp).background(NuoPalette.Pink, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_check), null, Modifier.size(12.dp), tint = NuoPalette.Ink)
+                }
                 LedgerSync.Failed -> Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(20.dp), tint = colors.error)
             }
         }
