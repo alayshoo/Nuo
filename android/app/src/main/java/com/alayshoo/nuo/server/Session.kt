@@ -236,7 +236,7 @@ class Session(
 
     /** Fetches the ledger again. */
     fun refresh() {
-        if (phase != Phase.Ready) return
+        if (phase != Phase.Ready || demoMode) return
         scope.launch { loadFinance() }
     }
 
@@ -485,6 +485,8 @@ class Session(
         } else {
             settings = server { it.updateSettings(mapOf("currency" to code)) }
             loadFinance()
+            // The figures are still in the old currency: say so, rather than relabel them.
+            if (sync == LedgerSync.Failed) throw IllegalStateException(syncProblem ?: "Couldn't fetch the ledger in $code.")
         }
         updateLedger { it.copy(currency = code) }
         onDone()
@@ -742,7 +744,11 @@ class Session(
     /** Writes and clears of the ledger kept on the phone, one at a time and in order. */
     private val cacheWriter = Dispatchers.IO.limitedParallelism(1)
 
-    private suspend fun loadFinance() = fetching.withLock { fetchLedger() }
+    private suspend fun loadFinance() {
+        // Asked for before a lock or sign-out: by the time its turn comes, it is not wanted.
+        val gen = generation
+        fetching.withLock { if (gen == generation) fetchLedger() }
+    }
 
     private suspend fun fetchLedger() {
         val gen = generation
@@ -779,6 +785,11 @@ class Session(
         finance = loaded
         followCurrency()
         if (loaded is FinanceState.Loaded) {
+            // Nothing changed here since this fetch began: a resync still waiting would fetch the same.
+            if (resync?.isActive == true && edits == editsBefore && resync !== kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]) {
+                resync?.cancel()
+                resync = null
+            }
             loadedAt = System.currentTimeMillis()
             ledgerAsOf = loadedAt
             json?.let { keepCached(it, currency) }

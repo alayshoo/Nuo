@@ -83,7 +83,7 @@ fun SyncBadge(sync: LedgerSync, onSync: () -> Unit, modifier: Modifier = Modifie
     val label = when (sync) {
         LedgerSync.Syncing -> "Syncing with your server"
         LedgerSync.Synced -> "Up to date. Sync again"
-        LedgerSync.Failed -> "Couldn't reach your server. Try again"
+        LedgerSync.Failed -> "Couldn't sync. See why"
     }
     val fill by animateColorAsState(if (sync == LedgerSync.Failed) colors.errorContainer else NuoPalette.Pink, motion.defaultEffectsSpec(), label = "fill")
     val ink = if (sync == LedgerSync.Failed) colors.onErrorContainer else NuoPalette.Ink
