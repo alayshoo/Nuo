@@ -196,8 +196,13 @@ private const val WEB_SEARCH = "web_search"
 private const val READ_FILE = "read_file"
 
 /** The file a `read_file` call names. */
-private fun fileArg(arguments: kotlinx.serialization.json.JsonElement?): String? =
-    ((arguments as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+/** The file a read_file call names, under any of the keys the server takes, without a path. */
+private fun fileArg(arguments: kotlinx.serialization.json.JsonElement?): String? {
+    val args = arguments as? JsonObject ?: return null
+    return listOf("name", "file", "filename", "file_name").firstNotNullOfOrNull { key ->
+        (args[key] as? JsonPrimitive)?.contentOrNull?.trim()?.substringAfterLast('/')?.takeIf(String::isNotEmpty)
+    }
+}
 
 /**
  * Nuo opening a file the person sent: which file, then what it found in it

@@ -85,17 +85,18 @@ impl ReadFile {
     fn request(&self, parts: Vec<Value>, max_tokens: u32, plugins: Vec<Value>) -> ChatRequest {
         // Parsing a PDF needs no thought (the parser does the work), and a
         // thinking budget wouldn't fit its small reply. A picture's reading
-        // gets the level chosen, with room for the thinking on top.
-        let (reasoning, max_tokens) = match self.cfg.reasoning.as_deref() {
-            Some(level) if plugins.is_empty() => (
-                Reasoning::effort(Some(level)),
-                if level == "none" {
-                    max_tokens
-                } else {
-                    max_tokens + super::MAX_TOKENS_REASONING
-                },
-            ),
-            _ => (None, max_tokens),
+        // gets the level chosen, and room for thinking on top unless it is
+        // "none" (models that think by default do so with no level set).
+        let level = self.cfg.reasoning.as_deref();
+        let (reasoning, max_tokens) = if !plugins.is_empty() {
+            (None, max_tokens)
+        } else if level == Some("none") {
+            (Reasoning::effort(level), max_tokens)
+        } else {
+            (
+                Reasoning::effort(level),
+                max_tokens + super::MAX_TOKENS_REASONING,
+            )
         };
         let mut message = Message::user(String::new());
         message.content = None;
