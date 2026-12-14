@@ -13,11 +13,33 @@ import java.util.Base64
 /** A past conversation, as the menu lists it. Times are epoch milliseconds. */
 data class ConversationSummary(val id: Long, val title: String, val createdAt: Long, val updatedAt: Long, val turns: Int, val costUsd: Double)
 
-/** A file a turn wrote, such as a chart or a CSV. [data] is there when the server sent the bytes along. */
-data class ChatFile(val id: Long, val name: String, val mediaType: String, val size: Long, val data: ByteArray? = null) {
+/** A file a turn wrote, such as a chart or a CSV, or one the person sent with their message. [data] is there when the server sent the bytes along. */
+data class ChatFile(
+    val id: Long,
+    val name: String,
+    val mediaType: String,
+    val size: Long,
+    val data: ByteArray? = null,
+    /** The person added it to their message, rather than Nuo making it. */
+    val uploaded: Boolean = false,
+) {
     val isImage: Boolean get() = mediaType.startsWith("image/") && mediaType != "image/svg+xml"
     override fun equals(other: Any?) = other is ChatFile && other.id == id && other.name == name && other.data.contentEquals(data)
     override fun hashCode() = id.hashCode()
+}
+
+/**
+ * A file the person adds to a message: a photo, a PDF, a CSV. Sent with the
+ * message; the server keeps it with the conversation and Nuo opens it with a tool.
+ */
+data class Attachment(val name: String, val mediaType: String, val bytes: ByteArray) {
+    val isImage: Boolean get() = mediaType.startsWith("image/") && mediaType != "image/svg+xml"
+    val size: Long get() = bytes.size.toLong()
+    override fun equals(other: Any?) = other is Attachment && other.name == name && other.mediaType == mediaType && other.bytes.contentEquals(bytes)
+    override fun hashCode() = name.hashCode() * 31 + bytes.size
+
+    /** As a file shown in the chat before the server has stored it. */
+    fun asFile(id: Long) = ChatFile(id, name, mediaType, size, bytes, uploaded = true)
 }
 
 /** One tool call the model made while answering: what it asked for, what came back, and whether it worked. */
@@ -65,6 +87,8 @@ data class Exchange(
     val memoryChanges: List<MemoryChange> = emptyList(),
     /** Ledger changes the turn proposed, as they stand now. */
     val proposals: List<Proposal> = emptyList(),
+    /** Files the person sent with [message]. */
+    val uploads: List<ChatFile> = emptyList(),
 )
 
 /** A whole conversation, as stored on the server. */
@@ -114,11 +138,14 @@ object ChatJson {
                 messages = ms.filter { it.strOrNull("role") != "user" },
                 trace = turn?.get("trace") as? JsonArray,
                 stop = Stop.of(turn?.strOrNull("stop")),
-                files = files[turnId].orEmpty().map(::file),
+                files = files[turnId].orEmpty().map(::file).filterNot { it.uploaded },
                 costUsd = turn?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = turn?.strOrNull("model"),
                 reply = null,
-            ).copy(memoryChanges = memories[turnId].orEmpty(), proposals = proposals[turnId].orEmpty())
+            ).copy(
+                memoryChanges = memories[turnId].orEmpty(), proposals = proposals[turnId].orEmpty(),
+                uploads = files[turnId].orEmpty().map(::file).filter { it.uploaded },
+            )
         }
         return Conversation(o.long("id"), o.str("title"), exchanges)
     }
@@ -134,11 +161,14 @@ object ChatJson {
                 messages = o["messages"]?.jsonArray.orEmpty().map { it.jsonObject },
                 trace = o["trace"] as? JsonArray,
                 stop = Stop.of(o.strOrNull("stop")),
-                files = o["files"]?.jsonArray.orEmpty().map { file(it.jsonObject) },
+                files = o["files"]?.jsonArray.orEmpty().map { file(it.jsonObject) }.filterNot { it.uploaded },
                 costUsd = usage?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = null,
                 reply = o.strOrNull("reply"),
-            ).copy(memoryChanges = AgentJson.memoryChanges(o["memory_changes"]), proposals = AgentJson.proposals(o["proposals"])),
+            ).copy(
+                memoryChanges = AgentJson.memoryChanges(o["memory_changes"]), proposals = AgentJson.proposals(o["proposals"]),
+                uploads = (o["uploads"]?.jsonArray.orEmpty() + o["files"]?.jsonArray.orEmpty()).map { file(it.jsonObject) }.filter { it.uploaded },
+            ),
         )
     }
 
@@ -187,6 +217,7 @@ object ChatJson {
     private fun file(o: JsonObject) = ChatFile(
         o.long("id"), o.str("name"), o.strOrNull("media_type") ?: "application/octet-stream", o.longOrNull("size") ?: 0,
         o.strOrNull("data")?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() },
+        uploaded = o.strOrNull("uploaded")?.toBoolean() ?: false,
     )
 
     /** One line of a streamed turn, read. */

@@ -8,6 +8,7 @@ use nuo_server::{
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
+        read_file::{ReadConfig, ReadFile},
         tools::Registry,
         web_search::{SearchConfig, WebSearch},
     },
@@ -220,6 +221,13 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 reasoning: settings.search_reasoning.clone(),
                 engine: agent_config.search_engine.clone(),
                 max_results: agent_config.search_max_results,
+            },
+        )));
+        tools.register(Arc::new(ReadFile::new(
+            gateway.clone(),
+            ReadConfig {
+                model: settings.reading_model_id().unwrap_or(&model).to_string(),
+                reasoning: settings.reading_reasoning.clone(),
             },
         )));
         Some(Arc::new(Agent::new(

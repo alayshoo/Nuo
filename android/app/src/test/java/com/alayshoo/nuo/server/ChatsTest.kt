@@ -33,7 +33,9 @@ class ChatsTest {
             ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0)
         }
         override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
-        override suspend fun chat(conversationId: Long?, message: String): ChatReply {
+        /** The files sent with each message, in order. */
+        val sent = mutableListOf<List<Attachment>>()
+        override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>): ChatReply {
             chats++
             gate?.await()
             val id = conversationId ?: ((convos.keys.maxOrNull() ?: 0) + 1)
@@ -47,9 +49,10 @@ class ChatsTest {
         }
         /** Told to the app before the reply, as the server streams them. */
         var stream: List<TurnEvent> = emptyList()
-        override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
+        override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit): ChatReply {
+            sent += attachments
             stream.forEach(onEvent)
-            return chat(conversationId, message)
+            return chat(conversationId, message, attachments)
         }
         override suspend fun rename(id: Long, title: String) {}
         override suspend fun delete(id: Long) { convos.remove(id) }
@@ -119,6 +122,54 @@ class ChatsTest {
         assertNull(chats.pending)
         assertEquals(listOf("Hi", "Again?"), chats.exchanges.map { it.message })
         assertEquals(2, fake.chats)
+    }
+
+    @Test
+    fun filesGoWithTheMessageAndComeBackWhenItFails() = test { fake, chats ->
+        val receipt = Attachment("receipt.jpg", "image/jpeg", byteArrayOf(1, 2, 3))
+        val pdf = Attachment("a.pdf", "application/pdf", byteArrayOf(4))
+        // Nothing typed and nothing attached: nothing to send.
+        assertFalse(chats.send("  "))
+        chats.attach(listOf(receipt, pdf, receipt))
+        assertEquals(listOf(receipt, pdf), chats.attachments)
+        chats.detach(pdf)
+        // Files alone can go.
+        fake.onChat = { throw ServerError(422, "invalid_attachment", "receipt.jpg is larger than 20 MB") }
+        assertTrue(chats.send(""))
+        assertTrue(chats.attachments.isEmpty())
+        settle()
+        assertEquals(listOf(listOf(receipt)), fake.sent)
+        assertEquals("Couldn't send the files: Receipt.jpg is larger than 20 MB.", chats.pendingHere!!.error)
+        // Editing a failed message puts its files back in the box too.
+        chats.discard()
+        assertEquals(listOf(receipt), chats.attachments)
+        // Retrying a failed one sends its files again.
+        fake.onChat = { throw Unreachable(java.net.ConnectException("refused")) }
+        assertTrue(chats.send("What did I spend?")); settle()
+        fake.onChat = { it }
+        chats.retry(); settle()
+        assertEquals(listOf(listOf(receipt), listOf(receipt), listOf(receipt)), fake.sent)
+        assertNull(chats.pending)
+        // No more than a message can carry.
+        assertEquals(
+            "A message can carry 10 files at most.",
+            chats.attach(List(Chats.MaxAttachments + 3) { Attachment("f$it.csv", "text/csv", byteArrayOf(it.toByte())) }),
+        )
+        assertEquals(Chats.MaxAttachments, chats.attachments.size)
+        // Nor more than the server takes in all.
+        chats.send(""); settle()
+        val big = Attachment("big.pdf", "application/pdf", ByteArray(16 * 1024 * 1024))
+        assertNull(chats.attach(listOf(big)))
+        assertEquals(
+            "big2.pdf didn't fit: a message's files can weigh 30 MB together.",
+            chats.attach(listOf(big.copy(name = "big2.pdf"))),
+        )
+        assertEquals(listOf(big), chats.attachments)
+        // While picked files are still being read, the message waits for them.
+        chats.readingFiles = 1
+        assertFalse(chats.send("These"))
+        chats.readingFiles = 0
+        assertTrue(chats.send("These"))
     }
 
     @Test

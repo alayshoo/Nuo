@@ -127,9 +127,9 @@ impl AppState {
     }
 }
 
-/// Chat carries one message (at most MAX_MESSAGE_CHARS); the history is
-/// the server's.
-const CHAT_BODY_LIMIT: usize = 1024 * 1024;
+/// Chat carries one message (at most MAX_MESSAGE_CHARS) and the files sent
+/// with it, in base64 (at most MAX_UPLOAD_TOTAL); the history is the server's.
+const CHAT_BODY_LIMIT: usize = (MAX_UPLOAD_TOTAL / 3 + 1) * 4 + 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
@@ -517,7 +517,62 @@ async fn update_settings(
 struct ChatBody {
     /// Omit to start a new conversation.
     conversation_id: Option<i64>,
+    /// May be empty when files are sent.
     message: String,
+    /// Files sent with the message (photos, PDFs, CSVs).
+    #[serde(default)]
+    attachments: Vec<UploadBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadBody {
+    name: String,
+    media_type: String,
+    /// The bytes, in base64.
+    data: String,
+}
+
+/// Files one message may carry, and how large each and all may be.
+const MAX_UPLOADS: usize = 10;
+const MAX_UPLOAD_BYTES: usize = crate::agent::read_file::MAX_READ_BYTES;
+const MAX_UPLOAD_TOTAL: usize = 30 * 1024 * 1024;
+
+/// The files sent with a message, checked and decoded, with names of their
+/// own once the conversation's are known (`chat::upload_name`).
+fn decode_uploads(uploads: Vec<UploadBody>) -> Result<Vec<(String, String, Vec<u8>)>, ApiError> {
+    if uploads.len() > MAX_UPLOADS {
+        return Err(ApiError::InvalidAttachment(format!(
+            "at most {MAX_UPLOADS} files with one message"
+        )));
+    }
+    let mut total = 0;
+    uploads
+        .into_iter()
+        .map(|u| {
+            let bytes = STANDARD
+                .decode(u.data.as_bytes())
+                .map_err(|_| ApiError::InvalidAttachment(format!("{} isn't base64", u.name)))?;
+            if bytes.is_empty() {
+                return Err(ApiError::InvalidAttachment(format!("{} is empty", u.name)));
+            }
+            if bytes.len() > MAX_UPLOAD_BYTES {
+                return Err(ApiError::InvalidAttachment(format!(
+                    "{} is larger than {} MB",
+                    u.name,
+                    MAX_UPLOAD_BYTES / (1024 * 1024)
+                )));
+            }
+            total += bytes.len();
+            if total > MAX_UPLOAD_TOTAL {
+                return Err(ApiError::InvalidAttachment(format!(
+                    "the files come to more than {} MB",
+                    MAX_UPLOAD_TOTAL / (1024 * 1024)
+                )));
+            }
+            Ok((u.name, u.media_type.trim().to_ascii_lowercase(), bytes))
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -537,6 +592,8 @@ struct ChatResponse {
     proposals: Vec<Proposal>,
     /// Changes the turn made to memories.
     memory_changes: Vec<memory::Change>,
+    /// The files sent with the message, as stored (no bytes: the phone has them).
+    uploads: Vec<chat::StoredFile>,
 }
 
 #[derive(Serialize)]
@@ -1070,9 +1127,12 @@ async fn start_turn(
     }
     .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
-    if message.is_empty() || message.chars().count() > MAX_MESSAGE_CHARS {
+    if (message.is_empty() && body.attachments.is_empty())
+        || message.chars().count() > MAX_MESSAGE_CHARS
+    {
         return Err(ApiError::BadRequest);
     }
+    let sent = decode_uploads(body.attachments)?;
 
     let busy = body
         .conversation_id
@@ -1083,8 +1143,8 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, mut ctx) = match body.conversation_id {
-            None => (Vec::new(), TurnContext::default()),
+        let (mut history, mut ctx, mut taken) = match body.conversation_id {
+            None => (Vec::new(), TurnContext::default(), Default::default()),
             Some(id) => chat_db(&state, move |c| {
                 if !chat::exists(c, id)? {
                     return Ok(None);
@@ -1096,25 +1156,51 @@ async fn start_turn(
                     TurnContext {
                         workspace: Workspace::seeded(files, left_out),
                         skills: chat::loaded_skills(c, id)?,
+                        file_texts: chat::file_texts(c, id)?,
                         ..TurnContext::default()
                     },
+                    chat::file_names(c, id)?,
                 )))
             })
             .await?
             .ok_or(ApiError::ConversationNotFound)?,
         };
+        // Each sent file under a name no other file in the conversation has.
+        let uploads: Vec<crate::python::File> = sent
+            .into_iter()
+            .map(|(name, ty, bytes)| crate::python::File {
+                name: chat::upload_name(&name, &ty, &mut taken),
+                bytes,
+            })
+            .collect();
+        ctx.workspace.add_uploads(&uploads);
+        let listed: Vec<(String, usize)> = uploads
+            .iter()
+            .map(|f| (f.name.clone(), f.bytes.len()))
+            .collect();
         ctx.vaults = Some(state.vaults.clone());
         ctx.conversation_id = body.conversation_id;
         ctx.memories = chat_db(&state, crate::memory::list).await?;
-        history.push(Message::user(message.clone()));
+        history.push(Message::user(if listed.is_empty() {
+            message.clone()
+        } else {
+            chat::with_uploads(&message, &listed)
+        }));
 
         let started_at = chrono::Utc::now().timestamp_millis();
         // A new conversation is named by a model, in parallel with its first turn.
         let (turn, title) = match body.conversation_id {
             None => {
+                // A message that is only files is named from them.
+                let about = if message.is_empty() {
+                    let names: Vec<_> = listed.iter().map(|(n, _)| n.as_str()).collect();
+                    format!("Files: {}", names.join(", "))
+                } else {
+                    message.clone()
+                };
                 let (turn, title) = tokio::join!(
                     agent.run_turn_live(history, ctx, events),
-                    agent.title(&message)
+                    agent.title(&about)
                 );
                 if let (Err(_), Some(u)) = (&turn, title.as_ref().and_then(|t| t.usage.as_ref())) {
                     tracing::warn!(
@@ -1144,6 +1230,7 @@ async fn start_turn(
                     c,
                     body.conversation_id,
                     &message,
+                    &uploads,
                     title.as_deref(),
                     &model,
                     started_at,
@@ -1182,6 +1269,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
             .collect(),
         proposals: saved.proposals,
         memory_changes: saved.memory_changes,
+        uploads: saved.uploads,
     })
 }
 
@@ -1714,6 +1802,8 @@ pub enum ApiError {
     InvalidKdf(String),
     /// A health upload or query that doesn't make sense: why.
     InvalidHealth(String),
+    /// A file sent with a chat message that can't be taken: why.
+    InvalidAttachment(String),
     /// The server doesn't fetch exchange rates (turned off in its config).
     FxUnavailable,
     /// Fetching exchange rates failed: why.
@@ -1817,6 +1907,10 @@ impl ApiError {
             ApiError::InvalidHealth(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
+            }
+            ApiError::InvalidAttachment(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_attachment")
             }
             ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
             ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),

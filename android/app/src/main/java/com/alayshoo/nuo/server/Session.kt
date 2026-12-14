@@ -269,7 +269,7 @@ class Session(
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
     fun loadSettings() {
         if (demoMode) {
-            settings = settings ?: ServerSettings(false, null, null)
+            settings = settings ?: ServerSettings(false, null, null, readingSupported = true)
             return
         }
         val gen = generation
@@ -288,7 +288,7 @@ class Session(
     /** Saves the fields given; a null value clears that field. Calls [onDone] once saved. */
     fun saveSettings(changes: Map<String, String?>, onDone: () -> Unit = {}) = run {
         settings = if (demoMode) {
-            val s = settings ?: ServerSettings(false, null, null)
+            val s = settings ?: ServerSettings(false, null, null, readingSupported = true)
             // As the server does: a new model starts at its own default level.
             fun level(key: String, model: String, old: String?) = when {
                 key in changes -> changes[key]
@@ -307,6 +307,8 @@ class Session(
                     else -> s.titleReasoning
                 },
                 searchModel = if ("search_model" in changes) changes["search_model"] else s.searchModel,
+                readingModel = if ("reading_model" in changes) changes["reading_model"] else s.readingModel,
+                readingSupported = s.readingSupported,
                 currency = s.currency,
             ).let { n ->
                 // Searches fall back to the title model, then the chat model: a new model
@@ -316,6 +318,11 @@ class Session(
                         "search_reasoning" in changes -> changes["search_reasoning"]
                         n.searchModelUsed != s.searchModelUsed -> null
                         else -> s.searchReasoning
+                    },
+                    readingReasoning = when {
+                        "reading_reasoning" in changes -> changes["reading_reasoning"]
+                        n.readingModelUsed != s.readingModelUsed -> null
+                        else -> s.readingReasoning
                     },
                 )
             }
@@ -746,9 +753,10 @@ class Session(
         object : ChatBackend {
             override suspend fun conversations() = server { it.conversations() }
             override suspend fun conversation(id: Long) = server { it.conversation(id) }
-            override suspend fun chat(conversationId: Long?, message: String) = server { it.chat(conversationId, message) }
-            override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit) =
-                server { it.chatStream(conversationId, message, onEvent) }
+            override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>) =
+                server { it.chat(conversationId, message, attachments) }
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit) =
+                server { it.chatStream(conversationId, message, attachments, onEvent) }
             override suspend fun rename(id: Long, title: String) = server { it.renameConversation(id, title) }
             override suspend fun delete(id: Long) = server { it.deleteConversation(id) }
             override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }
@@ -799,7 +807,7 @@ class Session(
         private object NoChats : ChatBackend {
             override suspend fun conversations() = emptyList<ConversationSummary>()
             override suspend fun conversation(id: Long): Conversation = throw ServerError(404, "conversation_not_found", null)
-            override suspend fun chat(conversationId: Long?, message: String): ChatReply = throw ServerError(503, "agent_unavailable", null)
+            override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>): ChatReply = throw ServerError(503, "agent_unavailable", null)
             override suspend fun rename(id: Long, title: String) {}
             override suspend fun delete(id: Long) {}
             override suspend fun file(conversationId: Long, fileId: Long): ByteArray = throw ServerError(404, "file_not_found", null)

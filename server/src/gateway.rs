@@ -44,6 +44,15 @@ pub struct Message {
     /// them (`url_citation`). Read, never stored or sent.
     #[serde(default, skip_serializing)]
     pub annotations: Option<serde_json::Value>,
+    /// Content in parts (text, an image, a file), sent in place of
+    /// `content` when set: for the file reader's own requests. Never read
+    /// back, stored or replayed.
+    #[serde(
+        rename = "content",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parts: Option<Vec<serde_json::Value>>,
 }
 
 impl Message {
@@ -56,6 +65,7 @@ impl Message {
     pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             annotations: None,
+            parts: None,
             role: "tool".into(),
             content: Some(content.into()),
             tool_calls: None,
@@ -67,6 +77,7 @@ impl Message {
     fn text(role: &str, text: impl Into<String>) -> Self {
         Self {
             annotations: None,
+            parts: None,
             role: role.into(),
             content: Some(text.into()),
             tool_calls: None,
@@ -148,6 +159,9 @@ pub struct ChatRequest {
     /// How hard a reasoning model thinks; the model's default if None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
+    /// OpenRouter plugins, such as `file-parser` for PDFs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<serde_json::Value>,
 }
 
 /// OpenRouter's `reasoning` parameter, effort only: it maps the level to a
@@ -725,6 +739,7 @@ impl StreamAssembler {
             choices: vec![Choice {
                 message: Message {
                     annotations: None,
+                    parts: None,
                     role: "assistant".into(),
                     content: (!self.content.is_empty()).then_some(self.content),
                     tool_calls: (!calls.is_empty()).then_some(calls),
@@ -822,6 +837,7 @@ mod tests {
             max_tokens: Some(50),
             temperature: None,
             reasoning: None,
+            plugins: Vec::new(),
         }
     }
 
@@ -1140,6 +1156,7 @@ data: [DONE]\n\n";
             max_tokens: None,
             temperature: None,
             reasoning: None,
+            plugins: Vec::new(),
         };
         let got = Mutex::new(String::new());
         let r = g

@@ -17,9 +17,10 @@ import kotlinx.coroutines.launch
 interface ChatBackend {
     suspend fun conversations(): List<ConversationSummary>
     suspend fun conversation(id: Long): Conversation
-    suspend fun chat(conversationId: Long?, message: String): ChatReply
+    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList()): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
-    suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply = chat(conversationId, message)
+    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), onEvent: (TurnEvent) -> Unit): ChatReply =
+        chat(conversationId, message, attachments)
     suspend fun rename(id: Long, title: String)
     suspend fun delete(id: Long)
     suspend fun file(conversationId: Long, fileId: Long): ByteArray
@@ -57,6 +58,8 @@ data class Pending(
     /** The conversation it went to; null for a new one. */
     val conversationId: Long?,
     val message: String,
+    /** Files sent with it. */
+    val attachments: List<Attachment> = emptyList(),
     /** Why it failed, in words; null while Nuo is answering. */
     val error: String? = null,
     /** Chat isn't set up: the way out is Settings, not trying again. */
@@ -161,6 +164,38 @@ class Chats(
     /** What is typed, kept across conversations and rotation. */
     var draft by mutableStateOf("")
 
+    /** Files waiting in the typing box, to go with the next message. */
+    var attachments: List<Attachment> by mutableStateOf(emptyList())
+        private set
+
+    /** Picked files still being read off the phone; the message waits for them. */
+    var readingFiles by mutableStateOf(0)
+
+    /**
+     * Adds files to the next message, up to [MaxAttachments] files and
+     * [MaxAttachmentTotal] in all; the same file twice is kept once. Says why,
+     * when some were left out.
+     */
+    fun attach(files: List<Attachment>): String? {
+        var kept = attachments
+        var problem: String? = null
+        for (f in files) {
+            if (f in kept) continue
+            when {
+                kept.size >= MaxAttachments -> problem = problem ?: "A message can carry $MaxAttachments files at most."
+                kept.sumOf { it.size } + f.size > MaxAttachmentTotal ->
+                    problem = problem ?: "${f.name} didn't fit: a message's files can weigh 30 MB together."
+                else -> kept = kept + f
+            }
+        }
+        attachments = kept
+        return problem
+    }
+
+    fun detach(file: Attachment) {
+        attachments = attachments - file
+    }
+
     /** A rename or delete that didn't work, for the menu to say. Cleared by the next one. */
     var notice: String? by mutableStateOf(null)
         private set
@@ -258,21 +293,23 @@ class Chats(
     /** Sends [text] to the conversation on screen. False if it can't go now. */
     fun send(text: String): Boolean {
         val message = text.trim()
-        if (message.isEmpty() || !canSend) return false
-        sendTo(openId, message, after = exchanges.lastOrNull()?.turnId ?: -1)
+        val files = attachments
+        if ((message.isEmpty() && files.isEmpty()) || !canSend || readingFiles > 0) return false
+        attachments = emptyList()
+        sendTo(openId, message, files, after = exchanges.lastOrNull()?.turnId ?: -1)
         return true
     }
 
-    private fun sendTo(to: Long?, message: String, after: Long) {
+    private fun sendTo(to: Long?, message: String, files: List<Attachment>, after: Long) {
         val p = Pending(
-            ++nextPending, to, message, after = after,
+            ++nextPending, to, message, files, after = after,
             known = if (to == null) (list as? ChatListState.Loaded)?.chats?.map { it.id }?.toSet().orEmpty() else emptySet(),
         )
         pending = p
         live = Live(p.id)
         val here = scope
         launch({ e -> failed(p, e) }) {
-            val reply = backend.chatStream(to, message) { e ->
+            val reply = backend.chatStream(to, message, files) { e ->
                 // Heard on the network's thread; taken in on this scope's, in order. Gone once the app locks.
                 here.launch { live?.takeIf { it.pendingId == p.id }?.let { live = it.with(e) } }
             }
@@ -280,7 +317,7 @@ class Chats(
                 pending = null
                 live = null
             }
-            land(to, reply, p.id)
+            land(to, reply, p)
         }
     }
 
@@ -296,14 +333,14 @@ class Chats(
             return
         }
         pending = null
-        sendTo(p.conversationId, p.message, after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after)
+        sendTo(p.conversationId, p.message, p.attachments, after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after)
     }
 
     /** Drops the failed message, putting its text back where it can be edited. Not while it may still be answered. */
     fun discard() {
         val p = pending?.takeIf { it.error != null && !it.lost } ?: return
         pending = null
-        keep(p.message)
+        keep(p.message, p.attachments)
     }
 
     fun rename(id: Long, newTitle: String) {
@@ -504,6 +541,8 @@ class Chats(
         live = null
         landed = emptyMap()
         draft = ""
+        attachments = emptyList()
+        readingFiles = 0
         notice = null
         memories = MemoriesState.Loading
         files.clear()
@@ -567,8 +606,13 @@ class Chats(
     private fun answered(c: Conversation, p: Pending): Exchange? =
         c.exchanges.firstOrNull { it.turnId > p.after && it.message == p.message }
 
-    private suspend fun land(to: Long?, reply: ChatReply, pendingId: Long) {
-        landed = landed + (reply.exchange.turnId to pendingId)
+    private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
+        landed = landed + (reply.exchange.turnId to p.id)
+        // The files sent are already here: no need to fetch them back to show them.
+        reply.exchange.uploads.zip(p.attachments).forEach { (f, a) ->
+            if (files.size >= 32) files.clear()
+            files[reply.conversationId to f.id] = a.bytes
+        }
         // Still looking at that conversation (or the new one it became): show the answer there, once.
         if (openId == to && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
@@ -594,14 +638,24 @@ class Chats(
     private fun dropFailed() {
         val p = pending?.takeIf { it.error != null && !it.lost } ?: return
         pending = null
-        keep(p.message)
+        keep(p.message, p.attachments)
     }
 
-    private fun keep(text: String) {
+    private fun keep(text: String, sent: List<Attachment> = emptyList()) {
+        if (sent.isNotEmpty()) {
+            val waiting = attachments
+            attachments = emptyList()
+            attach(sent + waiting)
+        }
         draft = if (draft.isBlank()) text else if (draft.contains(text)) draft else "$text\n\n$draft"
     }
 
     companion object {
+        /** Files one message may carry. */
+        const val MaxAttachments = 10
+
+        /** The most the files of one message may weigh together; the server takes no more. */
+        const val MaxAttachmentTotal = 30 * 1024 * 1024
         private const val WatchEveryMs = 5_000L
         /** About six minutes: longer than the server lets a turn run. */
         private const val WatchTries = 72
@@ -625,6 +679,10 @@ class Chats(
             e is ServerError && e.code == "conversation_busy" -> "Nuo is still answering an earlier message here. This chat will update when it's done."
             e is ServerError && e.code == "conversation_not_found" -> "This conversation is gone from the server."
             e is ServerError && e.code == "bad_request" -> "The server couldn't take that message. It may be too long."
+            e is ServerError && e.code == "invalid_attachment" -> e.detail?.replaceFirstChar { it.uppercase() }?.let { "Couldn't send the files: $it." } ?: "The server couldn't take those files."
+            e is ServerError && e.code == "http_413" -> "The server couldn't take files this large. If it hasn't been updated lately, update it to the latest version."
+            // A server from before files in chat refuses a message that carries some.
+            e is ServerError && e.code == "http_422" -> "The server couldn't take that message. If it had files, update your server to the latest version."
             e is ServerError && e.code in setOf("invalid_memory", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."

@@ -50,6 +50,7 @@ impl Agent {
             // Some providers refuse a temperature while the model thinks.
             temperature: (!thinking).then_some(0.2),
             reasoning: Reasoning::effort(self.cfg.title_reasoning.as_deref()),
+            plugins: Vec::new(),
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
             Ok(Ok(r)) => r,

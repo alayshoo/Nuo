@@ -13,6 +13,7 @@ pub mod lenient;
 pub mod memory_tools;
 pub mod prompt;
 pub mod python_tool;
+pub mod read_file;
 pub mod skills;
 pub mod title;
 pub mod tools;
@@ -244,6 +245,9 @@ pub struct Turn {
     /// Versions of memories this turn wrote.
     #[serde(skip)]
     pub memory_versions: Vec<i64>,
+    /// What the file reader found during this turn, kept with the conversation.
+    #[serde(skip)]
+    pub file_texts: Vec<read_file::FileText>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -415,6 +419,7 @@ impl Agent {
                 max_tokens: Some(self.max_tokens()),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
+                plugins: Vec::new(),
             };
             emit(TurnEvent::Round { round });
             let on_text = |piece: Streamed<'_>| {
@@ -551,6 +556,7 @@ impl Agent {
             skills_loaded: ctx.skills_loaded,
             proposals: ctx.proposals,
             memory_versions: ctx.memory_versions,
+            file_texts: ctx.read_files,
         })
     }
 
@@ -580,6 +586,7 @@ impl Agent {
             if !parts.is_empty() {
                 out.push(Message {
                     annotations: None,
+                    parts: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: Some(parts.join("\n\n")),
@@ -867,6 +874,7 @@ mod tests {
             Message::tool_result("c1", r#"{"stdout":"42"}"#),
             Message {
                 annotations: None,
+                parts: None,
                 reasoning: None,
                 role: "assistant".into(),
                 content: Some("It's 42.".into()),

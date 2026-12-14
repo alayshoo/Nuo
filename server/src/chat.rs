@@ -33,6 +33,17 @@ pub const MIGRATIONS: &[&str] = &[
     )",
     crate::proposals::MIGRATION,
     crate::memory::MIGRATION,
+    // Files the person sent with their message, as opposed to files a turn wrote.
+    "ALTER TABLE files ADD COLUMN uploaded INTEGER NOT NULL DEFAULT 0",
+    // What the file reader found in a sent file, so it is read (and paid for) once.
+    "CREATE TABLE file_texts (
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL,
+        how TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (conversation_id, digest)
+    )",
 ];
 
 const CONVERSATIONS: &str = "
@@ -93,11 +104,126 @@ pub fn media_type(name: &str) -> &'static str {
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("pdf") => "application/pdf",
         Some("csv") => "text/csv",
         Some("json") => "application/json",
         Some("txt" | "md") => "text/plain",
         _ => "application/octet-stream",
     }
+}
+
+/// The extension a sent file's type calls for, for the types the app sends
+/// and the reader knows: `media_type` reads the type back from it.
+fn extension_for(media_type: &str) -> Option<&'static str> {
+    Some(match media_type {
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "text/csv" => "csv",
+        "text/plain" => "txt",
+        "application/json" => "json",
+        _ => return None,
+    })
+}
+
+/// A name for a file the person sent, safe for the Python sandbox
+/// (`python::valid_file_name`) and not in `taken` (which it joins):
+/// accents dropped, other characters as `_`, the extension its type calls
+/// for, and `-2`, `-3`... before the extension when the name is in use.
+pub fn upload_name(raw: &str, ty: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean = |part: &str| {
+        let mut out = String::new();
+        for c in part.chars() {
+            let c = fold(c);
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+                out.push(c);
+            } else if !out.ends_with('_') {
+                out.push('_');
+            }
+        }
+        out.trim_matches(['.', '_', '-']).to_string()
+    };
+    let (mut stem, mut ext) = match base.rsplit_once('.') {
+        Some((s, e))
+            if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            (clean(s), e.to_ascii_lowercase())
+        }
+        _ => (clean(base), String::new()),
+    };
+    if let Some(want) = extension_for(ty)
+        && media_type(&format!("x.{ext}")) != ty
+    {
+        // No extension, or one that says another type: keep it in the name.
+        if !ext.is_empty() {
+            stem = format!("{stem}_{ext}");
+        }
+        ext = want.to_string();
+    }
+    if stem.is_empty() {
+        stem = "file".into();
+    }
+    let with = |stem: &str, n: usize| {
+        let suffix = if n > 1 {
+            format!("-{n}")
+        } else {
+            String::new()
+        };
+        let tail = if ext.is_empty() {
+            suffix
+        } else {
+            format!("{suffix}.{ext}")
+        };
+        // Within the sandbox's 100 bytes: the stem gives way (it is ASCII by now).
+        let room = 100usize.saturating_sub(tail.len()).max(1);
+        format!("{}{tail}", &stem[..stem.len().min(room)])
+    };
+    let mut n = 1;
+    let mut name = with(&stem, n);
+    while taken.contains(&name) {
+        n += 1;
+        name = with(&stem, n);
+    }
+    taken.insert(name.clone());
+    name
+}
+
+/// A Latin letter without its accent; anything else as it is.
+fn fold(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'A',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'É' | 'È' | 'Ê' | 'Ë' => 'E',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
+        'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'O',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'Ú' | 'Ù' | 'Û' | 'Ü' => 'U',
+        'ç' => 'c',
+        'Ç' => 'C',
+        'ñ' => 'n',
+        'Ñ' => 'N',
+        'ß' => 's',
+        c => c,
+    }
+}
+
+/// Names of files in the conversation, of every version: a sent file
+/// takes none of them.
+pub fn file_names(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    conn.prepare("SELECT DISTINCT name FROM files WHERE conversation_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect()
 }
 
 fn now_ms() -> i64 {
@@ -145,6 +271,24 @@ fn tool_calls_column(
 /// result of each `propose_changes` call is the proposal's status as it is
 /// now, so the model knows whether the user approved it.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
+    // The files sent with each message, so the model knows they are there.
+    let mut sent: std::collections::HashMap<i64, Vec<(String, usize)>> = Default::default();
+    for row in conn
+        .prepare(
+            "SELECT turn_id, name, length(bytes) FROM files
+             WHERE conversation_id = ?1 AND uploaded = 1 ORDER BY id",
+        )?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+    {
+        let (turn, name, size) = row?;
+        sent.entry(turn).or_default().push((name, size as usize));
+    }
     // Keyed by turn too: some providers reuse call ids across turns.
     let proposals: std::collections::HashMap<(i64, String), String> =
         crate::proposals::of_conversation(conn, id)?
@@ -165,16 +309,22 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         let tool_call_id: Option<String> = r.get(3)?;
         let content: Option<String> = r.get(1)?;
         let turn_id: i64 = r.get(4)?;
+        let role: String = r.get(0)?;
         let content = match tool_call_id
             .as_ref()
             .and_then(|c| proposals.get(&(turn_id, c.clone())))
         {
             Some(status) => Some(status.clone()),
+            None if role == "user" => match sent.get(&turn_id) {
+                Some(files) => Some(with_uploads(content.as_deref().unwrap_or(""), files)),
+                None => content,
+            },
             None => content,
         };
         Ok(Message {
             annotations: None,
-            role: r.get(0)?,
+            parts: None,
+            role,
             content,
             tool_calls: tool_calls_column(2, tool_calls)?,
             tool_call_id,
@@ -184,6 +334,43 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         })
     })?
     .collect()
+}
+
+/// A user message as the model sees it: what was typed, then the files sent
+/// with it (`(name, bytes)`), so it knows to open them.
+pub fn with_uploads(message: &str, files: &[(String, usize)]) -> String {
+    let list = files
+        .iter()
+        .map(|(name, size)| format!("{name} ({})", human_size(*size)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = format!(
+        "[Files sent with this message: {list}. Open them with read_file; Python sees them in /work/data.]"
+    );
+    if message.trim().is_empty() {
+        note
+    } else {
+        format!("{message}\n\n{note}")
+    }
+}
+
+fn human_size(bytes: usize) -> String {
+    match bytes {
+        b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1_000_000.0),
+        b if b >= 1_000 => format!("{} KB", b / 1_000),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// What the file reader already found in this conversation's files, by
+/// digest: `(how, text)`.
+pub fn file_texts(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<std::collections::HashMap<String, (String, String)>> {
+    conn.prepare("SELECT digest, how, text FROM file_texts WHERE conversation_id = ?1")?
+        .query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect()
 }
 
 /// The skills a conversation has loaded.
@@ -237,6 +424,8 @@ pub struct SavedTurn {
     pub turn_id: i64,
     /// Ids of the turn's files, in the order of `Turn::files`.
     pub file_ids: Vec<i64>,
+    /// The files sent with the message, as stored, in the order given.
+    pub uploads: Vec<StoredFile>,
     /// The changes it proposed, waiting for the user.
     pub proposals: Vec<crate::proposals::Proposal>,
     /// The changes it made to memories.
@@ -246,10 +435,12 @@ pub struct SavedTurn {
 /// Save a finished turn and the user message that started it, creating the
 /// conversation when `conversation_id` is None, named `title` or, without
 /// one, the message's first line. One transaction.
+#[allow(clippy::too_many_arguments)]
 pub fn save_turn(
     conn: &Connection,
     conversation_id: Option<i64>,
     user_message: &str,
+    uploads: &[File],
     title: Option<&str>,
     model: &str,
     started_at: i64,
@@ -269,7 +460,13 @@ pub fn save_turn(
             tx.execute(
                 "INSERT INTO conversations (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
                 params![
-                    title.map_or_else(|| title_from(user_message), str::to_owned),
+                    title.map_or_else(
+                        || match uploads.first() {
+                            Some(f) if user_message.trim().is_empty() => f.name.clone(),
+                            _ => title_from(user_message),
+                        },
+                        str::to_owned
+                    ),
                     now
                 ],
             )?;
@@ -343,27 +540,54 @@ pub fn save_turn(
     crate::memory::attach_to_turn(&tx, &turn.memory_versions, conversation_id, turn_id)?;
     let memory_changes = crate::memory::changes_in_turn(&tx, turn_id)?;
 
-    let mut file_ids = Vec::with_capacity(turn.files.len());
-    for f in &turn.files {
+    // Sent files first: a file a turn wrote under the same name is newer.
+    let insert_file = |f: &File, uploaded: bool| -> rusqlite::Result<i64> {
         tx.execute(
-            "INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at, uploaded)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 conversation_id,
                 turn_id,
                 f.name,
                 media_type(&f.name),
                 f.bytes,
-                now
+                now,
+                uploaded
             ],
         )?;
-        file_ids.push(tx.last_insert_rowid());
+        Ok(tx.last_insert_rowid())
+    };
+    let uploads = uploads
+        .iter()
+        .map(|f| {
+            Ok(StoredFile {
+                id: insert_file(f, true)?,
+                turn_id,
+                name: f.name.clone(),
+                media_type: media_type(&f.name).to_string(),
+                size: f.bytes.len() as i64,
+                uploaded: true,
+            })
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let file_ids = turn
+        .files
+        .iter()
+        .map(|f| insert_file(f, false))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for t in &turn.file_texts {
+        tx.execute(
+            "INSERT OR REPLACE INTO file_texts (conversation_id, digest, how, text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![conversation_id, t.digest, t.how, t.text, now],
+        )?;
     }
     tx.commit()?;
     Ok(SavedTurn {
         conversation_id,
         turn_id,
         file_ids,
+        uploads,
         proposals,
         memory_changes,
     })
@@ -430,6 +654,8 @@ pub struct StoredFile {
     pub name: String,
     pub media_type: String,
     pub size: i64,
+    /// Sent by the person with their message, rather than written by a turn.
+    pub uploaded: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -472,6 +698,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 turn_id: r.get(1)?,
                 message: Message {
                     annotations: None,
+                    parts: None,
                     role: r.get(2)?,
                     content: r.get(3)?,
                     tool_calls: tool_calls_column(4, tool_calls)?,
@@ -509,7 +736,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let files = conn
         .prepare(
-            "SELECT id, turn_id, name, media_type, length(bytes)
+            "SELECT id, turn_id, name, media_type, length(bytes), uploaded
              FROM files WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -519,6 +746,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 name: r.get(2)?,
                 media_type: r.get(3)?,
                 size: r.get(4)?,
+                uploaded: r.get(5)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -598,7 +826,7 @@ mod tests {
     #[test]
     fn unreadable_tool_calls_are_an_error_not_a_silent_gap() {
         let c = db();
-        let id = save_turn(&c, None, "hi", None, "m", 0, &turn("hello", vec![]))
+        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &turn("hello", vec![]))
             .unwrap()
             .conversation_id;
         c.execute(
@@ -617,6 +845,7 @@ mod tests {
             messages: vec![
                 Message {
                     annotations: None,
+                    parts: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: None,
@@ -634,6 +863,7 @@ mod tests {
                 Message::tool_result("c1", "{\"stdout\":\"42\"}"),
                 Message {
                     annotations: None,
+                    parts: None,
                     reasoning: None,
                     role: "assistant".into(),
                     content: Some(reply.into()),
@@ -663,6 +893,7 @@ mod tests {
             skills_loaded: vec![],
             proposals: vec![],
             memory_versions: vec![],
+            file_texts: vec![],
         }
     }
 
@@ -678,12 +909,12 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.skills_loaded = vec!["finance".into()];
-        let id = save_turn(&c, None, "hi", None, "m", 0, &t)
+        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &t)
             .unwrap()
             .conversation_id;
         // Loading it again later changes nothing.
-        save_turn(&c, Some(id), "again", None, "m", 1, &t).unwrap();
-        let other = save_turn(&c, None, "x", None, "m", 0, &turn("ok", vec![]))
+        save_turn(&c, Some(id), "again", &[], None, "m", 1, &t).unwrap();
+        let other = save_turn(&c, None, "x", &[], None, "m", 0, &turn("ok", vec![]))
             .unwrap()
             .conversation_id;
         assert_eq!(
@@ -705,11 +936,11 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", None, "m", 0, &t)
+        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t)
             .unwrap()
             .conversation_id;
         // The next turn's call reuses the id "c1", for another tool.
-        save_turn(&c, Some(id), "b", None, "m", 1, &turn("ok", vec![])).unwrap();
+        save_turn(&c, Some(id), "b", &[], None, "m", 1, &turn("ok", vec![])).unwrap();
         let h = history(&c, id).unwrap();
         let results: Vec<_> = h
             .iter()
@@ -731,6 +962,7 @@ mod tests {
             &c,
             None,
             "What is 6 × 7?\nThanks",
+            &[],
             None,
             "m",
             1,
@@ -742,6 +974,7 @@ mod tests {
             &c,
             Some(id),
             "And doubled?",
+            &[],
             None,
             "m",
             2,
@@ -781,6 +1014,7 @@ mod tests {
             &c,
             None,
             "a",
+            &[],
             None,
             "m",
             1,
@@ -792,6 +1026,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            &[],
             None,
             "m",
             2,
@@ -805,6 +1040,7 @@ mod tests {
             &c,
             Some(id),
             "c",
+            &[],
             None,
             "m",
             3,
@@ -839,6 +1075,7 @@ mod tests {
             &c,
             None,
             "a",
+            &[],
             None,
             "m",
             1,
@@ -855,6 +1092,77 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 0, "{table}");
         }
+    }
+
+    #[test]
+    fn sent_files_get_safe_unique_names_that_say_their_type() {
+        let mut taken = std::collections::BTreeSet::from(["payslip.pdf".to_string()]);
+        let mut name = |raw: &str, ty: &str| upload_name(raw, ty, &mut taken);
+        assert_eq!(name("payslip.pdf", "application/pdf"), "payslip-2.pdf");
+        assert_eq!(name("payslip.pdf", "application/pdf"), "payslip-3.pdf");
+        assert_eq!(
+            name("Receita Farmácia.JPEG", "image/jpeg"),
+            "Receita_Farmacia.jpeg"
+        );
+        assert_eq!(name("scan", "application/pdf"), "scan.pdf");
+        assert_eq!(
+            name("statement.bin", "application/pdf"),
+            "statement_bin.pdf"
+        );
+        assert_eq!(name("../../etc/passwd", "text/plain"), "passwd.txt");
+        assert_eq!(name(".hidden.csv", "text/csv"), "hidden.csv");
+        assert_eq!(name("日本.png", "image/png"), "file.png");
+        assert_eq!(name("", "image/png"), "file-2.png");
+        assert_eq!(name("notes.xlsx", "application/vnd.ms-excel"), "notes.xlsx");
+        let long = name(&format!("{}.pdf", "a".repeat(300)), "application/pdf");
+        assert_eq!(long.len(), 100);
+        for n in &taken {
+            assert!(crate::python::valid_file_name(n), "{n}");
+        }
+        assert_eq!(media_type("Receita_Farmacia.jpeg"), "image/jpeg");
+    }
+
+    #[test]
+    fn sent_files_are_listed_for_the_model_and_kept_apart() {
+        let c = db();
+        let uploads = vec![file("receipt.jpg", &[1, 2, 3])];
+        let mut t = turn("ok", vec![file("chart.png", &[9])]);
+        t.file_texts = vec![crate::agent::read_file::FileText {
+            digest: "d1".into(),
+            how: "vision".into(),
+            text: "Total 27.15".into(),
+        }];
+        let saved = save_turn(&c, None, "", &uploads, None, "m", 0, &t).unwrap();
+        assert_eq!(saved.uploads.len(), 1);
+        assert!(saved.uploads[0].uploaded);
+        // Named from its file when nothing was typed and no title came.
+        assert_eq!(list(&c).unwrap()[0].title, "receipt.jpg");
+        let id = saved.conversation_id;
+        let h = history(&c, id).unwrap();
+        assert_eq!(
+            h[0].content.as_deref(),
+            Some(
+                "[Files sent with this message: receipt.jpg (3 bytes). Open them with read_file; Python sees them in /work/data.]"
+            )
+        );
+        let conv = get(&c, id).unwrap().unwrap();
+        let sent: Vec<_> = conv
+            .files
+            .iter()
+            .map(|f| (f.name.as_str(), f.uploaded))
+            .collect();
+        assert_eq!(sent, [("receipt.jpg", true), ("chart.png", false)]);
+        assert_eq!(
+            file_texts(&c, id).unwrap()["d1"],
+            ("vision".to_string(), "Total 27.15".to_string())
+        );
+        assert_eq!(
+            file_names(&c, id).unwrap().into_iter().collect::<Vec<_>>(),
+            ["chart.png", "receipt.jpg"]
+        );
+        // Gone with the conversation.
+        delete(&c, id).unwrap();
+        assert!(file_texts(&c, id).unwrap().is_empty());
     }
 
     #[test]

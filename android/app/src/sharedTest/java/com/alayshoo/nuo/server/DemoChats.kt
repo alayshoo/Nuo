@@ -175,6 +175,57 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             ),
         )
         summaries += ConversationSummary(30, "Fixed or variable mortgage", daysAgo(2), daysAgo(2), 1, 0.011)
+        // Files the person sent: a payslip read for its text, a receipt photo read by a model that sees.
+        val payslip = buildJsonObject {
+            put("name", JsonPrimitive(PAYSLIP))
+            put("pages", JsonPrimitive(2))
+            put(
+                "text",
+                JsonPrimitive(
+                    "Payslip, November 2026\nGross pay 3,450.00\nIRS withholding (21.5%) -741.75\n" +
+                        "Social security (11%) -379.50\nMeal allowance 211.20\nNet pay 2,539.95",
+                ),
+            )
+        }
+        val receipt = buildJsonObject {
+            put("name", JsonPrimitive(RECEIPT))
+            put(
+                "text",
+                JsonPrimitive(
+                    "A pharmacy receipt, Farmácia Central, 4 Dec 2026.\nIbuprofen 400mg 4.95\nVitamin D 9.80\n" +
+                        "Prescription (ref. 2231) 12.40\nTotal 27.15 EUR, NIF 245 118 903 printed at the bottom.",
+                ),
+            )
+        }
+        conversations[40] = Conversation(
+            40, "Payslip and a pharmacy receipt",
+            listOf(
+                Exchange(
+                    40, "Here's my November payslip and a pharmacy receipt. Is the tax taken right, and can I claim the receipt?",
+                    thoughts = emptyList(),
+                    tools = listOf(
+                        ToolUse(READ_FILE, buildJsonObject { put("name", JsonPrimitive(PAYSLIP)) }, payslip.toString(), true, null, 380),
+                        ToolUse(READ_FILE, buildJsonObject { put("name", JsonPrimitive(RECEIPT)) }, receipt.toString(), true, null, 3_100),
+                    ),
+                    reply = """
+                        Your payslip looks right. **€741.75** was withheld for IRS on **€3,450** gross, which is 21.5%, the rate for your bracket in 2026.
+
+                        The receipt counts as a health expense, as long as your NIF was on it, and it was:
+
+                        - **€27.15** in all, with the prescription at €12.40
+                        - 15% of it comes back in your tax return, about **€4.07**
+
+                        Check that it shows up on e-Fatura as health by February.
+                    """.trimIndent(),
+                    stop = Stop.Done, files = emptyList(), costUsd = 0.007, model = "anthropic/claude-sonnet-5.5",
+                    uploads = listOf(
+                        ChatFile(41, PAYSLIP, "application/pdf", 184_320, uploaded = true),
+                        ChatFile(RECEIPT_ID, RECEIPT, "image/jpeg", 412_000, uploaded = true),
+                    ),
+                ),
+            ),
+        )
+        summaries += ConversationSummary(40, "Payslip and a pharmacy receipt", daysAgo(0, 3), daysAgo(0, 3), 1, 0.007)
         listOf(
             "Weekly budget check-in" to daysAgo(0, 5), "Electricity bill jump" to daysAgo(1), "Holiday savings plan" to daysAgo(3),
             "Subscriptions to cancel" to daysAgo(4), "Splitting the rent" to daysAgo(12), "Emergency fund target" to daysAgo(16),
@@ -207,24 +258,33 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     override suspend fun revertRecord(id: Long) = agent.revert(id)
 
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
-    override suspend fun chatStream(conversationId: Long?, message: String, onEvent: (TurnEvent) -> Unit): ChatReply {
+    override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit): ChatReply {
         onEvent(TurnEvent.Round(1))
+        if (attachments.isNotEmpty()) {
+            // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
+            attachments.forEachIndexed { i, a ->
+                onEvent(TurnEvent.ToolStart(1, "read$i", READ_FILE, buildJsonObject { put("name", JsonPrimitive(a.name)) }))
+                if (i == attachments.lastIndex) hold?.await()
+                onEvent(TurnEvent.ToolEnd("read$i", true, null, """{"name":"${a.name}","text":"…"}"""))
+            }
+            return chat(conversationId, message, attachments)
+        }
         if ("Euribor" in message) {
             // A search still running while the reply is held: "Searching the web".
             onEvent(TurnEvent.ToolStart(1, "search", WEB_SEARCH, buildJsonObject { put("query", JsonPrimitive("12-month Euribor today")) }))
             hold?.await()
             onEvent(TurnEvent.ToolEnd("search", true, null, """{"answer":"About 2.3%.","sources":[]}"""))
-            return chat(conversationId, message)
+            return chat(conversationId, message, attachments)
         }
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
         onEvent(TurnEvent.Round(2))
         onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
-        return chat(conversationId, message)
+        return chat(conversationId, message, attachments)
     }
 
-    override suspend fun chat(conversationId: Long?, message: String): ChatReply {
+    override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val id = conversationId ?: (summaries.maxOf { it.id } + 1)
         val exchange = Exchange(
@@ -232,6 +292,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
             "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out.",
             Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
         )
         val before = conversations[id]
         conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange)
@@ -250,7 +311,38 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
         summaries.removeAll { it.id == id }
     }
 
-    override suspend fun file(conversationId: Long, fileId: Long): ByteArray = throw ServerError(404, "file_not_found", null)
+    override suspend fun file(conversationId: Long, fileId: Long): ByteArray =
+        if (fileId == RECEIPT_ID) receiptPhoto else throw ServerError(404, "file_not_found", null)
+
+    /** Files as the person would pick them, for screenshots that put them in the typing box. */
+    fun picked(): List<Attachment> = listOf(
+        Attachment(RECEIPT, "image/jpeg", receiptPhoto),
+        Attachment("bank_statement_nov.pdf", "application/pdf", ByteArray(248_000)),
+    )
+
+    /** A photo of a receipt on a table, drawn: thin paper, lines of print, a total. */
+    private val receiptPhoto: ByteArray by lazy {
+        val bitmap = android.graphics.Bitmap.createBitmap(600, 800, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(0xFF8A7560.toInt())
+        val paper = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF6F2EA.toInt() }
+        canvas.save()
+        canvas.rotate(-4f, 300f, 400f)
+        canvas.drawRect(140f, 60f, 470f, 760f, paper)
+        val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF4A4642.toInt(); strokeWidth = 7f }
+        listOf(110f to 0.8f, 140f to 0.5f, 220f to 0.9f, 260f to 0.7f, 300f to 0.85f, 340f to 0.6f, 420f to 0.9f, 480f to 0.4f, 640f to 0.7f)
+            .forEach { (y, len) -> canvas.drawLine(170f, y, 170f + 270f * len, y, ink) }
+        ink.strokeWidth = 12f
+        canvas.drawLine(170f, 540f, 440f, 540f, ink)
+        canvas.restore()
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+        out.toByteArray()
+    }
 }
 
 private const val WEB_SEARCH = "web_search"
+private const val READ_FILE = "read_file"
+private const val PAYSLIP = "payslip_nov_2026.pdf"
+private const val RECEIPT = "receipt.jpg"
+private const val RECEIPT_ID = 42L
