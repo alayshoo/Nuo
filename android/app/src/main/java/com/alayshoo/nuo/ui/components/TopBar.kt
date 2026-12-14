@@ -13,25 +13,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 
-private val TopBarHeight = 64.dp
+/** The row the burger and title sit in, right under the status bar. */
+private val TopBarHeight = 48.dp
 
-/** Solid background ends here, just under the title. */
-private val TopSolid = 52.dp
+/** The bar's solid band, a little deeper than its row, so the title has room below it too. */
+private val TopSolid = 60.dp
 
-/** Then fades out over this distance; messages only reach it once scrolled. */
-private val TopFade = 24.dp
-
-/** Where the bar's fade ends. The first message starts just below, so at rest nothing sits under it. */
-val TopBarBottom = TopSolid + TopFade
+/** Where content starts at rest: just under the bar's hard edge, with a little air. */
+val TopBarBottom = TopSolid + 10.dp
 
 /**
- * Burger and the conversation's generated title, over a gradient from the
- * background colour to transparent, so messages fade out as they scroll under.
+ * Burger and the screen's title on a solid band of the background colour,
+ * ending in a hard edge that content scrolls under.
  */
 @Composable
 fun NuoTopBar(
@@ -42,18 +39,11 @@ fun NuoTopBar(
     /** Controls on the right end, such as an edit pencil. */
     actions: @Composable () -> Unit = {},
 ) {
-    val surface = MaterialTheme.colorScheme.surface
     Box(
         Modifier
             .fillMaxWidth()
-            .height(TopBarBottom)
-            .background(
-                Brush.verticalGradient(
-                    0f to surface,
-                    TopSolid / TopBarBottom to surface,
-                    1f to surface.copy(alpha = 0f),
-                ),
-            ),
+            .height(TopSolid)
+            .background(MaterialTheme.colorScheme.surface),
     ) {
         Row(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
