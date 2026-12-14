@@ -20,15 +20,16 @@ class LedgerCacheTest {
 
     @Test
     fun opensWhatItSealed() {
-        val back = LedgerSeal.open(key, LedgerSeal.seal(key, CachedLedger(json, "CHF")))
+        val back = LedgerSeal.open(key, LedgerSeal.seal(key, CachedLedger(json, "CHF", 1_765_000_000_000)))
         assertNotNull(back)
         assertEquals(json, back!!.json)
         assertEquals("CHF", back.currency)
+        assertEquals(1_765_000_000_000, back.savedAt)
     }
 
     @Test
     fun anotherKeyOrATamperedFileReadsAsNone() {
-        val blob = LedgerSeal.seal(key, CachedLedger(json, "EUR"))
+        val blob = LedgerSeal.seal(key, CachedLedger(json, "EUR", 1_765_000_000_000))
         assertNull(LedgerSeal.open(ByteArray(32) { 7 }, blob))
         assertNull(LedgerSeal.open(key, blob.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }))
         assertNull(LedgerSeal.open(key, ByteArray(5)))
@@ -41,7 +42,7 @@ class LedgerCacheTest {
     fun unlockShowsTheKeptLedgerWhenTheServerIsAway() = runBlocking {
         val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + one)
-        val cache = MemoryLedgerCache().apply { write(key, CachedLedger(json, "EUR")) }
+        val cache = MemoryLedgerCache().apply { write(key, CachedLedger(json, "EUR", 1_765_000_000_000)) }
         val store = MemoryCredentialStore("http://127.0.0.1:9", Credentials("token", key.copyOf()))
         val session = Session(store, JvmArgon2, scope, cache = cache)
         kotlinx.coroutines.withContext(one) { session.start(); session.unlock() }
@@ -49,7 +50,10 @@ class LedgerCacheTest {
         val finance = session.finance
         assertTrue(finance.toString().take(200), finance is FinanceState.Loaded)
         assertEquals("Current", (finance as FinanceState.Loaded).ledger.products.single().name)
-        assertNotNull(session.error)
+        // Said in the header's warning, not over the screen.
+        assertNotNull(session.syncProblem)
+        assertNull(session.error)
+        assertEquals(1_765_000_000_000L, session.ledgerAsOf)
 
         // Forgetting the server forgets the ledger kept for it.
         kotlinx.coroutines.withContext(one) { session.forget() }

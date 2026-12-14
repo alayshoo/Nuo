@@ -21,6 +21,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextAlign
+import com.alayshoo.nuo.ui.components.NuoButton
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -162,6 +174,86 @@ private fun Tick(color: Color, modifier: Modifier) {
         val part = Path()
         measure.getSegment(0f, measure.length * drawn.value, part, true)
         drawPath(part, color, style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/**
+ * What went wrong with the last sync, opened from the warning over a dimmed
+ * screen: why, how old the ledger on screen is, and a way to try again.
+ */
+@Composable
+fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    // Kept while it closes, so the card doesn't empty on its way out.
+    var shown by remember { mutableStateOf(problem) }
+    if (problem != null) shown = problem
+    androidx.activity.compose.BackHandler(enabled = visible, onBack = onDismiss)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            )
+        }
+        AnimatedVisibility(
+            visible,
+            enter = fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.9f),
+            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.95f),
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 28.dp)
+                    .widthIn(max = 400.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(colors.surface)
+                    .clickable(remember { MutableInteractionSource() }, indication = null) {}
+                    .testTag("sync-problem")
+                    .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.size(52.dp).background(colors.errorContainer, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(26.dp), tint = colors.onErrorContainer)
+                }
+                Spacer(Modifier.height(18.dp))
+                Text("Couldn't sync", style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text(shown.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    asOf?.let { "What you see is from your last sync, ${since(it)}." } ?: "What you see is from your last sync.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(24.dp))
+                NuoButton("Try again", { onDismiss(); onRetry() })
+                Text(
+                    "Close",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                )
+            }
+        }
+    }
+}
+
+/** "today at 14:05", "yesterday at 09:12", or "on 3 Dec at 18:40". */
+private fun since(epochMs: Long, now: java.time.LocalDate = java.time.LocalDate.now()): String {
+    val at = java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault())
+    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+    return when (at.toLocalDate()) {
+        now -> "today at $time"
+        now.minusDays(1) -> "yesterday at $time"
+        else -> "on ${at.format(java.time.format.DateTimeFormatter.ofPattern(if (at.year == now.year) "d MMM" else "d MMM yyyy"))} at $time"
     }
 }
 

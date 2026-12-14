@@ -14,8 +14,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/** The ledger as the server last sent it, and the main currency it was shown in. */
-class CachedLedger(val json: JsonObject, val currency: String)
+/** The ledger as the server last sent it, the main currency it was shown in, and when it came (epoch ms). */
+class CachedLedger(val json: JsonObject, val currency: String, val savedAt: Long)
 
 /**
  * The last ledger fetched, kept on the phone so the Finance tab opens on it
@@ -39,6 +39,7 @@ object LedgerSeal {
     fun seal(masterKey: ByteArray, ledger: CachedLedger): ByteArray {
         val plain = buildJsonObject {
             put("currency", ledger.currency)
+            put("saved_at", ledger.savedAt)
             put("ledger", ledger.json)
         }.toString().toByteArray()
         val iv = ByteArray(IvLength).also(random::nextBytes)
@@ -55,7 +56,7 @@ object LedgerSeal {
         }
         return try {
             val o = Json.parseToJsonElement(plain.decodeToString()).jsonObject
-            CachedLedger(o.getValue("ledger").jsonObject, o.getValue("currency").jsonPrimitive.content)
+            CachedLedger(o.getValue("ledger").jsonObject, o.getValue("currency").jsonPrimitive.content, o["saved_at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L)
         } catch (e: Exception) {
             null
         }

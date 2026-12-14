@@ -101,11 +101,15 @@ fun FinanceScreen(
     onOpen: (Widget) -> Unit = {},
     sync: LedgerSync = LedgerSync.Synced,
     onSync: () -> Unit = {},
+    /** Why the last sync failed, and when the ledger on screen came from the server. */
+    syncProblem: String? = null,
+    ledgerAsOf: Long? = null,
 ) {
     val data = remember(ledger, period) { Analytics(ledger, period) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var adding by rememberSaveable { mutableStateOf(false) }
+    var explaining by rememberSaveable { mutableStateOf(false) }
     var rootTop by remember { mutableFloatStateOf(0f) }
 
     BackHandler(enabled = editing) { onEditing(false) }
@@ -147,8 +151,10 @@ fun FinanceScreen(
             title = if (editing) "Arrange widgets" else "Finance",
             onOpenMenu = { onEditing(false); onOpenMenu() },
             // While arranging, Done takes this corner.
-            actions = { if (!editing) SyncBadge(sync, onSync, Modifier.offset(x = 10.dp)) },
+            // The warning opens what went wrong; otherwise a tap syncs again.
+            actions = { if (!editing) SyncBadge(sync, { if (sync == LedgerSync.Failed && syncProblem != null) explaining = true else onSync() }, Modifier.offset(x = 10.dp)) },
         )
+
         AnimatedVisibility(
             editing,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
@@ -166,6 +172,7 @@ fun FinanceScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
+        SyncProblem(explaining && syncProblem != null, syncProblem, ledgerAsOf, onRetry = onSync, onDismiss = { explaining = false })
         AddWidgetSheet(
             visible = adding,
             ledger = ledger,

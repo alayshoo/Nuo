@@ -97,6 +97,12 @@ class Session(
         private set
     var sync: LedgerSync by mutableStateOf(LedgerSync.Syncing)
         internal set
+    /** Why the last sync failed, in words for the user. */
+    var syncProblem: String? by mutableStateOf(null)
+        internal set
+    /** When the ledger on screen came from the server (epoch ms), if known. */
+    var ledgerAsOf: Long? by mutableStateOf(null)
+        internal set
     var settings: ServerSettings? by mutableStateOf(null)
         private set
     /** Why the settings couldn't be loaded, if they couldn't. */
@@ -276,6 +282,8 @@ class Session(
         masterKey = null
         finance = FinanceState.Loading
         sync = LedgerSync.Syncing
+        syncProblem = null
+        ledgerAsOf = null
         resync?.cancel()
         resync = null
         settings = null
@@ -688,7 +696,7 @@ class Session(
         val key = masterKey?.copyOf() ?: return
         val cached = withContext(Dispatchers.IO) {
             try {
-                cache.read(key)?.let { LedgerJson.parse(it.json, currency = it.currency) }
+                cache.read(key)?.let { it.savedAt to LedgerJson.parse(it.json, currency = it.currency) }
             } catch (e: Exception) {
                 null
             } finally {
@@ -696,7 +704,8 @@ class Session(
             }
         } ?: return
         if (gen != generation || finance is FinanceState.Loaded) return
-        finance = FinanceState.Loaded(cached)
+        finance = FinanceState.Loaded(cached.second)
+        ledgerAsOf = cached.first.takeIf { it > 0 }
         followCurrency()
     }
 
@@ -705,7 +714,7 @@ class Session(
         val key = masterKey?.copyOf() ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                cache.write(key, CachedLedger(json, currency))
+                cache.write(key, CachedLedger(json, currency, System.currentTimeMillis()))
             } catch (e: Exception) {
                 // Only a head start is lost: the next open waits on the server instead.
             } finally {
@@ -743,15 +752,14 @@ class Session(
         // Fetched before a change made here: it would undo it, so fetch again.
         if (edits != editsBefore) return loadFinance()
         sync = if (loaded is FinanceState.Loaded) LedgerSync.Synced else LedgerSync.Failed
-        // A refresh that fails keeps the ledger on screen, and says why.
-        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) {
-            error = loaded.message
-            return
-        }
+        syncProblem = (loaded as? FinanceState.Failed)?.message
+        // A refresh that fails keeps the ledger on screen; the warning in the header says why.
+        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) return
         finance = loaded
         followCurrency()
         if (loaded is FinanceState.Loaded) {
             loadedAt = System.currentTimeMillis()
+            ledgerAsOf = loadedAt
             json?.let { keepCached(it, currency) }
         }
     }
