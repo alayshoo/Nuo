@@ -54,21 +54,16 @@ fun Modifier.revealDown(streaming: Boolean, bleed: Dp = 20.dp): Modifier {
     val height = remember { mutableFloatStateOf(0f) }
     val seeded = remember { mutableStateOf(false) }
     LaunchedEffect(edge) {
-        var was = 0f
         snapshotFlow { height.floatValue to writing }.collectLatest { (h, stillWriting) ->
-            if (h == 0f) {
-                // The answer emptied while Nuo used a tool: what it writes next starts from the top again.
-                if (stillWriting && was > 0f) edge.snapTo(0f)
-                was = h
-                return@collectLatest
-            }
+            // Not measured yet. (When Nuo calls a tool the answer leaves the screen, so what it writes next
+            // comes on as a new answer and fades in from the top if it has only just begun.)
+            if (h == 0f) return@collectLatest
             if (!seeded.value) {
                 // First measured. Just begun (a line or two) while Nuo writes: fade it in. More than that was
                 // written before it came into view, so it shows as it is.
                 edge.snapTo(if (stillWriting && h <= band) 0f else h + band)
                 seeded.value = true
             }
-            was = h
             // Once written, the answer is shown in full for good, even if it re-wraps as it lands.
             if (!stillWriting) { edge.snapTo(Float.POSITIVE_INFINITY); return@collectLatest }
             // Past the bottom by a whole band, so the last line ends fully shown, not half faded.
