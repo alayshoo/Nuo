@@ -179,7 +179,7 @@ fun ChatScreen(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
     ) { take(it) }
 
-    // The conversation scrolls underneath the top bar, which fades it out.
+    // The conversation scrolls underneath the top bar, under its hard edge.
     Box(modifier.fillMaxSize()) {
         when {
             chats.opening -> Notice(NuoMood.Working, "Opening the conversation", null, ballSeed)

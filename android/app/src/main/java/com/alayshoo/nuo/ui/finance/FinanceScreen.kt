@@ -161,7 +161,7 @@ fun FinanceScreen(
             editing,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.8f),
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 16.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 16.dp),
         ) {
             Text(
                 "Done",

@@ -232,7 +232,7 @@ private fun ConnectPage(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(com.alayshoo.nuo.ui.components.TopBarHeight).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) NuoIconButton(R.drawable.ic_back, "Back", onClick = onBack)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
