@@ -240,7 +240,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
 
     Column(modifier.fillMaxSize().background(colors.surface).testTag("proposal-review")) {
         // Its own bar: the way back to the chat points the way the chat went.
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(com.alayshoo.nuo.ui.components.TopBarHeight).padding(start = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             com.alayshoo.nuo.ui.components.NuoIconButton(
                 R.drawable.ic_back, "Back to the chat", onClick = onClose,
                 modifier = Modifier.graphicsLayer { rotationZ = 180f },
