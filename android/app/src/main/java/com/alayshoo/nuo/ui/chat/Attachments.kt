@@ -225,10 +225,21 @@ private fun image(name: String, type: String, bytes: ByteArray): Attachment {
         val bitmap = decode(bytes, max = MaxImageSide * 2) ?: throw AttachmentProblem("Couldn't read $name as a picture.")
         val scale = minOf(1f, MaxImageSide.toFloat() / maxOf(bitmap.width, bitmap.height))
         val matrix = upright(bytes).apply { postScale(scale, scale) }
-        val drawn = if (!matrix.isIdentity) {
+        val turned = if (!matrix.isIdentity) {
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         } else {
             bitmap
+        }
+        // A JPEG has no transparency: what was clear goes on white, not black.
+        val drawn = if (turned.hasAlpha()) {
+            Bitmap.createBitmap(turned.width, turned.height, Bitmap.Config.ARGB_8888).also {
+                val canvas = android.graphics.Canvas(it)
+                canvas.drawColor(android.graphics.Color.WHITE)
+                canvas.drawBitmap(turned, 0f, 0f, null)
+                if (turned !== bitmap) turned.recycle()
+            }
+        } else {
+            turned
         }
         val out = ByteArrayOutputStream()
         drawn.compress(Bitmap.CompressFormat.JPEG, 88, out)

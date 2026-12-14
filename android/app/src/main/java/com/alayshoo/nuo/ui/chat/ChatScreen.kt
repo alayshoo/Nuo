@@ -138,6 +138,7 @@ fun ChatScreen(
         if (uris.isEmpty()) return
         // Sending waits until these are read, so they go with the message they were picked for.
         chats.readingFiles++
+        val gen = chats.generation
         scope.launch {
             val problems = mutableListOf<String>()
             try {
@@ -160,9 +161,11 @@ fun ChatScreen(
                     }
                 }
                 // Counted here, after reading, so two quick picks can't go past the limits together.
+                // Files picked before the app locked don't come back after it.
+                if (gen != chats.generation) return@launch
                 chats.attach(read)?.let { problems += it }
             } finally {
-                chats.readingFiles--
+                if (gen == chats.generation) chats.readingFiles--
             }
             attachProblem = problems.firstOrNull()
         }

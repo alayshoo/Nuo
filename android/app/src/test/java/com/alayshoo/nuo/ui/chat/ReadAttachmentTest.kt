@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,5 +37,19 @@ class ReadAttachmentTest {
         assertEquals(400, bounds.outHeight)
         val exif = ExifInterface(sent.bytes.inputStream())
         assertNull(exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE))
+    }
+
+    @Test
+    fun aLargeClearPngGoesOnWhite() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File(context.cacheDir, "chart.png")
+        // Wider than is sent, and clear: it has to become a JPEG.
+        file.outputStream().use { Bitmap.createBitmap(2100, 20, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val sent = readAttachment(context, Uri.fromFile(file))
+        assertEquals("chart.jpg", sent.name)
+        val pixel = BitmapFactory.decodeByteArray(sent.bytes, 0, sent.bytes.size).getPixel(5, 5)
+        // White, give or take what JPEG does to it.
+        val channels = listOf(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel), android.graphics.Color.blue(pixel))
+        assertTrue("$channels", channels.all { it >= 245 })
     }
 }

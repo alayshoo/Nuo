@@ -542,6 +542,7 @@ class Chats(
         landed = emptyMap()
         draft = ""
         attachments = emptyList()
+        readingFiles = 0
         notice = null
         memories = MemoriesState.Loading
         files.clear()

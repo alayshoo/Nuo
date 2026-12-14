@@ -32,19 +32,18 @@ use crate::{
     python::File,
 };
 
-/// The most text one call returns: well under the cut the agent loop makes
-/// to long tool results, so nothing is lost between parts.
-pub const PAGE_CHARS: usize = 12_000;
+/// The most text one call returns: under the cut the agent loop makes to
+/// long tool results even once quotes and line breaks are escaped twice over.
+pub const PAGE_CHARS: usize = 8_000;
 /// Files larger than this aren't sent to be read.
 pub const MAX_READ_BYTES: usize = 20 * 1024 * 1024;
 /// A PDF whose text has fewer letters and digits than this is taken to be a
 /// scan, and read again with OCR.
 const MIN_TEXT_CHARS: usize = 80;
-/// Room for the picture's transcription, and the reasoning some models do
-/// first.
+/// Room for the picture's transcription.
 const IMAGE_MAX_TOKENS: u32 = 8_000;
 /// The model only has to acknowledge a parsed PDF; the text comes back in
-/// the response's annotations. Room for models that reason first.
+/// the response's annotations. It isn't asked to reason for that.
 const PDF_MAX_TOKENS: u32 = 1_000;
 
 /// What a picture is read with (`prompts/readPrompt.md`).
@@ -84,6 +83,20 @@ impl ReadFile {
 
     /// One reading request: the file and what to do with it.
     fn request(&self, parts: Vec<Value>, max_tokens: u32, plugins: Vec<Value>) -> ChatRequest {
+        // Parsing a PDF needs no thought (the parser does the work), and a
+        // thinking budget wouldn't fit its small reply. A picture's reading
+        // gets the level chosen, with room for the thinking on top.
+        let (reasoning, max_tokens) = match self.cfg.reasoning.as_deref() {
+            Some(level) if plugins.is_empty() => (
+                Reasoning::effort(Some(level)),
+                if level == "none" {
+                    max_tokens
+                } else {
+                    max_tokens + super::MAX_TOKENS_REASONING
+                },
+            ),
+            _ => (None, max_tokens),
+        };
         let mut message = Message::user(String::new());
         message.content = None;
         message.parts = Some(parts);
@@ -93,13 +106,17 @@ impl ReadFile {
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
             temperature: None,
-            reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
+            reasoning,
             plugins,
         }
     }
 
     /// Sends one request, counting its cost with the turn.
-    async fn ask(&self, ctx: &mut TurnContext, request: ChatRequest) -> Result<Message, ToolError> {
+    async fn ask(
+        &self,
+        ctx: &mut TurnContext,
+        request: ChatRequest,
+    ) -> Result<crate::gateway::Choice, ToolError> {
         let response = self.model.chat(&request).await.map_err(|e| {
             tracing::warn!(error = %e, "reading a file failed");
             ToolError::Failed(format!("the file couldn't be read: {e}"))
@@ -110,7 +127,6 @@ impl ReadFile {
             .choices
             .into_iter()
             .next()
-            .map(|c| c.message)
             .ok_or_else(|| ToolError::Failed("the reader sent nothing back".into()))
     }
 
@@ -129,10 +145,10 @@ impl ReadFile {
             }}),
         ];
         let plugins = vec![json!({"id": "file-parser", "pdf": {"engine": engine}})];
-        let message = self
+        let choice = self
             .ask(ctx, self.request(parts, PDF_MAX_TOKENS, plugins))
             .await?;
-        Ok(parsed_text(message.annotations.as_ref()))
+        Ok(parsed_text(choice.message.annotations.as_ref()))
     }
 
     /// The whole text of `file`, and how it was read.
@@ -179,10 +195,17 @@ impl ReadFile {
                     "url": format!("data:{media};base64,{}", STANDARD.encode(&file.bytes)),
                 }}),
             ];
-            let message = self
+            let choice = self
                 .ask(ctx, self.request(parts, IMAGE_MAX_TOKENS, Vec::new()))
                 .await?;
-            let text = message
+            // A transcription cut short would be kept as if whole: better to say so.
+            if choice.finish_reason.as_deref() == Some("length") {
+                return Err(ToolError::Failed(
+                    "the picture holds more than the reading model could write out at once".into(),
+                ));
+            }
+            let text = choice
+                .message
                 .content
                 .as_deref()
                 .map(str::trim)
@@ -403,6 +426,10 @@ mod tests {
     }
 
     fn tool(replies: Vec<Value>) -> (Arc<Fake>, ReadFile) {
+        tool_reasoning(replies, None)
+    }
+
+    fn tool_reasoning(replies: Vec<Value>, reasoning: Option<&str>) -> (Arc<Fake>, ReadFile) {
         let fake = Arc::new(Fake {
             replies: Mutex::new(replies),
             seen: Mutex::default(),
@@ -411,7 +438,7 @@ mod tests {
             fake.clone(),
             ReadConfig {
                 model: "g/eyes".into(),
-                reasoning: None,
+                reasoning: reasoning.map(String::from),
             },
         );
         (fake, tool)
@@ -539,26 +566,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_pictures_are_read_with_reasoning_and_a_cut_off_one_isnt_kept() {
+        let text = "Payslip November 2026. Gross pay 3,450.00. IRS withholding 741.75. Social security 379.50. Net pay 2,539.95.";
+        let (fake, tool) = tool_reasoning(
+            vec![
+                parsed(text, 0.0),
+                json!({
+                    "model": "g/eyes",
+                    "choices": [{"message": {"role": "assistant", "content": "Total 27"}, "finish_reason": "length"}],
+                    "usage": {"prompt_tokens": 1200, "completion_tokens": 30, "cost": 0.001}
+                }),
+            ],
+            Some("low"),
+        );
+        let mut ctx = ctx(vec![
+            ("payslip.pdf", b"%PDF-1.7 ..."),
+            ("receipt.jpg", &[0xff, 0xd8, 0xff, 0xe0]),
+        ]);
+        tool.call(&mut ctx, json!({"name": "payslip.pdf"}))
+            .await
+            .unwrap();
+        let err = tool
+            .call(&mut ctx, json!({"name": "receipt.jpg"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("more than the reading model"));
+        assert_eq!(ctx.read_files.len(), 1);
+        let seen = fake.seen.lock().unwrap().clone();
+        // The parser's request asks for no thinking; the picture's has room for it.
+        assert!(seen[0].get("reasoning").is_none());
+        assert_eq!(seen[0]["max_tokens"], PDF_MAX_TOKENS);
+        assert_eq!(seen[1]["reasoning"]["effort"], "low");
+        assert_eq!(
+            seen[1]["max_tokens"],
+            IMAGE_MAX_TOKENS + crate::agent::MAX_TOKENS_REASONING
+        );
+    }
+
+    #[tokio::test]
     async fn text_is_read_as_it_is_and_paged() {
         let (fake, tool) = tool(vec![]);
-        let long = "a,b\n".repeat(4_000);
+        let long = "a,b\n".repeat(5_000);
         let mut ctx = ctx(vec![("t.csv", long.as_bytes())]);
         let first = tool.call(&mut ctx, json!({"name": "t.csv"})).await.unwrap();
         assert_eq!(first["how"], "text");
-        assert_eq!(first["total_chars"], 16_000);
+        assert_eq!(first["total_chars"], 20_000);
         assert_eq!(first["text"].as_str().unwrap().len(), PAGE_CHARS);
         assert_eq!(first["next_offset"], PAGE_CHARS);
         let rest = tool
             .call(&mut ctx, json!({"name": "t.csv", "offset": PAGE_CHARS}))
             .await
             .unwrap();
-        assert_eq!(rest["text"].as_str().unwrap().len(), 4_000);
-        assert!(rest.get("next_offset").is_none());
+        assert_eq!(rest["next_offset"], 2 * PAGE_CHARS);
+        let last = tool
+            .call(&mut ctx, json!({"name": "t.csv", "offset": 2 * PAGE_CHARS}))
+            .await
+            .unwrap();
+        assert_eq!(last["text"].as_str().unwrap().len(), 4_000);
+        assert!(last.get("next_offset").is_none());
         // Text costs nothing and isn't kept.
         assert!(fake.seen.lock().unwrap().is_empty());
         assert!(ctx.read_files.is_empty());
         assert!(matches!(
-            tool.call(&mut ctx, json!({"name": "t.csv", "offset": 16_000}))
+            tool.call(&mut ctx, json!({"name": "t.csv", "offset": 20_000}))
                 .await,
             Err(ToolError::InvalidArguments(_))
         ));
