@@ -93,7 +93,7 @@ class Shots {
      * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
     private val kept = setOf(
-        "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "chat_light_answered", "chat_dark_answered",
+        "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
         "pages_light_menu", "pages_light_transactions",
@@ -483,6 +483,40 @@ class Shots {
         route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchReasoning
         advance(2_000)
         save("search_reasoning")
+    }
+
+    /** An answer streaming in: the newest lines fade in from the top down while the list stays put. */
+    @Test
+    fun chatStreaming() {
+        looperTime = true
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        val pieces = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        demoChats.writing = pieces
+        compose.onNodeWithTag("composer").performTextInput("What's my savings rate this year?")
+        advance(500)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_200)
+        val answer = "So far this year you kept 18% of what came in: 41,200 in, 33,800 out, 7,400 kept. " +
+            "That is up from 12% over the same months last year, mostly because rent stopped rising in March " +
+            "and eating out fell by about a third.\n\n" +
+            "The best month was June, at 31%, when the bonus came in and nothing large went out. The weakest " +
+            "was August, at 2%, with the holiday and the car's service in the same few weeks.\n\n" +
+            "If you keep to the pace of the last three months, you'd end the year near 20%, which would cover " +
+            "the emergency fund goal by November."
+        val words = answer.split(" ")
+        var frame = 0
+        words.chunked(3).forEachIndexed { i, chunk ->
+            pieces.trySend(chunk.joinToString(" ") + " ")
+            advance(80)
+            if (i % 2 == 1) save("stream_${"%03d".format(frame++)}")
+        }
+        pieces.close()
+        repeat(12) { advance(100); save("stream_${"%03d".format(frame++)}") }
+        demoChats.writing = null
+        advance(3_000)
+        save("stream_landed")
     }
 
     /** Chat without a model set up: the message stays, with the way to Settings; and a suggestion sent from a new chat. */

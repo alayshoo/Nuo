@@ -15,6 +15,9 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
      */
     var hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
+    /** When set, the answer is written from what is sent here, piece by piece, until it is closed. */
+    var writing: kotlinx.coroutines.channels.Channel<String>? = null
+
     private val now = System.currentTimeMillis()
     private fun daysAgo(d: Int, hours: Int = 0) = now - d * 86_400_000L - hours * 3_600_000L
 
@@ -280,7 +283,8 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
         onEvent(TurnEvent.Round(2))
-        onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
+        writing?.let { pieces -> for (piece in pieces) onEvent(TurnEvent.Text(2, piece)) }
+            ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
         return chat(conversationId, message, attachments)
     }
 

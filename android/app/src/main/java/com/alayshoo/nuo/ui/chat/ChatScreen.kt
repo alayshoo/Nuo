@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -427,10 +428,11 @@ private fun NuoMessage(
         }
         AnimatedVisibility(
             visible = turn.answer != null,
-            enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(Settle),
-            exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(SettleFast),
+            // No sliding open: the text fades in from the top down as it is written, and nothing else moves.
+            enter = EnterTransition.None,
+            exit = fadeOut(motion.fastEffectsSpec()),
         ) {
-            Markdown(turn.answer.orEmpty())
+            Markdown(turn.answer.orEmpty(), Modifier.revealDown(streaming = turn.working))
         }
         turn.files.forEach { f ->
             Spacer(Modifier.height(12.dp))
