@@ -94,7 +94,7 @@ class Shots {
      */
     private val kept = setOf(
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
-        "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top",
+        "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
         "pages_light_menu", "pages_light_transactions",
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
@@ -577,6 +577,36 @@ class Shots {
             compose.onNodeWithContentDescription("Back").performClick()
             advance(3_000)
         }
+    }
+
+    /** The sync mark opposite the title: syncing, synced, and out of reach. */
+    @Test
+    fun financeSync() {
+        val session = demo()
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { session }, initial = Destination.Finance, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        session.sync = com.alayshoo.nuo.server.LedgerSync.Syncing
+        advance(3_000)
+        compose.onNodeWithContentDescription("Syncing with your server").assertExists()
+        save("finance_sync_syncing")
+        session.sync = com.alayshoo.nuo.server.LedgerSync.Synced
+        // The pill closing into a disc, then the tick drawing itself.
+        repeat(14) { advance(50); save("sync_frame_${"%02d".format(it)}") }
+        advance(1_000)
+        compose.onNodeWithContentDescription("Up to date. Sync again").assertExists()
+        save("finance_sync_synced")
+        session.sync = com.alayshoo.nuo.server.LedgerSync.Failed
+        session.syncProblem = "Couldn't reach the server. Check the address, and that Tailscale is on."
+        session.ledgerAsOf = java.time.LocalDate.now().atTime(8, 42).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        advance(1_000)
+        save("finance_sync_failed")
+        compose.onNodeWithTag("sync").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Couldn't sync").assertExists()
+        save("finance_sync_problem")
+        compose.onNodeWithText("Close").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Couldn't sync").assertDoesNotExist()
     }
 
     /** Arranging widgets: held from the dock, a widget mid-drag, a resize, and the picker. */

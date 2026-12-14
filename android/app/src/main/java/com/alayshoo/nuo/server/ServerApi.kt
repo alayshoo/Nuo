@@ -128,7 +128,10 @@ class ServerApi(address: String, var token: String? = null) {
     suspend fun updateSettings(changes: Map<String, String?>): ServerSettings =
         parseSettings(request("PATCH", "/v1/settings", JsonObject(changes.mapValues { (_, v) -> v?.let(::JsonPrimitive) ?: JsonNull })).jsonObject)
 
-    suspend fun ledger(currency: String = "EUR"): Ledger = LedgerJson.parse(request("GET", "/v1/finance/ledger").jsonObject, currency = currency)
+    suspend fun ledger(currency: String = "EUR"): Ledger = LedgerJson.parse(ledgerJson(), currency = currency)
+
+    /** The ledger as the server sends it, to keep on the phone as well as show. */
+    suspend fun ledgerJson(): JsonObject = request("GET", "/v1/finance/ledger").jsonObject
 
     suspend fun createGoal(name: String, target: BigDecimal, currency: String, series: Series): Goal =
         LedgerJson.goal(

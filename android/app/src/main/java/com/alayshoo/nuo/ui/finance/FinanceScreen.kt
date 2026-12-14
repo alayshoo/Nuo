@@ -68,6 +68,7 @@ import com.alayshoo.nuo.finance.Period
 import com.alayshoo.nuo.finance.money
 import com.alayshoo.nuo.finance.moneyDelta
 import com.alayshoo.nuo.finance.percent
+import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
 import com.alayshoo.nuo.ui.theme.NuoPalette
@@ -98,11 +99,19 @@ fun FinanceScreen(
     period: Period = Period.Year,
     onPeriod: (Period) -> Unit = {},
     onOpen: (Widget) -> Unit = {},
+    sync: LedgerSync = LedgerSync.Synced,
+    onSync: () -> Unit = {},
+    /** Why the last sync failed, and when the ledger on screen came from the server. */
+    syncProblem: String? = null,
+    ledgerAsOf: Long? = null,
 ) {
     val data = remember(ledger, period) { Analytics(ledger, period) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var adding by rememberSaveable { mutableStateOf(false) }
+    var explaining by rememberSaveable { mutableStateOf(false) }
+    // Synced meanwhile: the explanation closes, and a later failure doesn't open it by itself.
+    androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
     var rootTop by remember { mutableFloatStateOf(0f) }
 
     BackHandler(enabled = editing) { onEditing(false) }
@@ -140,7 +149,14 @@ fun FinanceScreen(
                 ) { WidgetBody(it, data) }
             }
         }
-        NuoTopBar(title = if (editing) "Arrange widgets" else "Finance", onOpenMenu = { onEditing(false); onOpenMenu() })
+        NuoTopBar(
+            title = if (editing) "Arrange widgets" else "Finance",
+            onOpenMenu = { onEditing(false); onOpenMenu() },
+            // While arranging, Done takes this corner.
+            // The warning opens what went wrong; otherwise a tap syncs again.
+            actions = { if (!editing) SyncBadge(sync, { if (sync == LedgerSync.Failed && syncProblem != null) explaining = true else onSync() }, Modifier.offset(x = 10.dp)) },
+        )
+
         AnimatedVisibility(
             editing,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
@@ -158,6 +174,7 @@ fun FinanceScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
+        SyncProblem(explaining && syncProblem != null, syncProblem, ledgerAsOf, onRetry = onSync, onDismiss = { explaining = false })
         AddWidgetSheet(
             visible = adding,
             ledger = ledger,

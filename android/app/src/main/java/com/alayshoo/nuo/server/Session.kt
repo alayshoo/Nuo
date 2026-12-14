@@ -17,11 +17,15 @@ import com.alayshoo.nuo.finance.Transaction
 import com.alayshoo.nuo.finance.TxKind
 import com.alayshoo.nuo.finance.Ledger
 import com.alayshoo.nuo.ui.theme.Series
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.math.BigDecimal
 
 /** Where the app is with its server. Every screen before the app itself is one of these. */
@@ -54,6 +58,16 @@ sealed interface FinanceState {
     data class Failed(val message: String) : FinanceState
 }
 
+/** How the ledger on screen stands against the server's. */
+enum class LedgerSync {
+    /** A fresh ledger is on its way; what is on screen may be the one kept on the phone. */
+    Syncing,
+    /** What is on screen is what the server sent last. */
+    Synced,
+    /** The server couldn't be reached: what is on screen is the one kept on the phone. */
+    Failed,
+}
+
 /**
  * The phone's side of the server: connecting, setting up or pairing, unlocking,
  * and the finance data. The screens read its state and call its actions; every
@@ -65,6 +79,8 @@ class Session(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     /** Shows the fingerprint, face or screen-lock prompt; true if the user got through. */
     var authenticate: suspend (title: String) -> Boolean = { true },
+    /** The last ledger fetched, kept on the phone so the Finance tab opens on it at once. */
+    private val cache: LedgerCache = MemoryLedgerCache(),
 ) {
     var phase: Phase by mutableStateOf(Phase.Starting)
         private set
@@ -82,6 +98,14 @@ class Session(
         private set
     var finance: FinanceState by mutableStateOf(FinanceState.Loading)
         private set
+    var sync: LedgerSync by mutableStateOf(LedgerSync.Syncing)
+        internal set
+    /** Why the last sync failed, in words for the user. */
+    var syncProblem: String? by mutableStateOf(null)
+        internal set
+    /** When the ledger on screen came from the server (epoch ms), if known. */
+    var ledgerAsOf: Long? by mutableStateOf(null)
+        internal set
     var settings: ServerSettings? by mutableStateOf(null)
         private set
     /** Why the settings couldn't be loaded, if they couldn't. */
@@ -103,6 +127,7 @@ class Session(
      * started before checks it before writing anything back, so a load still
      * in flight can't refill a locked app or unlock the server again.
      */
+    @Volatile
     private var generation = 0
 
     /** Picks up where the phone left off. */
@@ -203,14 +228,15 @@ class Session(
 
     /** Fetches the ledger again if it is more than a few minutes old. */
     fun refreshIfStale() {
-        if (System.currentTimeMillis() - loadedAt > 5 * 60_000) refresh()
+        // A fetch already on its way (as just after unlocking) is fresh enough.
+        if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
     }
 
     private var loadedAt = 0L
 
     /** Fetches the ledger again. */
     fun refresh() {
-        if (phase != Phase.Ready) return
+        if (phase != Phase.Ready || demoMode) return
         scope.launch { loadFinance() }
     }
 
@@ -244,6 +270,8 @@ class Session(
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
+        // The ledger kept on the phone goes too, after any write already on its way.
+        scope.launch(cacheWriter) { runCatching { cache.clear() } }
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
         closeLocally()
@@ -260,6 +288,11 @@ class Session(
         masterKey?.fill(0)
         masterKey = null
         finance = FinanceState.Loading
+        sync = LedgerSync.Syncing
+        syncProblem = null
+        ledgerAsOf = null
+        resync?.cancel()
+        resync = null
         settings = null
         settingsError = null
         busy = false
@@ -452,6 +485,8 @@ class Session(
         } else {
             settings = server { it.updateSettings(mapOf("currency" to code)) }
             loadFinance()
+            // The figures are still in the old currency: say so, rather than relabel them.
+            if (sync == LedgerSync.Failed) throw IllegalStateException(syncProblem ?: "Couldn't fetch the ledger in $code.")
         }
         updateLedger { it.copy(currency = code) }
         onDone()
@@ -625,6 +660,14 @@ class Session(
 
     private fun updateLedger(change: (Ledger) -> Ledger) {
         edits++
+        // Once the changes settle, fetch the ledger again, so the one kept on the phone has them.
+        if (!demoMode && phase == Phase.Ready) {
+            resync?.cancel()
+            resync = scope.launch {
+                kotlinx.coroutines.delay(ResyncAfterMs)
+                loadFinance()
+            }
+        }
         // A demo works out goals as the server would: any change can move what a goal has saved.
         (finance as? FinanceState.Loaded)?.let { finance = FinanceState.Loaded(change(it.ledger).let { l -> if (demoMode) GoalMath.recompute(l) else l.valued() }) }
         followCurrency()
@@ -650,37 +693,107 @@ class Session(
         masterKey = key
         phase = Phase.Ready
         // In the background: the app is open already, and actions shouldn't wait on a ledger of a few MB.
+        // The one kept on the phone shows meanwhile, if there is one.
+        scope.launch { showCached() }
         scope.launch { loadFinance() }
         chats.refreshList()
     }
 
+    /** Shows the ledger kept on the phone, unless the server's came first. */
+    private suspend fun showCached() {
+        val gen = generation
+        val key = masterKey?.copyOf() ?: return
+        val cached = withContext(Dispatchers.IO) {
+            try {
+                cache.read(key)?.let { it.savedAt to LedgerJson.parse(it.json, currency = it.currency) }
+            } catch (e: Exception) {
+                null
+            } finally {
+                key.fill(0)
+            }
+        } ?: return
+        if (gen != generation || finance is FinanceState.Loaded) return
+        finance = FinanceState.Loaded(cached.second)
+        ledgerAsOf = cached.first.takeIf { it > 0 }
+        followCurrency()
+    }
+
+    /** Keeps what the server sent on the phone, for the next time the app opens. */
+    private fun keepCached(json: JsonObject, currency: String) {
+        val key = masterKey?.copyOf() ?: return
+        val gen = generation
+        val savedAt = System.currentTimeMillis()
+        scope.launch(cacheWriter) {
+            try {
+                // Locked or forgotten since: nothing more is written.
+                if (gen == generation) cache.write(key, CachedLedger(json, currency, savedAt))
+            } catch (e: Exception) {
+                // Only a head start is lost: the next open waits on the server instead.
+            } finally {
+                key.fill(0)
+            }
+        }
+    }
+
+    /** A fetch after changes made here, so the ledger kept on the phone has them too. */
+    private var resync: kotlinx.coroutines.Job? = null
+
+    /** One fetch at a time, so overlapping refreshes can't finish out of order. */
+    private val fetching = Mutex()
+
+    /** Writes and clears of the ledger kept on the phone, one at a time and in order. */
+    private val cacheWriter = Dispatchers.IO.limitedParallelism(1)
+
     private suspend fun loadFinance() {
+        // Asked for before a lock or sign-out: by the time its turn comes, it is not wanted.
+        val gen = generation
+        fetching.withLock { if (gen == generation) fetchLedger() }
+    }
+
+    private suspend fun fetchLedger() {
         val gen = generation
         val editsBefore = edits
         // A refresh keeps showing the old ledger while the new one comes.
         if (finance !is FinanceState.Loaded) finance = FinanceState.Loading
+        sync = LedgerSync.Syncing
+        var json: JsonObject? = null
+        var currency = "EUR"
         val loaded = try {
             // The main currency first: the ledger's totals are shown in it.
             // Without settings, the last main currency known still gets the ledger.
-            val s = try { server { it.settings() } } catch (e: SignedOut) { throw e } catch (e: Exception) { null }
+            val s = try { server { it.settings() } } catch (e: SignedOut) { throw e } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             if (s != null && gen == generation) settings = s
-            FinanceState.Loaded(server { it.ledger(s?.currency ?: settings?.currency ?: (finance as? FinanceState.Loaded)?.ledger?.currency ?: "EUR") })
+            currency = s?.currency ?: settings?.currency ?: (finance as? FinanceState.Loaded)?.ledger?.currency ?: "EUR"
+            val raw = server { it.ledgerJson() }
+            json = raw
+            FinanceState.Loaded(withContext(Dispatchers.Default) { LedgerJson.parse(raw, currency = currency) })
         } catch (e: SignedOut) {
             return
+        } catch (e: CancellationException) {
+            // A newer resync took over: it says how things stand.
+            throw e
         } catch (e: Exception) {
             FinanceState.Failed(describe(e))
         }
         if (gen != generation) return
         // Fetched before a change made here: it would undo it, so fetch again.
-        if (edits != editsBefore) return loadFinance()
-        // A refresh that fails keeps the ledger on screen, and says why.
-        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) {
-            error = loaded.message
-            return
-        }
+        if (edits != editsBefore) return fetchLedger()
+        sync = if (loaded is FinanceState.Loaded) LedgerSync.Synced else LedgerSync.Failed
+        syncProblem = (loaded as? FinanceState.Failed)?.message
+        // A refresh that fails keeps the ledger on screen; the warning in the header says why.
+        if (loaded is FinanceState.Failed && finance is FinanceState.Loaded) return
         finance = loaded
         followCurrency()
-        if (loaded is FinanceState.Loaded) loadedAt = System.currentTimeMillis()
+        if (loaded is FinanceState.Loaded) {
+            // Nothing changed here since this fetch began: a resync still waiting would fetch the same.
+            if (resync?.isActive == true && edits == editsBefore && resync !== kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]) {
+                resync?.cancel()
+                resync = null
+            }
+            loadedAt = System.currentTimeMillis()
+            ledgerAsOf = loadedAt
+            json?.let { keepCached(it, currency) }
+        }
     }
 
     /**
@@ -785,6 +898,8 @@ class Session(
 
     companion object {
         const val MinPassphrase = 12
+        /** How long after the last change made here the ledger is fetched again. */
+        private const val ResyncAfterMs = 3_000L
 
         /** A session that is already open on [ledger], with no server behind it: for screenshots and previews. */
         fun demo(ledger: Ledger, models: List<AiModel> = emptyList(), chats: ChatBackend? = null): Session = Session(MemoryCredentialStore("http://nuo-home:8740")).apply {
@@ -794,6 +909,7 @@ class Session(
             followCurrency()
             this.models = ModelsState.Loaded(models)
             demoMode = true
+            sync = LedgerSync.Synced
             if (chats != null) {
                 this.chats = Chats(chats, scope)
                 this.chats.refreshList()

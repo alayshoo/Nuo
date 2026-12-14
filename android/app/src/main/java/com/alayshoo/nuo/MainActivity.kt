@@ -17,6 +17,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alayshoo.nuo.server.KeystoreCredentialStore
+import com.alayshoo.nuo.server.FileLedgerCache
 import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.server.authenticate
 import com.alayshoo.nuo.ui.connect.ConnectFlow
@@ -34,7 +35,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** The activity in front, if any. A prompt waits for one, so it never starts on a stopped or destroyed activity. */
     val resumed = MutableStateFlow<FragmentActivity?>(null)
 
-    val session = Session(KeystoreCredentialStore(app), scope = viewModelScope).apply {
+    val session = Session(KeystoreCredentialStore(app), cache = FileLedgerCache(app), scope = viewModelScope).apply {
         authenticate = { title ->
             var answer: Boolean? = null
             while (answer == null) {
