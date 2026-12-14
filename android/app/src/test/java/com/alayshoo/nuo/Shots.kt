@@ -590,6 +590,8 @@ class Shots {
         compose.onNodeWithContentDescription("Syncing with your server").assertExists()
         save("finance_sync_syncing")
         session.sync = com.alayshoo.nuo.server.LedgerSync.Synced
+        // The pill closing into a disc, then the tick drawing itself.
+        repeat(14) { advance(50); save("sync_frame_${"%02d".format(it)}") }
         advance(1_000)
         compose.onNodeWithContentDescription("Up to date. Sync again").assertExists()
         save("finance_sync_synced")
