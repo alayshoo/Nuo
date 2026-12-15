@@ -80,15 +80,19 @@ class HealthSync(
      */
     fun push() {
         val quiet = quietUntil
-        if (quiet != null && quiet.isAfter(now())) {
-            if (retry?.isActive != true) retry = scope.launch {
-                delay(Duration.between(now(), quiet).toMillis().coerceAtLeast(0) + 1_000)
-                push()
-            }
-            return
-        }
+        if (quiet != null && quiet.isAfter(now())) { later(quiet); return }
         val compared = comparedAt
         start(compare = compared == null || Duration.between(compared, now()) > Duration.ofDays(1), send = true)
+    }
+
+    /** A push once [quiet] is over, unless one is already waiting. */
+    private fun later(quiet: Instant) {
+        if (retry?.isActive == true) return
+        retry = scope.launch {
+            delay(Duration.between(now(), quiet).toMillis().coerceAtLeast(0) + 1_000)
+            retry = null
+            push()
+        }
     }
 
     /** The counts again, from the store, after it changed. */
@@ -150,7 +154,10 @@ class HealthSync(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            quietUntil = now().plus(Duration.ofMinutes(1))
+            val quiet = now().plus(Duration.ofMinutes(1))
+            quietUntil = quiet
+            // Tried again by itself: no more reads may come to push it.
+            later(quiet)
             state = SyncState.Failed(e.message ?: e.javaClass.simpleName)
         }
     }

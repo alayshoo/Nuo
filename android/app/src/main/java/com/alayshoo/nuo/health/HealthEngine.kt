@@ -138,7 +138,8 @@ class HealthEngine(
         if (sources.isEmpty()) return null
         val history = HealthSource.HistoryPermission in granted
         val start = mutableMapOf<String, String?>()
-        if (meta(Since) == null) start[Since] = day.toString()
+        // Only from tomorrow: today may have records of another phone this one's Health Connect hasn't.
+        if (meta(Since) == null) start[Since] = day.plusDays(1).toString()
         // The history permission newly granted: what was out of reach before is worth trying again.
         // Health Connect may well have answered the older reads with nothing rather than refuse them, so
         // the import past the last 30 days is read again.
@@ -236,7 +237,9 @@ class HealthEngine(
         val ids = sources.map { it.id }.toSet()
         // A range marked on an earlier day can reach past today's year: that part isn't read.
         dirty().filter { it.source in ids && it.source !in skip }.mapNotNull { clip(it, day) }.maxByOrNull { it.to }?.let { d ->
-            return Dirty(d.source, maxOf(d.from, d.to.minusDays(Span - 1L)), d.to) to false
+            // No more at once than the kind manages in time.
+            val span = meta(SpanOf + d.source)?.toLongOrNull() ?: Span.toLong()
+            return Dirty(d.source, maxOf(d.from, d.to.minusDays(span - 1)), d.to) to false
         }
         return sources.filter { it.id !in skip }.mapNotNull { s -> importTo(s, day)?.let { s to it } }.maxByOrNull { it.second }?.let { (s, to) ->
             val span = meta(SpanOf + s.id)?.toLongOrNull() ?: Span.toLong()
@@ -285,25 +288,29 @@ class HealthEngine(
                 // A read that ended without saying the stretch was whole: it was, as it ended.
                 if (reached != read.from) take(Page(emptyList(), read.from))
                 failures = 0
+                // A stretch cut down after a timeout grows back once reads go through; not while
+                // looking for where Health Connect's history stops, which the same stretch finds.
+                val narrowed = meta(SpanOf + s.id)?.toLongOrNull()
+                if (narrowed != null && (history || !read.from.isBefore(day.minusDays(29)))) {
+                    put(SpanOf + s.id to (narrowed * 2).takeIf { it < Span }?.toString())
+                }
                 val finished = recentIn(s, day)
                 progress[s.id] = progress.getValue(s.id).let { it.copy(status = if (finished) KindStatus.Done else KindStatus.Waiting, tookMs = clockMs() - began) }
                 report()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is HealthTimeout && importing) {
-                    // Too much for one call in time: a shorter stretch next time.
-                    val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
-                    if (span > 1) put(SpanOf + s.id to (span / 2).toString())
-                }
-                if (foreground(e) || limited(e) || e is HealthTimeout) {
+                val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
+                // Too much for one call in time: a shorter stretch next time. A single day that still
+                // times out is a failure of its own, below, so it can't hold up the other kinds.
+                if (e is HealthTimeout && span > 1) put(SpanOf + s.id to (span / 2).toString())
+                if (foreground(e) || limited(e) || (e is HealthTimeout && span > 1)) {
                     progress[s.id] = progress.getValue(s.id).copy(status = if (e is HealthTimeout) KindStatus.TimedOut else KindStatus.Waiting)
                     report()
                     throw e
                 }
                 if (e is SecurityException && !history && read.from.isBefore(day.minusDays(29))) {
                     // Older than Health Connect lets Nuo see: narrow down to where it stops, then stop there.
-                    val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
                     if (importing) {
                         if (span > 1) put(SpanOf + s.id to (span / 2).toString())
                         else put(Floor + s.id to read.to.plusDays(1).toString(), SpanOf + s.id to null)

@@ -261,6 +261,23 @@ class HealthEngineTest {
     }
 
     @Test
+    fun aDayThatAlwaysTimesOutNarrowsItsKindThenLetsTheOthersOn() = runBlocking {
+        val fake = Fake((year("steps") + year("nights")).toMutableList())
+        val stuck = today.minusDays(40)
+        fake.refuse = { r, n -> if (r.source == "nights" && r.to.minusDays(n.toLong()) == stuck) HealthTimeout("no answer") else null }
+        val store = MemoryHealthStore()
+        val e = engine(fake, store)
+        var runs = 0
+        while (e.run(setOf(steps, sleep)) != null) {
+            clock = clock.plus(Duration.ofMinutes(3))
+            assertTrue(++runs < 12)
+        }
+        assertEquals(366, store.rows(today.minusDays(365), today).count { it.kind == "steps" })
+        // Every night up to the one that won't come.
+        assertTrue(store.rows(stuck.plusDays(1), today).count { it.kind == "nights" } == 40)
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }
