@@ -197,12 +197,12 @@ private fun AllDayStrip(span: List<LocalDate>, events: List<CalEvent>, onOpen: (
                     .offset(x = Gutter + w * a + 1.dp, y = AllDayRow * row)
                     .width(w * (b - a + 1) - 3.dp)
                     .height(AllDayRow - 3.dp)
-                    .eventBox(e.tint.color, e.tint.fill(), 3.dp, 6.dp)
+                    .eventBox(e.tint.fill(), 6.dp)
                     .clickable { onOpen(e) }
                     .padding(start = 8.dp, end = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(e.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(e.title, style = MaterialTheme.typography.labelMedium, color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -271,21 +271,21 @@ private fun DayColumn(
                     .offset(x = w * col + 1.dp, y = top + 1.dp)
                     .width(w - 3.dp)
                     .height(height)
-                    .eventBox(e.tint.color, e.tint.fill(), 3.dp, if (compact) 6.dp else 8.dp)
+                    .eventBox(e.tint.fill(), if (compact) 6.dp else 8.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = if (compact) 5.dp else 8.dp, end = 3.dp, top = 3.dp),
+                    .padding(start = if (compact) 4.dp else 7.dp, end = 3.dp, top = 3.dp),
             ) {
                 val style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
                     .copy(fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph)
                 Text(
-                    e.title, style = style, color = colors.onSurface, maxLines = lines,
+                    e.title, style = style, color = e.tint.onFill(), maxLines = lines,
                     softWrap = !narrow, overflow = if (narrow) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
                 if (showTime) Text(
                     hm(e.start.toLocalTime()) + if (!compact && !narrow) " – ${hm(e.end.toLocalTime())}" else "",
-                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
                 )
-                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (day == today) {

@@ -38,11 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -63,18 +60,24 @@ import java.time.LocalTime
 
 internal val CalTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp)
 
-/** An event's box colour: its tint, washed into the page, and solid so overlapping boxes don't mix. */
+/** An event's card colour: its tint, solid. */
 @Composable
-internal fun EventTint.fill(): Color {
-    val surface = MaterialTheme.colorScheme.surface
-    return color.copy(alpha = if (surface.luminance() < 0.5f) 0.26f else 0.17f).compositeOver(surface)
+internal fun EventTint.fill(): Color = color
+
+/** Text on an event's card: white or black, whichever stands out more against it. */
+@Composable
+internal fun EventTint.onFill(): Color {
+    val l = color.luminance()
+    return if ((1.05f) / (l + 0.05f) >= (l + 0.05f) / 0.05f) Color.White else Color(0xFF141414)
 }
 
-/** A box for an event: its washed colour with a solid stripe down the left edge. */
-internal fun Modifier.eventBox(tint: Color, fill: Color, stripe: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) =
-    clip(RoundedCornerShape(corner))
-        .background(fill)
-        .drawBehind { drawRect(tint, size = Size(stripe.toPx(), size.height)) }
+/** The quieter second line on a card: the same colour, softened. */
+@Composable
+internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
+
+/** A card for an event: filled with its colour, rounded. */
+internal fun Modifier.eventBox(fill: Color, corner: androidx.compose.ui.unit.Dp) =
+    clip(RoundedCornerShape(corner)).background(fill)
 
 /**
  * The Calendar tab. A shell for now: the events are made up and kept in

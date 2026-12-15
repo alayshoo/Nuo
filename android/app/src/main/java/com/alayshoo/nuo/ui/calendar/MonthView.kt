@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -138,14 +139,15 @@ private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, 
                         Modifier
                             .fillMaxWidth()
                             .height(Chip)
+                            .graphicsLayer { alpha = if (inMonth) 1f else 0.45f }
                             .clip(RoundedCornerShape(5.dp))
-                            .background(if (inMonth) e.tint.fill() else e.tint.fill().copy(alpha = 0.5f))
+                            .background(e.tint.fill())
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
                             e.title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                            color = if (inMonth) colors.onSurface else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
+                            color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
                         )
                     }
                 }

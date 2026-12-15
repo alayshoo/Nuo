@@ -158,19 +158,19 @@ private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit)
     Column(
         Modifier
             .fillMaxWidth()
-            .eventBox(e.tint.color, e.tint.fill(), 4.dp, 14.dp)
+            .eventBox(e.tint.fill(), 14.dp)
             .clickable { onOpen(e) }
-            .padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
+            .padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
     ) {
         Text(
             e.title,
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-            color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Text(
             e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
             style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
