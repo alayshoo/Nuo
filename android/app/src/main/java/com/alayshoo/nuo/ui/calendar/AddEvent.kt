@@ -332,8 +332,8 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (o.color != null) { Dot(o.color, 22.dp); Spacer(Modifier.width(16.dp)) }
-                if (o.icon != null) { Icon(painterResource(o.icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(24.dp)); Spacer(Modifier.width(16.dp)) }
+                if (o.color != null) { Dot(o.color, 20.dp); Spacer(Modifier.width(16.dp)) }
+                if (o.icon != null) { Icon(painterResource(o.icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(16.dp)) }
                 Text(o.label, style = OptionText, color = colors.onSurface, modifier = Modifier.weight(1f))
                 if (i == selected) Icon(painterResource(R.drawable.ic_check), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
             }
@@ -341,8 +341,8 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
     }
 }
 
-/** Option lists read at a comfortable size, a step up from body text. */
-private val OptionText @Composable get() = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal)
+/** Option lists: a touch over the form's body text, so a short list doesn't look lost in the sheet. */
+private val OptionText @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 24.sp)
 
 /** The units a custom notification counts in, as minutes. */
 private enum class ReminderUnit(val label: String, val minutes: Int, val max: Int) {
