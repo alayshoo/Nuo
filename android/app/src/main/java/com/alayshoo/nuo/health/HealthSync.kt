@@ -9,6 +9,7 @@ import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -65,14 +66,29 @@ class HealthSync(
     private var onServer: Map<String, Int> = emptyMap()
     /** After a failure, pushes wait this long before trying the server again. */
     private var quietUntil: Instant? = null
+    /** A push held back by the quiet, for when it's over. */
+    private var retry: Job? = null
+    /** The last comparison with the server. */
+    private var comparedAt: Instant? = null
 
     /** Compares with the server, and if [send], sends what it's missing. */
     fun sync(send: Boolean = true) = start(compare = true, send = send)
 
-    /** Sends what the server doesn't have yet, unless it just failed: then the next push will. */
+    /**
+     * Sends what the server doesn't have yet; unless it just failed, then once the quiet is over.
+     * Now and then it compares with the server first, in case the server lost what it was sent.
+     */
     fun push() {
-        if (quietUntil?.isAfter(now()) == true) return
-        start(compare = false, send = true)
+        val quiet = quietUntil
+        if (quiet != null && quiet.isAfter(now())) {
+            if (retry?.isActive != true) retry = scope.launch {
+                delay(Duration.between(now(), quiet).toMillis().coerceAtLeast(0) + 1_000)
+                push()
+            }
+            return
+        }
+        val compared = comparedAt
+        start(compare = compared == null || Duration.between(compared, now()) > Duration.ofDays(1), send = true)
     }
 
     /** The counts again, from the store, after it changed. */
@@ -105,6 +121,7 @@ class HealthSync(
                 io { store.serverHas(from, to, held.kinds) }
                 onServer = held.kinds.mapValues { it.value.size }
                 lastReceivedAt = held.lastReceivedAt
+                comparedAt = now()
             }
             show()
             if (send) {

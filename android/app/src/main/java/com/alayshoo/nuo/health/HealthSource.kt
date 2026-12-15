@@ -18,6 +18,11 @@ data class Source(
     val unit: String,
     val kinds: Set<String>,
     val permissions: Set<String>,
+    /**
+     * For a kind whose rows bring several types together (the cycle), each field's permission: a
+     * field no longer allowed isn't read as gone, its last value is carried over.
+     */
+    val fields: Map<String, String> = emptyMap(),
 )
 
 object HealthSources {
@@ -60,6 +65,10 @@ object HealthSources {
         Source(
             HealthBackup.Cycle, "Cycle", HealthArea.Cycle, "days", setOf(HealthBackup.Cycle),
             setOf(P + "READ_MENSTRUATION", P + "READ_INTERMENSTRUAL_BLEEDING", P + "READ_OVULATION_TEST", P + "READ_SEXUAL_ACTIVITY"),
+            mapOf(
+                "period" to P + "READ_MENSTRUATION", "flow" to P + "READ_MENSTRUATION", "spotting" to P + "READ_INTERMENSTRUAL_BLEEDING",
+                "ovulation" to P + "READ_OVULATION_TEST", "intimacy" to P + "READ_SEXUAL_ACTIVITY",
+            ),
         ),
     )
 

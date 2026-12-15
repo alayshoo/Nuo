@@ -140,7 +140,13 @@ class HealthEngine(
         val start = mutableMapOf<String, String?>()
         if (meta(Since) == null) start[Since] = day.toString()
         // The history permission newly granted: what was out of reach before is worth trying again.
-        if (history && meta(History) != "true") sources.forEach { start[Floor + it.id] = null; start[SpanOf + it.id] = null }
+        // Health Connect may well have answered the older reads with nothing rather than refuse them, so
+        // the import past the last 30 days is read again.
+        if (history && meta(History) != "true") sources.forEach { s ->
+            start[Floor + s.id] = null
+            start[SpanOf + s.id] = null
+            date(Cursor + s.id)?.let { start[Cursor + s.id] = maxOf(it, day.minusDays(29)).toString() }
+        }
         start[History] = history.toString()
         // Changed days that have since aged out of the year: nothing to read there any more.
         start[DirtyKey] = encode(dirty().mapNotNull { clip(it, day) })
@@ -149,7 +155,7 @@ class HealthEngine(
 
         return try {
             follow(sources, granted, day)
-            work(sources, day, history)
+            work(sources, granted, day, history)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -168,13 +174,15 @@ class HealthEngine(
         if (token != null && sources.none { sig(it) in covered }) token = null
         if (token != null) {
             val theirs = sources.filter { sig(it) in covered }
+            var swept = false
             try {
                 while (true) {
                     pace?.take()
                     val c = source.changes(token!!, theirs)
                     if (c.expired) { token = null; break }
                     val marks = c.dirty.mapNotNull { d -> clip(d, day) }.toMutableList()
-                    if (c.deletions) marks += sweep(sources, day)
+                    // One sweep covers every deletion of this look.
+                    if (c.deletions && !swept) { marks += sweep(sources, day); swept = true }
                     store.write(StoreWrite(meta = mapOf(Token to c.next, DirtyKey to encode(merge(dirty() + marks)), ChangesOn to day.toString())))
                     token = c.next
                     if (!c.more) break
@@ -237,7 +245,7 @@ class HealthEngine(
         }
     }
 
-    private suspend fun work(sources: List<Source>, day: LocalDate, history: Boolean): Stopped? {
+    private suspend fun work(sources: List<Source>, granted: Set<String>, day: LocalDate, history: Boolean): Stopped? {
         val skip = mutableSetOf<String>()
         val trusted = trustedFrom(day)
         var failures = 0
@@ -249,9 +257,12 @@ class HealthEngine(
             report()
             val kept = HashSet<Pair<String, String>>()
             var reached: LocalDate? = null
-            suspend fun take(page: Page) {
+            // Fields of the kind no longer allowed: what's kept of them stays, rather than read as gone.
+            val hidden = s.fields.filterValues { it !in granted }.keys
+            suspend fun take(read0: Page) {
+                val done = read0.doneFrom?.let { maxOf(it, read.from) }
+                val page = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
                 page.rows.forEach { kept += it.kind to it.key }
-                val done = page.doneFrom?.let { maxOf(it, read.from) }
                 val meta = mutableMapOf<String, String?>(Failures to null, ReadAt to now().toEpochMilli().toString())
                 if (done != null) {
                     reached = done
@@ -280,6 +291,11 @@ class HealthEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is HealthTimeout && importing) {
+                    // Too much for one call in time: a shorter stretch next time.
+                    val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
+                    if (span > 1) put(SpanOf + s.id to (span / 2).toString())
+                }
                 if (foreground(e) || limited(e) || e is HealthTimeout) {
                     progress[s.id] = progress.getValue(s.id).copy(status = if (e is HealthTimeout) KindStatus.TimedOut else KindStatus.Waiting)
                     report()
@@ -306,6 +322,30 @@ class HealthEngine(
         // Rows older than the year: the server keeps them, the phone has no use for them.
         store.prune(windowStart(day))
         return null
+    }
+
+    /**
+     * [rows] with the [hidden] fields their days had before; and, for days from [clearFrom] to [to]
+     * that the read didn't bring (on this page or [kept] from earlier ones), a row of just those
+     * fields where they say anything.
+     */
+    private fun carry(s: Source, hidden: Set<String>, rows: List<BackupRow>, kept: Set<Pair<String, String>>, clearFrom: LocalDate?, to: LocalDate): List<BackupRow> {
+        val from = listOfNotNull(clearFrom, rows.minOfOrNull { it.date }).minOrNull() ?: return rows
+        val last = maxOf(to, rows.maxOfOrNull { it.date } ?: to)
+        val before = store.rows(from, last).filter { it.kind in s.kinds }.associateBy { it.kind to it.key }
+        val out = rows.map { r ->
+            val keep = before[r.kind to r.key]?.let { HealthBackup.carried(it.data, hidden) }.orEmpty()
+            if (keep.isEmpty()) r else BackupRow(r.kind, r.key, r.date, kotlinx.serialization.json.JsonObject(r.data + keep))
+        }.toMutableList()
+        if (clearFrom != null) {
+            // Not the days this read already brought, on an earlier page.
+            val got = rows.mapTo(HashSet()) { it.kind to it.key } + kept
+            before.values.filter { (it.kind to it.key) !in got && !it.date.isBefore(clearFrom) && !it.date.isAfter(to) }.forEach { old ->
+                val keep = HealthBackup.carried(old.data, hidden)
+                if (keep.isNotEmpty()) out += BackupRow(old.kind, old.key, old.date, kotlinx.serialization.json.JsonObject(keep))
+            }
+        }
+        return out
     }
 
     /** [d] without the days [from]..[to]. */

@@ -107,6 +107,13 @@ object HealthBackup {
         },
     )
 
+    /**
+     * What of [data] is worth keeping among [fields]: a value that says something, not a default
+     * (a negative ovulation test says something; no spotting is just the default).
+     */
+    fun carried(data: JsonObject, fields: Set<String>): Map<String, kotlinx.serialization.json.JsonElement> =
+        data.filter { (k, v) -> k in fields && v !is kotlinx.serialization.json.JsonNull && (k == "ovulation" || v != JsonPrimitive(false)) }
+
     fun row(c: CycleDay): BackupRow = BackupRow(
         Cycle, c.date.toString(), c.date,
         buildJsonObject {

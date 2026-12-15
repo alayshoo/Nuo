@@ -35,6 +35,9 @@ class HealthEngineTest {
         override suspend fun availability() = HealthAvailability.Available
         override suspend fun granted() = wanted()
 
+        /** Like Health Connect without the history permission: older days come back empty, without a word. */
+        var hides: LocalDate? = null
+
         override suspend fun read(source: Source, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
             val r = Dirty(source.id, from, to)
             reads += r
@@ -44,7 +47,7 @@ class HealthEngineTest {
                 calls++
                 refuse(r, n++)?.let { throw it }
                 val day = d
-                page(Page(truth.filter { it.kind in source.kinds && it.date == day }, day))
+                page(Page(truth.filter { it.kind in source.kinds && it.date == day && hides?.let { h -> !day.isBefore(h) } != false }, day))
                 d = d.minusDays(1)
             }
         }
@@ -179,6 +182,40 @@ class HealthEngineTest {
         store.sent(listOf(old))
         assertNull(e.run(setOf(steps)))
         assertTrue(store.rows(today.minusDays(400), today.minusDays(400)).isEmpty())
+    }
+
+    @Test
+    fun aCycleTypeNoLongerAllowedKeepsWhatWasReadOfIt() = runBlocking {
+        val p = "android.permission.health."
+        val all = setOf(p + "READ_MENSTRUATION", p + "READ_INTERMENSTRUAL_BLEEDING", p + "READ_OVULATION_TEST", p + "READ_SEXUAL_ACTIVITY")
+        val d2 = today.minusDays(2)
+        val d3 = today.minusDays(3)
+        val fake = Fake(mutableListOf(HealthBackup.row(CycleDay(d2, period = true, ovulation = true)), HealthBackup.row(CycleDay(d3, ovulation = false))))
+        val store = MemoryHealthStore()
+        store.write(StoreWrite(meta = mapOf("since" to today.minusDays(60).toString())))
+        val e = engine(fake, store)
+        assertNull(e.run(all))
+        // Ovulation tests no longer allowed: Health Connect hands over the days without them.
+        fake.truth.clear()
+        fake.truth += HealthBackup.row(CycleDay(d2, period = true))
+        assertNull(e.run(all - (p + "READ_OVULATION_TEST")))
+        val days = HealthBackup.data(today, store.rows(today.minusDays(365), today)).cycle.associateBy { it.date }
+        assertEquals(CycleDay(d2, period = true, ovulation = true), days[d2])
+        assertEquals(CycleDay(d3, ovulation = false), days[d3])
+        assertTrue(store.gone(10).isEmpty())
+    }
+
+    @Test
+    fun historyAllowedLaterReadsTheMonthsThatCameBackEmpty() = runBlocking {
+        val fake = Fake(year("steps"))
+        fake.hides = today.minusDays(29)
+        val store = MemoryHealthStore()
+        val e = engine(fake, store)
+        assertNull(e.run(setOf(steps)))
+        assertEquals(30, store.rows(today.minusDays(365), today).size)
+        fake.hides = null
+        assertNull(e.run(setOf(steps, HealthSource.HistoryPermission)))
+        assertEquals(366, store.rows(today.minusDays(365), today).size)
     }
 
     @Test
