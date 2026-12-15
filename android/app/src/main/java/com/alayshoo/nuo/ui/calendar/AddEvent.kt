@@ -153,7 +153,7 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
                         start = if (allDay) start.toLocalDate().atStartOfDay() else start,
                         end = if (allDay) end.toLocalDate().atStartOfDay() else end,
                         allDay = allDay, tint = tint, place = place.trim().ifEmpty { null }, source = source,
-                        zone = if (allDay || zone == home) null else zone,
+                        zone = if (allDay || canonical(zone.id) == canonical(home.id)) null else zone,
                         repeat = repeat, reminders = reminders, notes = notes.trim().ifEmpty { null },
                     ),
                 )
@@ -447,7 +447,7 @@ internal val Zones: List<ZoneId> by lazy {
         .groupBy(::canonical)
         .map { (canonical, ids) ->
             Renamed[canonical]?.takeIf { it in ids }
-                ?: ids.filter { it.substringAfterLast('/') == canonical.substringAfterLast('/') }.maxByOrNull { it.count { c -> c == '/' } }
+                ?: ids.filter { it.substringAfterLast('/') == canonical.substringAfterLast('/') }.sortedWith(compareBy<String>({ -it.count { c -> c == '/' } }, { it != canonical }, { it })).firstOrNull()
                 ?: canonical.takeIf { it in ids }
                 ?: ids.sorted().first()
         }
