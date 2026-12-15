@@ -104,14 +104,14 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
     val colors = MaterialTheme.colorScheme
     var title by rememberSaveable { mutableStateOf("") }
     var allDay by rememberSaveable { mutableStateOf(false) }
-    var start by remember { mutableStateOf(at) }
-    var end by remember { mutableStateOf(at.plusHours(1)) }
-    var zone by remember { mutableStateOf(home) }
+    var start by rememberSaveable { mutableStateOf(at) }
+    var end by rememberSaveable { mutableStateOf(at.plusHours(1)) }
+    var zone by rememberSaveable { mutableStateOf(home) }
     var repeat by rememberSaveable { mutableStateOf(Repeat.Never) }
     var tint by rememberSaveable { mutableStateOf(EventTint.Pink) }
     var source by rememberSaveable { mutableStateOf(CalendarSource.Personal) }
     var place by rememberSaveable { mutableStateOf("") }
-    var reminders by remember { mutableStateOf(listOf(30)) }
+    var reminders by rememberSaveable { mutableStateOf(listOf(30)) }
     var notes by rememberSaveable { mutableStateOf("") }
     var choosing by rememberSaveable { mutableStateOf(Choosing.None) }
     // Moving the start carries the end with it; an end before the start pulls the start back.
@@ -425,13 +425,20 @@ private fun Stepper(icon: Int, description: String, enabled: Boolean, onClick: (
     }
 }
 
+/** ICU's one id for a place, whatever name it's given by. */
+private fun canonical(id: String): String = runCatching { android.icu.util.TimeZone.getCanonicalID(id) }.getOrNull() ?: id
+
 /** The zones people pick from: one per city, under the continents and oceans. */
-private val Zones: List<ZoneId> by lazy {
+internal val Zones: List<ZoneId> by lazy {
     val regions = setOf("Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific")
     ZoneId.getAvailableZoneIds()
         .filter { id -> id.substringBefore('/') in regions && id.count { it == '/' } >= 1 }
-        // Old names such as Asia/Calcutta point at the same place as their current ones; keep one of each.
-        .filter { id -> runCatching { android.icu.util.TimeZone.getCanonicalID(id) == id }.getOrDefault(true) }
+        // Old and new names for one place (Asia/Calcutta and Asia/Kolkata) share an ICU id, which is
+        // the old one; keep the newer name, and of several, the fuller one (America/Indiana/Indianapolis).
+        .groupBy(::canonical)
+        .map { (canonical, ids) ->
+            ids.sortedWith(compareBy<String>({ it == canonical && ids.size > 1 }, { -it.count { c -> c == '/' } }, { it })).first()
+        }
         .map { ZoneId.of(it) }
 }
 
@@ -441,8 +448,10 @@ private fun ZoneList(selected: ZoneId, at: LocalDateTime, onPick: (ZoneId) -> Un
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     BackHandler(onBack = onBack)
-    val sorted = remember(at) {
-        Zones.sortedWith(compareBy<ZoneId>({ it.rules.getOffset(at).totalSeconds }, { city(it) }))
+    val sorted = remember(at, selected) {
+        // The zone in use is always there, under whichever name it goes by, in place of its other names.
+        (Zones.filter { canonical(it.id) != canonical(selected.id) } + selected)
+            .sortedWith(compareBy<ZoneId>({ it.rules.getOffset(at).totalSeconds }, { city(it) }))
     }
     val shown = remember(query, sorted) {
         val q = query.trim()

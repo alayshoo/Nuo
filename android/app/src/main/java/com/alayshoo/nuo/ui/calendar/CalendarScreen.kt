@@ -100,8 +100,8 @@ fun CalendarTab(
     var focus by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     // Bumped by Today, so the view starts over there even if the anchor didn't move.
     var jumps by rememberSaveable { mutableIntStateOf(0) }
-    var draft by remember { mutableStateOf<LocalDateTime?>(null) }
-    var opened by remember { mutableStateOf<Long?>(null) }
+    var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
+    var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     // A view picked from the menu opens on the day the last one was showing.
     var shownView by rememberSaveable { mutableStateOf(view) }
     if (shownView != view) { anchor = focus; shownView = view }
