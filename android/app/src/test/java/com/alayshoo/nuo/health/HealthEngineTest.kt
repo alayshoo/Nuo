@@ -377,6 +377,18 @@ class HealthEngineTest {
     }
 
     @Test
+    fun aLatePullAddsWhatTheServerKnewToACycleDayReadShort() {
+        val d = LocalDate.now().minusDays(20)
+        val store = MemoryHealthStore()
+        // Read before the server's copy came down: the period began out of reach.
+        store.write(StoreWrite(listOf(HealthBackup.row(CycleDay(d, intimacy = true)))))
+        store.pulled(listOf(HealthBackup.row(CycleDay(d, period = true, flow = 3, ovulation = false))))
+        assertEquals(CycleDay(d, period = true, flow = 3, intimacy = true, ovulation = false), HealthBackup.data(d, store.rows(d, d)).cycle.single())
+        // And it goes up like that.
+        assertEquals(1, store.unsent(10, 1 shl 20).size)
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

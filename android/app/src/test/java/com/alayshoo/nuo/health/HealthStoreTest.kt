@@ -72,5 +72,12 @@ class HealthStoreTest {
         store.write(StoreWrite(listOf(row("weight", d2, 71.0))))
         store.prune(d1)
         assertEquals(listOf("weight" to d2, "weight" to d1), store.rows(d2, today).map { it.kind to it.date }.sortedBy { it.second })
+
+        // A cycle day read short, then the server's copy: what only the server knew is added, to go up again.
+        val c = java.time.LocalDate.now().minusDays(20)
+        store.write(StoreWrite(listOf(HealthBackup.row(CycleDay(c, intimacy = true)))))
+        store.pulled(listOf(HealthBackup.row(CycleDay(c, period = true, flow = 3))))
+        assertEquals(CycleDay(c, period = true, flow = 3, intimacy = true), HealthBackup.data(c, store.rows(c, c)).cycle.single())
+        assertTrue(store.unsent(10, 1 shl 20).any { it.date == c })
     }
 }

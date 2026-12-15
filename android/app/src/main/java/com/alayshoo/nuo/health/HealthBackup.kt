@@ -114,6 +114,18 @@ object HealthBackup {
     fun carried(data: JsonObject, fields: Set<String>): Map<String, kotlinx.serialization.json.JsonElement> =
         data.filter { (k, v) -> k in fields && v !is kotlinx.serialization.json.JsonNull && (k == "ovulation" || v != JsonPrimitive(false)) }
 
+    /** A cycle day's fields. */
+    val CycleFields = setOf("period", "flow", "spotting", "ovulation", "intimacy")
+
+    /** A cycle day as [mine] says, with what only [theirs] says added: for a day not read whole. */
+    fun mergeCycle(mine: JsonObject, theirs: JsonObject): JsonObject {
+        val said = carried(mine, CycleFields)
+        return JsonObject(mine + carried(theirs, CycleFields).filterKeys { it !in said })
+    }
+
+    /** From when the cycle's days are read whole even without the history permission (periods reach back two weeks). */
+    fun cycleReach(today: LocalDate): LocalDate = today.minusDays(14)
+
     fun row(c: CycleDay): BackupRow = BackupRow(
         Cycle, c.date.toString(), c.date,
         buildJsonObject {

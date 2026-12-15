@@ -407,15 +407,8 @@ class HealthEngine(
             when {
                 !r.date.isBefore(trusted) || old == null -> r
                 s.fields.isEmpty() -> null
-                else -> {
-                    // What the read says wins; what it doesn't say (a period begun out of reach) is kept,
-                    // and a positive ovulation test stays positive.
-                    val mine = HealthBackup.carried(r.data, s.fields.keys)
-                    val kept = HealthBackup.carried(old.data, s.fields.keys).filter { (k, v) ->
-                        k !in mine || (k == "ovulation" && v == kotlinx.serialization.json.JsonPrimitive(true))
-                    }
-                    BackupRow(r.kind, r.key, r.date, kotlinx.serialization.json.JsonObject(r.data + kept))
-                }
+                // What the read says wins; what it doesn't say (a period begun out of reach) is kept.
+                else -> BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(r.data, old.data))
             }
         }
     }

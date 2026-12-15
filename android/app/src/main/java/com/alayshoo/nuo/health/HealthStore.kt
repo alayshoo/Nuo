@@ -107,7 +107,16 @@ class MemoryHealthStore : HealthStore {
     }
 
     @Synchronized override fun pulled(rows: List<BackupRow>) {
-        rows.forEach { r -> if ((r.kind to r.key) !in this.rows && (r.kind to r.key) !in gone) this.rows[r.kind to r.key] = Kept(r, r.digest) }
+        val reach = HealthBackup.cycleReach(LocalDate.now())
+        rows.forEach { r ->
+            val k = r.kind to r.key
+            val mine = this.rows[k]
+            if (mine == null && k !in gone) this.rows[k] = Kept(r, r.digest)
+            // A cycle day this phone couldn't read whole and hasn't sent yet: what the server knows is added.
+            else if (mine != null && mine.sent == null && r.kind == HealthBackup.Cycle && r.date.isBefore(reach)) {
+                this.rows[k] = Kept(BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(mine.row.data, r.data)), null)
+            }
+        }
     }
 
     @Synchronized override fun gone(limit: Int) = gone.values.take(limit)
@@ -228,6 +237,15 @@ class SqliteHealthStore(context: Context) : HealthStore {
                     "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM gone WHERE kind = ? AND key = ?)",
                 arrayOf(r.kind, r.key, r.date.toString(), r.text, r.digest, r.digest, r.kind, r.key),
             )
+        }
+        // A cycle day this phone couldn't read whole and hasn't sent yet: what the server knows is added.
+        val reach = HealthBackup.cycleReach(LocalDate.now())
+        rows.filter { it.kind == HealthBackup.Cycle && it.date.isBefore(reach) }.forEach { r ->
+            val mine = query("row", arrayOf("data"), "kind = ? AND key = ? AND sent IS NULL", arrayOf(r.kind, r.key), null, null, null).use { q ->
+                if (q.moveToFirst()) q.getString(0) else null
+            } ?: return@forEach
+            val merged = BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(kotlinx.serialization.json.Json.parseToJsonElement(mine).jsonObject, r.data))
+            execSQL("UPDATE row SET data = ?, digest = ? WHERE kind = ? AND key = ?", arrayOf(merged.text, merged.digest, r.kind, r.key))
         }
     }
 
