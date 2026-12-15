@@ -194,10 +194,13 @@ private fun Shell(
     val healthScope = rememberCoroutineScope()
     val backupServer = healthBackup ?: session.healthBackup
     val healthKept = remember { if (healthSource == null) com.alayshoo.nuo.health.SqliteHealthStore(context) else com.alayshoo.nuo.health.MemoryHealthStore() }
-    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthKept, healthScope) }
+    // The stand-ins keep their own calendar, so the screenshots look the same whatever day they're taken.
+    val healthToday: () -> java.time.LocalDate = remember { healthSource?.today?.let { d -> { d } } ?: java.time.LocalDate::now }
+    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthKept, healthScope, healthToday) }
     val health = remember {
         HealthModel(
             healthSource ?: HealthConnectSource(context), healthKept, healthScope,
+            today = healthToday,
             backup = if (autoBackup) healthSync else null,
             server = backupServer,
             // The stand-ins answer at once: no need to spread their calls out.

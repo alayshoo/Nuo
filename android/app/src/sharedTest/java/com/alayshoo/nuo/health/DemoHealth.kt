@@ -130,6 +130,7 @@ class DemoHealthSource(
     private val stuck: Boolean = false,
 ) : HealthSource {
     private val rows by lazy { HealthBackup.rows(data, all = true) }
+    override val today: LocalDate get() = data.today
     override suspend fun wanted() = HealthSources.all.flatMap { it.permissions }.toSet()
     override suspend fun availability() = state
     override suspend fun granted() = if (allowed) wanted() else emptySet()

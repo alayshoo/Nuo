@@ -89,6 +89,8 @@ class HealthTimeout(message: String) : Exception(message)
 
 /** Where health data comes from: Health Connect on a phone, a made-up year in the screenshots. */
 interface HealthSource {
+    /** The day a stand-in's data ends on, so it reads the same whenever it's shown; null for the real calendar. */
+    val today: java.time.LocalDate? get() = null
     /** Every permission Nuo would like: read access to each type it knows, and history past 30 days. */
     suspend fun wanted(): Set<String>
     suspend fun availability(): HealthAvailability
