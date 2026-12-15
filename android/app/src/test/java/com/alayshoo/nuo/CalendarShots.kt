@@ -1,0 +1,189 @@
+package com.alayshoo.nuo
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.alayshoo.nuo.ui.shell.Destination
+import com.alayshoo.nuo.ui.shell.NuoShell
+import com.alayshoo.nuo.ui.theme.NuoTheme
+import java.io.File
+import java.time.Clock
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The Calendar tab's shell on made-up events. Run: ./gradlew :app:testDebugUnitTest --tests '*CalendarShots*' */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w411dp-h914dp-420dpi")
+class CalendarShots {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots", "calendar").apply { mkdirs() }
+
+    private fun save(name: String) {
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun advance(ms: Long) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        compose.mainClock.advanceTimeBy(ms)
+    }
+
+    /** A Tuesday morning in December, in Lisbon. */
+    private val clock = Clock.fixed(LocalDateTime.of(2026, 12, 15, 10, 20).toInstant(ZoneOffset.UTC), ZoneId.of("Europe/Lisbon"))
+
+    private fun inForm(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("add-event")))[0]
+
+    private fun view(label: String) {
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithText(label).performClick()
+        advance(1_500)
+    }
+
+    @Test
+    fun calendar() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            view("Agenda")
+            save("${theme}_1_agenda")
+            if (theme == "light") {
+                compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 200f, durationMillis = 600) }
+                advance(1_500)
+                save("light_1b_agenda_later")
+                compose.onNodeWithContentDescription("Go to today").performClick()
+                advance(1_000)
+                compose.onNodeWithContentDescription("Menu").performClick()
+                advance(1_500)
+                save("light_2_menu")
+                compose.onNodeWithContentDescription("Menu").performClick()
+                advance(1_500)
+            }
+            view("Day")
+            save("${theme}_3_day")
+            view("3 days")
+            save("${theme}_4_three_days")
+            view("Week")
+            save("${theme}_5_week")
+            view("Month")
+            save("${theme}_6_month")
+        }
+        dark = false
+        advance(1_000)
+        compose.onNodeWithTag("month").performTouchInput { swipeLeft() }
+        advance(1_500)
+        save("light_6b_next_month")
+        compose.onNodeWithContentDescription("Go to today").performClick()
+        advance(1_000)
+
+        // Opening an event from the agenda.
+        view("Agenda")
+        compose.onNodeWithText("Lunch with Marta").performClick()
+        advance(1_500)
+        save("light_7_event")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_500)
+
+        // Adding one: the empty form, then every field, the system's pickers included, and the result in the views.
+        compose.onNodeWithContentDescription("New event").performClick()
+        advance(1_500)
+        save("light_8_add_empty")
+        compose.onNodeWithTag("event-title").performTextInput("Coffee with Ana")
+        inForm("Tuesday, 15 December 2026").performClick()
+        advance(1_500)
+        save("light_9_date_picker")
+        compose.onNodeWithContentDescription("Thursday, 17 December 2026").performClick()
+        advance(1_500)
+        save("light_9a_date_picked")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_000)
+        inForm("11:00").performClick()
+        advance(1_500)
+        save("light_9b_time_picker")
+        // Three o'clock on the inner ring is 15; then the dial turns to minutes by itself, and half past is at the bottom.
+        compose.onNodeWithTag("dial", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f + width * 0.25f, height / 2f)) }
+        advance(1_500)
+        save("light_9c_time_minutes")
+        compose.onNodeWithTag("dial", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, height * 0.9f)) }
+        advance(1_500)
+        save("light_9d_time_picked")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_000)
+        inForm("Lisbon (GMT)").performClick()
+        advance(1_000)
+        save("light_9e_zones")
+        compose.onNodeWithTag("zone-search").performTextInput("tok")
+        advance(1_000)
+        save("light_9f_zone_search")
+        compose.onNodeWithText("Tokyo").performClick()
+        advance(1_000)
+        compose.onNodeWithContentDescription("Sage").performClick()
+        advance(1_000)
+        inForm("Add a notification").performClick()
+        advance(1_000)
+        save("light_9h_notifications")
+        compose.onNodeWithText("1 day before").performClick()
+        advance(1_000)
+        inForm("Add a notification").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Custom").performClick()
+        advance(1_000)
+        compose.onNodeWithContentDescription("More").performClick()
+        advance(1_000)
+        save("light_9i_custom_notification")
+        compose.onNodeWithText("Add notification").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("event-notes").performTextInput("Bring the photos from Porto.")
+        advance(500)
+        save("light_10_add_filled")
+        compose.onNodeWithText("Save").performClick()
+        advance(1_500)
+        save("light_11_added_agenda")
+        compose.onNodeWithText("Coffee with Ana").performClick()
+        advance(1_500)
+        save("light_11b_added_event")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_500)
+        view("3 days")
+        save("light_12_added_three_days")
+
+        // A tap on an empty hour starts an event there.
+        compose.onNodeWithTag("grid").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.5f, height * 0.75f)) }
+        advance(1_500)
+        save("light_13_tap_to_add")
+    }
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dock icon: a calendar page with its two rings and today marked. Solid, like the other tabs. Tinted at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp"
+    android:height="26dp"
+    android:viewportWidth="30.0"
+    android:viewportHeight="30.0">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M8.00,5.50H22.00A5.5,5.5 0,0 1 27.50,11.00V22.50A5.5,5.5 0,0 1 22.00,28.00H8.00A5.5,5.5 0,0 1 2.50,22.50V11.00A5.5,5.5 0,0 1 8.00,5.50ZM8.60,12.50H21.40A2.6,2.6 0,0 1 24.00,15.10V21.90A2.6,2.6 0,0 1 21.40,24.50H8.60A2.6,2.6 0,0 1 6.00,21.90V15.10A2.6,2.6 0,0 1 8.60,12.50Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M9.80,2.20H9.80A1.6,1.6 0,0 1 11.40,3.80V8.00A1.6,1.6 0,0 1 9.80,9.60H9.80A1.6,1.6 0,0 1 8.20,8.00V3.80A1.6,1.6 0,0 1 9.80,2.20ZM20.20,2.20H20.20A1.6,1.6 0,0 1 21.80,3.80V8.00A1.6,1.6 0,0 1 20.20,9.60H20.20A1.6,1.6 0,0 1 18.60,8.00V3.80A1.6,1.6 0,0 1 20.20,2.20Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M16.80,16.40H19.20A1.6,1.6 0,0 1 20.80,18.00V19.60A1.6,1.6 0,0 1 19.20,21.20H16.80A1.6,1.6 0,0 1 15.20,19.60V18.00A1.6,1.6 0,0 1 16.80,16.40Z" />
+</vector>

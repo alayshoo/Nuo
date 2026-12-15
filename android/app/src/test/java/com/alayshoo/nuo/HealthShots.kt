@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -65,6 +66,16 @@ class HealthShots {
         error("\"$text\" never showed")
     }
 
+    /** Waits out the read of Health Connect, off the main thread, until the page with [tag] is up. */
+    private fun waitForTag(tag: String) {
+        repeat(500) {
+            if (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) return
+            Thread.sleep(20)
+            advance(16)
+        }
+        error("\"$tag\" never showed")
+    }
+
     /** Waits out the sync's work off the main thread (rows and their fingerprints) until it says where it stands. */
     private fun settle() {
         repeat(500) {
@@ -92,6 +103,7 @@ class HealthShots {
                 NuoShell(remember { session() }, initial = Destination.Health, healthSource = remember { DemoHealthSource(DemoHealth.data(cycle = true)) })
             }
         }
+        waitForTag("health")
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(3_000)
