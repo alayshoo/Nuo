@@ -108,6 +108,9 @@ class HealthEngine(
     /** Whether a kind failed in the last run: reading again at once would most likely fail again. */
     val failing: Boolean get() = progress.values.any { it.status == KindStatus.Failed }
 
+    /** The kinds that failed in the last run, and why. */
+    val failed: List<KindProgress> get() = progress.values.filter { it.status == KindStatus.Failed }
+
     /** How much of the year is in, across the kinds [granted] allows, from 0 to 1. */
     fun coverage(granted: Set<String>): Double {
         val day = today()
@@ -255,6 +258,7 @@ class HealthEngine(
         // A kind that fails is left for the rest of the run; the run fails only if nothing went through.
         var succeeded = false
         var failed: Exception? = null
+        var timeouts = 0
         while (true) {
             val (read, importing) = next(sources, day, skip) ?: break
             val s = sources.first { it.id == read.source }
@@ -269,7 +273,7 @@ class HealthEngine(
                 val done = read0.doneFrom?.let { maxOf(it, read.from) }
                 val page = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
                 page.rows.forEach { kept += it.kind to it.key }
-                val meta = mutableMapOf<String, String?>(Failures to null, ReadAt to now().toEpochMilli().toString())
+                val meta = mutableMapOf<String, String?>(ReadAt to now().toEpochMilli().toString())
                 if (done != null) {
                     reached = done
                     if (importing) meta[Cursor + s.id] = minOf(done, date(Cursor + s.id) ?: done).toString()
@@ -291,6 +295,7 @@ class HealthEngine(
                 // A read that ended without saying the stretch was whole: it was, as it ended.
                 if (reached != read.from) take(Page(emptyList(), read.from))
                 succeeded = true
+                put(Failures to null)
                 // A stretch cut down after a timeout grows back once a read of its whole width goes
                 // through, from the next day on (a day tries a width that timed out once at most);
                 // not while looking for where Health Connect's history stops, which it finds.
@@ -309,10 +314,18 @@ class HealthEngine(
                 val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
                 // Too much for one call in time: a shorter stretch next time. A single day that still
                 // times out is a failure of its own, below, so it can't hold up the other kinds.
+                // Too much for one call in time: a shorter stretch next time. Held narrow for the day
+                // only when the kind's whole width timed out; after a shorter read it grows straight back.
                 if (e is HealthTimeout && span > 1) {
-                    // Held for the day only when the kind's whole width timed out, not a shorter read.
-                    val full = span >= (meta(SpanOf + s.id)?.toLongOrNull() ?: Span.toLong())
-                    put(SpanOf + s.id to (span / 2).toString(), *(if (full) arrayOf(Cap + s.id to "${span / 2}@$day") else emptyArray()))
+                    val current = meta(SpanOf + s.id)?.toLongOrNull() ?: Span.toLong()
+                    val narrower = minOf(current, span / 2)
+                    put(SpanOf + s.id to narrower.toString(), *(if (span >= current) arrayOf(Cap + s.id to "$narrower@$day") else emptyArray()))
+                }
+                // A second timeout in a run: Health Connect is busy, leave it be for now.
+                if (e is HealthTimeout && span == 1L && ++timeouts >= 2) {
+                    progress[s.id] = progress.getValue(s.id).copy(status = KindStatus.TimedOut)
+                    report()
+                    throw e
                 }
                 if (foreground(e) || limited(e) || (e is HealthTimeout && span > 1)) {
                     progress[s.id] = progress.getValue(s.id).copy(status = if (e is HealthTimeout) KindStatus.TimedOut else KindStatus.Waiting)

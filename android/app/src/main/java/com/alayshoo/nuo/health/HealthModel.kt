@@ -249,7 +249,10 @@ class HealthModel(
         val share = engine.coverage(granted)
         val history = HealthSource.HistoryPermission in granted || HealthSource.HistoryPermission !in wanted
         return when (stopped) {
-            null -> if (!history) "Health Connect only shares the last 30 days with Nuo, unless you allow it to read older data." else null
+            null -> listOfNotNull(
+                engine.failed.takeIf { it.isNotEmpty() }?.let { f -> "Couldn't read ${f.joinToString { it.label.lowercase() }}: ${f.first().error}. Nuo tries again next time." },
+                "Health Connect only shares the last 30 days with Nuo, unless you allow it to read older data.".takeIf { !history },
+            ).joinToString(" ").ifEmpty { null }
             Stopped.Background -> null
             is Stopped.RateLimited -> "Health Connect asked Nuo to slow down. It carries on at ${at(stopped.until)}."
             is Stopped.TimedOut -> "Health Connect didn't answer in time. Nuo tries again at ${at(stopped.until)}."

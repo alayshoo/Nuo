@@ -196,8 +196,10 @@ class HealthConnectSource(private val context: Context) : HealthSource {
      */
     private suspend fun measure(m: Measure, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
         val readings = sortedMapOf<LocalDate, MutableList<Reading>>()
-        // A type dated by when it ends: one that began the day before is read too.
-        records(m.type, if (m.byEnd) from.minusDays(1) else from, to, pageSize = 1000) { recs, more ->
+        // A type dated by when it ends: one that began the day before is read too; not past the last
+        // 30 days without the history permission, which Health Connect would turn down.
+        val reach = HealthSource.HistoryPermission in granted || from.isAfter(LocalDate.now(zone).minusDays(29))
+        records(m.type, if (m.byEnd && reach) from.minusDays(1) else from, to, pageSize = 1000) { recs, more ->
             recs.forEach { r -> m.read(r).forEach { (metric, at, v) -> readings.getOrPut(date(at)) { mutableListOf() } += Reading(metric, at, v) } }
             val oldest = recs.minOfOrNull { date(m.order(it)) }
             val doneFrom = if (!more) from else if (m.byEnd || oldest == null) null else oldest.plusDays(1)
