@@ -119,34 +119,25 @@ object DemoHealth {
     }
 }
 
-/** A Health Connect that already said yes, with the demo year in it. With [stuckAt], the read shows that progress and waits. */
+/**
+ * A Health Connect that already said yes, with the demo year in it, read a month at a time as the
+ * real one is. With [stuck], every read waits forever, for the screen that shows a first read.
+ */
 class DemoHealthSource(
     private val data: HealthData = DemoHealth.data(),
     private val state: HealthAvailability = HealthAvailability.Available,
     private val allowed: Boolean = true,
-    private val stuckAt: List<KindProgress>? = null,
+    private val stuck: Boolean = false,
 ) : HealthSource {
-    override suspend fun wanted() = setOf("android.permission.health.READ_STEPS", "android.permission.health.READ_SLEEP")
+    private val rows by lazy { HealthBackup.rows(data, all = true) }
+    override val today: LocalDate get() = data.today
+    override suspend fun wanted() = HealthSources.all.flatMap { it.permissions }.toSet()
     override suspend fun availability() = state
     override suspend fun granted() = if (allowed) wanted() else emptySet()
-    override suspend fun read(granted: Set<String>, today: LocalDate, days: Int, progress: (List<KindProgress>) -> Unit): HealthData {
-        stuckAt?.let { progress(it); kotlinx.coroutines.awaitCancellation() }
-        return data
+    override suspend fun read(source: Source, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
+        if (stuck) kotlinx.coroutines.awaitCancellation()
+        page(Page(rows.filter { it.kind in source.kinds && !it.date.isBefore(from) && !it.date.isAfter(to) }, from))
     }
+    override suspend fun changesToken(sources: List<Source>) = "demo"
+    override suspend fun changes(token: String, sources: List<Source>) = Changes(emptyList(), deletions = false, next = token, more = false)
 }
-
-/** A first read part way through, for the screen that shows it: some kinds in, some reading, one stuck, one refused. */
-fun demoReading(now: Long): List<KindProgress> = listOf(
-    KindProgress("Steps", HealthArea.Activity, "days", KindStatus.Done, 31, now - 41_000, 1_200),
-    KindProgress("Distance", HealthArea.Activity, "days", KindStatus.Done, 31, now - 41_000, 900),
-    KindProgress("Active energy", HealthArea.Activity, "days", KindStatus.Done, 30, now - 40_000, 1_500),
-    KindProgress("Heart rate", HealthArea.Heart, "days", KindStatus.Done, 31, now - 40_000, 6_800),
-    KindProgress("Resting heart rate", HealthArea.Heart, "records", KindStatus.Done, 62, now - 33_000, 400),
-    KindProgress("Heart rate variability", HealthArea.Heart, "records", KindStatus.TimedOut, 0, now - 33_000, 30_000),
-    KindProgress("Blood oxygen", HealthArea.Vitals, "records", KindStatus.Reading, 15_000, now - 12_000),
-    KindProgress("Sleep", HealthArea.Sleep, "nights", KindStatus.Reading, 0, now - 4_000),
-    KindProgress("Weight", HealthArea.Body, "records", KindStatus.Failed, 0, now - 9_000, 200, "Rate limited request"),
-    KindProgress("Workouts", HealthArea.Activity, "workouts", KindStatus.Waiting),
-    KindProgress("Water", HealthArea.Nutrition, "days", KindStatus.Waiting),
-    KindProgress("Mindfulness", HealthArea.Mind, "sessions", KindStatus.Waiting),
-)
