@@ -315,6 +315,37 @@ class HealthEngineTest {
     }
 
     @Test
+    fun twoKindsStuckOnADayDontStarveTheRest() = runBlocking {
+        val p = "android.permission.health."
+        val fake = Fake((year("steps") + year("nights") + year(HealthMetric.Distance.key)).toMutableList())
+        val stuck = today.minusDays(3)
+        fake.refuse = { r, n -> if (r.source != "steps" && r.to.minusDays(n.toLong()) == stuck) HealthTimeout("no answer") else null }
+        val store = MemoryHealthStore()
+        val e = engine(fake, store)
+        var runs = 0
+        while (e.run(setOf(steps, sleep, p + "READ_DISTANCE")) != null) {
+            clock = clock.plus(Duration.ofMinutes(3))
+            assertTrue(++runs < 12)
+        }
+        assertEquals(366, store.rows(today.minusDays(365), today).count { it.kind == "steps" })
+    }
+
+    @Test
+    fun withoutHistoryANightAtTheEdgeOfTheLast30DaysIsntTakenAsGone() = runBlocking {
+        val fake = Fake(year("nights"))
+        val store = MemoryHealthStore()
+        store.write(StoreWrite(meta = mapOf("since" to today.minusDays(60).toString())))
+        val e = engine(fake, store)
+        assertNull(e.run(setOf(sleep)))
+        // Health Connect can't reach back for the night that ended on the 30th day: it's missing there.
+        fake.truth.removeAll { it.date == today.minusDays(29) }
+        fake.changes += Changes(emptyList(), deletions = true, next = "t9", more = false)
+        assertNull(e.run(setOf(sleep)))
+        assertTrue(today.minusDays(29) in store.rows(today.minusDays(365), today).map { it.date })
+        assertTrue(store.gone(10).isEmpty())
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

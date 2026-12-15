@@ -254,13 +254,16 @@ class HealthEngine(
 
     private suspend fun work(sources: List<Source>, granted: Set<String>, day: LocalDate, history: Boolean): Stopped? {
         val skip = mutableSetOf<String>()
-        val trusted = trustedFrom(day)
+        val trustedAll = trustedFrom(day)
+        // Kinds a single day of which timed out last time: read after the others, and their timing
+        // out again doesn't end the run, so they can't hold up the rest.
+        val stuck = sources.map { it.id }.filter { meta(Stuck + it) != null }.toSet()
         // A kind that fails is left for the rest of the run; the run fails only if nothing went through.
         var succeeded = false
         var failed: Exception? = null
         var timeouts = 0
         while (true) {
-            val (read, importing) = next(sources, day, skip) ?: break
+            val (read, importing) = next(sources, day, skip + stuck) ?: next(sources, day, skip) ?: break
             val s = sources.first { it.id == read.source }
             val began = clockMs()
             progress[s.id] = progress.getValue(s.id).let { it.copy(status = KindStatus.Reading, startedAt = it.startedAt ?: began) }
@@ -269,6 +272,9 @@ class HealthEngine(
             var reached: LocalDate? = null
             // Fields of the kind no longer allowed: what's kept of them stays, rather than read as gone.
             val hidden = s.fields.filterValues { it !in granted }.keys
+            // A kind that reaches back before its read: without the history permission it can't past
+            // the last 30 days, so its first days there aren't known whole.
+            val trusted = if (history) trustedAll else maxOf(trustedAll, day.minusDays(29 - s.lookBack))
             suspend fun take(read0: Page) {
                 val done = read0.doneFrom?.let { maxOf(it, read.from) }
                 val page = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
@@ -295,7 +301,7 @@ class HealthEngine(
                 // A read that ended without saying the stretch was whole: it was, as it ended.
                 if (reached != read.from) take(Page(emptyList(), read.from))
                 succeeded = true
-                put(Failures to null)
+                put(Failures to null, Stuck + s.id to null)
                 // A stretch cut down after a timeout grows back once a read of its whole width goes
                 // through, from the next day on (a day tries a width that timed out once at most);
                 // not while looking for where Health Connect's history stops, which it finds.
@@ -322,7 +328,8 @@ class HealthEngine(
                     put(SpanOf + s.id to narrower.toString(), *(if (span >= current) arrayOf(Cap + s.id to "$narrower@$day") else emptyArray()))
                 }
                 // A second timeout in a run: Health Connect is busy, leave it be for now.
-                if (e is HealthTimeout && span == 1L && ++timeouts >= 2) {
+                if (e is HealthTimeout && span == 1L) put(Stuck + s.id to read.to.toString())
+                if (e is HealthTimeout && span == 1L && s.id !in stuck && ++timeouts >= 2) {
                     progress[s.id] = progress.getValue(s.id).copy(status = KindStatus.TimedOut)
                     report()
                     throw e
@@ -411,6 +418,7 @@ class HealthEngine(
         private const val Cursor = "cursor."
         private const val Floor = "floor."
         private const val SpanOf = "span."
+        private const val Stuck = "stuck."
         /** How wide a narrowed stretch may grow back, and the day that holds for ("15@2026-12-15"). */
         private const val Cap = "cap."
         private const val Token = "token"

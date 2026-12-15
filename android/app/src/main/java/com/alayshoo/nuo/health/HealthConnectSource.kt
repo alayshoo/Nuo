@@ -165,6 +165,17 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
     internal fun date(at: Instant): LocalDate = at.atZone(zone).toLocalDate()
 
+    /**
+     * [days] before [from], for records that start before the day they count for; without the history
+     * permission, not past the last 30 days, which Health Connect turns down (the engine doesn't take
+     * the days that cuts short as whole).
+     */
+    private fun back(from: LocalDate, days: Long): LocalDate {
+        val wanted = from.minusDays(days)
+        if (HealthSource.HistoryPermission in granted) return wanted
+        return maxOf(wanted, minOf(from, LocalDate.now(zone).minusDays(29)))
+    }
+
     private suspend fun sum(s: Sum, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
         val groups = daily(s.metrics.map { it.second }.toSet(), from, to)
         val rows = groups.flatMap { (d, r) ->
@@ -196,10 +207,8 @@ class HealthConnectSource(private val context: Context) : HealthSource {
      */
     private suspend fun measure(m: Measure, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
         val readings = sortedMapOf<LocalDate, MutableList<Reading>>()
-        // A type dated by when it ends: one that began the day before is read too; not past the last
-        // 30 days without the history permission, which Health Connect would turn down.
-        val reach = HealthSource.HistoryPermission in granted || from.isAfter(LocalDate.now(zone).minusDays(29))
-        records(m.type, if (m.byEnd && reach) from.minusDays(1) else from, to, pageSize = 1000) { recs, more ->
+        // A type dated by when it ends: one that began the day before is read too.
+        records(m.type, if (m.byEnd) back(from, 1) else from, to, pageSize = 1000) { recs, more ->
             recs.forEach { r -> m.read(r).forEach { (metric, at, v) -> readings.getOrPut(date(at)) { mutableListOf() } += Reading(metric, at, v) } }
             val oldest = recs.minOfOrNull { date(m.order(it)) }
             val doneFrom = if (!more) from else if (m.byEnd || oldest == null) null else oldest.plusDays(1)
@@ -215,7 +224,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
 
     private suspend fun nights(from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
         // A night belongs to the day it ends: one that began the evening before is read too.
-        records(SleepSessionRecord::class, from.minusDays(1), to, pageSize = 100) { recs, more ->
+        records(SleepSessionRecord::class, back(from, 1), to, pageSize = 100) { recs, more ->
             val rows = recs.map { s ->
                 Night(s.startTime, s.endTime, date(s.endTime), s.stages.sortedBy { it.startTime }.map { SleepSpan(it.startTime, it.endTime, stage(it.stage)) })
             }.filter { !it.date.isBefore(from) && !it.date.isAfter(to) }.map { HealthBackup.row(it) }
@@ -246,7 +255,7 @@ class HealthConnectSource(private val context: Context) : HealthSource {
         fun update(d: LocalDate, f: (CycleDay) -> CycleDay) { days[d] = f(days[d] ?: CycleDay(d)) }
         suspend fun <T : Record> each(type: KClass<T>, lookBack: Long = 0, f: (T) -> Unit) {
             if (!can(type)) return
-            records(type, from.minusDays(lookBack), to, pageSize = 1000) { recs, _ -> recs.forEach(f); page(Page(emptyList(), null)) }
+            records(type, back(from, lookBack), to, pageSize = 1000) { recs, _ -> recs.forEach(f); page(Page(emptyList(), null)) }
         }
         // A period that began before the stretch still covers its first days.
         each(MenstruationPeriodRecord::class, lookBack = 14) { p ->

@@ -23,6 +23,12 @@ data class Source(
      * field no longer allowed isn't read as gone, its last value is carried over.
      */
     val fields: Map<String, String> = emptyMap(),
+    /**
+     * Days before a read's first that it reaches back to, for records that start earlier than the
+     * day they count for (a night, a period). Without the history permission Health Connect won't
+     * go past the last 30 days, so the first days of those aren't known whole.
+     */
+    val lookBack: Long = 0,
 )
 
 object HealthSources {
@@ -41,7 +47,7 @@ object HealthSources {
         metric(HealthMetric.RestingHeartRate, "READ_RESTING_HEART_RATE"),
         metric(HealthMetric.Hrv, "READ_HEART_RATE_VARIABILITY"),
         Source("blood-pressure", "Blood pressure", HealthArea.Heart, "days", setOf(HealthMetric.Systolic.key, HealthMetric.Diastolic.key), setOf(P + "READ_BLOOD_PRESSURE")),
-        Source(HealthBackup.Nights, "Sleep", HealthArea.Sleep, "nights", setOf(HealthBackup.Nights), setOf(P + "READ_SLEEP")),
+        Source(HealthBackup.Nights, "Sleep", HealthArea.Sleep, "nights", setOf(HealthBackup.Nights), setOf(P + "READ_SLEEP"), lookBack = 1),
         Source(HealthBackup.Workouts, "Workouts", HealthArea.Activity, "workouts", setOf(HealthBackup.Workouts), setOf(P + "READ_EXERCISE")),
         metric(HealthMetric.Weight, "READ_WEIGHT"),
         metric(HealthMetric.Height, "READ_HEIGHT"),
@@ -54,7 +60,7 @@ object HealthSources {
         metric(HealthMetric.Respiratory, "READ_RESPIRATORY_RATE"),
         metric(HealthMetric.BodyTemperature, "READ_BODY_TEMPERATURE"),
         metric(HealthMetric.BasalTemperature, "READ_BASAL_BODY_TEMPERATURE"),
-        metric(HealthMetric.SkinTemperature, "READ_SKIN_TEMPERATURE"),
+        metric(HealthMetric.SkinTemperature, "READ_SKIN_TEMPERATURE").copy(lookBack = 1),
         metric(HealthMetric.Glucose, "READ_BLOOD_GLUCOSE"),
         metric(HealthMetric.Water, "READ_HYDRATION"),
         Source(
@@ -69,6 +75,7 @@ object HealthSources {
                 "period" to P + "READ_MENSTRUATION", "flow" to P + "READ_MENSTRUATION", "spotting" to P + "READ_INTERMENSTRUAL_BLEEDING",
                 "ovulation" to P + "READ_OVULATION_TEST", "intimacy" to P + "READ_SEXUAL_ACTIVITY",
             ),
+            lookBack = 14,
         ),
     )
 
