@@ -278,6 +278,27 @@ class HealthEngineTest {
     }
 
     @Test
+    fun aStretchTooWideToReadInTimeSettlesInsteadOfTimingOutOverAndOver() = runBlocking {
+        val fake = Fake(year("steps"))
+        var timeouts = 0
+        fake.refuse = { r, n ->
+            val wide = java.time.temporal.ChronoUnit.DAYS.between(r.from, r.to) + 1 > 20
+            if (wide && n == 0) { timeouts++; HealthTimeout("no answer") } else null
+        }
+        val store = MemoryHealthStore()
+        val e = engine(fake, store)
+        var runs = 0
+        while (e.run(setOf(steps)) != null) {
+            clock = clock.plus(Duration.ofMinutes(3))
+            // A change today between runs: a narrow read that goes through says nothing of a wide one.
+            fake.changes += Changes(listOf(Dirty("steps", today, today)), deletions = false, next = "t${runs + 50}", more = false)
+            assertTrue(++runs < 10)
+        }
+        assertEquals(366, store.rows(today.minusDays(365), today).size)
+        assertTrue("timed out $timeouts times", timeouts <= 2)
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

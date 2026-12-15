@@ -68,6 +68,8 @@ class HealthSync(
     private var quietUntil: Instant? = null
     /** A push held back by the quiet, for when it's over. */
     private var retry: Job? = null
+    /** Failures in a row: each doubles the quiet, up to half an hour. */
+    private var failed = 0
     /** The last comparison with the server. */
     private var comparedAt: Instant? = null
 
@@ -84,6 +86,9 @@ class HealthSync(
         val compared = comparedAt
         start(compare = compared == null || Duration.between(compared, now()) > Duration.ofDays(1), send = true)
     }
+
+    /** The app went to the background: no retries until it's back. */
+    fun pause() { retry?.cancel(); retry = null }
 
     /** A push once [quiet] is over, unless one is already waiting. */
     private fun later(quiet: Instant) {
@@ -150,11 +155,12 @@ class HealthSync(
                 }
             }
             quietUntil = null
+            failed = 0
             state = SyncState.Synced(now())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val quiet = now().plus(Duration.ofMinutes(1))
+            val quiet = now().plus(Duration.ofMinutes(1L shl minOf(failed++, 5)).coerceAtMost(Duration.ofMinutes(30)))
             quietUntil = quiet
             // Tried again by itself: no more reads may come to push it.
             later(quiet)

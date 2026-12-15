@@ -228,7 +228,7 @@ private fun Shell(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> health.refresh(java.time.Duration.ofMinutes(5))
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> health.pause()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> { health.pause(); healthSync.pause() }
                 else -> {}
             }
         }

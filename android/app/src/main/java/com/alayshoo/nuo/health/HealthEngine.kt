@@ -146,12 +146,13 @@ class HealthEngine(
         if (history && meta(History) != "true") sources.forEach { s ->
             start[Floor + s.id] = null
             start[SpanOf + s.id] = null
+            start[Cap + s.id] = null
             date(Cursor + s.id)?.let { start[Cursor + s.id] = maxOf(it, day.minusDays(29)).toString() }
         }
         start[History] = history.toString()
         // Changed days that have since aged out of the year: nothing to read there any more.
         start[DirtyKey] = encode(dirty().mapNotNull { clip(it, day) })
-        if (full) sources.forEach { start[Cursor + it.id] = null; start[Floor + it.id] = null; start[SpanOf + it.id] = null }
+        if (full) sources.forEach { start[Cursor + it.id] = null; start[Floor + it.id] = null; start[SpanOf + it.id] = null; start[Cap + it.id] = null }
         put(*start.toList().toTypedArray())
 
         return try {
@@ -203,7 +204,7 @@ class HealthEngine(
             pace?.take()
             val fresh = source.changesToken(sources)
             // A kind the last token didn't cover: its whole year, from now.
-            val reset = sources.filter { sig(it) !in covered }.flatMap { listOf(Cursor + it.id to null, Floor + it.id to null, SpanOf + it.id to null) }
+            val reset = sources.filter { sig(it) !in covered }.flatMap { listOf(Cursor + it.id to null, Floor + it.id to null, SpanOf + it.id to null, Cap + it.id to null) }
             put(Token to fresh, TokenSources to ids, ChangesOn to day.toString(), *reset.toTypedArray())
         }
         if (meta(SweepDue) != null && sweepAllowed()) put(DirtyKey to encode(merge(dirty() + sweep(sources, day))))
@@ -288,11 +289,14 @@ class HealthEngine(
                 // A read that ended without saying the stretch was whole: it was, as it ended.
                 if (reached != read.from) take(Page(emptyList(), read.from))
                 failures = 0
-                // A stretch cut down after a timeout grows back once reads go through; not while
-                // looking for where Health Connect's history stops, which the same stretch finds.
+                // A stretch cut down after a timeout grows back once a read of its whole width goes
+                // through, from the next day on (a day tries a width that timed out once at most);
+                // not while looking for where Health Connect's history stops, which it finds.
                 val narrowed = meta(SpanOf + s.id)?.toLongOrNull()
-                if (narrowed != null && (history || !read.from.isBefore(day.minusDays(29)))) {
-                    put(SpanOf + s.id to (narrowed * 2).takeIf { it < Span }?.toString())
+                val width = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
+                if (narrowed != null && importing && width >= narrowed && (history || !read.from.isBefore(day.minusDays(29)))) {
+                    val cap = meta(Cap + s.id)?.split('@')?.takeIf { it.getOrNull(1) == day.toString() }?.first()?.toLongOrNull() ?: Span.toLong()
+                    put(SpanOf + s.id to minOf(narrowed * 2, cap).takeIf { it < Span }?.toString())
                 }
                 val finished = recentIn(s, day)
                 progress[s.id] = progress.getValue(s.id).let { it.copy(status = if (finished) KindStatus.Done else KindStatus.Waiting, tookMs = clockMs() - began) }
@@ -303,7 +307,9 @@ class HealthEngine(
                 val span = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
                 // Too much for one call in time: a shorter stretch next time. A single day that still
                 // times out is a failure of its own, below, so it can't hold up the other kinds.
-                if (e is HealthTimeout && span > 1) put(SpanOf + s.id to (span / 2).toString())
+                if (e is HealthTimeout && span > 1) {
+                    put(SpanOf + s.id to (span / 2).toString(), Cap + s.id to "${span / 2}@$day")
+                }
                 if (foreground(e) || limited(e) || (e is HealthTimeout && span > 1)) {
                     progress[s.id] = progress.getValue(s.id).copy(status = if (e is HealthTimeout) KindStatus.TimedOut else KindStatus.Waiting)
                     report()
@@ -388,6 +394,8 @@ class HealthEngine(
         private const val Cursor = "cursor."
         private const val Floor = "floor."
         private const val SpanOf = "span."
+        /** How wide a narrowed stretch may grow back, and the day that holds for ("15@2026-12-15"). */
+        private const val Cap = "cap."
         private const val Token = "token"
         private const val TokenSources = "token.sources"
         private const val ChangesOn = "changes.on"
