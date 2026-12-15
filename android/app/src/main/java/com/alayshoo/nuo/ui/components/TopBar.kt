@@ -12,8 +12,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlin.math.PI
+import kotlin.math.cos
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -26,10 +27,10 @@ import com.alayshoo.nuo.R
 val TopBarHeight = 48.dp
 
 /** The bar's solid band, a little deeper than its row, so the title has room below it too. */
-private val TopSolid = 56.dp
+private val TopSolid = 54.dp
 
 /** Then a short fade, so content softens as it slides under rather than being cut. */
-private val TopFade = 14.dp
+private val TopFade = 16.dp
 
 /** Where content starts at rest: where the fade ends, so nothing sits under it. */
 val TopBarBottom = TopSolid + TopFade
@@ -75,23 +76,28 @@ fun NuoTopBar(
 
 
 /**
- * The solid band, then two fades laid over each other: a long, even one over
- * the whole fade, and a short one in its first part. Together they drop fast
- * just under the band and trail off gently, which reads as a soft edge rather
- * than the flat, banded wash of a single linear fade.
+ * The solid band, then two fades laid over each other: a long one across the
+ * whole fade and a short one in its first part. Each eases in and out (a
+ * half cosine), so neither has a kink where it starts or ends: the band melts
+ * into the fade with no line to see, drops fastest midway, and trails off.
+ * Band and fades are drawn as one gradient, so there is no seam between them.
  */
 private fun DrawScope.drawBand(surface: Color) {
     val solid = TopSolid.toPx()
     val fade = TopFade.toPx()
-    drawRect(surface, size = Size(size.width, solid))
-    drawRect(
-        Brush.verticalGradient(0f to surface.copy(alpha = 0.7f), 1f to surface.copy(alpha = 0f), startY = solid, endY = solid + fade),
-        topLeft = Offset(0f, solid),
-        size = Size(size.width, fade),
-    )
-    drawRect(
-        Brush.verticalGradient(0f to surface, 1f to surface.copy(alpha = 0f), startY = solid, endY = solid + fade * 0.4f),
-        topLeft = Offset(0f, solid),
-        size = Size(size.width, fade * 0.4f),
-    )
+    val total = solid + fade
+    fun ease(t: Float) = if (t >= 1f) 0f else 0.5f * (1f + cos(PI.toFloat() * t.coerceAtLeast(0f)))
+    val stops = Array(EaseSteps + 2) { i ->
+        if (i == 0) return@Array 0f to surface
+        val t = (i - 1) / EaseSteps.toFloat()
+        // Two layers over each other: what shows through is what both let through.
+        val alpha = 1f - (1f - ease(t)) * (1f - ease(t / ShortLayer))
+        (solid + fade * t) / total to surface.copy(alpha = alpha)
+    }
+    drawRect(Brush.verticalGradient(*stops, startY = 0f, endY = total), size = Size(size.width, total))
 }
+
+/** How far into the fade the short layer reaches. */
+private const val ShortLayer = 0.55f
+
+private const val EaseSteps = 16
