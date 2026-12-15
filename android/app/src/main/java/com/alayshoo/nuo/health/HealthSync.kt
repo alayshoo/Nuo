@@ -133,6 +133,12 @@ class HealthSync(
                 comparedAt = now()
             }
             show()
+            // Nothing goes up before the server's copy has come down: a day this phone reads short
+            // could otherwise replace a fuller one there before the two are put together.
+            if (send && io { store.meta(HealthModel.Pulled) } == null) {
+                state = SyncState.Failed("Waiting for the server's copy to come down first.")
+                return
+            }
             if (send) {
                 // Gone first: a row found gone and then back again is the newer word.
                 while (true) {

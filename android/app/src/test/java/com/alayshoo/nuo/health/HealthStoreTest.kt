@@ -76,7 +76,7 @@ class HealthStoreTest {
         // A cycle day read short, then the server's copy: what only the server knew is added, to go up again.
         val c = java.time.LocalDate.now().minusDays(20)
         store.write(StoreWrite(listOf(HealthBackup.row(CycleDay(c, intimacy = true)))))
-        store.pulled(listOf(HealthBackup.row(CycleDay(c, period = true, flow = 3))))
+        store.pulled(listOf(HealthBackup.row(CycleDay(c, period = true, flow = 3))), HealthBackup.cycleReach(java.time.LocalDate.now()))
         assertEquals(CycleDay(c, period = true, flow = 3, intimacy = true), HealthBackup.data(c, store.rows(c, c)).cycle.single())
         assertTrue(store.unsent(10, 1 shl 20).any { it.date == c })
     }

@@ -46,7 +46,12 @@ interface HealthStore {
     /** Rows the server holds as these digests: any the store thought it had, but it doesn't, go up again. */
     fun serverHas(from: LocalDate, to: LocalDate, kinds: Map<String, Map<String, String>>)
     /** Rows brought down from the server: kept as backed up, unless this phone has its own, or found it gone. */
-    fun pulled(rows: List<BackupRow>)
+    /**
+     * Rows brought down from the server. A cycle day dated before [mergeBefore] that this phone read
+     * short (without the history permission) and hasn't sent gets what only the server knew; null
+     * when the phone reads every day whole.
+     */
+    fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate? = null)
     fun gone(limit: Int): List<GoneRow>
     fun forgotten(rows: List<GoneRow>)
     fun counts(from: LocalDate, to: LocalDate): Map<String, KindCount>
@@ -106,8 +111,8 @@ class MemoryHealthStore : HealthStore {
         }
     }
 
-    @Synchronized override fun pulled(rows: List<BackupRow>) {
-        val reach = HealthBackup.cycleReach(LocalDate.now())
+    @Synchronized override fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate?) {
+        val reach = mergeBefore ?: LocalDate.MIN
         rows.forEach { r ->
             val k = r.kind to r.key
             val mine = this.rows[k]
@@ -229,7 +234,7 @@ class SqliteHealthStore(context: Context) : HealthStore {
         lost.forEach { (kind, key) -> execSQL("UPDATE row SET sent = NULL WHERE kind = ? AND key = ?", arrayOf(kind, key)) }
     }
 
-    override fun pulled(rows: List<BackupRow>) = tx {
+    override fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate?) = tx {
         rows.forEach { r ->
             // Not one this phone found gone and has yet to tell the server about.
             execSQL(
@@ -239,7 +244,7 @@ class SqliteHealthStore(context: Context) : HealthStore {
             )
         }
         // A cycle day this phone couldn't read whole and hasn't sent yet: what the server knows is added.
-        val reach = HealthBackup.cycleReach(LocalDate.now())
+        val reach = mergeBefore ?: return@tx
         rows.filter { it.kind == HealthBackup.Cycle && it.date.isBefore(reach) }.forEach { r ->
             val mine = query("row", arrayOf("data"), "kind = ? AND key = ? AND sent IS NULL", arrayOf(r.kind, r.key), null, null, null).use { q ->
                 if (q.moveToFirst()) q.getString(0) else null

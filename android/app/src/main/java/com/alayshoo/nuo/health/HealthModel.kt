@@ -217,8 +217,12 @@ class HealthModel(
             val (from, to) = HealthBackup.window(today())
             val rows = try { server.rows(from, to) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             if (rows != null) {
-                store.pulled(rows)
+                // Days the phone reads short (no history permission) get what only the server knew.
+                val mergeBefore = if (HealthSource.HistoryPermission in granted) null else HealthBackup.cycleReach(today())
+                store.pulled(rows, mergeBefore)
                 store.write(StoreWrite(meta = mapOf(Pulled to "true")))
+                // What waited for the server's copy can go up now.
+                scope.launch { backup?.push() }
             }
         }.also { pulling = it }
         withTimeoutOrNull(10_000) { pending.await() }
@@ -265,7 +269,8 @@ class HealthModel(
     private suspend fun <T> answer(call: suspend () -> T): T =
         withTimeoutOrNull(15_000) { call() } ?: throw IllegalStateException("Health Connect didn't answer. Try again in a moment.")
 
-    private companion object {
+    companion object {
+        /** In the store's meta once the server's copy has come down; the sync sends nothing before. */
         const val Pulled = "pulled"
     }
 }
