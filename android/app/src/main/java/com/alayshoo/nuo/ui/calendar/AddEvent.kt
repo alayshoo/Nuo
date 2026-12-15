@@ -1,6 +1,15 @@
 package com.alayshoo.nuo.ui.calendar
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import java.time.ZoneId
@@ -52,6 +61,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,7 +95,7 @@ internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, home: ZoneId
 }
 
 /** What the form shows in place of its fields while something is being picked from a list. */
-private enum class Choosing { None, Zone, Repeat, Calendar, Reminder }
+private enum class Choosing { None, Zone, Repeat, Calendar, Reminder, CustomReminder }
 
 /** Where the fields' text starts: past the icons, so every line reads from the same edge. */
 private val TextStart = 72.dp
@@ -121,8 +131,15 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
         }
         Choosing.Reminder -> {
             val left = ReminderChoices.filter { it !in reminders }
-            return Options("Add a notification", left.map { Option(reminderLabel(it)) }, -1, { reminders = (reminders + left[it]).sorted(); back() }, back)
+            return Options(
+                "Add a notification", left.map { Option(reminderLabel(it)) } + Option("Custom", icon = R.drawable.ic_tune), -1,
+                { if (it == left.size) choosing = Choosing.CustomReminder else { reminders = (reminders + left[it]).sorted(); back() } }, back,
+            )
         }
+        Choosing.CustomReminder -> return CustomReminder(
+            onAdd = { if (it !in reminders) reminders = (reminders + it).sorted(); back() },
+            onBack = { choosing = Choosing.Reminder },
+        )
         Choosing.None -> {}
     }
 
@@ -194,7 +211,7 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
                     NuoIconButton(R.drawable.ic_close, "Remove ${reminderLabel(r).lowercase()}", { reminders = reminders - r }, Modifier.padding(end = 0.dp), tint = colors.onSurfaceVariant)
                 }
             }
-            if (reminders.size < ReminderChoices.size) {
+            run {
                 Line(if (reminders.isEmpty()) R.drawable.ic_bell else null, onClick = { choosing = Choosing.Reminder }) {
                     Text("Add a notification", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
                 }
@@ -291,7 +308,7 @@ private fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Mate
 @Composable
 private fun Dot(color: Color, size: androidx.compose.ui.unit.Dp = 10.dp) = Box(Modifier.size(size).clip(CircleShape).background(color))
 
-private class Option(val label: String, val color: Color? = null)
+private class Option(val label: String, val color: Color? = null, val icon: Int? = null)
 
 /** A short list to pick one from, in place of the form, with a way back. */
 @Composable
@@ -302,7 +319,7 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             NuoIconButton(R.drawable.ic_back, "Back", onBack)
             Spacer(Modifier.width(4.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
         }
         options.forEachIndexed { i, o ->
             Row(
@@ -312,14 +329,95 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (i == selected) colors.secondaryContainer else Color.Transparent)
                     .clickable { onPick(i) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (o.color != null) { Dot(o.color, 18.dp); Spacer(Modifier.width(16.dp)) }
-                Text(o.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
+                if (o.color != null) { Dot(o.color, 22.dp); Spacer(Modifier.width(16.dp)) }
+                if (o.icon != null) { Icon(painterResource(o.icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(24.dp)); Spacer(Modifier.width(16.dp)) }
+                Text(o.label, style = OptionText, color = colors.onSurface, modifier = Modifier.weight(1f))
                 if (i == selected) Icon(painterResource(R.drawable.ic_check), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
             }
         }
+    }
+}
+
+/** Option lists read at a comfortable size, a step up from body text. */
+private val OptionText @Composable get() = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal)
+
+/** The units a custom notification counts in, as minutes. */
+private enum class ReminderUnit(val label: String, val minutes: Int, val max: Int) {
+    Minutes("Minutes", 1, 59), Hours("Hours", 60, 23), Days("Days", 24 * 60, 30), Weeks("Weeks", 7 * 24 * 60, 4),
+}
+
+/**
+ * A notification at any distance from the start: a big number with a round
+ * minus and plus either side, the unit as chips below, and the sentence it
+ * makes before it's added.
+ */
+@Composable
+private fun CustomReminder(onAdd: (Int) -> Unit, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var count by rememberSaveable { mutableStateOf(3) }
+    var unit by rememberSaveable { mutableStateOf(ReminderUnit.Hours) }
+    val minutes = count * unit.minutes
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).testTag("custom-reminder"), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NuoIconButton(R.drawable.ic_back, "Back", onBack)
+            Spacer(Modifier.width(4.dp))
+            Text("Custom notification", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Stepper(R.drawable.ic_minus, "Fewer", enabled = count > 1) { count -= 1 }
+            AnimatedContent(
+                count,
+                transitionSpec = {
+                    val up = targetState > initialState
+                    (slideInVertically(bouncy()) { if (up) it / 2 else -it / 2 } + fadeIn()) togetherWith
+                        (slideOutVertically { if (up) -it / 2 else it / 2 } + fadeOut())
+                },
+                contentAlignment = Alignment.Center,
+                label = "count",
+                modifier = Modifier.width(120.dp),
+            ) { n ->
+                Text(
+                    "$n", style = Digits.copy(fontSize = 64.sp, lineHeight = 70.sp, textAlign = TextAlign.Center), color = colors.onSurface,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$n" },
+                )
+            }
+            Stepper(R.drawable.ic_plus, "More", enabled = count < unit.max) { count += 1 }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReminderUnit.entries.forEach { u ->
+                Chip(u.label, u == unit) { unit = u; count = count.coerceAtMost(u.max) }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        Text(reminderLabel(minutes), style = OptionText, color = colors.onSurfaceVariant)
+        Spacer(Modifier.height(24.dp))
+        SheetPill("Add notification", primary = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) { onAdd(minutes) }
+    }
+}
+
+/** A big round minus or plus, pressed in with a squish. */
+@Composable
+private fun Stepper(icon: Int, description: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by animateDpAsState(if (pressed) 18.dp else 32.dp, bouncy(), label = "stepper")
+    Box(
+        Modifier
+            .size(64.dp)
+            .clip(RoundedCornerShape(corner))
+            .background(colors.secondaryContainer)
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), null, tint = colors.onSecondaryContainer.copy(alpha = if (enabled) 1f else 0.3f), modifier = Modifier.size(28.dp))
     }
 }
 

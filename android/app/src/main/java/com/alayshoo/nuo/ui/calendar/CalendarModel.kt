@@ -51,7 +51,7 @@ enum class Repeat(val label: String) {
 }
 
 /** The notifications on offer, in minutes before the start. */
-val ReminderChoices = listOf(0, 10, 30, 60, 120, 24 * 60, 7 * 24 * 60)
+val ReminderChoices = listOf(0, 10, 30, 60, 120, 8 * 60, 24 * 60)
 
 /** "At the start", "10 minutes before", "1 hour before", "1 day before". */
 fun reminderLabel(minutes: Int): String = when {
@@ -59,7 +59,7 @@ fun reminderLabel(minutes: Int): String = when {
     minutes % (7 * 24 * 60) == 0 -> (minutes / (7 * 24 * 60)).let { "$it week${if (it == 1) "" else "s"} before" }
     minutes % (24 * 60) == 0 -> (minutes / (24 * 60)).let { "$it day${if (it == 1) "" else "s"} before" }
     minutes % 60 == 0 -> (minutes / 60).let { "$it hour${if (it == 1) "" else "s"} before" }
-    else -> "$minutes minutes before"
+    else -> "$minutes minute${if (minutes == 1) "" else "s"} before"
 }
 
 /** The calendars events belong to; each can be hidden from the menu. */

@@ -175,7 +175,7 @@ private fun TodayButton(today: LocalDate, onClick: () -> Unit) {
     }
 }
 
-/** Round, in Nuo's teal ink with a pink plus. On the dark page the ink would vanish, so it takes Nuo's brighter teal there. */
+/** Round, in the dock's colours: the selected tab's pill behind the selected icon colour. */
 @Composable
 private fun AddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
@@ -183,12 +183,12 @@ private fun AddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
             .size(56.dp)
             .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.18f))
             .clip(CircleShape)
-            .background(if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) NuoPalette.Teal else NuoPalette.Ink)
+            .background(MaterialTheme.colorScheme.secondaryContainer)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "New event" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(R.drawable.ic_plus), null, tint = NuoPalette.Pink, modifier = Modifier.size(26.dp))
+        Icon(painterResource(R.drawable.ic_plus), null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(26.dp))
     }
 }
 

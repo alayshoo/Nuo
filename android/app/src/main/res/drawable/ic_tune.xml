@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Custom: two sliders, in the burger's rounded-bar weight. Tinted at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M4,8H10M16,8H20M4,16H8M14,16H20" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:pathData="M13,8m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M11,16m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

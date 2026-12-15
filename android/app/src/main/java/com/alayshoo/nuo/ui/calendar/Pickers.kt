@@ -93,10 +93,10 @@ internal sealed interface PickRequest {
 }
 
 private val Display = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp, lineHeight = 40.sp)
-private val Digits = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 52.sp, lineHeight = 56.sp)
+internal val Digits = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 52.sp, lineHeight = 56.sp)
 
 /** A bouncy spring for things that move into place, as Expressive likes them. */
-private fun <T> bouncy() = spring<T>(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow)
+internal fun <T> bouncy() = spring<T>(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow)
 
 /**
  * Nuo's own date and time pickers, over the whole page: a card that springs
@@ -248,7 +248,7 @@ private fun Day(d: LocalDate, on: Boolean, isToday: Boolean, onClick: () -> Unit
 }
 
 @Composable
-private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+internal fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val bg by animateColorAsState(if (on) NuoPalette.Pink else colors.surfaceContainer, MaterialTheme.motionScheme.fastEffectsSpec(), label = "chip")
     // Squarer when picked: Expressive's shape change on selection.
@@ -266,7 +266,7 @@ private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(icon: Int, description: String, flip: Boolean = false, onClick: () -> Unit) {
+internal fun RoundButton(icon: Int, description: String, flip: Boolean = false, onClick: () -> Unit) {
     NuoIconButton(
         icon, description, onClick,
         Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).rotate(if (flip) 180f else 0f),
