@@ -145,7 +145,7 @@ private val MenuGap = 10.dp
 fun NuoShell(
     session: Session,
     modifier: Modifier = Modifier,
-    initial: Destination = Destination.Home,
+    initial: Destination = Destination.Nuo,
     initialMenuOpen: Boolean = false,
     /** The dashboard before the user arranges their own. */
     defaultWidgets: List<Widget> = DefaultWidgets,
@@ -281,8 +281,8 @@ private fun Shell(
         }
     }
 
-    // Back from any other tab returns home before leaving the app.
-    BackHandler(enabled = current != Destination.Home && !menuOpen && !reviewOpen) { current = Destination.Home }
+    // Back from any other tab returns to the chat before leaving the app.
+    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen) { current = Destination.Nuo }
 
     // Predictive back: the menu leans towards closed as the gesture runs.
     PredictiveBackHandler(enabled = menuOpen) { progress ->
@@ -642,18 +642,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
             Destination.Nuo -> chat()
             Destination.Finance -> finance()
             Destination.Health -> health()
-            else -> Placeholder(destination)
         }
     }
 }
 
-@Composable
-private fun Placeholder(destination: Destination) {
-    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
-        Text(
-            text = stringResource(destination.label),
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-}
