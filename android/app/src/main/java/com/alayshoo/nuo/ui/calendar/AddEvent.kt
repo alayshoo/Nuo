@@ -48,7 +48,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -65,7 +67,8 @@ import java.time.LocalDateTime
  * (or all day) and in which time zone, whether it repeats, which calendar and
  * colour, where, notifications and a description.
  * Dates and times open Nuo's own pickers; the time zone, repeat,
- * calendar, colour and notifications open short lists in place. Saving only adds it here for now.
+ * calendar and notifications open short lists in place; the colours are all on
+ * show. Saving only adds it here for now.
  */
 @Composable
 internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, home: ZoneId, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
@@ -82,7 +85,7 @@ internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, home: ZoneId
 }
 
 /** What the form shows in place of its fields while something is being picked from a list. */
-private enum class Choosing { None, Zone, Repeat, Calendar, Colour, Reminder }
+private enum class Choosing { None, Zone, Repeat, Calendar, Reminder }
 
 /** Where the fields' text starts: past the icons, so every line reads from the same edge. */
 private val TextStart = 72.dp
@@ -116,7 +119,6 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
             val mine = listOf(CalendarSource.Personal, CalendarSource.Work)
             return Options("Calendar", mine.map { Option(it.label, it.tint.color) }, mine.indexOf(source), { source = mine[it]; tint = source.tint; back() }, back)
         }
-        Choosing.Colour -> return Options("Colour", EventTint.entries.map { Option(it.label, it.color) }, EventTint.entries.indexOf(tint), { tint = EventTint.entries[it]; back() }, back)
         Choosing.Reminder -> {
             val left = ReminderChoices.filter { it !in reminders }
             return Options("Add a notification", left.map { Option(reminderLabel(it)) }, -1, { reminders = (reminders + left[it]).sorted(); back() }, back)
@@ -173,9 +175,13 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
                 Text(source.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
             }
             Divider()
-            Line(lead = { Dot(tint.color, 18.dp) }, onClick = { choosing = Choosing.Colour }) {
-                Text(tint.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
-                if (tint == source.tint) Text("  (Default)", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+            // Every colour at once, in a row across the middle: one tap, no list to open.
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EventTint.entries.forEach { t -> Swatch(t, on = t == tint) { tint = t } }
             }
             Divider()
             Line(R.drawable.ic_pin) {
@@ -257,6 +263,26 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
             }
         },
     )
+}
+
+/** A colour to pick: a circle, ringed and a touch bigger when it's the one. */
+@Composable
+private fun Swatch(t: EventTint, on: Boolean, onClick: () -> Unit) {
+    val ring by androidx.compose.animation.animateColorAsState(if (on) MaterialTheme.colorScheme.onSurface else Color.Transparent, label = "ring")
+    val grow by androidx.compose.animation.core.animateFloatAsState(
+        if (on) 1f else 0.82f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "swatch",
+    )
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .border(2.dp, ring, CircleShape)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = t.label; selected = on },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(28.dp).graphicsLayer { scaleX = grow; scaleY = grow }.clip(CircleShape).background(t.color))
+    }
 }
 
 @Composable
