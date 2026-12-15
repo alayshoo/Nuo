@@ -553,6 +553,12 @@ class Shots {
             dark = theme == "dark"
             advance(3_000)
             save("finance_${theme}_top")
+            // A little way down, so the net worth card slides under the bar's fade.
+            compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.5f, endY = bottom * 0.5f - 260f, durationMillis = 800) }
+            advance(2_000)
+            save("finance_${theme}_under")
+            compose.onNodeWithTag("finance").performTouchInput { swipeDown(startY = top + 80f, endY = bottom, durationMillis = 300) }
+            advance(2_000)
             compose.onNodeWithTag("finance").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 600) }
             advance(2_000)
             save("finance_${theme}_mid")
