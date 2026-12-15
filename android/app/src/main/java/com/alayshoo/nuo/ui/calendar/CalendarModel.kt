@@ -1,10 +1,6 @@
 package com.alayshoo.nuo.ui.calendar
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -27,19 +23,20 @@ enum class CalendarView(val label: String, val days: Int) {
     Month("Month", 0),
 }
 
-/** An event's colour: Nuo's pink and teal, and four calmer companions. */
-enum class EventTint(val label: String, private val light: Long, private val dark: Long) {
-    Pink("Pink", 0xFFDE4F96, 0xFFF286BB),
-    Teal("Teal", 0xFF14899A, 0xFF5EC3D1),
-    Lavender("Lavender", 0xFF7D5FD8, 0xFFA890F4),
-    Sage("Sage", 0xFF4F9150, 0xFF7DBE7A),
-    Amber("Amber", 0xFFC98314, 0xFFE3AB45),
-    Sky("Sky", 0xFF2F7DD0, 0xFF6EA8EE),
+/**
+ * An event's colour: Nuo's pink and teal, and four calmer companions. Soft,
+ * light shades in both themes, so dark text reads on every card alike.
+ */
+enum class EventTint(val label: String, private val value: Long) {
+    Pink("Pink", 0xFFF286BB),
+    Teal("Teal", 0xFF5EC3D1),
+    Lavender("Lavender", 0xFFA890F4),
+    Sage("Sage", 0xFF7DBE7A),
+    Amber("Amber", 0xFFE3AB45),
+    Sky("Sky", 0xFF6EA8EE),
     ;
 
-    val color: Color
-        @Composable @ReadOnlyComposable
-        get() = Color(if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) dark else light)
+    val color: Color get() = Color(value)
 }
 
 /** The calendars events belong to; each can be hidden from the menu. */

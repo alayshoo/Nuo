@@ -64,12 +64,9 @@ internal val CalTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.
 @Composable
 internal fun EventTint.fill(): Color = color
 
-/** Text on an event's card: white or black, whichever stands out more against it. */
+/** Text on an event's card: the cards are all light shades, so always a near-black. */
 @Composable
-internal fun EventTint.onFill(): Color {
-    val l = color.luminance()
-    return if ((1.05f) / (l + 0.05f) >= (l + 0.05f) / 0.05f) Color.White else Color(0xFF141414)
-}
+internal fun EventTint.onFill(): Color = Color(0xFF141414)
 
 /** The quieter second line on a card: the same colour, softened. */
 @Composable
