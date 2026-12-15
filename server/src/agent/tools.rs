@@ -71,8 +71,13 @@ pub struct TurnContext {
     pub proposals: Vec<crate::proposals::Proposed>,
     /// The conversation, unless this turn starts it.
     pub conversation_id: Option<i64>,
-    /// Memories as the turn started, for the system prompt.
+    /// The conversation's system prompt, as its first turn rendered it.
+    /// None: render one from `memories`.
+    pub system_prompt: Option<String>,
+    /// Memories as the turn started, for a system prompt rendered now.
     pub memories: Vec<crate::memory::Memory>,
+    /// What the model read and wrote of its memories during this turn.
+    pub memories_seen: Vec<crate::notes::Seen>,
     /// Versions of memories written during this turn, tied to it when saved.
     pub memory_versions: Vec<i64>,
     /// Model calls tools made themselves (a web search), counted with the

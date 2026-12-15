@@ -854,6 +854,62 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     assert_eq!(status_body["vaults"][3]["domain"], "settings");
 }
 
+/// A conversation's request starts with the same bytes every turn: its
+/// system prompt is the one its first turn rendered, and a memory added in
+/// the app since reaches the model as a note before the next message, once.
+#[tokio::test]
+async fn earlier_turns_are_resent_as_they_were_and_changes_come_as_notes() {
+    let model = scripted(vec![answer("one"), answer("two"), answer("three")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+    let (_, body) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    let id = body["conversation_id"].as_i64().unwrap();
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/memories",
+            Some(json!({"text": "Vegetarian.", "summary": "Diet"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    for message in ["again", "and again"] {
+        let (status, body) = h
+            .authed(
+                "POST",
+                "/v1/chat",
+                Some(json!({"conversation_id": id, "message": message})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let seen = model.seen.lock().unwrap().clone();
+    let wire = |i: usize, n: usize| serde_json::to_string(&seen[i].messages[..n]).unwrap();
+    // The first request, minus nothing, starts every later one.
+    assert_eq!(wire(0, 2), wire(1, 2));
+    assert_eq!(wire(1, 4), wire(2, 4));
+    assert!(
+        !seen[1].messages[0]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("Diet")
+    );
+    let last = |i: usize| seen[i].messages.last().unwrap().content.clone().unwrap();
+    assert_eq!(
+        last(1),
+        "[Nuo: Changed since you last saw it:\n- New memory 1: Diet]\n\nagain"
+    );
+    assert_eq!(last(2), "and again");
+
+    // The app shows what was typed.
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert!(!conv.to_string().contains("Nuo:"), "{conv}");
+}
+
 #[tokio::test]
 async fn conversations_are_stored_and_continued() {
     let model = scripted(vec![answer("hello"), answer("still here")]);
@@ -1819,7 +1875,8 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
     let (_, pending) = h.authed("GET", "/v1/proposals", None).await;
     assert_eq!(pending, json!([]));
 
-    // The next turn tells the model it was applied, in its own tool result.
+    // The next turn tells the model it was applied, in a note before the
+    // user's message; its call's result is replayed as it was sent.
     let (status, _) = h
         .authed(
             "POST",
@@ -1828,15 +1885,25 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    let result = model.seen.lock().unwrap()[3]
-        .messages
+    let sent = model.seen.lock().unwrap()[3].messages.clone();
+    let result = sent
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("c2"))
         .and_then(|m| m.content.clone())
         .unwrap();
     let result: Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["status"], "applied");
-    assert_eq!(result["record"], record);
+    assert_eq!(result["status"], "pending");
+    let last = sent.last().unwrap().content.clone().unwrap();
+    assert!(
+        last.starts_with("[Nuo: Changed since you last saw it:\n- Your proposal "),
+        "{last}"
+    );
+    assert!(
+        last.contains("The user approved it and it is applied."),
+        "{last}"
+    );
+    assert!(last.contains(&format!("Record {record}.")), "{last}");
+    assert!(last.ends_with("]\n\nThanks"), "{last}");
     let (_, conv) = h
         .authed("GET", &format!("/v1/conversations/{conversation}"), None)
         .await;
@@ -1910,15 +1977,16 @@ async fn a_rejection_and_its_note_reach_the_model() {
         Some(json!({"conversation_id": conversation, "message": "?"})),
     )
     .await;
-    let result = model.seen.lock().unwrap()[3]
+    let last = model.seen.lock().unwrap()[3]
         .messages
-        .iter()
-        .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+        .last()
         .and_then(|m| m.content.clone())
         .unwrap();
-    let result: Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["status"], "rejected");
-    assert_eq!(result["user_note"], "It's a savings account");
+    assert!(last.contains("The user rejected it"), "{last}");
+    assert!(
+        last.contains("Their note: It's a savings account"),
+        "{last}"
+    );
 
     let (status, _) = h.authed("POST", "/v1/proposals/999/reject", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

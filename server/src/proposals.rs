@@ -212,35 +212,26 @@ pub fn decide(
     )? == 1)
 }
 
-/// What the model sees as the result of the call that made `p`, now.
+/// What a proposal's status means, for the model.
+pub fn meaning(status: &str) -> &'static str {
+    match status {
+        "pending" => "Waiting for the user's review: nothing is applied yet.",
+        "applying" => "The user approved it and it is being applied. Don't propose it again.",
+        "applied" => "The user approved it and it is applied.",
+        "reverted" => "The user approved it, then undid it: none of it is in the data any more.",
+        "rejected" => "The user rejected it: nothing was applied. Their note, if any, says why.",
+        "failed" => {
+            "Approved, but it could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense."
+        }
+        _ => "",
+    }
+}
+
+/// What the model sees as the result of the call that made `p`.
 pub fn status_for_model(p: &Proposal) -> String {
     let mut v = json!({ "proposal": p.id, "summary": p.summary });
-    let (status, say) = match p.status.as_str() {
-        "pending" => (
-            "pending",
-            "Waiting for the user's review: nothing is applied yet.",
-        ),
-        "applying" => (
-            "applying",
-            "The user approved it and it is being applied. Don't propose it again.",
-        ),
-        "applied" => ("applied", "The user approved it and it is applied."),
-        "reverted" => (
-            "reverted",
-            "The user approved it, then undid it: none of it is in the data any more.",
-        ),
-        "rejected" => (
-            "rejected",
-            "The user rejected it: nothing was applied. Their note, if any, says why.",
-        ),
-        "failed" => (
-            "failed",
-            "Approved, but it could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense.",
-        ),
-        other => (other, ""),
-    };
-    v["status"] = status.into();
-    v["meaning"] = say.into();
+    v["status"] = p.status.clone().into();
+    v["meaning"] = meaning(&p.status).into();
     if let Some(n) = &p.note {
         v[if p.status == "rejected" {
             "user_note"

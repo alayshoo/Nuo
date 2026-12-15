@@ -1143,8 +1143,14 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, mut ctx, mut taken) = match body.conversation_id {
-            None => (Vec::new(), TurnContext::default(), Default::default()),
+        let (mut history, mut ctx, mut taken, frozen, proposals) = match body.conversation_id {
+            None => (
+                Vec::new(),
+                TurnContext::default(),
+                Default::default(),
+                None,
+                Vec::new(),
+            ),
             Some(id) => chat_db(&state, move |c| {
                 if !chat::exists(c, id)? {
                     return Ok(None);
@@ -1160,6 +1166,8 @@ async fn start_turn(
                         ..TurnContext::default()
                     },
                     chat::file_names(c, id)?,
+                    chat::frozen(c, id)?,
+                    crate::proposals::of_conversation(c, id)?,
                 )))
             })
             .await?
@@ -1180,12 +1188,32 @@ async fn start_turn(
             .collect();
         ctx.vaults = Some(state.vaults.clone());
         ctx.conversation_id = body.conversation_id;
-        ctx.memories = chat_db(&state, crate::memory::list).await?;
-        history.push(Message::user(if listed.is_empty() {
-            message.clone()
-        } else {
-            chat::with_uploads(&message, &listed)
-        }));
+        let memories = chat_db(&state, crate::memory::list).await?;
+        // The system prompt its first turn rendered, and a note for what
+        // changed since; a conversation without one is frozen here.
+        let today = crate::agent::prompt::today();
+        let frozen = match frozen {
+            Some((system_prompt, known)) => {
+                let (note, known) = known.note(&today, &memories, &proposals);
+                chat::Frozen {
+                    system_prompt,
+                    known,
+                    note,
+                }
+            }
+            None => chat::Frozen {
+                system_prompt: agent.system_prompt(&today, &memories),
+                known: crate::notes::Known::at_start(&today, &memories, &proposals),
+                note: None,
+            },
+        };
+        ctx.system_prompt = Some(frozen.system_prompt.clone());
+        ctx.memories = memories;
+        history.push(Message::user(chat::user_content(
+            frozen.note.as_deref(),
+            &message,
+            &listed,
+        )));
 
         let started_at = chrono::Utc::now().timestamp_millis();
         // A new conversation is named by a model, in parallel with its first turn.
@@ -1235,6 +1263,7 @@ async fn start_turn(
                     &model,
                     started_at,
                     &turn,
+                    &frozen,
                 )
             })
             .await?

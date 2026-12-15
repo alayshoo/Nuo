@@ -51,6 +51,7 @@ impl Agent {
             temperature: (!thinking).then_some(0.2),
             reasoning: Reasoning::effort(self.cfg.title_reasoning.as_deref()),
             plugins: Vec::new(),
+            cache_control: None,
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
             Ok(Ok(r)) => r,
