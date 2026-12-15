@@ -428,16 +428,28 @@ private fun Stepper(icon: Int, description: String, enabled: Boolean, onClick: (
 /** ICU's one id for a place, whatever name it's given by. */
 private fun canonical(id: String): String = runCatching { android.icu.util.TimeZone.getCanonicalID(id) }.getOrNull() ?: id
 
+/** Places renamed since ICU fixed its ids: the id it keeps, and the name to show. */
+private val Renamed = mapOf(
+    "Asia/Calcutta" to "Asia/Kolkata", "Asia/Saigon" to "Asia/Ho_Chi_Minh", "Europe/Kiev" to "Europe/Kyiv",
+    "Asia/Katmandu" to "Asia/Kathmandu", "Asia/Rangoon" to "Asia/Yangon", "America/Godthab" to "America/Nuuk",
+    "Atlantic/Faeroe" to "Atlantic/Faroe", "Africa/Asmera" to "Africa/Asmara", "Pacific/Truk" to "Pacific/Chuuk",
+    "Pacific/Ponape" to "Pacific/Pohnpei", "Pacific/Enderbury" to "Pacific/Kanton", "America/Coral_Harbour" to "America/Atikokan",
+)
+
 /** The zones people pick from: one per city, under the continents and oceans. */
 internal val Zones: List<ZoneId> by lazy {
     val regions = setOf("Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific")
     ZoneId.getAvailableZoneIds()
         .filter { id -> id.substringBefore('/') in regions && id.count { it == '/' } >= 1 }
-        // Old and new names for one place (Asia/Calcutta and Asia/Kolkata) share an ICU id, which is
-        // the old one; keep the newer name, and of several, the fuller one (America/Indiana/Indianapolis).
+        // Names for one place share an ICU id. That id is usually the right one, and the others are
+        // old links (Australia/ACT, Europe/Belfast); a few places were renamed since, and some
+        // cities have a fuller name (America/Argentina/Buenos_Aires).
         .groupBy(::canonical)
         .map { (canonical, ids) ->
-            ids.sortedWith(compareBy<String>({ it == canonical && ids.size > 1 }, { -it.count { c -> c == '/' } }, { it })).first()
+            Renamed[canonical]?.takeIf { it in ids }
+                ?: ids.filter { it.substringAfterLast('/') == canonical.substringAfterLast('/') }.maxByOrNull { it.count { c -> c == '/' } }
+                ?: canonical.takeIf { it in ids }
+                ?: ids.sorted().first()
         }
         .map { ZoneId.of(it) }
 }
