@@ -55,6 +55,16 @@ class HealthShots {
         compose.mainClock.advanceTimeBy(ms)
     }
 
+    /** Waits out work off the main thread (a read of Health Connect, say) until [text] shows. */
+    private fun waitFor(text: String) {
+        repeat(500) {
+            if (compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()) return
+            Thread.sleep(20)
+            advance(16)
+        }
+        error("\"$text\" never showed")
+    }
+
     /** Waits out the sync's work off the main thread (rows and their fingerprints) until it says where it stands. */
     private fun settle() {
         repeat(500) {
@@ -179,6 +189,9 @@ class HealthShots {
         }
         advance(3_000)
         compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        // The menu's sync line comes once the read is in, which happens off the main thread.
+        waitFor("Sync")
         advance(1_500)
         save("sync_0_menu")
         compose.onNodeWithText("Sync").performClick()
