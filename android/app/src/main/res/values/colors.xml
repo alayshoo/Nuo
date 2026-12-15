@@ -3,4 +3,8 @@
     <!-- Mirrors ui/theme/Color.kt; needed here for the window and splash themes. -->
     <color name="nuo_canvas">#F9F9F7</color>
     <color name="nuo_dock">#EFEEEC</color>
+    <!-- The ink: accents in the system date and time pickers. -->
+    <color name="nuo_ink">#03363D</color>
+    <!-- The system pickers' card. -->
+    <color name="nuo_dialog">#F9F9F7</color>
 </resources>

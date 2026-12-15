@@ -1,10 +1,9 @@
 package com.alayshoo.nuo.ui.calendar
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import java.time.ZoneId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -42,64 +41,88 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoField
 import com.alayshoo.nuo.ui.components.NuoIconButton
-import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.YearMonth
-import java.time.temporal.ChronoUnit
-
-/** Which picker is open under the start and end rows. */
-private enum class Picking { None, StartDate, StartTime, EndDate, EndTime }
 
 /**
  * A new event, rising over the calendar: a title, when it starts and ends
- * (or all day), its colour, which calendar, and where. Dates and times open
- * small pickers in place. Saving only adds it here for now.
+ * (or all day) and in which time zone, whether it repeats, which calendar and
+ * colour, where, notifications and a description.
+ * Dates and times open Nuo's own pickers; the time zone, repeat,
+ * calendar, colour and notifications open short lists in place. Saving only adds it here for now.
  */
 @Composable
-internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, home: ZoneId, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     var last by remember { mutableStateOf(draft) }
     if (draft != null) last = draft
+    // A date or time being picked: Nuo's picker opens over the whole page, the sheet included.
+    var picking by remember { mutableStateOf<PickRequest?>(null) }
     BottomSheet(draft != null, onDismiss, "add-event") {
         val at = last ?: return@BottomSheet
         // A fresh form for each new draft.
-        key(at) { Form(at, today, onSave, onDismiss) }
+        key(at) { Form(at, today, home, { picking = it }, onSave, onDismiss) }
     }
+    PickerHost(picking, today) { picking = null }
 }
 
+/** What the form shows in place of its fields while something is being picked from a list. */
+private enum class Choosing { None, Zone, Repeat, Calendar, Colour, Reminder }
+
+/** Where the fields' text starts: past the icons, so every line reads from the same edge. */
+private val TextStart = 72.dp
+
 @Composable
-private fun Form(at: LocalDateTime, today: LocalDate, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickRequest) -> Unit, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var title by rememberSaveable { mutableStateOf("") }
     var allDay by rememberSaveable { mutableStateOf(false) }
     var start by remember { mutableStateOf(at) }
     var end by remember { mutableStateOf(at.plusHours(1)) }
+    var zone by remember { mutableStateOf(home) }
+    var repeat by rememberSaveable { mutableStateOf(Repeat.Never) }
     var tint by rememberSaveable { mutableStateOf(EventTint.Pink) }
     var source by rememberSaveable { mutableStateOf(CalendarSource.Personal) }
     var place by rememberSaveable { mutableStateOf("") }
-    var picking by remember { mutableStateOf(Picking.None) }
-    fun pick(p: Picking) { picking = if (picking == p) Picking.None else p }
+    var reminders by remember { mutableStateOf(listOf(30)) }
+    var notes by rememberSaveable { mutableStateOf("") }
+    var choosing by rememberSaveable { mutableStateOf(Choosing.None) }
     // Moving the start carries the end with it; an end before the start pulls the start back.
     fun setStart(s: LocalDateTime) { end = s.plus(Duration.between(start, end)); start = s }
     fun setEnd(e: LocalDateTime) { end = e; if (end <= start && !(allDay && end.toLocalDate() == start.toLocalDate())) start = end.minusHours(1) }
+    fun pickDate(of: LocalDateTime, onPick: (LocalDateTime) -> Unit) = pick(PickRequest.Date(of.toLocalDate()) { onPick(it.atTime(of.toLocalTime())) })
+    fun pickTime(of: LocalDateTime, onPick: (LocalDateTime) -> Unit) = pick(PickRequest.Time(of.toLocalTime()) { onPick(of.toLocalDate().atTime(it)) })
+
+    val back = { choosing = Choosing.None }
+    when (choosing) {
+        Choosing.Zone -> return ZoneList(zone, start, onPick = { zone = it; back() }, onBack = back)
+        Choosing.Repeat -> return Options("Repeat", Repeat.entries.map { Option(it.label) }, Repeat.entries.indexOf(repeat), { repeat = Repeat.entries[it]; back() }, back)
+        Choosing.Calendar -> {
+            val mine = listOf(CalendarSource.Personal, CalendarSource.Work)
+            return Options("Calendar", mine.map { Option(it.label, it.tint.color) }, mine.indexOf(source), { source = mine[it]; tint = source.tint; back() }, back)
+        }
+        Choosing.Colour -> return Options("Colour", EventTint.entries.map { Option(it.label, it.color) }, EventTint.entries.indexOf(tint), { tint = EventTint.entries[it]; back() }, back)
+        Choosing.Reminder -> {
+            val left = ReminderChoices.filter { it !in reminders }
+            return Options("Add a notification", left.map { Option(reminderLabel(it)) }, -1, { reminders = (reminders + left[it]).sorted(); back() }, back)
+        }
+        Choosing.None -> {}
+    }
 
     Column(Modifier.fillMaxWidth().heightIn(max = 760.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -112,224 +135,222 @@ private fun Form(at: LocalDateTime, today: LocalDate, onSave: (CalEvent) -> Unit
                         start = if (allDay) start.toLocalDate().atStartOfDay() else start,
                         end = if (allDay) end.toLocalDate().atStartOfDay() else end,
                         allDay = allDay, tint = tint, place = place.trim().ifEmpty { null }, source = source,
+                        zone = if (allDay || zone == home) null else zone,
+                        repeat = repeat, reminders = reminders, notes = notes.trim().ifEmpty { null },
                     ),
                 )
             }
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            BasicTextField(
-                value = title,
-                onValueChange = { title = it },
-                singleLine = true,
-                textStyle = CalTitle.copy(fontSize = 26.sp, lineHeight = 34.sp, color = colors.onSurface),
-                cursorBrush = SolidColor(colors.onSurface),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp).testTag("event-title"),
-                decorationBox = { field ->
-                    Box {
-                        if (title.isEmpty()) Text("Add a title", style = CalTitle.copy(fontSize = 26.sp, lineHeight = 34.sp), color = colors.onSurfaceVariant)
-                        field()
-                    }
-                },
-            )
-            Spacer(Modifier.height(6.dp))
+            Field(title, { title = it }, "Add a title", CalTitle.copy(fontSize = 26.sp, lineHeight = 34.sp), Modifier.padding(start = TextStart, end = 20.dp, top = 6.dp, bottom = 14.dp).testTag("event-title"))
 
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Line(R.drawable.ic_clock) {
                 Text("All day", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
                 Switch(
                     checked = allDay,
-                    onCheckedChange = { allDay = it; if (it && picking in setOf(Picking.StartTime, Picking.EndTime)) picking = Picking.None },
+                    onCheckedChange = { allDay = it },
                     colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary),
                 )
             }
-            WhenRow("Starts", start, allDay, today, picking == Picking.StartDate, picking == Picking.StartTime, { pick(Picking.StartDate) }, { pick(Picking.StartTime) })
-            Pickers(picking == Picking.StartDate, picking == Picking.StartTime, start, today, ::setStart)
-            WhenRow("Ends", end, allDay, today, picking == Picking.EndDate, picking == Picking.EndTime, { pick(Picking.EndDate) }, { pick(Picking.EndTime) })
-            Pickers(picking == Picking.EndDate, picking == Picking.EndTime, end, today, ::setEnd)
-
-            Label("Colour")
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                EventTint.entries.forEach { t ->
-                    val on = t == tint
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .border(2.dp, if (on) colors.onSurface else Color.Transparent, CircleShape)
-                            .padding(5.dp)
-                            .clip(CircleShape)
-                            .background(t.color)
-                            .clickable(role = Role.RadioButton) { tint = t }
-                            .semantics { contentDescription = t.label },
-                    )
+            When(start, allDay, { pickDate(start, ::setStart) }, { pickTime(start, ::setStart) })
+            When(end, allDay, { pickDate(end, ::setEnd) }, { pickTime(end, ::setEnd) })
+            Spacer(Modifier.height(8.dp))
+            // All-day events belong to the date wherever you are, so they have no zone.
+            if (!allDay) {
+                Divider()
+                Line(R.drawable.ic_globe, onClick = { choosing = Choosing.Zone }) {
+                    Text("${city(zone)} (${gmt(zone, start)})", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
                 }
             }
-
-            Label("Calendar")
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(CalendarSource.Personal, CalendarSource.Work).forEach { s ->
-                    val on = s == source
-                    Row(
-                        Modifier
-                            .height(40.dp)
-                            .clip(CircleShape)
-                            .background(if (on) colors.secondaryContainer else colors.surfaceContainer)
-                            .clickable(role = Role.RadioButton) { source = s; tint = s.tint }
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(s.tint.color))
-                        Spacer(Modifier.width(8.dp))
-                        Text(s.label, style = MaterialTheme.typography.labelLarge, color = if (on) colors.onSurface else colors.onSecondaryContainer)
-                    }
+            Divider()
+            Line(R.drawable.ic_repeat, onClick = { choosing = Choosing.Repeat }) {
+                Text(repeat.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            }
+            Divider()
+            Line(R.drawable.ic_cal_month, onClick = { choosing = Choosing.Calendar }) {
+                Dot(source.tint.color)
+                Spacer(Modifier.width(12.dp))
+                Text(source.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            }
+            Divider()
+            Line(lead = { Dot(tint.color, 18.dp) }, onClick = { choosing = Choosing.Colour }) {
+                Text(tint.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                if (tint == source.tint) Text("  (Default)", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+            }
+            Divider()
+            Line(R.drawable.ic_pin) {
+                Field(place, { place = it }, "Add a place", MaterialTheme.typography.bodyLarge, Modifier.weight(1f))
+            }
+            Divider()
+            reminders.forEachIndexed { i, r ->
+                Line(if (i == 0) R.drawable.ic_bell else null) {
+                    Text(reminderLabel(r), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    NuoIconButton(R.drawable.ic_close, "Remove ${reminderLabel(r).lowercase()}", { reminders = reminders - r }, Modifier.padding(end = 0.dp), tint = colors.onSurfaceVariant)
                 }
             }
-
-            Label("Place")
-            NuoField(place, { place = it }, "Add a place", Modifier.padding(horizontal = 20.dp))
+            if (reminders.size < ReminderChoices.size) {
+                Line(if (reminders.isEmpty()) R.drawable.ic_bell else null, onClick = { choosing = Choosing.Reminder }) {
+                    Text("Add a notification", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                }
+            }
+            Divider()
+            Line(R.drawable.ic_notes, top = true) {
+                Field(notes, { notes = it }, "Add a description", MaterialTheme.typography.bodyLarge, Modifier.weight(1f).testTag("event-notes"), single = false)
+            }
         }
     }
 }
 
+/** One line of the form: an icon in the margin (or something else there), then its content from the text edge. */
 @Composable
-private fun Label(text: String) {
-    Text(
-        text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 24.dp, top = 22.dp, bottom = 10.dp),
+private fun Line(icon: Int?, onClick: (() -> Unit)? = null, top: Boolean = false, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
+    Line(lead = { if (icon != null) Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp)) }, onClick, top, content)
+
+@Composable
+private fun Line(lead: @Composable () -> Unit, onClick: (() -> Unit)? = null, top: Boolean = false, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(end = 20.dp, top = if (top) 14.dp else 0.dp),
+        verticalAlignment = if (top) Alignment.Top else Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(TextStart).padding(top = if (top) 1.dp else 0.dp), contentAlignment = Alignment.Center) { lead() }
+        content()
+    }
+}
+
+/** A start or an end: the day spelled out, and the time at the far end. Each opens Nuo's picker. */
+@Composable
+private fun When(at: LocalDateTime, allDay: Boolean, onDate: () -> Unit, onTime: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().height(48.dp).padding(start = TextStart - 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            dayLong(at.toLocalDate()), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface,
+            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onDate).padding(horizontal = 12.dp, vertical = 10.dp),
+        )
+        Spacer(Modifier.weight(1f))
+        if (!allDay) Text(
+            hm(at.toLocalTime()), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface,
+            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onTime).padding(horizontal = 12.dp, vertical = 10.dp),
+        )
+    }
+}
+
+/** A bare text field with its hint in place: the form's lines are the frame. */
+@Composable
+private fun Field(value: String, onValue: (String) -> Unit, hint: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier, single: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        singleLine = single,
+        textStyle = style.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.onSurface),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        modifier = modifier.padding(bottom = if (single) 0.dp else 14.dp),
+        decorationBox = { field ->
+            Box {
+                if (value.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant)
+                field()
+            }
+        },
     )
 }
 
-/** "Starts   Tue, 15 Dec   11:00": the date and time are pills that open their pickers. */
 @Composable
-private fun WhenRow(
-    label: String, at: LocalDateTime, allDay: Boolean, today: LocalDate,
-    dateOpen: Boolean, timeOpen: Boolean, onDate: () -> Unit, onTime: () -> Unit,
-) {
-    Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-        Pill(dayLabel(at.toLocalDate(), today), dateOpen, onDate)
-        if (!allDay) {
-            Spacer(Modifier.width(8.dp))
-            Pill(hm(at.toLocalTime()), timeOpen, onTime)
-        }
-    }
-}
+private fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
 
 @Composable
-private fun Pill(text: String, open: Boolean, onClick: () -> Unit) {
+private fun Dot(color: Color, size: androidx.compose.ui.unit.Dp = 10.dp) = Box(Modifier.size(size).clip(CircleShape).background(color))
+
+private class Option(val label: String, val color: Color? = null)
+
+/** A short list to pick one from, in place of the form, with a way back. */
+@Composable
+private fun Options(title: String, options: List<Option>, selected: Int, onPick: (Int) -> Unit, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .height(40.dp)
-            .clip(CircleShape)
-            .background(if (open) colors.secondaryContainer else colors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
-    }
-}
-
-@Composable
-private fun Pickers(dateOpen: Boolean, timeOpen: Boolean, at: LocalDateTime, today: LocalDate, onPick: (LocalDateTime) -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(dateOpen, enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(), exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut()) {
-        MiniMonth(at.toLocalDate(), today) { onPick(it.atTime(at.toLocalTime())) }
-    }
-    AnimatedVisibility(timeOpen, enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(), exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut()) {
-        TimeStrip(at.toLocalTime()) { onPick(at.toLocalDate().atTime(it)) }
-    }
-}
-
-/** A small month to pick a day from, with arrows to the months either side. */
-@Composable
-private fun MiniMonth(selected: LocalDate, today: LocalDate, onPick: (LocalDate) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var month by remember { mutableStateOf(YearMonth.from(selected)) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(colors.surfaceContainer)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("date-picker"),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            NuoIconButton(R.drawable.ic_back, "Previous month", { month = month.minusMonths(1) })
-            Text(
-                monthName(month.atDay(1)) + if (month.year != today.year) " ${month.year}" else "",
-                style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
-                textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
-            )
-            NuoIconButton(R.drawable.ic_back, "Next month", { month = month.plusMonths(1) }, Modifier.rotate(180f))
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).testTag("options")) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NuoIconButton(R.drawable.ic_back, "Back", onBack)
+            Spacer(Modifier.width(4.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
         }
-        Row {
-            DayOfWeek.entries.forEach { d ->
-                Text(
-                    weekdayShort(LocalDate.of(2024, 1, 1).plusDays(d.ordinal.toLong())).take(2),
-                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
-                )
+        options.forEachIndexed { i, o ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (i == selected) colors.secondaryContainer else Color.Transparent)
+                    .clickable { onPick(i) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (o.color != null) { Dot(o.color, 18.dp); Spacer(Modifier.width(16.dp)) }
+                Text(o.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
+                if (i == selected) Icon(painterResource(R.drawable.ic_check), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
             }
         }
-        val first = month.atDay(1).weekStart()
-        val weeks = ((ChronoUnit.DAYS.between(first, month.atEndOfMonth()) / 7) + 1).toInt()
-        for (w in 0 until weeks) {
-            Row {
-                for (i in 0 until 7) {
-                    val d = first.plusDays(w * 7L + i)
-                    val inMonth = d.month == month.month
-                    val on = d == selected
-                    Box(Modifier.weight(1f).height(40.dp), contentAlignment = Alignment.Center) {
-                        if (inMonth) Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (on) colors.primary else Color.Transparent)
-                                .border(if (d == today && !on) 1.5.dp else 0.dp, if (d == today && !on) colors.primary else Color.Transparent, CircleShape)
-                                .clickable { onPick(d) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "${d.dayOfMonth}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (d == today || on) FontWeight.Bold else FontWeight.Medium),
-                                color = if (on) colors.onPrimary else colors.onSurface,
-                            )
-                        }
+    }
+}
+
+/** The zones people pick from: one per city, under the continents and oceans. */
+private val Zones: List<ZoneId> by lazy {
+    val regions = setOf("Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific")
+    ZoneId.getAvailableZoneIds()
+        .filter { id -> id.substringBefore('/') in regions && id.count { it == '/' } >= 1 }
+        .map { ZoneId.of(it) }
+}
+
+/** Every time zone by city, west to east, with the chosen one in view; typing narrows them by city or region. */
+@Composable
+private fun ZoneList(selected: ZoneId, at: LocalDateTime, onPick: (ZoneId) -> Unit, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var query by rememberSaveable { mutableStateOf("") }
+    BackHandler(onBack = onBack)
+    val sorted = remember(at) {
+        Zones.sortedWith(compareBy<ZoneId>({ it.rules.getOffset(at).totalSeconds }, { city(it) }))
+    }
+    val shown = remember(query, sorted) {
+        val q = query.trim()
+        if (q.isEmpty()) sorted else sorted.filter { city(it).contains(q, ignoreCase = true) || it.id.contains(q.replace(' ', '_'), ignoreCase = true) }
+    }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (sorted.indexOf(selected) - 3).coerceAtLeast(0))
+    val searched = rememberLazyListState()
+    Column(Modifier.fillMaxWidth().height(640.dp).testTag("zone-list")) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            NuoIconButton(R.drawable.ic_back, "Back", onBack)
+            Spacer(Modifier.width(4.dp))
+            Text("Time zone", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+        }
+        NuoField(query, { query = it }, "Search for a city", Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp).testTag("zone-search"))
+        LazyColumn(state = if (query.isEmpty()) list else searched, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+            items(shown, key = { it.id }) { z ->
+                val on = z == selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (on) colors.secondaryContainer else Color.Transparent)
+                        .clickable { onPick(z) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(city(z), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
+                        Text(region(z), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     }
+                    Text(gmt(z, at), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
                 }
             }
-        }
-    }
-}
-
-/** Times through the day every quarter of an hour, scrolled to the chosen one. */
-@Composable
-private fun TimeStrip(selected: LocalTime, onPick: (LocalTime) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val times = remember { (0 until 96).map { LocalTime.MIDNIGHT.plusMinutes(it * 15L) } }
-    val index = (selected.hour * 4 + selected.minute / 15)
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 2).coerceAtLeast(0))
-    LazyRow(
-        state = list,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.testTag("time-picker"),
-    ) {
-        items(times.size) { i ->
-            val t = times[i]
-            val on = t == selected
-            Box(
-                Modifier
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(if (on) colors.primary else colors.surfaceContainer)
-                    .clickable { onPick(t) }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(hm(t), style = MaterialTheme.typography.labelLarge, color = if (on) colors.onPrimary else colors.onSurface)
+            if (shown.isEmpty()) item {
+                Text(
+                    "No city by that name", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 14.dp, top = 12.dp),
+                )
             }
         }
     }

@@ -263,7 +263,8 @@ private fun DayColumn(
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.
             val narrow = w < 44.dp
-            val showTime = height >= 36.dp
+            // The grid already says when; only the roomy single day repeats it, with the end, in the card.
+            val showTime = roomy && height >= 36.dp
             val lines = if (narrow) 1 else ((height - 3.dp - (if (showTime) 16.dp else 0.dp)) / 16.dp).toInt().coerceIn(1, 3)
             val showPlace = roomy && e.place != null && height - 3.dp - 32.dp >= 16.dp * (lines + 1)
             Column(
@@ -282,7 +283,7 @@ private fun DayColumn(
                     softWrap = !narrow, overflow = if (narrow) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
                 if (showTime) Text(
-                    hm(e.start.toLocalTime()) + if (!compact && !narrow) " – ${hm(e.end.toLocalTime())}" else "",
+                    "${hm(e.start.toLocalTime())} – ${hm(e.end.toLocalTime())}",
                     style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
                 )
                 if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)

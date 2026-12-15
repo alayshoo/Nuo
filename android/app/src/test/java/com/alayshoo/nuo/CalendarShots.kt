@@ -28,6 +28,7 @@ import com.alayshoo.nuo.ui.theme.NuoTheme
 import java.io.File
 import java.time.Clock
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import org.junit.Rule
 import org.junit.Test
@@ -55,8 +56,10 @@ class CalendarShots {
         compose.mainClock.advanceTimeBy(ms)
     }
 
-    /** A Tuesday morning in December. */
-    private val clock = Clock.fixed(LocalDateTime.of(2026, 12, 15, 10, 20).toInstant(ZoneOffset.UTC), ZoneOffset.UTC)
+    /** A Tuesday morning in December, in Lisbon. */
+    private val clock = Clock.fixed(LocalDateTime.of(2026, 12, 15, 10, 20).toInstant(ZoneOffset.UTC), ZoneId.of("Europe/Lisbon"))
+
+    private fun inForm(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("add-event")))[0]
 
     private fun view(label: String) {
         compose.onNodeWithContentDescription("Menu").performClick()
@@ -115,28 +118,59 @@ class CalendarShots {
         compose.onNodeWithText("Done").performClick()
         advance(1_500)
 
-        // Adding one: the empty form, then a title, a date and a time, and the result in the views.
+        // Adding one: the empty form, then every field, the system's pickers included, and the result in the views.
         compose.onNodeWithContentDescription("New event").performClick()
         advance(1_500)
         save("light_8_add_empty")
         compose.onNodeWithTag("event-title").performTextInput("Coffee with Ana")
-        compose.onAllNodes(hasText("Tue, 15 Dec") and hasAnyAncestor(hasTestTag("add-event")))[0].performClick()
+        inForm("Tuesday, 15 December 2026").performClick()
+        advance(1_500)
+        save("light_9_date_picker")
+        compose.onNodeWithContentDescription("Thursday, 17 December 2026").performClick()
+        advance(1_500)
+        save("light_9a_date_picked")
+        compose.onNodeWithText("Done").performClick()
         advance(1_000)
-        save("light_9_add_date")
-        compose.onNode(hasText("17") and hasAnyAncestor(hasTestTag("date-picker")), useUnmergedTree = true).performClick()
-        advance(500)
-        compose.onAllNodes(hasText("Thu, 17 Dec") and hasAnyAncestor(hasTestTag("add-event")))[0].performClick()
-        advance(800)
-        compose.onAllNodes(hasText("11:00") and hasAnyAncestor(hasTestTag("add-event")))[0].performClick()
+        inForm("11:00").performClick()
+        advance(1_500)
+        save("light_9b_time_picker")
+        // Three o'clock on the inner ring is 15; then the dial turns to minutes by itself, and half past is at the bottom.
+        compose.onNodeWithTag("dial", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f + width * 0.25f, height / 2f)) }
+        advance(1_500)
+        save("light_9c_time_minutes")
+        compose.onNodeWithTag("dial", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, height * 0.9f)) }
+        advance(1_500)
+        save("light_9d_time_picked")
+        compose.onNodeWithText("Done").performClick()
         advance(1_000)
-        compose.onNode(hasText("11:30") and hasAnyAncestor(hasTestTag("time-picker")), useUnmergedTree = true).performClick()
-        advance(500)
-        compose.onNodeWithContentDescription("Sage").performClick()
+        inForm("Lisbon (GMT)").performClick()
+        advance(1_000)
+        save("light_9e_zones")
+        compose.onNodeWithTag("zone-search").performTextInput("tok")
+        advance(1_000)
+        save("light_9f_zone_search")
+        compose.onNodeWithText("Tokyo").performClick()
+        advance(1_000)
+        inForm("Pink").performClick()
+        advance(1_000)
+        save("light_9g_colours")
+        compose.onNodeWithText("Sage").performClick()
+        advance(1_000)
+        inForm("Add a notification").performClick()
+        advance(1_000)
+        compose.onNodeWithText("1 day before").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("event-notes").performTextInput("Bring the photos from Porto.")
         advance(500)
         save("light_10_add_filled")
         compose.onNodeWithText("Save").performClick()
         advance(1_500)
         save("light_11_added_agenda")
+        compose.onNodeWithText("Coffee with Ana").performClick()
+        advance(1_500)
+        save("light_11b_added_event")
+        compose.onNodeWithText("Done").performClick()
+        advance(1_500)
         view("3 days")
         save("light_12_added_three_days")
 

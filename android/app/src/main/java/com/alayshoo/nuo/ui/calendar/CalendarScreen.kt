@@ -91,6 +91,8 @@ fun CalendarTab(
     onOpenMenu: () -> Unit,
     today: LocalDate,
     now: LocalTime,
+    /** The phone's time zone: new events start in it. */
+    home: java.time.ZoneId,
     modifier: Modifier = Modifier,
 ) {
     // Where a view opens; the views report back what they show, so switching keeps the place.
@@ -144,7 +146,7 @@ fun CalendarTab(
         )
 
         EventSheet(shown, today, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
-        AddEventSheet(draft, today, onSave = { onAdd(it); draft = null; focus = it.firstDay.toEpochDay() }, onDismiss = { draft = null })
+        AddEventSheet(draft, today, home, onSave = { onAdd(it); draft = null; focus = it.firstDay.toEpochDay() }, onDismiss = { draft = null })
     }
 }
 
@@ -260,7 +262,11 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, onDelete: (CalEvent) 
             }
             Spacer(Modifier.height(18.dp))
             e.place?.let { DetailRow(R.drawable.ic_pin, it) }
-            DetailRow(R.drawable.ic_tab_calendar, e.source.label)
+            e.zone?.let { DetailRow(R.drawable.ic_globe, "${city(it)} time  ·  ${gmt(it, e.start)}") }
+            if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, e.repeat.label)
+            e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it)) }
+            DetailRow(R.drawable.ic_cal_month, e.source.label)
+            e.notes?.let { DetailRow(R.drawable.ic_notes, it) }
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SheetPill("Delete", primary = false, modifier = Modifier.weight(1f)) { onDelete(e) }
@@ -285,8 +291,8 @@ private fun whenLong(e: CalEvent, today: LocalDate): String {
 @Composable
 private fun DetailRow(icon: Int, text: String) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
+        Icon(painterResource(icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp).size(18.dp))
         Spacer(Modifier.width(14.dp))
         Text(text, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
     }

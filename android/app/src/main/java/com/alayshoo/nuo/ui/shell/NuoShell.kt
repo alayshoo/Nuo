@@ -414,6 +414,7 @@ private fun Shell(
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = java.time.LocalTime.now(clock),
+                            home = clock.zone,
                         )
                     },
                     health = {
