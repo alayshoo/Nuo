@@ -27,10 +27,10 @@ import com.alayshoo.nuo.R
 val TopBarHeight = 48.dp
 
 /** The bar's solid band, a little deeper than its row, so the title has room below it too. */
-private val TopSolid = 54.dp
+private val TopSolid = 44.dp
 
 /** Then a short fade, so content softens as it slides under rather than being cut. */
-private val TopFade = 16.dp
+private val TopFade = 28.dp
 
 /** Where content starts at rest: where the fade ends, so nothing sits under it. */
 val TopBarBottom = TopSolid + TopFade
