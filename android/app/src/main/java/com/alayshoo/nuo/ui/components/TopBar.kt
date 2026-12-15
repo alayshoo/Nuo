@@ -12,8 +12,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import kotlin.math.PI
-import kotlin.math.cos
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -22,11 +20,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
+import kotlin.math.PI
+import kotlin.math.cos
 
 /** The row the burger and title sit in, right under the status bar. */
 val TopBarHeight = 48.dp
 
-/** The bar's solid band, a little deeper than its row, so the title has room below it too. */
+/** The solid part, under the row's title and icon. */
 private val TopSolid = 44.dp
 
 /** Then a short fade, so content softens as it slides under rather than being cut. */
@@ -73,7 +73,6 @@ fun NuoTopBar(
         }
     }
 }
-
 
 /**
  * The solid band, then two fades laid over each other: a long one across the
