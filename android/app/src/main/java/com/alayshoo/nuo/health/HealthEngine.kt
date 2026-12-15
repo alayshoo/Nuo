@@ -146,7 +146,7 @@ class HealthEngine(
         // The history permission newly granted: what was out of reach before is worth trying again.
         val marks = dirty().toMutableList()
         // Cycle days read short before: read again whole, and no longer put together with the server's.
-        if (history && meta(History) != "true" && meta(ShortCycle) != null) {
+        if (history && meta(History) != "true" && meta(ShortCycle) != null && sources.any { it.fields.isNotEmpty() }) {
             start[ShortCycle] = null
             marks += sources.filter { it.fields.isNotEmpty() }.map { Dirty(it.id, day.minusDays(29), day) }
         }

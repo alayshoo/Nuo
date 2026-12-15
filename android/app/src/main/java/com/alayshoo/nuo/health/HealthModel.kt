@@ -229,7 +229,13 @@ class HealthModel(
         val pending = pulling?.takeIf { it.isActive } ?: scope.async(Dispatchers.IO) {
             val (from, to) = HealthBackup.window(today())
             val rows = try { server.rows(from, to) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-            if (rows == null) {
+            // Kept with what's here, or tried again like a failed call.
+            val landed = rows != null && try {
+                store.pulled(rows, if (store.meta(HealthEngine.ShortCycle) != null) HealthBackup.cycleReach(today()) else null)
+                store.write(StoreWrite(meta = mapOf(Pulled to "true")))
+                true
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+            if (!landed) {
                 // Tried again by itself while Nuo is open: nothing goes up until it's down.
                 pullFailures++
                 scope.launch {
@@ -243,10 +249,6 @@ class HealthModel(
                 }
             } else {
                 pullFailures = 0
-                // Days the phone read short (without the history permission, then or before) get what only the server knew.
-                val mergeBefore = if (store.meta(HealthEngine.ShortCycle) != null) HealthBackup.cycleReach(today()) else null
-                store.pulled(rows, mergeBefore)
-                store.write(StoreWrite(meta = mapOf(Pulled to "true")))
                 // What waited for the server's copy can go up now.
                 scope.launch { backup?.push() }
             }
