@@ -364,6 +364,19 @@ class HealthEngineTest {
     }
 
     @Test
+    fun aNewInstallDoesntTakeAPeriodFromTheServersCopy() = runBlocking {
+        val p = "android.permission.health."
+        val all = setOf(p + "READ_MENSTRUATION", p + "READ_INTERMENSTRUAL_BLEEDING", p + "READ_OVULATION_TEST", p + "READ_SEXUAL_ACTIVITY")
+        val d = today.minusDays(20)
+        val store = MemoryHealthStore()
+        store.pulled(listOf(HealthBackup.row(CycleDay(d, period = true, flow = 3, intimacy = true, ovulation = false))))
+        // The period began before the last 30 days; a positive test came in since.
+        val fake = Fake(mutableListOf(HealthBackup.row(CycleDay(d, intimacy = true, ovulation = true))))
+        assertNull(engine(fake, store).run(all))
+        assertEquals(CycleDay(d, period = true, flow = 3, intimacy = true, ovulation = true), HealthBackup.data(today, store.rows(d, d)).cycle.single())
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

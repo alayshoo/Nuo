@@ -276,11 +276,13 @@ class HealthEngine(
             // A kind that reaches back before its read: without the history permission it can't past
             // the last 30 days, so its first days there aren't known whole.
             // (A day more, for a run that goes on past midnight while the source counts from the new day.)
-            val trusted = if (history || s.lookBack == 0L) trustedAll else maxOf(trustedAll, day.minusDays(28 - s.lookBack))
+            val reach = if (history || s.lookBack == 0L) null else day.minusDays(28 - s.lookBack)
+            val trusted = reach?.let { maxOf(trustedAll, it) } ?: trustedAll
             suspend fun take(read0: Page) {
                 val done = read0.doneFrom?.let { maxOf(it, read.from) }
                 val carried = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
-                val page = if (trusted == trustedAll) carried else Page(partial(s, carried.rows, trusted), carried.doneFrom)
+                // Whenever there's a reach line, however new the install: the server's copy may know more.
+                val page = if (reach == null) carried else Page(partial(s, carried.rows, reach), carried.doneFrom)
                 page.rows.forEach { kept += it.kind to it.key }
                 val meta = mutableMapOf<String, String?>(ReadAt to now().toEpochMilli().toString())
                 if (done != null) {
@@ -405,7 +407,15 @@ class HealthEngine(
             when {
                 !r.date.isBefore(trusted) || old == null -> r
                 s.fields.isEmpty() -> null
-                else -> BackupRow(r.kind, r.key, r.date, kotlinx.serialization.json.JsonObject(r.data + HealthBackup.carried(old.data, s.fields.keys)))
+                else -> {
+                    // What the read says wins; what it doesn't say (a period begun out of reach) is kept,
+                    // and a positive ovulation test stays positive.
+                    val mine = HealthBackup.carried(r.data, s.fields.keys)
+                    val kept = HealthBackup.carried(old.data, s.fields.keys).filter { (k, v) ->
+                        k !in mine || (k == "ovulation" && v == kotlinx.serialization.json.JsonPrimitive(true))
+                    }
+                    BackupRow(r.kind, r.key, r.date, kotlinx.serialization.json.JsonObject(r.data + kept))
+                }
             }
         }
     }
