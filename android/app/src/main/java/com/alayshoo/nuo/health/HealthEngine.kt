@@ -285,6 +285,8 @@ class HealthEngine(
                 val page = if (reach == null) carried else Page(partial(s, carried.rows, reach), carried.doneFrom)
                 page.rows.forEach { kept += it.kind to it.key }
                 val meta = mutableMapOf<String, String?>(ReadAt to now().toEpochMilli().toString())
+                // Cycle days read short are kept that way until the server's copy is put with them.
+                if (reach != null && s.fields.isNotEmpty() && page.rows.isNotEmpty()) meta[ShortCycle] = "true"
                 if (done != null) {
                     reached = done
                     if (importing) meta[Cursor + s.id] = minOf(done, date(Cursor + s.id) ?: done).toString()
@@ -442,6 +444,8 @@ class HealthEngine(
         const val Span = 31
 
         private const val Since = "since"
+        /** Set once a cycle day was read short (without the history permission): the pull puts the server's with it. */
+        const val ShortCycle = "cycle.short"
         private const val History = "history"
         private const val Cursor = "cursor."
         private const val Floor = "floor."

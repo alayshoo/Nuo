@@ -98,6 +98,9 @@ class HealthModel(
     private var running = false
     /** The server's copy coming down, which a slow link needn't hold the screen up for. */
     private var pulling: Deferred<Unit>? = null
+    /** Pulls that failed in a row: each waits longer before the next. */
+    @Volatile private var pullFailures = 0
+    private var pullRetry: Job? = null
 
     /** The next refresh reads whatever its age: after a trip to Health Connect's settings, say. */
     fun expire() { lastRun = null }
@@ -107,6 +110,7 @@ class HealthModel(
         resume?.cancel()
         job?.cancel()
         showing?.cancel()
+        pullRetry?.cancel()
         settle()
     }
 
@@ -141,6 +145,8 @@ class HealthModel(
 
     private suspend fun go(full: Boolean) {
         try {
+            // What's kept goes up only once the server's copy is down, Health Connect or not.
+            if (server != null && !io { store.isEmpty() }) scope.launch { pull() }
             when (answer { source.availability() }) {
                 HealthAvailability.Missing -> { state = HealthState.Unavailable(updateNeeded = false); return }
                 HealthAvailability.UpdateNeeded -> { state = HealthState.Unavailable(updateNeeded = true); return }
@@ -159,8 +165,6 @@ class HealthModel(
                 if (!io { store.isEmpty() }) show(partial, refreshing = true)
             } else {
                 show(partial, refreshing = true)
-                // Anything the server has that this phone doesn't, alongside the read.
-                if (server != null) scope.launch { pull() }
             }
             engine.onProgress = { kinds -> scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) } }
             engine.onWrite = {
@@ -216,14 +220,26 @@ class HealthModel(
         val pending = pulling?.takeIf { it.isActive } ?: scope.async(Dispatchers.IO) {
             val (from, to) = HealthBackup.window(today())
             val rows = try { server.rows(from, to) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-            if (rows != null) {
-                // Days the phone reads short (no history permission) get what only the server knew.
-                val mergeBefore = if (HealthSource.HistoryPermission in granted) null else HealthBackup.cycleReach(today())
+            if (rows == null) {
+                // Tried again by itself while Nuo is open: nothing goes up until it's down.
+                pullFailures++
+                scope.launch {
+                    if (pullRetry?.isActive == true) return@launch
+                    pullRetry = scope.launch {
+                        delay(Duration.ofMinutes(minOf(30L, 1L shl minOf(pullFailures - 1, 5))).toMillis())
+                        pull()
+                    }
+                }
+            } else {
+                pullFailures = 0
+                // Days the phone read short (without the history permission, then or before) get what only the server knew.
+                val mergeBefore = if (store.meta(HealthEngine.ShortCycle) != null) HealthBackup.cycleReach(today()) else null
                 store.pulled(rows, mergeBefore)
                 store.write(StoreWrite(meta = mapOf(Pulled to "true")))
                 // What waited for the server's copy can go up now.
                 scope.launch { backup?.push() }
             }
+            Unit
         }.also { pulling = it }
         withTimeoutOrNull(10_000) { pending.await() }
     }
