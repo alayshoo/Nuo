@@ -172,15 +172,6 @@ data class HealthData(
     val workouts: List<Workout> = emptyList(),
     val cycle: List<CycleDay> = emptyList(),
     val readAt: Instant = Instant.now(),
-    /**
-     * The kinds (as the backup names them) that a read of Health Connect finished, from [readFrom]
-     * to [today]: for these, what's missing in that stretch is gone from Health Connect too.
-     * Null where that isn't known (data rebuilt from the server, the demo).
-     */
-    val complete: Set<String>? = null,
-    val readFrom: LocalDate? = null,
-    /** Whether part of the read that made this failed, so it's worth reading again. */
-    val missed: Boolean = false,
 ) {
     fun has(metric: HealthMetric) = !days[metric].isNullOrEmpty()
 

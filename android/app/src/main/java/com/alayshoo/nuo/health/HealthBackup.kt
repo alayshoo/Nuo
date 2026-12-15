@@ -1,22 +1,13 @@
 package com.alayshoo.nuo.health
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * One thing read from Health Connect, as the server keeps it: a metric on a
@@ -25,8 +16,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * so the phone can tell what the server is missing or has an older version of.
  */
 class BackupRow(val kind: String, val key: String, val date: LocalDate, val data: JsonObject) {
+    /** The data as it's sent and kept. */
+    val text: String by lazy { data.toString() }
+    val size: Int get() = text.toByteArray().size
     val digest: String by lazy {
-        val bytes = MessageDigest.getInstance("SHA-256").digest("$kind\n$key\n$date\n$data".toByteArray())
+        val bytes = MessageDigest.getInstance("SHA-256").digest("$kind\n$key\n$date\n$text".toByteArray())
         bytes.take(8).joinToString("") { "%02x".format(it) }
     }
 }
@@ -66,6 +60,70 @@ object HealthBackup {
             BackupKind(Cycle, "Cycle", HealthArea.Cycle, "days"),
         )
 
+    /** One day of a metric, as the server keeps it. */
+    fun row(metric: HealthMetric, v: DayValue): BackupRow = BackupRow(
+        metric.key, v.date.toString(), v.date,
+        buildJsonObject {
+            put("value", v.value)
+            put("unit", metric.unit)
+            v.low?.let { put("low", it) }
+            v.high?.let { put("high", it) }
+        },
+    )
+
+    /** One night, its back-to-back stages merged: kept as the server will have it, so a night rebuilt from it comes out the same. */
+    fun row(night: Night): BackupRow {
+        val n = night.copy(stages = merged(night.stages))
+        return BackupRow(
+            Nights, n.start.toString(), n.date,
+            buildJsonObject {
+                put("start", n.start.toString())
+                put("end", n.end.toString())
+                put("asleep_minutes", n.asleep.toMinutes())
+                put(
+                    "stages",
+                    JsonArray(
+                        n.stages.map { s ->
+                            buildJsonObject {
+                                put("stage", s.stage.name.lowercase())
+                                put("start", s.start.toString())
+                                put("end", s.end.toString())
+                            }
+                        },
+                    ),
+                )
+            },
+        )
+    }
+
+    fun row(w: Workout): BackupRow = BackupRow(
+        Workouts, w.start.toString(), w.date,
+        buildJsonObject {
+            put("start", w.start.toString())
+            put("end", w.end.toString())
+            put("type", w.type)
+            w.title?.let { put("title", it) }
+            put("minutes", w.length.toMinutes())
+        },
+    )
+
+    fun row(c: CycleDay): BackupRow = BackupRow(
+        Cycle, c.date.toString(), c.date,
+        buildJsonObject {
+            put("period", c.period)
+            c.flow?.let { put("flow", it) }
+            put("spotting", c.spotting)
+            c.ovulation?.let { put("ovulation", JsonPrimitive(it)) }
+            put("intimacy", c.intimacy)
+        },
+    )
+
+    /**
+     * Whether the server takes [row]: it turns down a row over [MaxData] bytes of data, and the whole
+     * batch with it. A little under the limit: the server may write numbers a few bytes longer than this does.
+     */
+    fun fits(row: BackupRow): Boolean = row.size <= MaxData - 1024
+
     /** Everything in [data] inside the window, as rows for the server; [all] keeps rows too big to send. */
     fun rows(data: HealthData, all: Boolean = false): List<BackupRow> {
         val (from, to) = window(data.today)
@@ -73,70 +131,12 @@ object HealthBackup {
         val out = mutableListOf<BackupRow>()
         data.days.forEach { (metric, values) ->
             if (metric in derived) return@forEach
-            values.filter { inside(it.date) }.forEach { v ->
-                out += BackupRow(
-                    metric.key, v.date.toString(), v.date,
-                    buildJsonObject {
-                        put("value", v.value)
-                        put("unit", metric.unit)
-                        v.low?.let { put("low", it) }
-                        v.high?.let { put("high", it) }
-                    },
-                )
-            }
+            values.filter { inside(it.date) }.forEach { out += row(metric, it) }
         }
-        data.nights.filter { inside(it.date) }.forEach { night ->
-            // Kept as the server will have it, so a night rebuilt from the server comes out the same.
-            val n = night.copy(stages = merged(night.stages))
-            out += BackupRow(
-                Nights, n.start.toString(), n.date,
-                buildJsonObject {
-                    put("start", n.start.toString())
-                    put("end", n.end.toString())
-                    put("asleep_minutes", n.asleep.toMinutes())
-                    put(
-                        "stages",
-                        JsonArray(
-                            n.stages.map { s ->
-                                buildJsonObject {
-                                    put("stage", s.stage.name.lowercase())
-                                    put("start", s.start.toString())
-                                    put("end", s.end.toString())
-                                }
-                            },
-                        ),
-                    )
-                },
-            )
-        }
-        data.workouts.filter { inside(it.date) }.forEach { w ->
-            out += BackupRow(
-                Workouts, w.start.toString(), w.date,
-                buildJsonObject {
-                    put("start", w.start.toString())
-                    put("end", w.end.toString())
-                    put("type", w.type)
-                    w.title?.let { put("title", it) }
-                    put("minutes", w.length.toMinutes())
-                },
-            )
-        }
-        data.cycle.filter { inside(it.date) }.forEach { c ->
-            out += BackupRow(
-                Cycle, c.date.toString(), c.date,
-                buildJsonObject {
-                    put("period", c.period)
-                    c.flow?.let { put("flow", it) }
-                    put("spotting", c.spotting)
-                    c.ovulation?.let { put("ovulation", JsonPrimitive(it)) }
-                    put("intimacy", c.intimacy)
-                },
-            )
-        }
-        // The server takes at most MaxData bytes of data a row and turns the whole batch down
-        // otherwise: leave such a row out rather than block the backup of everything else.
-        // A little under the limit: the server may write numbers a few bytes longer than this does.
-        return if (all) out else out.filter { it.data.toString().toByteArray().size <= MaxData - 1024 }
+        data.nights.filter { inside(it.date) }.forEach { out += row(it) }
+        data.workouts.filter { inside(it.date) }.forEach { out += row(it) }
+        data.cycle.filter { inside(it.date) }.forEach { out += row(it) }
+        return if (all) out else out.filter(::fits)
     }
 
     /**
@@ -144,7 +144,7 @@ object HealthBackup {
      * Sleep hours and exercise minutes are worked out from the nights and workouts, as a read does.
      * A row that doesn't make sense is skipped rather than failing the lot.
      */
-    fun data(today: LocalDate, rows: List<BackupRow>): HealthData {
+    fun data(today: LocalDate, rows: List<BackupRow>, readAt: Instant = Instant.EPOCH): HealthData {
         val days = mutableMapOf<HealthMetric, MutableList<DayValue>>()
         val nights = mutableListOf<Night>()
         val workouts = mutableListOf<Workout>()
@@ -175,10 +175,13 @@ object HealthBackup {
                 }
             }
         }
+        // Two apps can write the same night or workout: all of them are kept, but each counts once.
+        val counted = nights.distinctSpans({ it.start }, { it.end }, { it.asleep }).sortedBy { it.end }
+        val sessions = workouts.distinctSpans({ it.start }, { it.end }, { it.length }).sortedBy { it.start }
         val values: MutableMap<HealthMetric, List<DayValue>> = days.mapValues { (_, v) -> v.sortedBy { it.date } }.toMutableMap()
-        if (nights.isNotEmpty()) values[HealthMetric.Sleep] = nights.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
-        if (workouts.isNotEmpty()) values[HealthMetric.Exercise] = workouts.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
-        return HealthData(today, values, nights.sortedBy { it.end }, workouts.sortedBy { it.start }, cycle.sortedBy { it.date }, readAt = Instant.EPOCH)
+        if (counted.isNotEmpty()) values[HealthMetric.Sleep] = counted.groupBy { it.date }.map { (d, n) -> DayValue(d, n.sumOf { it.asleep.seconds } / 3600.0) }.sortedBy { it.date }
+        if (sessions.isNotEmpty()) values[HealthMetric.Exercise] = sessions.groupBy { it.date }.map { (d, w) -> DayValue(d, w.sumOf { it.length.seconds } / 60.0) }.sortedBy { it.date }
+        return HealthData(today, values, counted, sessions, cycle.sortedBy { it.date }, readAt = readAt)
     }
 
     /** The server's limit on a row's data. */
@@ -196,153 +199,6 @@ object HealthBackup {
             }
         }
         return out
-    }
-}
-
-/** One kind on the sync screen: how much the phone read in the window, and how much of it the server has as it is now. */
-data class KindSync(val kind: BackupKind, val read: Int, val backedUp: Int, val onServer: Int) {
-    val pending: Int get() = read - backedUp
-}
-
-sealed interface SyncState {
-    /** Not compared with the server yet. */
-    data object Idle : SyncState
-    data object Checking : SyncState
-    data class Sending(val sent: Int, val total: Int) : SyncState
-    /** Compared, and sent whatever was missing. */
-    data class Synced(val at: Instant) : SyncState
-    data class Failed(val message: String) : SyncState
-}
-
-/**
- * Backs the year the Health tab read up to the server, and keeps the
- * comparison the sync screen shows: per kind, what the phone read and what
- * the server already has. Only what's new or changed is sent, in batches.
- */
-class HealthSync(private val server: HealthBackupServer, private val scope: CoroutineScope, private val now: () -> Instant = Instant::now) {
-    var state: SyncState by mutableStateOf(SyncState.Idle)
-        private set
-    var kinds: List<KindSync> by mutableStateOf(emptyList())
-        private set
-    /** The window last compared, for the screen to say which year it is. */
-    var window: Pair<LocalDate, LocalDate>? by mutableStateOf(null)
-        private set
-    /** When the server last took a row from this window, as it says. */
-    var lastReceivedAt: Instant? by mutableStateOf(null)
-        private set
-
-    private var job: Job? = null
-    /** A request that came while one was running: the latest data, and whether any of them wanted to send. */
-    private var queued: Pair<HealthData, Boolean>? = null
-
-    val pending: Int get() = kinds.sumOf { it.pending }
-    val read: Int get() = kinds.sumOf { it.read }
-    val backedUp: Int get() = kinds.sumOf { it.backedUp }
-
-    /**
-     * Compares [data] with the server and, if [send], sends what the server is missing.
-     * A request made while one runs isn't lost: it runs right after, with the newest data.
-     */
-    fun sync(data: HealthData, send: Boolean = true) {
-        if (job?.isActive == true) {
-            queued = data to (send || queued?.second == true)
-            return
-        }
-        job = scope.launch {
-            run(data, send)
-            while (true) {
-                val (next, wants) = queued ?: break
-                queued = null
-                run(next, wants)
-            }
-        }
-    }
-
-    private suspend fun run(data: HealthData, send: Boolean) {
-        try {
-            val (from, to) = HealthBackup.window(data.today)
-            window = from to to
-            state = SyncState.Checking
-            // A year of rows and their fingerprints is real work: keep it off the main thread.
-            val rows = withContext(Dispatchers.Default) { HealthBackup.rows(data).onEach { it.digest } }
-            var held = server.backedUp(from, to)
-            show(rows, held)
-            val missing = rows.filter { held.kinds[it.kind]?.get(it.key) != it.digest }
-            if (send && missing.isNotEmpty()) {
-                var sent = 0
-                state = SyncState.Sending(0, missing.size)
-                batches(missing).forEach { batch ->
-                    server.upload(batch)
-                    sent += batch.size
-                    // What the server now has, without asking again for every batch.
-                    val kinds = held.kinds.mapValues { it.value.toMutableMap() }.toMutableMap()
-                    batch.forEach { r -> kinds.getOrPut(r.kind) { mutableMapOf() }[r.key] = r.digest }
-                    held = held.copy(kinds = kinds)
-                    show(rows, held)
-                    state = SyncState.Sending(sent, missing.size)
-                }
-                held = server.backedUp(from, to)
-                show(rows, held)
-            }
-            // What the server has but a read that finished a kind didn't find: gone from Health Connect.
-            // Only for the stretch that read covered, which the server checks too.
-            val readFrom = data.readFrom
-            val complete = data.complete
-            if (send && readFrom != null && complete != null && !readFrom.isAfter(to)) {
-                // Rows too big to send still count as there: the server may hold an older one of them.
-                val mine = withContext(Dispatchers.Default) { HealthBackup.rows(data, all = true).mapTo(HashSet()) { it.kind to it.key } }
-                val gone = held.kinds.filterKeys { it in complete }.flatMap { (kind, keys) -> keys.keys.map { kind to it } }.filter { it !in mine }
-                if (gone.isNotEmpty()) {
-                    gone.chunked(Forget).forEach { server.forget(maxOf(readFrom, from), to, it) }
-                    held = server.backedUp(from, to)
-                    show(rows, held)
-                }
-            }
-            lastReceivedAt = held.lastReceivedAt
-            state = SyncState.Synced(now())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            state = SyncState.Failed(e.message ?: e.javaClass.simpleName)
-        }
-    }
-
-    private fun show(rows: List<BackupRow>, held: ServerBackup) {
-        val byKind = rows.groupBy { it.kind }
-        kinds = HealthBackup.kinds.mapNotNull { k ->
-            val mine = byKind[k.kind].orEmpty()
-            val theirs = held.kinds[k.kind].orEmpty()
-            if (mine.isEmpty() && theirs.isEmpty()) null
-            else KindSync(k, mine.size, mine.count { theirs[it.key] == it.digest }, theirs.size)
-        }
-    }
-
-    companion object {
-        /** Rows forgotten per call, at most: the server's limit. */
-        const val Forget = 2000
-        /** Rows per upload, at most. */
-        const val Batch = 500
-        /** Bytes of data per upload, at most: well under the server's 16 MiB a request. */
-        const val BatchBytes = 4 * 1024 * 1024
-
-        /** [rows] in uploads of at most [Batch] rows and about [BatchBytes] of data. */
-        internal fun batches(rows: List<BackupRow>): List<List<BackupRow>> {
-            val out = mutableListOf<List<BackupRow>>()
-            var current = mutableListOf<BackupRow>()
-            var bytes = 0
-            rows.forEach { r ->
-                val size = r.data.toString().toByteArray().size
-                if (current.isNotEmpty() && (current.size >= Batch || bytes + size > BatchBytes)) {
-                    out += current
-                    current = mutableListOf()
-                    bytes = 0
-                }
-                current += r
-                bytes += size
-            }
-            if (current.isNotEmpty()) out += current
-            return out
-        }
     }
 }
 

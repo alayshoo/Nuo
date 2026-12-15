@@ -148,7 +148,7 @@ class HealthShots {
         source = DemoHealthSource(state = HealthAvailability.Missing)
         advance(3_000)
         save("status_missing")
-        source = DemoHealthSource(stuckAt = com.alayshoo.nuo.health.demoReading(android.os.SystemClock.elapsedRealtime()))
+        source = DemoHealthSource(stuck = true)
         advance(3_000)
         save("status_reading")
     }

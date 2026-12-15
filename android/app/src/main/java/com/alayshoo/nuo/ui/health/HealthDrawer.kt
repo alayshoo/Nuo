@@ -50,6 +50,8 @@ fun HealthDrawer(
     /** How the backup to the server stands, in a few words; null before anything was read. */
     syncLine: String? = null,
     onSync: () -> Unit = {},
+    /** How reading Health Connect stands, when there's something to say: how much of the year is in, or why it's waiting. */
+    note: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -91,7 +93,7 @@ fun HealthDrawer(
             loaded?.let {
                 Text(
                     (if (it.data.readAt == java.time.Instant.EPOCH) (if (it.refreshing) "From your server, reading Health Connect." else "From your server.")
-                    else "Read at ${clockLabel(it.data.readAt)}.") + " Nuo only reads, and backs up to your own server.",
+                    else "Read at ${clockLabel(it.data.readAt)}.") + (note?.let { " $it" } ?: "") + " Nuo only reads, and backs up to your own server.",
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
                 )
