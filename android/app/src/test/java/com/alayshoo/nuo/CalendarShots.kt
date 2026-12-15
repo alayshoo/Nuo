@@ -155,6 +155,7 @@ class CalendarShots {
         advance(1_000)
         inForm("Add a notification").performClick()
         advance(1_000)
+        save("light_9h_notifications")
         compose.onNodeWithText("1 day before").performClick()
         advance(1_000)
         compose.onNodeWithTag("event-notes").performTextInput("Bring the photos from Porto.")
