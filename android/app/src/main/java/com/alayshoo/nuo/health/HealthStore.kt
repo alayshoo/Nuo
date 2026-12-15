@@ -50,7 +50,7 @@ interface HealthStore {
     fun gone(limit: Int): List<GoneRow>
     fun forgotten(rows: List<GoneRow>)
     fun counts(from: LocalDate, to: LocalDate): Map<String, KindCount>
-    /** Rows older than [before], which the Health tab no longer shows: the server keeps them. */
+    /** Rows older than [before], which the Health tab no longer shows, once the server has them. */
     fun prune(before: LocalDate)
     fun meta(key: String): String?
 }
@@ -72,7 +72,8 @@ class MemoryHealthStore : HealthStore {
         w.cleared.forEach { c ->
             rows.entries.filter { (k, v) -> k.first in c.kinds && k !in written && !v.row.date.isBefore(c.from) && !v.row.date.isAfter(c.to) }.forEach { (k, v) ->
                 rows.remove(k)
-                if (v.sent != null) gone[k] = GoneRow(k.first, k.second, v.row.date)
+                // Even if it was never sent: its first upload may be on its way.
+                gone[k] = GoneRow(k.first, k.second, v.row.date)
             }
         }
         w.meta.forEach { (k, v) -> if (v == null) meta.remove(k) else meta[k] = v }
@@ -117,7 +118,9 @@ class MemoryHealthStore : HealthStore {
         rows.values.filter { !it.row.date.isBefore(from) && !it.row.date.isAfter(to) }.groupBy { it.row.kind }
             .mapValues { (_, v) -> KindCount(v.size, v.count { it.sent == it.row.digest || !HealthBackup.fits(it.row) }) }
 
-    @Synchronized override fun prune(before: LocalDate) { rows.entries.removeIf { it.value.row.date.isBefore(before) } }
+    @Synchronized override fun prune(before: LocalDate) {
+        rows.entries.removeIf { (_, v) -> v.row.date.isBefore(before) && (v.sent == v.row.digest || !HealthBackup.fits(v.row)) }
+    }
 
     @Synchronized override fun meta(key: String) = meta[key]
 }
@@ -160,13 +163,14 @@ class SqliteHealthStore(context: Context) : HealthStore {
         val written = w.rows.mapTo(HashSet()) { it.kind to it.key } + w.keep
         w.cleared.forEach { c ->
             c.kinds.forEach { kind ->
-                val stale = mutableListOf<Triple<String, String, String?>>()
-                query("row", arrayOf("key", "date", "sent"), "kind = ? AND date >= ? AND date <= ?", arrayOf(kind, c.from.toString(), c.to.toString()), null, null, null).use { q ->
-                    while (q.moveToNext()) if ((kind to q.getString(0)) !in written) stale += Triple(q.getString(0), q.getString(1), q.getString(2))
+                val stale = mutableListOf<Pair<String, String>>()
+                query("row", arrayOf("key", "date"), "kind = ? AND date >= ? AND date <= ?", arrayOf(kind, c.from.toString(), c.to.toString()), null, null, null).use { q ->
+                    while (q.moveToNext()) if ((kind to q.getString(0)) !in written) stale += q.getString(0) to q.getString(1)
                 }
-                stale.forEach { (key, date, sent) ->
+                stale.forEach { (key, date) ->
                     delete("row", "kind = ? AND key = ?", arrayOf(kind, key))
-                    if (sent != null) insertWithOnConflict("gone", null, ContentValues().apply { put("kind", kind); put("key", key); put("date", date) }, SQLiteDatabase.CONFLICT_REPLACE)
+                    // Even if it was never sent: its first upload may be on its way.
+                    insertWithOnConflict("gone", null, ContentValues().apply { put("kind", kind); put("key", key); put("date", date) }, SQLiteDatabase.CONFLICT_REPLACE)
                 }
             }
         }
@@ -247,7 +251,15 @@ class SqliteHealthStore(context: Context) : HealthStore {
         out
     }
 
-    override fun prune(before: LocalDate) = tx { delete("row", "date < ?", arrayOf(before.toString())); Unit }
+    // Only what the server has (or never will): an older day is out of Health Connect's reach, so the phone's copy is the last.
+    override fun prune(before: LocalDate) = tx {
+        delete(
+            "row",
+            "date < ? AND ((sent IS NOT NULL AND sent = digest) OR length(CAST(data AS BLOB)) > CAST(? AS INTEGER))",
+            arrayOf(before.toString(), (HealthBackup.MaxData - 1024).toString()),
+        )
+        Unit
+    }
 
     override fun meta(key: String): String? = tx {
         query("meta", arrayOf("value"), "key = ?", arrayOf(key), null, null, null).use { if (it.moveToFirst()) it.getString(0) else null }

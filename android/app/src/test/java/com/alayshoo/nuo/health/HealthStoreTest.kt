@@ -68,7 +68,9 @@ class HealthStoreTest {
 
         store.write(StoreWrite(meta = mapOf("cursor.steps" to null)))
         assertNull(store.meta("cursor.steps"))
+        // Pruning lets go of what the server has; a day it hasn't got yet stays until it has.
+        store.write(StoreWrite(listOf(row("weight", d2, 71.0))))
         store.prune(d1)
-        assertEquals(listOf("weight"), store.rows(d2, today).map { it.kind })
+        assertEquals(listOf("weight" to d2, "weight" to d1), store.rows(d2, today).map { it.kind to it.date }.sortedBy { it.second })
     }
 }

@@ -102,7 +102,7 @@ class HealthEngine(
         val day = today()
         val sources = HealthSources.granted(granted)
         val ids = sources.map { it.id }.toSet()
-        return dirty().any { it.source in ids } || sources.any { importTo(it, day) != null }
+        return dirty().any { it.source in ids } || sources.any { importTo(it, day) != null } || meta(SweepDue) != null
     }
 
     /** Whether a kind failed in the last run: reading again at once would most likely fail again. */
@@ -142,11 +142,13 @@ class HealthEngine(
         // The history permission newly granted: what was out of reach before is worth trying again.
         if (history && meta(History) != "true") sources.forEach { start[Floor + it.id] = null; start[SpanOf + it.id] = null }
         start[History] = history.toString()
+        // Changed days that have since aged out of the year: nothing to read there any more.
+        start[DirtyKey] = encode(dirty().mapNotNull { clip(it, day) })
         if (full) sources.forEach { start[Cursor + it.id] = null; start[Floor + it.id] = null; start[SpanOf + it.id] = null }
         put(*start.toList().toTypedArray())
 
         return try {
-            follow(sources, day)
+            follow(sources, granted, day)
             work(sources, day, history)
         } catch (e: CancellationException) {
             throw e
@@ -156,14 +158,16 @@ class HealthEngine(
     }
 
     /** What changed since the last run, marked for reading again; and a token that covers every kind read. */
-    private suspend fun follow(sources: List<Source>, day: LocalDate) {
-        val ids = sources.map { it.id }.sorted().joinToString(",")
+    private suspend fun follow(sources: List<Source>, granted: Set<String>, day: LocalDate) {
+        // Each kind with what it's allowed: one granted more (a type of the cycle, say) is a kind the token didn't cover.
+        fun sig(s: Source) = s.id + "+" + s.permissions.filter { it in granted }.sorted().joinToString("+")
+        val ids = sources.map(::sig).sorted().joinToString(",")
         var token = meta(Token)
         val covered = meta(TokenSources)?.split(',')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
         val since = date(ChangesOn) ?: day
-        if (token != null && sources.none { it.id in covered }) token = null
+        if (token != null && sources.none { sig(it) in covered }) token = null
         if (token != null) {
-            val theirs = sources.filter { it.id in covered }
+            val theirs = sources.filter { sig(it) in covered }
             try {
                 while (true) {
                     pace?.take()
@@ -182,7 +186,7 @@ class HealthEngine(
             }
             if (token == null) {
                 // Changes since the last look are lost with the token: read those days again.
-                val marks = sources.filter { it.id in covered }.map { Dirty(it.id, maxOf(since.minusDays(1), windowStart(day)), day) }
+                val marks = sources.filter { sig(it) in covered }.map { Dirty(it.id, maxOf(since.minusDays(1), windowStart(day)), day) }
                 put(Token to null, DirtyKey to encode(merge(dirty() + marks)))
             }
         }
@@ -190,17 +194,25 @@ class HealthEngine(
             pace?.take()
             val fresh = source.changesToken(sources)
             // A kind the last token didn't cover: its whole year, from now.
-            val reset = sources.filter { it.id !in covered }.flatMap { listOf(Cursor + it.id to null, Floor + it.id to null, SpanOf + it.id to null) }
+            val reset = sources.filter { sig(it) !in covered }.flatMap { listOf(Cursor + it.id to null, Floor + it.id to null, SpanOf + it.id to null) }
             put(Token to fresh, TokenSources to ids, ChangesOn to day.toString(), *reset.toTypedArray())
         }
+        if (meta(SweepDue) != null && sweepAllowed()) put(DirtyKey to encode(merge(dirty() + sweep(sources, day))))
     }
 
-    /** After deletions, which don't say what they were: the last month of everything, at most every half hour. */
+    /**
+     * After deletions, which don't say what they were: the last month of everything, at most every
+     * half hour. One too soon after the last is kept due, for a later run, rather than let go.
+     */
     private fun sweep(sources: List<Source>, day: LocalDate): List<Dirty> {
-        val last = meta(SweepAt)?.toLongOrNull()?.let(Instant::ofEpochMilli)
-        if (last != null && Duration.between(last, now()) < Duration.ofMinutes(30)) return emptyList()
-        put(SweepAt to now().toEpochMilli().toString())
+        if (!sweepAllowed()) { put(SweepDue to "true"); return emptyList() }
+        put(SweepAt to now().toEpochMilli().toString(), SweepDue to null)
         return sources.map { Dirty(it.id, day.minusDays(29), day) }
+    }
+
+    private fun sweepAllowed(): Boolean {
+        val last = meta(SweepAt)?.toLongOrNull()?.let(Instant::ofEpochMilli) ?: return true
+        return Duration.between(last, now()) >= Duration.ofMinutes(30)
     }
 
     private fun clip(d: Dirty, day: LocalDate): Dirty? {
@@ -214,7 +226,8 @@ class HealthEngine(
     /** The next read: changed days first, newest first; then the year, the kind furthest behind first. */
     private fun next(sources: List<Source>, day: LocalDate, skip: Set<String>): Pair<Dirty, Boolean>? {
         val ids = sources.map { it.id }.toSet()
-        dirty().filter { it.source in ids && it.source !in skip }.maxByOrNull { it.to }?.let { d ->
+        // A range marked on an earlier day can reach past today's year: that part isn't read.
+        dirty().filter { it.source in ids && it.source !in skip }.mapNotNull { clip(it, day) }.maxByOrNull { it.to }?.let { d ->
             return Dirty(d.source, maxOf(d.from, d.to.minusDays(Span - 1L)), d.to) to false
         }
         return sources.filter { it.id !in skip }.mapNotNull { s -> importTo(s, day)?.let { s to it } }.maxByOrNull { it.second }?.let { (s, to) ->
@@ -280,7 +293,7 @@ class HealthEngine(
                         else put(Floor + s.id to read.to.plusDays(1).toString(), SpanOf + s.id to null)
                     } else {
                         // Changed days out of reach: let go of all of them past the last 30.
-                        put(DirtyKey to encode(dirty().flatMap { d -> if (d.source == s.id) minus(d, windowStart(day), day.minusDays(30)) else listOf(d) }))
+                        put(DirtyKey to encode(dirty().flatMap { d -> if (d.source == s.id) minus(d, minOf(d.from, windowStart(day)), day.minusDays(30)) else listOf(d) }))
                     }
                     continue
                 }
@@ -333,6 +346,7 @@ class HealthEngine(
         private const val ChangesOn = "changes.on"
         private const val DirtyKey = "dirty"
         private const val SweepAt = "sweep.at"
+        private const val SweepDue = "sweep.due"
         private const val Backoff = "backoff.until"
         private const val Failures = "failures"
         const val ReadAt = "read.at"

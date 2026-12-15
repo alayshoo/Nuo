@@ -146,6 +146,42 @@ class HealthEngineTest {
     }
 
     @Test
+    fun aDeletionTooSoonAfterASweepIsSweptLaterNotLost() = runBlocking {
+        val fake = Fake(year("steps"))
+        val store = MemoryHealthStore()
+        store.write(StoreWrite(meta = mapOf("since" to today.minusDays(60).toString())))
+        val e = engine(fake, store)
+        assertNull(e.run(setOf(steps)))
+        fake.changes += Changes(emptyList(), deletions = true, next = "t8", more = false)
+        assertNull(e.run(setOf(steps)))
+        // Ten minutes on, another deletion: too soon to sweep, but not forgotten.
+        clock = clock.plus(Duration.ofMinutes(10))
+        fake.truth.removeAll { it.date == today.minusDays(3) }
+        fake.changes += Changes(emptyList(), deletions = true, next = "t9", more = false)
+        assertNull(e.run(setOf(steps)))
+        assertTrue(today.minusDays(3) in store.rows(today.minusDays(365), today).map { it.date })
+        assertTrue(e.pending(setOf(steps)))
+        clock = clock.plus(Duration.ofMinutes(25))
+        assertNull(e.run(setOf(steps)))
+        assertFalse(today.minusDays(3) in store.rows(today.minusDays(365), today).map { it.date })
+        assertFalse(e.pending(setOf(steps)))
+    }
+
+    @Test
+    fun daysOlderThanTheYearStayUntilTheServerHasThem() = runBlocking {
+        val fake = Fake(year("steps"))
+        val store = MemoryHealthStore()
+        val old = day("steps", today.minusDays(400), 1)
+        store.write(StoreWrite(rows = listOf(old)))
+        val e = engine(fake, store)
+        assertNull(e.run(setOf(steps)))
+        assertEquals(listOf(old), store.rows(today.minusDays(400), today.minusDays(400)))
+        store.sent(listOf(old))
+        assertNull(e.run(setOf(steps)))
+        assertTrue(store.rows(today.minusDays(400), today.minusDays(400)).isEmpty())
+    }
+
+    @Test
     fun aNewInstallNeverDropsTheServersDays() = runBlocking {
         val fake = Fake(mutableListOf())
         val store = MemoryHealthStore()

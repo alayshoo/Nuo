@@ -7,6 +7,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -91,8 +92,12 @@ class HealthModel(
     /** A read asked for while one was running: done once that one ends. */
     private var again = false
     private var againFull = false
-    /** A new look at the store is due, and one is on its way. */
-    private var showing = false
+    /** A new look at the store, due while a run reads; cancelled once the run shows its end. */
+    private var showing: Job? = null
+    /** Whether the engine is reading: only then does a look at the store keep the reading mark. */
+    private var running = false
+    /** The server's copy coming down, which a slow link needn't hold the screen up for. */
+    private var pulling: Deferred<Unit>? = null
 
     /** The next refresh reads whatever its age: after a trip to Health Connect's settings, say. */
     fun expire() { lastRun = null }
@@ -101,6 +106,7 @@ class HealthModel(
     fun pause() {
         resume?.cancel()
         job?.cancel()
+        showing?.cancel()
         settle()
     }
 
@@ -122,7 +128,9 @@ class HealthModel(
         }
         val last = lastRun
         if (!full && last != null && Duration.between(last, Instant.now()) < maxAge && state is HealthState.Loaded && (!engine.pending(granted) || engine.failing)) return
-        val run = scope.launch { go(full) }
+        // A cancelled run can still be finishing a call to Health Connect: the next waits for it.
+        val before = job
+        val run = scope.launch { before?.join(); go(full) }
         job = run
         run.invokeOnCompletion { cause ->
             if (cause == null && again) { val f = againFull; again = false; againFull = false; refresh(full = f) }
@@ -156,10 +164,20 @@ class HealthModel(
             }
             engine.onProgress = { kinds -> scope.launch { if (state is HealthState.Reading) state = HealthState.Reading(kinds) } }
             engine.onWrite = {
-                backup?.push()
-                scope.launch { if (!showing) { showing = true; delay(750); showing = false; show(partial, refreshing = true) } }
+                // Called on the engine's thread: the sync and the screen are looked after on the main one.
+                scope.launch {
+                    backup?.push()
+                    if (running && showing?.isActive != true) showing = scope.launch { delay(750); if (running) show(partial, refreshing = true) }
+                }
             }
-            val stopped = withContext(Dispatchers.Default) { engine.run(allowed, full) }
+            running = true
+            val stopped = try {
+                withContext(Dispatchers.Default) { engine.run(allowed, full) }
+            } finally {
+                // A look at the store still on its way would put the reading mark back.
+                running = false
+                showing?.cancel()
+            }
             lastRun = Instant.now()
             note = describe(stopped)
             if (stopped is Stopped.Background) { settle(); return }
@@ -194,18 +212,16 @@ class HealthModel(
     private suspend fun pull() {
         val server = server ?: return
         if (io { store.meta(Pulled) } != null) return
-        val day = today()
-        val (from, to) = HealthBackup.window(day)
-        // On its own job: a call that hangs can't be cut short, so stop waiting for it rather than wait it out.
-        val pending = scope.async(Dispatchers.IO) {
-            try { server.rows(from, to) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-        }
-        val rows = withTimeoutOrNull(10_000) { pending.await() }
-        if (rows == null) { pending.cancel(); return }
-        io {
-            store.pulled(rows)
-            store.write(StoreWrite(meta = mapOf(Pulled to "true")))
-        }
+        // On its own job, left to finish however long a slow link takes; the screen only waits for it a while.
+        val pending = pulling?.takeIf { it.isActive } ?: scope.async(Dispatchers.IO) {
+            val (from, to) = HealthBackup.window(today())
+            val rows = try { server.rows(from, to) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (rows != null) {
+                store.pulled(rows)
+                store.write(StoreWrite(meta = mapOf(Pulled to "true")))
+            }
+        }.also { pulling = it }
+        withTimeoutOrNull(10_000) { pending.await() }
     }
 
     /** What the store holds, on screen. */
