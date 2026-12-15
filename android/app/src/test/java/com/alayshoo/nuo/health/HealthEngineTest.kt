@@ -346,6 +346,24 @@ class HealthEngineTest {
     }
 
     @Test
+    fun withoutHistoryAPeriodBegunOutOfReachIsntTakenAway() = runBlocking {
+        val p = "android.permission.health."
+        val all = setOf(p + "READ_MENSTRUATION", p + "READ_INTERMENSTRUAL_BLEEDING", p + "READ_OVULATION_TEST", p + "READ_SEXUAL_ACTIVITY")
+        val d = today.minusDays(25)
+        val fake = Fake(mutableListOf(HealthBackup.row(CycleDay(d, period = true, intimacy = true))))
+        val store = MemoryHealthStore()
+        store.write(StoreWrite(meta = mapOf("since" to today.minusDays(60).toString())))
+        val e = engine(fake, store)
+        assertNull(e.run(all))
+        // The period began before the last 30 days: read again, the day only has the rest.
+        fake.truth.clear()
+        fake.truth += HealthBackup.row(CycleDay(d, intimacy = true))
+        fake.changes += Changes(emptyList(), deletions = true, next = "t9", more = false)
+        assertNull(e.run(all))
+        assertEquals(CycleDay(d, period = true, intimacy = true), HealthBackup.data(today, store.rows(d, d)).cycle.single())
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

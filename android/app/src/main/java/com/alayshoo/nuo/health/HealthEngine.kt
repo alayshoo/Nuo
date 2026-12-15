@@ -262,6 +262,7 @@ class HealthEngine(
         var succeeded = false
         var failed: Exception? = null
         var timeouts = 0
+        var stuckTimeouts = 0
         while (true) {
             val (read, importing) = next(sources, day, skip + stuck) ?: next(sources, day, skip) ?: break
             val s = sources.first { it.id == read.source }
@@ -274,10 +275,12 @@ class HealthEngine(
             val hidden = s.fields.filterValues { it !in granted }.keys
             // A kind that reaches back before its read: without the history permission it can't past
             // the last 30 days, so its first days there aren't known whole.
-            val trusted = if (history) trustedAll else maxOf(trustedAll, day.minusDays(29 - s.lookBack))
+            // (A day more, for a run that goes on past midnight while the source counts from the new day.)
+            val trusted = if (history || s.lookBack == 0L) trustedAll else maxOf(trustedAll, day.minusDays(28 - s.lookBack))
             suspend fun take(read0: Page) {
                 val done = read0.doneFrom?.let { maxOf(it, read.from) }
-                val page = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
+                val carried = if (hidden.isEmpty()) read0 else Page(carry(s, hidden, read0.rows, kept, done?.let { maxOf(it, trusted) }, read.to), read0.doneFrom)
+                val page = if (trusted == trustedAll) carried else Page(partial(s, carried.rows, trusted), carried.doneFrom)
                 page.rows.forEach { kept += it.kind to it.key }
                 val meta = mutableMapOf<String, String?>(ReadAt to now().toEpochMilli().toString())
                 if (done != null) {
@@ -328,8 +331,11 @@ class HealthEngine(
                     put(SpanOf + s.id to narrower.toString(), *(if (span >= current) arrayOf(Cap + s.id to "$narrower@$day") else emptyArray()))
                 }
                 // A second timeout in a run: Health Connect is busy, leave it be for now.
-                if (e is HealthTimeout && span == 1L) put(Stuck + s.id to read.to.toString())
-                if (e is HealthTimeout && span == 1L && s.id !in stuck && ++timeouts >= 2) {
+                // A second timeout in a run says Health Connect is busy, not that the day is stuck.
+                // Stuck kinds come last, so their timing out again only cuts short what's left of them.
+                val ends = e is HealthTimeout && span == 1L && (if (s.id in stuck) ++stuckTimeouts >= 2 else ++timeouts >= 2)
+                if (e is HealthTimeout && span == 1L && !ends && s.id !in stuck) put(Stuck + s.id to read.to.toString())
+                if (ends) {
                     progress[s.id] = progress.getValue(s.id).copy(status = KindStatus.TimedOut)
                     report()
                     throw e
@@ -383,6 +389,25 @@ class HealthEngine(
             }
         }
         return out
+    }
+
+    /**
+     * [rows] dated before [trusted], where the read couldn't reach back far enough to know them
+     * whole, never take anything away from what's kept: the cycle's days add to what they had (a
+     * period begun out of reach stays), and other kinds keep the row they had.
+     */
+    private fun partial(s: Source, rows: List<BackupRow>, trusted: LocalDate): List<BackupRow> {
+        val early = rows.filter { it.date.isBefore(trusted) }
+        if (early.isEmpty()) return rows
+        val before = store.rows(early.minOf { it.date }, early.maxOf { it.date }).associateBy { it.kind to it.key }
+        return rows.mapNotNull { r ->
+            val old = before[r.kind to r.key]
+            when {
+                !r.date.isBefore(trusted) || old == null -> r
+                s.fields.isEmpty() -> null
+                else -> BackupRow(r.kind, r.key, r.date, kotlinx.serialization.json.JsonObject(r.data + HealthBackup.carried(old.data, s.fields.keys)))
+            }
+        }
     }
 
     /** [d] without the days [from]..[to]. */
