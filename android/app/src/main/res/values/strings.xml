@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Nuo</string>
     <string name="tab_nuo">Nuo</string>
+    <string name="tab_calendar">Calendar</string>
     <string name="tab_health">Health</string>
     <string name="tab_finance">Finance</string>
 </resources>
