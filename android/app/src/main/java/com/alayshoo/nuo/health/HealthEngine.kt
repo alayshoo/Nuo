@@ -252,7 +252,9 @@ class HealthEngine(
     private suspend fun work(sources: List<Source>, granted: Set<String>, day: LocalDate, history: Boolean): Stopped? {
         val skip = mutableSetOf<String>()
         val trusted = trustedFrom(day)
-        var failures = 0
+        // A kind that fails is left for the rest of the run; the run fails only if nothing went through.
+        var succeeded = false
+        var failed: Exception? = null
         while (true) {
             val (read, importing) = next(sources, day, skip) ?: break
             val s = sources.first { it.id == read.source }
@@ -288,13 +290,13 @@ class HealthEngine(
                 }
                 // A read that ended without saying the stretch was whole: it was, as it ended.
                 if (reached != read.from) take(Page(emptyList(), read.from))
-                failures = 0
+                succeeded = true
                 // A stretch cut down after a timeout grows back once a read of its whole width goes
                 // through, from the next day on (a day tries a width that timed out once at most);
                 // not while looking for where Health Connect's history stops, which it finds.
                 val narrowed = meta(SpanOf + s.id)?.toLongOrNull()
                 val width = Duration.between(read.from.atStartOfDay(), read.to.atStartOfDay()).toDays() + 1
-                if (narrowed != null && importing && width >= narrowed && (history || !read.from.isBefore(day.minusDays(29)))) {
+                if (narrowed != null && width >= narrowed && (history || !read.from.isBefore(day.minusDays(29)))) {
                     val cap = meta(Cap + s.id)?.split('@')?.takeIf { it.getOrNull(1) == day.toString() }?.first()?.toLongOrNull() ?: Span.toLong()
                     put(SpanOf + s.id to minOf(narrowed * 2, cap).takeIf { it < Span }?.toString())
                 }
@@ -308,7 +310,9 @@ class HealthEngine(
                 // Too much for one call in time: a shorter stretch next time. A single day that still
                 // times out is a failure of its own, below, so it can't hold up the other kinds.
                 if (e is HealthTimeout && span > 1) {
-                    put(SpanOf + s.id to (span / 2).toString(), Cap + s.id to "${span / 2}@$day")
+                    // Held for the day only when the kind's whole width timed out, not a shorter read.
+                    val full = span >= (meta(SpanOf + s.id)?.toLongOrNull() ?: Span.toLong())
+                    put(SpanOf + s.id to (span / 2).toString(), *(if (full) arrayOf(Cap + s.id to "${span / 2}@$day") else emptyArray()))
                 }
                 if (foreground(e) || limited(e) || (e is HealthTimeout && span > 1)) {
                     progress[s.id] = progress.getValue(s.id).copy(status = if (e is HealthTimeout) KindStatus.TimedOut else KindStatus.Waiting)
@@ -329,12 +333,12 @@ class HealthEngine(
                 progress[s.id] = progress.getValue(s.id).copy(status = KindStatus.Failed, error = e.message ?: e.javaClass.simpleName)
                 report()
                 skip += s.id
-                if (++failures >= 3) throw e
+                failed = e
             }
         }
         // Rows older than the year: the server keeps them, the phone has no use for them.
         store.prune(windowStart(day))
-        return null
+        return failed?.takeIf { !succeeded }?.let(::stop)
     }
 
     /**

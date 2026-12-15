@@ -154,8 +154,8 @@ class HealthSync(
                     show()
                 }
             }
-            quietUntil = null
-            failed = 0
+            // Only a send says the server takes what it's sent.
+            if (send) { quietUntil = null; failed = 0 }
             state = SyncState.Synced(now())
         } catch (e: CancellationException) {
             throw e

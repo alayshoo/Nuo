@@ -299,6 +299,22 @@ class HealthEngineTest {
     }
 
     @Test
+    fun threeKindsThatAlwaysFailDontStopTheOthersYearRuns() = runBlocking {
+        val p = "android.permission.health."
+        val broken = setOf(HealthMetric.Distance.key, HealthMetric.Floors.key, HealthMetric.HeartRate.key)
+        val fake = Fake(year("steps"))
+        fake.refuse = { r, _ -> if (r.source in broken) java.io.IOException("Binder died") else null }
+        val store = MemoryHealthStore()
+        val e = engine(fake, store)
+        var runs = 0
+        while (e.run(setOf(steps, p + "READ_DISTANCE", p + "READ_FLOORS_CLIMBED", p + "READ_HEART_RATE")) != null) {
+            clock = clock.plus(Duration.ofMinutes(31))
+            assertTrue(++runs < 5)
+        }
+        assertEquals(366, store.rows(today.minusDays(365), today).size)
+    }
+
+    @Test
     fun aKindThatKeepsFailingDoesntHoldUpTheRest() = runBlocking {
         val fake = Fake((year("steps") + year("nights")).toMutableList())
         fake.refuse = { r, _ -> if (r.source == "nights") java.io.IOException("Binder died") else null }

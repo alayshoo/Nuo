@@ -155,8 +155,9 @@ class HealthConnectSource(private val context: Context) : HealthSource {
             val asked = token
             val response = call("${type.simpleName}") { client.readRecords(ReadRecordsRequest(type, filter, ascendingOrder = false, pageSize = pageSize, pageToken = asked)) }
             // The last page can come with an empty token rather than none.
-            token = response.pageToken?.takeIf { it.isNotEmpty() && it != asked }
+            token = response.pageToken?.takeIf { it.isNotEmpty() }
             // Never taken as the whole stretch when it isn't: what's missing would be taken as deleted.
+            if (token != null && token == asked) throw IllegalStateException("${type.simpleName}: the same page again")
             if (token != null && ++pages >= MaxPages) throw IllegalStateException("${type.simpleName}: over $MaxPages pages in one read")
             onPage(response.records, token != null)
         } while (token != null)
@@ -195,7 +196,8 @@ class HealthConnectSource(private val context: Context) : HealthSource {
      */
     private suspend fun measure(m: Measure, from: LocalDate, to: LocalDate, page: suspend (Page) -> Unit) {
         val readings = sortedMapOf<LocalDate, MutableList<Reading>>()
-        records(m.type, from, to, pageSize = 1000) { recs, more ->
+        // A type dated by when it ends: one that began the day before is read too.
+        records(m.type, if (m.byEnd) from.minusDays(1) else from, to, pageSize = 1000) { recs, more ->
             recs.forEach { r -> m.read(r).forEach { (metric, at, v) -> readings.getOrPut(date(at)) { mutableListOf() } += Reading(metric, at, v) } }
             val oldest = recs.minOfOrNull { date(m.order(it)) }
             val doneFrom = if (!more) from else if (m.byEnd || oldest == null) null else oldest.plusDays(1)
