@@ -56,7 +56,7 @@ private val windowDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK)
 fun HealthSyncScreen(sync: HealthSync, data: HealthData?, onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
     // Opening the page compares with the server; sending is a tap away (or happens after each read).
-    LaunchedEffect(data) { if (data != null) sync.sync(data, send = false) }
+    LaunchedEffect(Unit) { sync.sync(send = false) }
     val colors = MaterialTheme.colorScheme
     Box(modifier.fillMaxSize().background(colors.surface)) {
         Column(
@@ -74,7 +74,7 @@ fun HealthSyncScreen(sync: HealthSync, data: HealthData?, onBack: () -> Unit, mo
             if (data == null) {
                 Text("Nothing read yet. Open the Health tab to read from Health Connect first.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, modifier = Modifier.padding(horizontal = 4.dp))
             } else {
-                Summary(sync, onSend = { sync.sync(data) })
+                Summary(sync, onSend = { sync.sync() })
                 HealthArea.entries.forEach { area ->
                     val rows = sync.kinds.filter { it.kind.area == area }
                     if (rows.isNotEmpty()) {

@@ -216,27 +216,25 @@ private fun Shell(
     // Widgets whose account, category or goal is gone from the ledger stay saved but aren't shown.
     val widgets = remember(arranged, ledger) { ledger?.let { l -> arranged.filter { l.has(it.kind) } } ?: arranged }
     var editingWidgets by rememberSaveable { mutableStateOf(false) }
-    // Health: read from Health Connect while the app is open, and backed up to the server after each full read.
+    // Health: read from Health Connect into a store on the phone while the app is open, and backed up to the server as it's read.
     val healthScope = rememberCoroutineScope()
     val backupServer = healthBackup ?: session.healthBackup
+    val healthKept = remember { if (healthSource == null) com.alayshoo.nuo.health.SqliteHealthStore(context) else com.alayshoo.nuo.health.MemoryHealthStore() }
+    // The stand-ins keep their own calendar, so the screenshots look the same whatever day they're taken.
+    val healthToday: () -> java.time.LocalDate = remember { healthSource?.today?.let { d -> { d } } ?: java.time.LocalDate::now }
+    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthKept, healthScope, healthToday) }
     val health = remember {
         HealthModel(
-            healthSource ?: HealthConnectSource(context), healthScope,
-            saved = { today ->
-                // The year the server kept from earlier reads: only the days since then are read again.
-                val (from, to) = com.alayshoo.nuo.health.HealthBackup.window(today)
-                com.alayshoo.nuo.health.HealthBackup.data(today, backupServer.rows(from, to))
-            },
-            memo = if (healthSource == null) com.alayshoo.nuo.health.PrefsReadMemo(context) else com.alayshoo.nuo.health.MemoryReadMemo(),
+            healthSource ?: HealthConnectSource(context), healthKept, healthScope,
+            today = healthToday,
+            backup = if (autoBackup) healthSync else null,
+            server = backupServer,
+            // The stand-ins answer at once: no need to spread their calls out.
+            pace = if (healthSource == null) com.alayshoo.nuo.health.Pace() else null,
         )
     }
-    val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthScope) }
     var syncOpen by rememberSaveable { mutableStateOf(false) }
     val healthData = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.data
-    val fullyRead = (health.state as? com.alayshoo.nuo.health.HealthState.Loaded)?.refreshing == false
-    androidx.compose.runtime.LaunchedEffect(healthData, fullyRead) {
-        if (autoBackup && fullyRead && healthData != null) healthSync.sync(healthData)
-    }
     val healthStore = remember { HealthWidgetStore(context, defaultHealthWidgets) }
     var healthArranged by remember { mutableStateOf(healthStore.load()) }
     var editingHealth by rememberSaveable { mutableStateOf(false) }
@@ -248,12 +246,17 @@ private fun Shell(
         if (health.wanted.isNotEmpty()) runCatching { askHealth.launch(health.wanted) } else health.refresh()
     }
     fun open(intent: android.content.Intent) = runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    // On the Health tab, and each time the app comes back to the front there (from Health Connect's settings, say), read again if it's been a while.
-    androidx.compose.runtime.LaunchedEffect(current) { if (current == Destination.Health) health.refresh(java.time.Duration.ofMinutes(5)) }
+    // On the Health tab, and each time the app comes back to the front, read what changed if it's been a while,
+    // or carry on with what's left to read. Health Connect only answers apps on screen: stop asking once Nuo isn't.
+    androidx.compose.runtime.LaunchedEffect(current) { if (current == Destination.Health) health.refresh(java.time.Duration.ofMinutes(1)) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle, current) {
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && current == Destination.Health) health.refresh(java.time.Duration.ofSeconds(30))
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> health.refresh(java.time.Duration.ofMinutes(5))
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> { health.pause(); healthSync.pause() }
+                else -> {}
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -599,6 +602,7 @@ private fun Shell(
                         onRefresh = { health.refresh(full = true) },
                         onOpenHealthConnect = { health.expire(); open(android.content.Intent(androidx.health.connect.client.HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
                         syncLine = if (healthData != null) healthSync.summary() else null,
+                        note = health.note,
                         onSync = { syncOpen = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
