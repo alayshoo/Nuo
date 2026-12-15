@@ -145,8 +145,8 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
-        AddEventSheet(draft, today, home, onSave = { onAdd(it); draft = null; focus = it.firstDay.toEpochDay() }, onDismiss = { draft = null })
+        EventSheet(shown, today, home, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        AddEventSheet(draft, today, home, onSave = { onAdd(it); draft = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus }, onDismiss = { draft = null })
     }
 }
 
@@ -243,7 +243,7 @@ internal fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, tag: String, c
 
 /** An event, opened: what, when, where and which calendar. */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
@@ -262,7 +262,14 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, onDelete: (CalEvent) 
             }
             Spacer(Modifier.height(18.dp))
             e.place?.let { DetailRow(R.drawable.ic_pin, it) }
-            e.zone?.let { DetailRow(R.drawable.ic_globe, "${city(it)} time  ·  ${gmt(it, e.start)}") }
+            e.zone?.let { z ->
+                // The times above are the phone's; here they are as the event's own zone reads them.
+                val s = e.inOwnZone(e.start, home)
+                val there = if (e.allDay || z.rules == home.rules) "" else
+                    (if (s.toLocalDate() != e.start.toLocalDate()) "${weekdayShort(s.toLocalDate())} " else "") +
+                        "${hm(s.toLocalTime())} – ${hm(e.inOwnZone(e.end, home).toLocalTime())}  ·  "
+                DetailRow(R.drawable.ic_globe, "$there${city(z)} time  ·  ${gmt(z, s)}")
+            }
             if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, e.repeat.label)
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it)) }
             DetailRow(R.drawable.ic_cal_month, e.source.label)

@@ -88,7 +88,7 @@ data class CalEvent(
     /** Notifications, as minutes before it starts. */
     val reminders: List<Int> = emptyList(),
     val notes: String? = null,
-) {
+) : java.io.Serializable {
     val firstDay: LocalDate get() = start.toLocalDate()
 
     /** The last day it touches: a timed event ending at midnight ends the day before. */
@@ -101,6 +101,18 @@ data class CalEvent(
 
     val multiDay: Boolean get() = lastDay > firstDay
 }
+
+/**
+ * The event as the phone's clock sees it: one set in another zone moves to
+ * the same moment at [home]. All-day events stay on their dates.
+ */
+fun CalEvent.local(home: java.time.ZoneId): CalEvent =
+    if (zone == null || allDay || zone.rules == home.rules) this
+    else copy(start = start.atZone(zone).withZoneSameInstant(home).toLocalDateTime(), end = end.atZone(zone).withZoneSameInstant(home).toLocalDateTime())
+
+/** The other way: a time on the phone's clock, as it reads in the event's own zone. */
+fun CalEvent.inOwnZone(t: LocalDateTime, home: java.time.ZoneId): LocalDateTime =
+    if (zone == null) t else t.atZone(home).withZoneSameInstant(zone).toLocalDateTime()
 
 /** Events touching [day]: all-day first, then by start. */
 fun List<CalEvent>.on(day: LocalDate): List<CalEvent> =
@@ -131,7 +143,7 @@ fun CalEvent.whenOn(day: LocalDate): String = when {
         val i = java.time.temporal.ChronoUnit.DAYS.between(firstDay, day) + 1
         if (allDay) "Day $i of $n" else when (day) {
             firstDay -> "From ${hm(start.toLocalTime())}"
-            lastDay -> "Until ${hm(end.toLocalTime())}"
+            lastDay -> if (end.toLocalTime() == LocalTime.MIDNIGHT) "Until midnight" else "Until ${hm(end.toLocalTime())}"
             else -> "Day $i of $n"
         }
     }
@@ -187,7 +199,7 @@ object DemoCalendar {
             timed("Concert", 7, 21 to 0, 23 to 30, EventTint.Coral, "Coliseu"),
             allDay("Electricity bill due", 9, 9, EventTint.Amber),
             timed("Coffee with Rui", 11, 11 to 0, 12 to 0, EventTint.Sage, "Fábrica Coffee"),
-            timed("Call with Tokyo office", 13, 9 to 0, 10 to 0, EventTint.Teal, source = CalendarSource.Work).copy(zone = java.time.ZoneId.of("Asia/Tokyo")),
+            timed("Call with Tokyo office", 13, 17 to 0, 18 to 0, EventTint.Teal, source = CalendarSource.Work).copy(zone = java.time.ZoneId.of("Asia/Tokyo")),
             timed("Friends' dinner", 17, 20 to 0, 23 to 0, EventTint.Pink),
             allDay("Holiday", 20, 23, EventTint.Sage),
             timed("Flight to Berlin", 24, 6 to 55, 10 to 40, EventTint.Sky, "Lisbon airport", CalendarSource.Imported),

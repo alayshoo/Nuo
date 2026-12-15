@@ -54,7 +54,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -167,7 +166,11 @@ private fun Form(at: LocalDateTime, today: LocalDate, home: ZoneId, pick: (PickR
                 Text("All day", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
                 Switch(
                     checked = allDay,
-                    onCheckedChange = { allDay = it },
+                    onCheckedChange = {
+                        allDay = it
+                        // A late start an hour long ends tomorrow; as a whole day it shouldn't become two.
+                        if (it && end.toLocalDate() > start.toLocalDate() && Duration.between(start, end) < Duration.ofDays(1)) end = start.toLocalDate().atTime(end.toLocalTime())
+                    },
                     colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary),
                 )
             }
@@ -329,6 +332,7 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (i == selected) colors.secondaryContainer else Color.Transparent)
                     .clickable { onPick(i) }
+                    .semantics { if (selected >= 0) this.selected = i == selected }
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -426,6 +430,8 @@ private val Zones: List<ZoneId> by lazy {
     val regions = setOf("Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific")
     ZoneId.getAvailableZoneIds()
         .filter { id -> id.substringBefore('/') in regions && id.count { it == '/' } >= 1 }
+        // Old names such as Asia/Calcutta point at the same place as their current ones; keep one of each.
+        .filter { id -> runCatching { android.icu.util.TimeZone.getCanonicalID(id) == id }.getOrDefault(true) }
         .map { ZoneId.of(it) }
 }
 

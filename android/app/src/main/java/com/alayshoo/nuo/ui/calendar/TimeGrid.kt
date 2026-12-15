@@ -86,7 +86,9 @@ internal fun TimeGridView(
     val scroll = rememberScrollState(px)
     LaunchedEffect(pager.currentPage) {
         val s = start(pager.currentPage)
-        onFocus(if (today >= s && today < s.plusDays(days.toLong())) today else s)
+        fun inside(d: LocalDate) = d >= s && d < s.plusDays(days.toLong())
+        // On the page it opened on, the day it was asked for stays the focus, so going back to another view returns there.
+        onFocus(if (pager.currentPage == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
     }
     HorizontalPager(pager, Modifier.fillMaxSize().padding(top = TopBarHeight).testTag("grid"), beyondViewportPageCount = 0) { page ->
         val from = start(page)

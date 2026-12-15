@@ -63,6 +63,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -164,7 +165,8 @@ private fun DatePicker(initial: LocalDate, today: LocalDate, onCancel: () -> Uni
         }
         // Shortcuts to the days most events land on.
         Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val monday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+            // On a Sunday the next Monday is tomorrow, so this one is the week after.
+            val monday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).let { if (it == today.plusDays(1)) it.plusWeeks(1) else it }
             listOf("Today" to today, "Tomorrow" to today.plusDays(1), "Next Monday" to monday).forEach { (label, d) ->
                 Chip(label, on = picked == d) { choose(d) }
             }
@@ -228,7 +230,7 @@ private fun Day(d: LocalDate, on: Boolean, isToday: Boolean, onClick: () -> Unit
             .size(44.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = dayLong(d) },
+            .semantics { contentDescription = dayLong(d); selected = on },
         contentAlignment = Alignment.Center,
     ) {
         if (grow > 0.01f) Box(
@@ -261,6 +263,7 @@ internal fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(corner))
             .background(bg)
             .clickable(role = Role.Button, onClick = onClick)
+            .semantics { selected = on }
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
 }
@@ -321,7 +324,7 @@ private fun Tile(text: String, on: Boolean, description: String, onClick: () -> 
             .clip(RoundedCornerShape(corner))
             .background(bg)
             .clickable(role = Role.Tab, onClick = onClick)
-            .semantics { contentDescription = description },
+            .semantics { contentDescription = description; selected = on },
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(text, transitionSpec = { (fadeIn() + scaleIn(bouncy(), initialScale = 0.7f)) togetherWith fadeOut() }, label = "digits") { t ->
@@ -359,7 +362,8 @@ private fun Dial(minutes: Boolean, hour: Int, minute: Int, onHour: (Int) -> Unit
         val dy = at.y - c
         val deg = ((atan2(dx, -dy) * 180f / PI.toFloat()) + 360f) % 360f
         if (minutes) {
-            onMinute(((deg / 30f).roundToInt() % 12) * 5)
+            // A tap lands on the nearest five; dragging the hand stops on any minute.
+            onMinute(if (done) ((deg / 30f).roundToInt() % 12) * 5 else (deg / 6f).roundToInt() % 60)
         } else {
             val p = (deg / 30f).roundToInt() % 12
             val px = size / DialSize.value

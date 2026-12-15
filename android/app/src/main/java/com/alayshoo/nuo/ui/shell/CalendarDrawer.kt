@@ -2,7 +2,8 @@ package com.alayshoo.nuo.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,7 +77,7 @@ fun CalendarDrawer(
                         .height(RowHeight)
                         .clip(CircleShape)
                         .background(if (v == view) colors.secondaryContainer else colors.surfaceContainer)
-                        .clickable(role = Role.Tab) { onView(v) }
+                        .selectable(v == view, role = Role.Tab) { onView(v) }
                         .padding(start = 16.dp, end = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -98,7 +99,7 @@ fun CalendarDrawer(
                     .fillMaxWidth()
                     .height(48.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Checkbox) { onToggle(s) }
+                    .toggleable(on, role = Role.Checkbox) { onToggle(s) }
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

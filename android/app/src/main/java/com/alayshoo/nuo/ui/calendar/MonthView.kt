@@ -66,7 +66,7 @@ internal fun MonthView(
     fun month(page: Int) = base.plusMonths((page - Middle).toLong())
     LaunchedEffect(pager.currentPage) {
         val m = month(pager.currentPage)
-        onFocus(if (YearMonth.from(today) == m) today else m.atDay(1))
+        onFocus(if (pager.currentPage == Middle) anchor else if (YearMonth.from(today) == m) today else m.atDay(1))
     }
     Column(Modifier.fillMaxSize().padding(top = TopBarHeight)) {
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp, vertical = 6.dp)) {

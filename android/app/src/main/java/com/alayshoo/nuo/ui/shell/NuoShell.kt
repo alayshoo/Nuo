@@ -97,6 +97,8 @@ import com.alayshoo.nuo.ui.health.HealthDrawer
 import com.alayshoo.nuo.ui.calendar.CalendarSource
 import com.alayshoo.nuo.ui.calendar.CalendarTab
 import com.alayshoo.nuo.ui.calendar.CalendarView
+import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
@@ -180,10 +182,22 @@ private fun Shell(
     clock: java.time.Clock,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
-    // The calendar is a shell for now: made-up events, kept in memory.
-    val today = java.time.LocalDate.now(clock)
+    // The calendar is a shell for now: made-up events, kept in memory (and through a rotation).
+    // The clock ticks on the minute, so the now line moves and today turns over at midnight.
+    val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L - value.second * 1_000L - value.nano / 1_000_000)
+            value = java.time.LocalDateTime.now(clock)
+        }
+    }
+    val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
-    val calendarEvents = remember { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
+    val calendarEvents = rememberSaveable(
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { ArrayList<CalEvent>(it) },
+            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
+        ),
+    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
     var hiddenCalendars by rememberSaveable { mutableStateOf(emptySet<CalendarSource>()) }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
@@ -408,12 +422,12 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendarEvents.filter { it.source !in hiddenCalendars },
+                            events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
                             onAdd = { calendarEvents += it },
-                            onDelete = { calendarEvents.remove(it) },
+                            onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
                             onOpenMenu = { setMenu(true) },
                             today = today,
-                            now = java.time.LocalTime.now(clock),
+                            now = calendarNow.toLocalTime(),
                             home = clock.zone,
                         )
                     },
