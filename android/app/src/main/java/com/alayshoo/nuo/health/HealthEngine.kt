@@ -144,6 +144,12 @@ class HealthEngine(
         // Only from tomorrow: today may have records of another phone this one's Health Connect hasn't.
         if (meta(Since) == null) start[Since] = day.plusDays(1).toString()
         // The history permission newly granted: what was out of reach before is worth trying again.
+        val marks = dirty().toMutableList()
+        // Cycle days read short before: read again whole, and no longer put together with the server's.
+        if (history && meta(History) != "true" && meta(ShortCycle) != null) {
+            start[ShortCycle] = null
+            marks += sources.filter { it.fields.isNotEmpty() }.map { Dirty(it.id, day.minusDays(29), day) }
+        }
         // Health Connect may well have answered the older reads with nothing rather than refuse them, so
         // the import past the last 30 days is read again.
         if (history && meta(History) != "true") sources.forEach { s ->
@@ -154,7 +160,7 @@ class HealthEngine(
         }
         start[History] = history.toString()
         // Changed days that have since aged out of the year: nothing to read there any more.
-        start[DirtyKey] = encode(dirty().mapNotNull { clip(it, day) })
+        start[DirtyKey] = encode(merge(marks).mapNotNull { clip(it, day) })
         if (full) sources.forEach { start[Cursor + it.id] = null; start[Floor + it.id] = null; start[SpanOf + it.id] = null; start[Cap + it.id] = null }
         put(*start.toList().toTypedArray())
 

@@ -101,6 +101,8 @@ class HealthModel(
     /** Pulls that failed in a row: each waits longer before the next. */
     @Volatile private var pullFailures = 0
     private var pullRetry: Job? = null
+    /** In the background: no new tries at the server until Nuo is back. */
+    @Volatile private var paused = false
 
     /** The next refresh reads whatever its age: after a trip to Health Connect's settings, say. */
     fun expire() { lastRun = null }
@@ -111,6 +113,7 @@ class HealthModel(
         job?.cancel()
         showing?.cancel()
         pullRetry?.cancel()
+        paused = true
         settle()
     }
 
@@ -125,6 +128,11 @@ class HealthModel(
      * earlier read missed.
      */
     fun refresh(maxAge: Duration = Duration.ZERO, full: Boolean = false) {
+        paused = false
+        // Back from the background with the server's copy still to come: try for it, read or not.
+        if (server != null && pulling?.isActive != true && pullRetry?.isActive != true && job?.isActive != true) {
+            scope.launch { if (io { store.meta(Pulled) } == null && !io { store.isEmpty() }) pull() }
+        }
         if (job?.isActive == true) {
             // Only an explicit ask (a grant, "Read again") queues another run; a resume mid-run doesn't.
             if (maxAge == Duration.ZERO) { again = true; againFull = againFull || full }
@@ -145,8 +153,9 @@ class HealthModel(
 
     private suspend fun go(full: Boolean) {
         try {
-            // What's kept goes up only once the server's copy is down, Health Connect or not.
-            if (server != null && !io { store.isEmpty() }) scope.launch { pull() }
+            // What's kept goes up only once the server's copy is down, Health Connect or not; a try
+            // already waiting out a failure isn't jumped.
+            if (server != null && pullRetry?.isActive != true && !io { store.isEmpty() }) scope.launch { pull() }
             when (answer { source.availability() }) {
                 HealthAvailability.Missing -> { state = HealthState.Unavailable(updateNeeded = false); return }
                 HealthAvailability.UpdateNeeded -> { state = HealthState.Unavailable(updateNeeded = true); return }
@@ -224,9 +233,11 @@ class HealthModel(
                 // Tried again by itself while Nuo is open: nothing goes up until it's down.
                 pullFailures++
                 scope.launch {
-                    if (pullRetry?.isActive == true) return@launch
+                    if (paused || pullRetry?.isActive == true) return@launch
                     pullRetry = scope.launch {
                         delay(Duration.ofMinutes(minOf(30L, 1L shl minOf(pullFailures - 1, 5))).toMillis())
+                        // Not waiting any more: the pull below can set up the next try if it fails too.
+                        pullRetry = null
                         pull()
                     }
                 }
