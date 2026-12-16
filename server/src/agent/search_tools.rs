@@ -97,7 +97,9 @@ impl Tool for SearchConversations {
              to find; a message matches with all of them, or else with any; case and accents \
              don't matter, and a word also finds longer ones it starts (\"travel\" finds \
              \"travelling\", not the reverse), so give short forms and the words the user \
-             would have used; put a phrase in double quotes to match it exactly. \
+             would have used; put a phrase in double quotes to match it exactly. If nothing \
+             comes back, try other words for the same thing, and the other languages the user \
+             writes in. \
              since/until: only messages from these days (YYYY-MM-DD, inclusive); with them and \
              no query, lists the conversations held then. limit: conversations to return (default \
              {DEFAULT_LIMIT}, up to {}). Returns each conversation with its best matches; read \
