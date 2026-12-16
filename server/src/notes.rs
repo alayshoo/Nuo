@@ -15,13 +15,18 @@
 //! the model never read gets no note (reading it gives the new text anyway);
 //! one it read, or that is pinned and so shown in full, does. Its own reads
 //! and writes ([`Seen`]) update what it knows without a note.
+//!
+//! The user's skills work the same way: the prompt lists each one's name
+//! and description, so a new, renamed or redescribed skill gets a note, and
+//! one whose instructions changed gets a note only if the model loaded it
+//! in this conversation.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{memory::Memory, proposals::Proposal};
+use crate::{memory::Memory, proposals::Proposal, user_skills::UserSkill};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Known {
@@ -33,6 +38,11 @@ pub struct Known {
     /// The status of each proposal the model was last told.
     #[serde(default)]
     pub proposals: BTreeMap<i64, String>,
+    /// Each of the user's skills as the model last saw it. Missing from
+    /// conversations frozen before there were user skills: those are told
+    /// about every skill once.
+    #[serde(default)]
+    pub skills: BTreeMap<i64, KnownSkill>,
     /// Proposals made before conversations were frozen: their call's result
     /// is shown with this status, the one it had when the conversation was
     /// frozen (earlier, it was shown as it stood at each turn). Results of
@@ -50,7 +60,18 @@ pub struct KnownMemory {
     pub text: Option<String>,
 }
 
-/// What the model learned about a memory through its own tool calls.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KnownSkill {
+    pub name: String,
+    pub description: String,
+    /// A digest of the instructions, once it has loaded or written them in
+    /// the conversation. None: only the name and description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+/// What the model learned about a memory or a skill through its own tool
+/// calls.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seen {
     /// It read the memory in full.
@@ -68,6 +89,23 @@ pub enum Seen {
     Deleted {
         id: i64,
     },
+    /// It loaded one of the user's skills.
+    SkillLoaded {
+        id: i64,
+        name: String,
+        description: String,
+        instructions: String,
+    },
+    /// It created or changed a skill; `instructions` when it sent them.
+    SkillWrote {
+        id: i64,
+        name: String,
+        description: String,
+        instructions: Option<String>,
+    },
+    SkillDeleted {
+        id: i64,
+    },
 }
 
 pub fn digest(text: &str) -> String {
@@ -79,7 +117,12 @@ impl Known {
     /// memories in full, the rest by summary. A conversation from before
     /// prompts were frozen also starts here, with its proposals as they
     /// stand, which its history keeps showing them as.
-    pub fn at_start(today: &str, memories: &[Memory], proposals: &[Proposal]) -> Self {
+    pub fn at_start(
+        today: &str,
+        memories: &[Memory],
+        skills: &[UserSkill],
+        proposals: &[Proposal],
+    ) -> Self {
         let statuses: BTreeMap<i64, String> =
             proposals.iter().map(|p| (p.id, p.status.clone())).collect();
         Self {
@@ -96,6 +139,19 @@ impl Known {
                     )
                 })
                 .collect(),
+            skills: skills
+                .iter()
+                .map(|s| {
+                    (
+                        s.id,
+                        KnownSkill {
+                            name: s.name.clone(),
+                            description: s.description.clone(),
+                            instructions: None,
+                        },
+                    )
+                })
+                .collect(),
             proposal_results: statuses.clone(),
             proposals: statuses,
         }
@@ -107,6 +163,7 @@ impl Known {
         &self,
         today: &str,
         memories: &[Memory],
+        skills: &[UserSkill],
         proposals: &[Proposal],
     ) -> (Option<String>, Known) {
         let mut next = self.clone();
@@ -164,6 +221,53 @@ impl Known {
         for id in gone {
             let k = next.memories.remove(&id).unwrap_or_default();
             changes.push(format!("- Memory {id} ({}) was deleted.", k.summary));
+        }
+        for s in skills {
+            match next.skills.get_mut(&s.id) {
+                None => {
+                    changes.push(format!("- New skill {}: {}", s.name, s.description));
+                    next.skills.insert(
+                        s.id,
+                        KnownSkill {
+                            name: s.name.clone(),
+                            description: s.description.clone(),
+                            instructions: None,
+                        },
+                    );
+                }
+                Some(k) => {
+                    if k.name != s.name {
+                        changes.push(format!(
+                            "- Skill {} is now {}: {}",
+                            k.name, s.name, s.description
+                        ));
+                    } else if k.description != s.description {
+                        changes.push(format!("- Skill {} is now: {}", s.name, s.description));
+                    }
+                    k.name = s.name.clone();
+                    k.description = s.description.clone();
+                    if k.instructions
+                        .as_ref()
+                        .is_some_and(|t| *t != digest(&s.instructions))
+                    {
+                        changes.push(format!(
+                            "- Skill {} changed since you loaded it: load it again before following it.",
+                            s.name
+                        ));
+                        k.instructions = None;
+                    }
+                }
+            }
+        }
+        let gone: Vec<i64> = next
+            .skills
+            .keys()
+            .filter(|id| !skills.iter().any(|s| s.id == **id))
+            .copied()
+            .collect();
+        for id in gone {
+            let k = next.skills.remove(&id).unwrap_or_default();
+            changes.push(format!("- Skill {} was deleted.", k.name));
         }
         for p in proposals {
             let told = next.proposals.insert(p.id, p.status.clone());
@@ -226,6 +330,37 @@ impl Known {
                 Seen::Deleted { id } => {
                     self.memories.remove(id);
                 }
+                Seen::SkillLoaded {
+                    id,
+                    name,
+                    description,
+                    instructions,
+                } => {
+                    self.skills.insert(
+                        *id,
+                        KnownSkill {
+                            name: name.clone(),
+                            description: description.clone(),
+                            instructions: Some(instructions.clone()),
+                        },
+                    );
+                }
+                Seen::SkillWrote {
+                    id,
+                    name,
+                    description,
+                    instructions,
+                } => {
+                    let k = self.skills.entry(*id).or_default();
+                    k.name = name.clone();
+                    k.description = description.clone();
+                    if instructions.is_some() {
+                        k.instructions = instructions.clone();
+                    }
+                }
+                Seen::SkillDeleted { id } => {
+                    self.skills.remove(id);
+                }
             }
         }
     }
@@ -270,28 +405,40 @@ mod tests {
         }
     }
 
+    fn skill(id: i64, name: &str, description: &str, instructions: &str) -> UserSkill {
+        UserSkill {
+            id,
+            name: name.into(),
+            description: description.into(),
+            instructions: instructions.into(),
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+        }
+    }
+
     const DAY: &str = "Monday 2026-12-14";
 
     #[test]
     fn nothing_changed_means_no_note() {
         let ms = [mem(1, "Pay day", "25th", false), mem(2, "Me", "Ana", true)];
-        let k = Known::at_start(DAY, &ms, &[]);
-        let (note, next) = k.note(DAY, &ms, &[]);
+        let k = Known::at_start(DAY, &ms, &[], &[]);
+        let (note, next) = k.note(DAY, &ms, &[], &[]);
         assert_eq!(note, None);
         assert_eq!(next, k);
     }
 
     #[test]
     fn a_new_day_is_one_line() {
-        let k = Known::at_start(DAY, &[], &[]);
-        let (note, next) = k.note("Tuesday 2026-12-15", &[], &[]);
+        let k = Known::at_start(DAY, &[], &[], &[]);
+        let (note, next) = k.note("Tuesday 2026-12-15", &[], &[], &[]);
         assert_eq!(
             note.as_deref(),
             Some("[Nuo: Today is now Tuesday 2026-12-15.]")
         );
         assert_eq!(next.date, "Tuesday 2026-12-15");
         // Told once.
-        assert_eq!(next.note("Tuesday 2026-12-15", &[], &[]).0, None);
+        assert_eq!(next.note("Tuesday 2026-12-15", &[], &[], &[]).0, None);
     }
 
     #[test]
@@ -303,7 +450,7 @@ mod tests {
             mem(4, "Gym", "Mondays", false),
             mem(5, "Old", "x", false),
         ];
-        let mut k = Known::at_start(DAY, &before, &[]);
+        let mut k = Known::at_start(DAY, &before, &[], &[]);
         // It read memory 3 in this conversation.
         k.learn(&[Seen::Read {
             id: 3,
@@ -317,7 +464,7 @@ mod tests {
             mem(4, "Gym days", "Mondays", false), // summary
             mem(6, "Car", "Loan until 2028", false), // new
         ];
-        let (note, next) = k.note(DAY, &after, &[]);
+        let (note, next) = k.note(DAY, &after, &[], &[]);
         assert_eq!(
             note.unwrap(),
             "[Nuo: Changed since you last saw it:\n\
@@ -327,13 +474,13 @@ mod tests {
              - New memory 6: Car\n\
              - Memory 5 (Old) was deleted.]"
         );
-        assert_eq!(next.note(DAY, &after, &[]).0, None);
+        assert_eq!(next.note(DAY, &after, &[], &[]).0, None);
         assert_eq!(next.memories[&3].text, None);
     }
 
     #[test]
     fn its_own_writes_need_no_note() {
-        let mut k = Known::at_start(DAY, &[], &[]);
+        let mut k = Known::at_start(DAY, &[], &[], &[]);
         k.learn(&[
             Seen::Wrote {
                 id: 7,
@@ -348,11 +495,11 @@ mod tests {
             Seen::Deleted { id: 8 },
         ]);
         let now = [mem(7, "Diet", "No sugar", false)];
-        assert_eq!(k.note(DAY, &now, &[]).0, None);
+        assert_eq!(k.note(DAY, &now, &[], &[]).0, None);
         // The user then edits it in the app.
         let edited = [mem(7, "Diet", "Less sugar", false)];
         assert!(
-            k.note(DAY, &edited, &[])
+            k.note(DAY, &edited, &[], &[])
                 .0
                 .unwrap()
                 .contains("Memory 7 changed")
@@ -361,20 +508,28 @@ mod tests {
 
     #[test]
     fn a_newly_pinned_memory_comes_in_full_once() {
-        let k = Known::at_start(DAY, &[mem(1, "Me", "Ana", false)], &[]);
-        let (note, next) = k.note(DAY, &[mem(1, "Me", "Ana", true)], &[]);
+        let k = Known::at_start(DAY, &[mem(1, "Me", "Ana", false)], &[], &[]);
+        let (note, next) = k.note(DAY, &[mem(1, "Me", "Ana", true)], &[], &[]);
         assert!(note.unwrap().contains("Pinned memory 1 now reads:\n  Ana"));
         // Unpinned again: it still has the text, and it hasn't changed.
-        assert_eq!(next.note(DAY, &[mem(1, "Me", "Ana", false)], &[]).0, None);
+        assert_eq!(
+            next.note(DAY, &[mem(1, "Me", "Ana", false)], &[], &[]).0,
+            None
+        );
     }
 
     #[test]
     fn decisions_on_proposals_are_told_once() {
-        let k = Known::at_start(DAY, &[], &[]);
+        let k = Known::at_start(DAY, &[], &[], &[]);
         // Made in this conversation: its result said pending.
-        let (note, k) = k.note(DAY, &[], &[proposal(1, "pending", None)]);
+        let (note, k) = k.note(DAY, &[], &[], &[proposal(1, "pending", None)]);
         assert_eq!(note, None);
-        let (note, k) = k.note(DAY, &[], &[proposal(1, "rejected", Some("wrong month"))]);
+        let (note, k) = k.note(
+            DAY,
+            &[],
+            &[],
+            &[proposal(1, "rejected", Some("wrong month"))],
+        );
         assert_eq!(
             note.unwrap(),
             format!(
@@ -383,8 +538,13 @@ mod tests {
             )
         );
         assert_eq!(
-            k.note(DAY, &[], &[proposal(1, "rejected", Some("wrong month"))])
-                .0,
+            k.note(
+                DAY,
+                &[],
+                &[],
+                &[proposal(1, "rejected", Some("wrong month"))]
+            )
+            .0,
             None
         );
     }
@@ -394,9 +554,77 @@ mod tests {
         let k = Known::at_start(
             DAY,
             &[mem(2, "Me", "Ana", true)],
+            &[skill(3, "review", "Use when reviewing.", "Steps")],
             &[proposal(1, "applied", None)],
         );
         let json = serde_json::to_string(&k).unwrap();
         assert_eq!(serde_json::from_str::<Known>(&json).unwrap(), k);
+    }
+
+    #[test]
+    fn skills_are_told_by_name_and_reloaded_only_if_loaded() {
+        let before = [
+            skill(1, "review", "Use when reviewing the month.", "A"),
+            skill(2, "payslip", "Use when a payslip arrives.", "B"),
+            skill(3, "trips", "Use when planning a trip.", "C"),
+            skill(4, "old", "Use never.", "D"),
+        ];
+        let mut k = Known::at_start(DAY, &[], &before, &[]);
+        k.learn(&[Seen::SkillLoaded {
+            id: 2,
+            name: "payslip".into(),
+            description: "Use when a payslip arrives.".into(),
+            instructions: digest("B"),
+        }]);
+        let after = [
+            skill(1, "review", "Use when reviewing the month.", "A2"), // never loaded: nothing
+            skill(2, "payslip", "Use when a payslip arrives.", "B2"),  // loaded: reload
+            skill(3, "holidays", "Use when planning a trip.", "C"),    // renamed
+            skill(5, "gym", "Use when logging a workout.", "E"),       // new
+        ];
+        let (note, next) = k.note(DAY, &[], &after, &[]);
+        assert_eq!(
+            note.unwrap(),
+            "[Nuo: Changed since you last saw it:\n\
+             - Skill payslip changed since you loaded it: load it again before following it.\n\
+             - Skill trips is now holidays: Use when planning a trip.\n\
+             - New skill gym: Use when logging a workout.\n\
+             - Skill old was deleted.]"
+        );
+        assert_eq!(next.note(DAY, &[], &after, &[]).0, None);
+    }
+
+    #[test]
+    fn its_own_skill_writes_need_no_note() {
+        let mut k = Known::at_start(DAY, &[], &[], &[]);
+        k.learn(&[Seen::SkillWrote {
+            id: 1,
+            name: "review".into(),
+            description: "Use when reviewing.".into(),
+            instructions: Some(digest("Steps")),
+        }]);
+        let now = [skill(1, "review", "Use when reviewing.", "Steps")];
+        assert_eq!(k.note(DAY, &[], &now, &[]).0, None);
+        let edited = [skill(1, "review", "Use when reviewing.", "New steps")];
+        assert!(
+            k.note(DAY, &[], &edited, &[])
+                .0
+                .unwrap()
+                .contains("Skill review changed since you loaded it")
+        );
+    }
+
+    #[test]
+    fn a_conversation_frozen_before_skills_hears_of_them_once() {
+        let mut k = Known::at_start(DAY, &[], &[], &[]);
+        let json = serde_json::to_string(&k)
+            .unwrap()
+            .replace(",\"skills\":{}", "");
+        assert!(!json.contains("skills"));
+        k = serde_json::from_str(&json).unwrap();
+        let now = [skill(1, "review", "Use when reviewing.", "Steps")];
+        let (note, k) = k.note(DAY, &[], &now, &[]);
+        assert!(note.unwrap().contains("New skill review"));
+        assert_eq!(k.note(DAY, &[], &now, &[]).0, None);
     }
 }

@@ -14,6 +14,7 @@ pub mod memory_tools;
 pub mod prompt;
 pub mod python_tool;
 pub mod read_file;
+pub mod skill_tools;
 pub mod skills;
 pub mod title;
 pub mod tools;
@@ -251,9 +252,12 @@ pub struct Turn {
     /// Versions of memories this turn wrote.
     #[serde(skip)]
     pub memory_versions: Vec<i64>,
-    /// What the model read and wrote of its memories, for what it knows.
+    /// Versions of the user's skills this turn wrote.
     #[serde(skip)]
-    pub memories_seen: Vec<crate::notes::Seen>,
+    pub skill_versions: Vec<i64>,
+    /// What the model read and wrote of its memories and skills, for what it knows.
+    #[serde(skip)]
+    pub seen: Vec<crate::notes::Seen>,
     /// What the file reader found during this turn, kept with the conversation.
     #[serde(skip)]
     pub file_texts: Vec<read_file::FileText>,
@@ -297,9 +301,13 @@ impl Agent {
                 missing.is_empty()
             })
             .collect();
-        if !skills.is_empty() {
+        // The user's skills load like Nuo's own, so load_skill is here too
+        // when the model can write them.
+        if !skills.is_empty() || tools.get(skill_tools::WRITE).is_some() {
             tools.register(Arc::new(
-                skills::LoadSkill::new(skills.clone()).with_currency(&cfg.currency),
+                skills::LoadSkill::new(skills.clone())
+                    .with_currency(&cfg.currency)
+                    .with_user_skills(tools.get(skill_tools::WRITE).is_some()),
             ));
         }
         Self {
@@ -360,16 +368,21 @@ impl Agent {
     }
 
     /// The system prompt a conversation starting `today` gets, with these
-    /// memories: rendered once, on its first turn, and replayed as it was
-    /// (see `notes`).
-    pub fn system_prompt(&self, today: &str, memories: &[crate::memory::Memory]) -> String {
+    /// memories and user's skills: rendered once, on its first turn, and
+    /// replayed as it was (see `notes`).
+    pub fn system_prompt(
+        &self,
+        today: &str,
+        memories: &[crate::memory::Memory],
+        user_skills: &[crate::user_skills::UserSkill],
+    ) -> String {
         let base: Vec<&str> = self
             .tools
             .names()
             .into_iter()
             .filter(|t| Self::skill_of(t).is_none())
             .collect();
-        prompt::system_prompt(today, &base, &self.skills, memories)
+        prompt::system_prompt(today, &base, &self.skills, memories, user_skills)
     }
 
     /// The skills the model can load here.
@@ -412,7 +425,7 @@ impl Agent {
         let mut messages = Vec::with_capacity(history.len() + 8);
         let system = match ctx.system_prompt.take() {
             Some(p) => p,
-            None => self.system_prompt(&prompt::today(), &ctx.memories),
+            None => self.system_prompt(&prompt::today(), &ctx.memories, &ctx.user_skills),
         };
         messages.push(Message::system(system));
         messages.extend(self.replayable(history, &ctx.skills));
@@ -573,7 +586,8 @@ impl Agent {
             skills_loaded: ctx.skills_loaded,
             proposals: ctx.proposals,
             memory_versions: ctx.memory_versions,
-            memories_seen: ctx.memories_seen,
+            skill_versions: ctx.skill_versions,
+            seen: ctx.seen,
             file_texts: ctx.read_files,
         })
     }
