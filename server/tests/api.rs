@@ -16,7 +16,7 @@ use nuo_server::{
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
-        skill_tools,
+        search_tools, skill_tools,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
@@ -2619,4 +2619,106 @@ async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_t
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, list) = h.authed("GET", "/v1/skills?deleted=true", None).await;
     assert!(list.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn past_conversations_are_searched_and_read_by_the_model_and_the_app() {
+    let model = scripted(vec![
+        answer("Great, trains or flights?"),
+        tool_call(
+            "c1",
+            "search_conversations",
+            json!({"query": "lisbon trip"}),
+        ),
+        tool_call("c2", "read_conversation", json!({"conversation_id": 1})),
+        answer("You wanted to go to Lisbon in May."),
+    ]);
+    let mut tools = Registry::new();
+    search_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(say("Let's plan the Lisbon trip in May")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation_id"], 1);
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Where did I want to travel?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation_id"], 2);
+    {
+        let seen = model.seen.lock().unwrap();
+        let found: Value =
+            serde_json::from_str(seen[2].messages.last().unwrap().content.as_deref().unwrap())
+                .unwrap();
+        let conversations = found["conversations"].as_array().unwrap();
+        // Only the earlier conversation: the one being had isn't searched.
+        assert_eq!(conversations.len(), 1, "{found}");
+        assert_eq!(conversations[0]["conversation_id"], 1);
+        assert_eq!(conversations[0]["matches"][0]["from"], "user");
+        assert!(
+            conversations[0]["matches"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Lisbon trip"),
+            "{found}"
+        );
+        let read: Value =
+            serde_json::from_str(seen[3].messages.last().unwrap().content.as_deref().unwrap())
+                .unwrap();
+        let said: Vec<_> = read["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["from"].as_str().unwrap(), m["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("user", "Let's plan the Lisbon trip in May"),
+                ("assistant", "Great, trains or flights?")
+            ]
+        );
+        assert_eq!(read["more_after"], false);
+    }
+
+    // The app searches every conversation, matched words marked.
+    let (status, list) = h
+        .authed("GET", "/v1/conversations/search?q=Trip", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["conversation_id"], 1);
+    assert!(
+        list[0]["hits"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("**trip**"),
+        "{list}"
+    );
+    let (status, list) = h
+        .authed("GET", "/v1/conversations/search?q=travel", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["conversation_id"], 2);
+    let (status, body) = h
+        .authed("GET", "/v1/conversations/search?since=yesterday", None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], "invalid_search");
+
+    // A deleted conversation can't be found any more.
+    let (status, _) = h.authed("DELETE", "/v1/conversations/1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h
+        .authed("GET", "/v1/conversations/search?q=trip", None)
+        .await;
+    assert_eq!(list, json!([]));
 }

@@ -16,6 +16,7 @@ pub mod notes;
 pub mod proposals;
 pub mod python;
 pub mod readonly;
+pub mod search;
 pub mod settings;
 pub mod user_skills;
 pub mod vault;

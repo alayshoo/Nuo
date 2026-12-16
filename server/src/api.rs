@@ -46,6 +46,7 @@ use crate::{
     keys::KdfParams,
     memory::{self, Memory, MemoryError},
     proposals::{self, Proposal},
+    search,
     settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
     user_skills::{self, SkillError, UserSkill},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
@@ -189,6 +190,7 @@ pub fn router(state: AppState) -> Router {
             post(chat_stream).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )
         .route("/v1/conversations", get(list_conversations))
+        .route("/v1/conversations/search", get(search_conversations))
         .route(
             "/v1/conversations/{id}",
             get(get_conversation)
@@ -1333,6 +1335,47 @@ async fn list_conversations(
     Ok(Json(chat_db(&state, chat::list).await?))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    since: Option<String>,
+    until: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Past conversations matching `q` (see `search`), matched words between
+/// `**`; with only `since`/`until` (YYYY-MM-DD), those active then.
+async fn search_conversations(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<search::Found>>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidSearch(e.body_text()))?;
+    let day = |field: &str, v: Option<String>| {
+        v.map(|t| {
+            chrono::NaiveDate::parse_from_str(&t, "%Y-%m-%d")
+                .map_err(|_| ApiError::InvalidSearch(format!("{field} must be YYYY-MM-DD")))
+        })
+        .transpose()
+    };
+    let filter = search::Filter {
+        exclude: None,
+        since: day("since", q.since)?,
+        until: day("until", q.until)?,
+        limit: q.limit.unwrap_or(search::MAX_CONVERSATIONS),
+    };
+    if q.q.len() > 500 {
+        return Err(ApiError::InvalidSearch("q is too long".into()));
+    }
+    Ok(Json(
+        chat_db(&state, move |c| {
+            search::search(c, &q.q, &filter, ("**", "**"))
+        })
+        .await?,
+    ))
+}
+
 async fn get_conversation(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -1858,6 +1901,8 @@ pub enum ApiError {
     InvalidKdf(String),
     /// A health upload or query that doesn't make sense: why.
     InvalidHealth(String),
+    /// A conversation search that can't be run: why.
+    InvalidSearch(String),
     /// A file sent with a chat message that can't be taken: why.
     InvalidAttachment(String),
     /// The server doesn't fetch exchange rates (turned off in its config).
@@ -1968,6 +2013,10 @@ impl ApiError {
             ApiError::InvalidHealth(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
+            }
+            ApiError::InvalidSearch(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_search")
             }
             ApiError::InvalidAttachment(why) => {
                 detail = Some(why.clone());

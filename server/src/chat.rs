@@ -55,6 +55,8 @@ pub const MIGRATIONS: &[&str] = &[
      ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
     // The user's skills: procedures the model writes down (see `user_skills`).
     crate::user_skills::MIGRATION,
+    // Full-text search over what was said in past conversations (see `search`).
+    crate::search::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

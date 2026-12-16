@@ -9,7 +9,7 @@ use nuo_server::{
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
-        skill_tools,
+        search_tools, skill_tools,
         tools::Registry,
         web_search::{SearchConfig, WebSearch},
     },
@@ -174,6 +174,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     tools.register(Arc::new(FinanceQuery));
     tools.register(Arc::new(ProposeChanges));
     memory_tools::register(&mut tools);
+    search_tools::register(&mut tools);
     skill_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
