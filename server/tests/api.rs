@@ -900,7 +900,7 @@ async fn earlier_turns_are_resent_as_they_were_and_changes_come_as_notes() {
     let last = |i: usize| seen[i].messages.last().unwrap().content.clone().unwrap();
     assert_eq!(
         last(1),
-        "[Nuo: Changed since you last saw it:\n- New memory 1: Diet]\n\nagain"
+        "[System: Changed since you last saw it:\n- New memory 1: Diet]\n\nagain"
     );
     assert_eq!(last(2), "and again");
 
@@ -908,7 +908,7 @@ async fn earlier_turns_are_resent_as_they_were_and_changes_come_as_notes() {
     let (_, conv) = h
         .authed("GET", &format!("/v1/conversations/{id}"), None)
         .await;
-    assert!(!conv.to_string().contains("Nuo:"), "{conv}");
+    assert!(!conv.to_string().contains("System:"), "{conv}");
 }
 
 #[tokio::test]
@@ -1896,7 +1896,7 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
     assert_eq!(result["status"], "pending");
     let last = sent.last().unwrap().content.clone().unwrap();
     assert!(
-        last.starts_with("[Nuo: Changed since you last saw it:\n- Your proposal "),
+        last.starts_with("[System: Changed since you last saw it:\n- Your proposal "),
         "{last}"
     );
     assert!(
@@ -2477,7 +2477,7 @@ async fn skills_the_model_writes_are_loaded_in_later_conversations_and_the_user_
         let last = seen[4].messages.last().unwrap().content.clone().unwrap();
         assert_eq!(
             last,
-            "[Nuo: Changed since you last saw it:\n- Skill monthly_review changed since you loaded it: load it again before following it.]\n\nand now?"
+            "[System: Changed since you last saw it:\n- Skill monthly_review changed since you loaded it: load it again before following it.]\n\nand now?"
         );
     }
 
@@ -2605,7 +2605,7 @@ async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_t
         .unwrap();
     assert_eq!(
         last,
-        "[Nuo: Changed since you last saw it:\n- Skill review was deleted.]\n\nand?"
+        "[System: Changed since you last saw it:\n- Skill review was deleted.]\n\nand?"
     );
 
     // A deleted skill can't be edited; an unknown one is 404.
