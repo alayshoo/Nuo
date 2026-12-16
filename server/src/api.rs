@@ -1152,36 +1152,39 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, mut ctx, mut taken, frozen, proposals) = match body.conversation_id {
-            None => (
-                Vec::new(),
-                TurnContext::default(),
-                Default::default(),
-                None,
-                Vec::new(),
-            ),
-            Some(id) => chat_db(&state, move |c| {
-                if !chat::exists(c, id)? {
-                    return Ok(None);
-                }
-                let (files, left_out) =
-                    chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
-                Ok(Some((
-                    chat::history(c, id)?,
-                    TurnContext {
-                        workspace: Workspace::seeded(files, left_out),
-                        skills: chat::loaded_skills(c, id)?,
-                        file_texts: chat::file_texts(c, id)?,
-                        ..TurnContext::default()
-                    },
-                    chat::file_names(c, id)?,
-                    chat::frozen(c, id)?,
-                    crate::proposals::of_conversation(c, id)?,
-                )))
-            })
-            .await?
-            .ok_or(ApiError::ConversationNotFound)?,
-        };
+        let (mut history, mut ctx, mut taken, frozen, proposals, started) =
+            match body.conversation_id {
+                None => (
+                    Vec::new(),
+                    TurnContext::default(),
+                    Default::default(),
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+                Some(id) => chat_db(&state, move |c| {
+                    if !chat::exists(c, id)? {
+                        return Ok(None);
+                    }
+                    let (files, left_out) =
+                        chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
+                    Ok(Some((
+                        chat::history(c, id)?,
+                        TurnContext {
+                            workspace: Workspace::seeded(files, left_out),
+                            skills: chat::loaded_skills(c, id)?,
+                            file_texts: chat::file_texts(c, id)?,
+                            ..TurnContext::default()
+                        },
+                        chat::file_names(c, id)?,
+                        chat::frozen(c, id)?,
+                        crate::proposals::of_conversation(c, id)?,
+                        Some(chat::created_at(c, id)?),
+                    )))
+                })
+                .await?
+                .ok_or(ApiError::ConversationNotFound)?,
+            };
         // Each sent file under a name no other file in the conversation has.
         let uploads: Vec<crate::python::File> = sent
             .into_iter()
@@ -1213,11 +1216,19 @@ async fn start_turn(
                     note,
                 }
             }
-            None => chat::Frozen {
-                system_prompt: agent.system_prompt(&today, &memories, &user_skills),
-                known: crate::notes::Known::at_start(&today, &memories, &user_skills, &proposals),
-                note: None,
-            },
+            // A conversation from before prompts were frozen says when it
+            // started, and is told today's date in a note.
+            None => {
+                let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                let (note, known) =
+                    crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
+                        .note(&today, &memories, &user_skills, &proposals);
+                chat::Frozen {
+                    system_prompt: agent.system_prompt(&start, &memories, &user_skills),
+                    known,
+                    note,
+                }
+            }
         };
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;

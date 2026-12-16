@@ -42,6 +42,16 @@ pub fn today() -> String {
     chrono::Local::now().format("%A %Y-%m-%d").to_string()
 }
 
+/// The day of a time in Unix milliseconds, written as [`today`] writes it.
+pub fn day_of(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%A %Y-%m-%d").to_string())
+        .unwrap_or_else(today)
+}
+
 fn render(
     template: &str,
     today: &str,
@@ -166,6 +176,14 @@ mod tests {
             updated_at: 0,
             deleted_at: None,
         }
+    }
+
+    #[test]
+    fn a_day_is_written_as_today_is() {
+        let now = chrono::Utc::now().timestamp_millis();
+        assert_eq!(day_of(now), today());
+        // 2026-12-05 12:00 UTC: a Saturday wherever the server is.
+        assert_eq!(day_of(1_796_472_000_000), "Saturday 2026-12-05");
     }
 
     #[test]
