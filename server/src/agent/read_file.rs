@@ -109,6 +109,7 @@ impl ReadFile {
             temperature: None,
             reasoning,
             plugins,
+            cache_control: None,
         }
     }
 

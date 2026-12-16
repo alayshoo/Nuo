@@ -162,6 +162,31 @@ pub struct ChatRequest {
     /// OpenRouter plugins, such as `file-parser` for PDFs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<serde_json::Value>,
+    /// Ask the provider to cache the request's prompt (see
+    /// [`CacheControl::for_model`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
+}
+
+/// OpenRouter's top-level `cache_control`: the provider caches the prompt
+/// up to its last cacheable block, and the next request that starts the
+/// same reads it back at a tenth of the price. The point moves forward as
+/// the conversation grows. Cached for 5 minutes; a read renews it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CacheControl {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+}
+
+impl CacheControl {
+    /// Anthropic's models cache only when asked; the other providers
+    /// OpenRouter routes to cache a repeated prompt on their own.
+    pub fn for_model(model: &str) -> Option<Self> {
+        model
+            .trim_start_matches('~')
+            .starts_with("anthropic/")
+            .then_some(Self { kind: "ephemeral" })
+    }
 }
 
 /// OpenRouter's `reasoning` parameter, effort only: it maps the level to a
@@ -235,6 +260,33 @@ pub struct Usage {
     /// Cost in credits (USD), when OpenRouter reports it.
     #[serde(default)]
     pub cost: Option<f64>,
+    #[serde(default)]
+    pub prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+/// How much of the prompt the provider's cache served, or took in.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PromptTokensDetails {
+    /// Read from the cache: billed at the provider's cache price.
+    #[serde(default)]
+    pub cached_tokens: u64,
+    /// Written to it, for a later request to read.
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+}
+
+impl Usage {
+    pub fn cached_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .as_ref()
+            .map_or(0, |d| d.cached_tokens)
+    }
+
+    pub fn cache_write_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .as_ref()
+            .map_or(0, |d| d.cache_write_tokens)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +440,8 @@ impl Gateway {
             model = %body.model,
             provider = body.provider.as_deref().unwrap_or("?"),
             prompt_tokens = usage.prompt_tokens,
+            cached_tokens = usage.cached_tokens(),
+            cache_write_tokens = usage.cache_write_tokens(),
             completion_tokens = usage.completion_tokens,
             cost = usage.cost.unwrap_or(0.0),
             latency_ms = started.elapsed().as_millis() as u64,
@@ -519,6 +573,8 @@ impl Gateway {
             model = %body.model,
             provider = body.provider.as_deref().unwrap_or("?"),
             prompt_tokens = usage.prompt_tokens,
+            cached_tokens = usage.cached_tokens(),
+            cache_write_tokens = usage.cache_write_tokens(),
             completion_tokens = usage.completion_tokens,
             cost = usage.cost.unwrap_or(0.0),
             latency_ms = started.elapsed().as_millis() as u64,
@@ -838,6 +894,7 @@ mod tests {
             temperature: None,
             reasoning: None,
             plugins: Vec::new(),
+            cache_control: None,
         }
     }
 
@@ -1157,6 +1214,7 @@ data: [DONE]\n\n";
             temperature: None,
             reasoning: None,
             plugins: Vec::new(),
+            cache_control: None,
         };
         let got = Mutex::new(String::new());
         let r = g

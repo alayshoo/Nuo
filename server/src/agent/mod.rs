@@ -27,8 +27,8 @@ use tokio::time::Instant;
 
 use crate::{
     gateway::{
-        ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, Reasoning, Streamed,
-        ToolCall, Usage,
+        CacheControl, ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, Reasoning,
+        Streamed, ToolCall, Usage,
     },
     python::File,
 };
@@ -195,6 +195,10 @@ pub struct TurnUsage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cost_usd: f64,
+    /// Of `prompt_tokens`, those read from the provider's cache, and those
+    /// written to it.
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 impl TurnUsage {
@@ -203,6 +207,8 @@ impl TurnUsage {
         self.model_calls += 1;
         if let Some(u) = u {
             self.prompt_tokens += u.prompt_tokens;
+            self.cached_tokens += u.cached_tokens();
+            self.cache_write_tokens += u.cache_write_tokens();
             self.completion_tokens += u.completion_tokens;
             self.cost_usd += u.cost.unwrap_or(0.0);
         }
@@ -245,6 +251,9 @@ pub struct Turn {
     /// Versions of memories this turn wrote.
     #[serde(skip)]
     pub memory_versions: Vec<i64>,
+    /// What the model read and wrote of its memories, for what it knows.
+    #[serde(skip)]
+    pub memories_seen: Vec<crate::notes::Seen>,
     /// What the file reader found during this turn, kept with the conversation.
     #[serde(skip)]
     pub file_texts: Vec<read_file::FileText>,
@@ -350,6 +359,19 @@ impl Agent {
         self.tools.names()
     }
 
+    /// The system prompt a conversation starting `today` gets, with these
+    /// memories: rendered once, on its first turn, and replayed as it was
+    /// (see `notes`).
+    pub fn system_prompt(&self, today: &str, memories: &[crate::memory::Memory]) -> String {
+        let base: Vec<&str> = self
+            .tools
+            .names()
+            .into_iter()
+            .filter(|t| Self::skill_of(t).is_none())
+            .collect();
+        prompt::system_prompt(today, &base, &self.skills, memories)
+    }
+
     /// The skills the model can load here.
     pub fn skill_names(&self) -> Vec<&'static str> {
         self.skills.iter().map(|s| s.name).collect()
@@ -388,17 +410,11 @@ impl Agent {
         validate_history(&history)?;
         let deadline = Instant::now() + Duration::from_secs(self.cfg.max_turn_secs);
         let mut messages = Vec::with_capacity(history.len() + 8);
-        let base: Vec<&str> = self
-            .tools
-            .names()
-            .into_iter()
-            .filter(|t| Self::skill_of(t).is_none())
-            .collect();
-        messages.push(Message::system(prompt::system_prompt(
-            &base,
-            &self.skills,
-            &ctx.memories,
-        )));
+        let system = match ctx.system_prompt.take() {
+            Some(p) => p,
+            None => self.system_prompt(&prompt::today(), &ctx.memories),
+        };
+        messages.push(Message::system(system));
         messages.extend(self.replayable(history, &ctx.skills));
         let first_new = messages.len();
 
@@ -420,6 +436,7 @@ impl Agent {
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
                 plugins: Vec::new(),
+                cache_control: CacheControl::for_model(&self.model_id),
             };
             emit(TurnEvent::Round { round });
             let on_text = |piece: Streamed<'_>| {
@@ -556,6 +573,7 @@ impl Agent {
             skills_loaded: ctx.skills_loaded,
             proposals: ctx.proposals,
             memory_versions: ctx.memory_versions,
+            memories_seen: ctx.memories_seen,
             file_texts: ctx.read_files,
         })
     }
@@ -1134,6 +1152,72 @@ mod tests {
 
     fn history() -> Vec<Message> {
         vec![Message::user("what is 2 + 40?")]
+    }
+
+    /// A conversation's stored prompt goes out as it was, on every round,
+    /// and Claude is asked to cache it; what the cache served is counted.
+    #[tokio::test]
+    async fn sends_the_stored_prompt_and_counts_the_cache() {
+        let reply = |v: Value| {
+            let mut v = v;
+            v["usage"]["prompt_tokens_details"] =
+                json!({"cached_tokens": 8, "cache_write_tokens": 2});
+            v
+        };
+        let model = Scripted::new(vec![
+            reply(calls(&[("c1", "add", r#"{"a":2,"b":40}"#)])),
+            reply(answer("42")),
+        ]);
+        let mut tools = Registry::new();
+        tools.register(Arc::new(Add));
+        let agent = Agent::new(
+            model.clone(),
+            "anthropic/claude-sonnet-5.5".into(),
+            tools,
+            AgentConfig::default(),
+        );
+        let ctx = TurnContext {
+            system_prompt: Some("Kept from the first turn.".into()),
+            ..TurnContext::default()
+        };
+        let turn = agent.run_turn(history(), ctx).await.unwrap();
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for r in seen.iter() {
+            assert_eq!(
+                r.messages[0].content.as_deref(),
+                Some("Kept from the first turn.")
+            );
+            assert_eq!(r.cache_control, Some(CacheControl { kind: "ephemeral" }));
+        }
+        assert_eq!(
+            serde_json::to_value(&seen[0]).unwrap()["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            (turn.usage.cached_tokens, turn.usage.cache_write_tokens),
+            (16, 4)
+        );
+    }
+
+    /// Other providers cache on their own: nothing to ask for.
+    #[tokio::test]
+    async fn asks_only_anthropic_to_cache() {
+        assert!(CacheControl::for_model("~anthropic/claude-opus-latest").is_some());
+        for m in [
+            "openai/gpt-5.5",
+            "deepseek/deepseek-v4",
+            "google/gemini-3-pro",
+        ] {
+            assert_eq!(CacheControl::for_model(m), None, "{m}");
+        }
+        let model = Scripted::new(vec![answer("ok")]);
+        agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(&model.seen.lock().unwrap()[0]).unwrap();
+        assert!(sent.get("cache_control").is_none(), "{sent}");
     }
 
     /// Every tool call in `messages` has exactly one result after it.

@@ -12,6 +12,7 @@ pub mod hardening;
 pub mod health;
 pub mod keys;
 pub mod memory;
+pub mod notes;
 pub mod proposals;
 pub mod python;
 pub mod readonly;

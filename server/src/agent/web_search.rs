@@ -75,6 +75,7 @@ impl WebSearch {
             temperature: None,
             reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
             plugins: Vec::new(),
+            cache_control: None,
         }
     }
 }
