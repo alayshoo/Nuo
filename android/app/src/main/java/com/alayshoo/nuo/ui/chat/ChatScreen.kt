@@ -308,7 +308,12 @@ fun ChatScreen(
                 voice = voice,
                 onMic = ::mic,
                 onCancelVoice = { voice.cancel() },
-                onSendVoice = {
+                onSendVoice = send@{
+                    // Kept recording until it can go, so a busy moment doesn't throw it away.
+                    if (!chats.canSend) {
+                        attachProblem = "One message at a time: you can send this once Nuo is ready."
+                        return@send
+                    }
                     val audio = voice.stop()
                     attachProblem = when {
                         audio == null -> "Nothing was recorded."
