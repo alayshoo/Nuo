@@ -1193,7 +1193,10 @@ mod tests {
             .filter(|m| m.role == "user")
             .map(|m| m.content.clone().unwrap())
             .collect();
-        assert_eq!(users, ["a", "[System: Today is now Tuesday 2026-12-15.]\n\nb"]);
+        assert_eq!(
+            users,
+            ["a", "[System: Today is now Tuesday 2026-12-15.]\n\nb"]
+        );
         let first_result = h.iter().find(|m| m.role == "tool").unwrap();
         assert_eq!(first_result.content.as_deref(), Some("{\"stdout\":\"42\"}"));
         // The app shows what the user typed, not the note.
