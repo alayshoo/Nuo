@@ -32,6 +32,7 @@ fun ReasoningPicker(session: Session, use: ModelUse, levels: ReasoningLevels?, o
         ModelUse.Title -> session.settings?.titleReasoning
         ModelUse.Search -> session.settings?.searchReasoning
         ModelUse.Reading -> session.settings?.readingReasoning
+        ModelUse.Compaction -> session.settings?.compactionReasoning
         ModelUse.Transcription -> null
     }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -49,6 +50,7 @@ fun ReasoningPicker(session: Session, use: ModelUse, levels: ReasoningLevels?, o
                 when (use) {
                     ModelUse.Title -> "How much the title model thinks before naming a conversation. Off or low is plenty, and quicker."
                     ModelUse.Search -> "How much the search model thinks before summing up what it found. Off or low is plenty, and quicker."
+                    ModelUse.Compaction -> "How much the summary model thinks before writing a summary. Off or low is usually plenty."
                     ModelUse.Reading -> "How much the reading model thinks before writing out a picture. Off or low is plenty, and quicker."
                     ModelUse.Chat -> "How much the chat model thinks before answering. Higher is slower and costs more, since thinking is billed as output."
                     ModelUse.Transcription -> ""

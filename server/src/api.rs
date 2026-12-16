@@ -1236,45 +1236,44 @@ async fn chat(
 /// an idle connection open; the last line is `done`, with what `/v1/chat`
 /// returns under `turn`, or `error`, with its `error` code and `detail`.
 /// Anything refused before the turn starts (busy, locked, not set up) is a
-/// plain error response, as from `/v1/chat`.
+/// plain error response, as from `/v1/chat`, except while the conversation
+/// is being compacted: then the stream starts at once with a `compacting`
+/// line and pings, and the turn starts once the compaction is done (or the
+/// refusal comes as an `error` line).
 async fn chat_stream(
     State(state): State<AppState>,
     Json(body): Json<ChatBody>,
 ) -> Result<Response, ApiError> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<bytes::Bytes>();
-    let send = |tx: &tokio::sync::mpsc::UnboundedSender<bytes::Bytes>, v: &serde_json::Value| {
-        let mut line = serde_json::to_vec(v).unwrap_or_default();
-        line.push(b'\n');
-        // A phone that went away just stops reading; the turn goes on.
-        let _ = tx.send(line.into());
-    };
     let events: EventSink = {
         let tx = tx.clone();
-        Arc::new(move |e| send(&tx, &serde_json::to_value(e).unwrap_or_default()))
+        Arc::new(move |e| send_line(&tx, &serde_json::to_value(e).unwrap_or_default()))
     };
-    let task = start_turn(state, body, Some(events)).await?;
-    tokio::spawn(async move {
-        let result = finished(task);
-        tokio::pin!(result);
-        let mut ping = tokio::time::interval(STREAM_PING);
-        ping.tick().await;
-        let last = loop {
-            tokio::select! {
-                r = &mut result => break r,
-                _ = ping.tick() => send(&tx, &json!({ "type": "ping" })),
+    let compacting = body
+        .conversation_id
+        .is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
+    if compacting {
+        send_line(&tx, &json!({ "type": "compacting" }));
+        tokio::spawn(async move {
+            let started = start_turn(state, body, Some(events));
+            tokio::pin!(started);
+            let mut ping = tokio::time::interval(STREAM_PING);
+            ping.tick().await;
+            let started = loop {
+                tokio::select! {
+                    r = &mut started => break r,
+                    _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
+                }
+            };
+            match started {
+                Ok(task) => stream_turn(tx, task).await,
+                Err(e) => send_error(&tx, e),
             }
-        };
-        match last {
-            Ok(turn) => send(&tx, &json!({ "type": "done", "turn": turn })),
-            Err(e) => {
-                let (_, code, detail) = e.parts();
-                send(
-                    &tx,
-                    &json!({ "type": "error", "error": code, "detail": detail }),
-                );
-            }
-        }
-    });
+        });
+    } else {
+        let task = start_turn(state, body, Some(events)).await?;
+        tokio::spawn(stream_turn(tx, task));
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
@@ -1283,6 +1282,40 @@ async fn chat_stream(
         axum::body::Body::from_stream(Lines(rx)),
     )
         .into_response())
+}
+
+/// One line of a streamed turn. A phone that went away just stops reading;
+/// the turn goes on.
+fn send_line(tx: &tokio::sync::mpsc::UnboundedSender<bytes::Bytes>, v: &serde_json::Value) {
+    let mut line = serde_json::to_vec(v).unwrap_or_default();
+    line.push(b'\n');
+    let _ = tx.send(line.into());
+}
+
+fn send_error(tx: &tokio::sync::mpsc::UnboundedSender<bytes::Bytes>, e: ApiError) {
+    let (_, code, detail) = e.parts();
+    send_line(
+        tx,
+        &json!({ "type": "error", "error": code, "detail": detail }),
+    );
+}
+
+/// Waits for a streamed turn to end, pinging meanwhile, and sends its last line.
+async fn stream_turn(tx: tokio::sync::mpsc::UnboundedSender<bytes::Bytes>, task: TurnTask) {
+    let result = finished(task);
+    tokio::pin!(result);
+    let mut ping = tokio::time::interval(STREAM_PING);
+    ping.tick().await;
+    let last = loop {
+        tokio::select! {
+            r = &mut result => break r,
+            _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
+        }
+    };
+    match last {
+        Ok(turn) => send_line(&tx, &json!({ "type": "done", "turn": turn })),
+        Err(e) => send_error(&tx, e),
+    }
 }
 
 /// Often enough that nothing between the phone and the server drops a

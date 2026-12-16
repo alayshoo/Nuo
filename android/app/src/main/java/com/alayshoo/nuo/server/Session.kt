@@ -322,43 +322,52 @@ class Session(
     }
 
     /** Saves the fields given; a null value clears that field. Calls [onDone] once saved. */
-    fun saveSettings(changes: Map<String, String?>, onDone: () -> Unit = {}) = run {
+    fun saveSettings(changes: Map<String, Any?>, onDone: () -> Unit = {}) = run {
         settings = if (demoMode) {
-            val s = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true)
+            val s = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true, compactionSupported = true)
+            val text = changes.mapValues { it.value as? String }
             // As the server does: a new model starts at its own default level.
             fun level(key: String, model: String, old: String?) = when {
-                key in changes -> changes[key]
+                key in changes -> text[key]
                 model in changes -> null
                 else -> old
             }
             ServerSettings(
-                apiKeySet = if ("openrouter_api_key" in changes) changes["openrouter_api_key"] != null else s.apiKeySet,
-                chatModel = if ("chat_model" in changes) changes["chat_model"] else s.chatModel,
-                titleModel = if ("title_model" in changes) changes["title_model"] else s.titleModel,
+                apiKeySet = if ("openrouter_api_key" in changes) text["openrouter_api_key"] != null else s.apiKeySet,
+                chatModel = if ("chat_model" in changes) text["chat_model"] else s.chatModel,
+                titleModel = if ("title_model" in changes) text["title_model"] else s.titleModel,
                 chatReasoning = level("chat_reasoning", "chat_model", s.chatReasoning),
                 titleReasoning = when {
-                    "title_reasoning" in changes -> changes["title_reasoning"]
+                    "title_reasoning" in changes -> text["title_reasoning"]
                     // Titles follow the chat model when none is set.
-                    "title_model" in changes || ("chat_model" in changes && (if ("title_model" in changes) changes["title_model"] else s.titleModel) == null) -> null
+                    "title_model" in changes || ("chat_model" in changes && (if ("title_model" in changes) text["title_model"] else s.titleModel) == null) -> null
                     else -> s.titleReasoning
                 },
-                searchModel = if ("search_model" in changes) changes["search_model"] else s.searchModel,
-                readingModel = if ("reading_model" in changes) changes["reading_model"] else s.readingModel,
+                searchModel = if ("search_model" in changes) text["search_model"] else s.searchModel,
+                readingModel = if ("reading_model" in changes) text["reading_model"] else s.readingModel,
                 readingSupported = s.readingSupported,
-                transcriptionModel = if ("transcription_model" in changes) changes["transcription_model"] else s.transcriptionModel,
+                transcriptionModel = if ("transcription_model" in changes) text["transcription_model"] else s.transcriptionModel,
                 transcriptionSupported = s.transcriptionSupported,
                 currency = s.currency,
+                compactionModel = if ("compaction_model" in changes) text["compaction_model"] else s.compactionModel,
+                compactionTokens = if ("compaction_tokens" in changes) (changes["compaction_tokens"] as? Number)?.toLong() ?: ServerSettings.DefaultCompactionTokens else s.compactionTokens,
+                compactionSupported = s.compactionSupported,
             ).let { n ->
                 // Searches fall back to the title model, then the chat model: a new model
                 // to search on starts at its own default level.
                 n.copy(
                     searchReasoning = when {
-                        "search_reasoning" in changes -> changes["search_reasoning"]
+                        "search_reasoning" in changes -> text["search_reasoning"]
                         n.searchModelUsed != s.searchModelUsed -> null
                         else -> s.searchReasoning
                     },
+                    compactionReasoning = when {
+                        "compaction_reasoning" in changes -> text["compaction_reasoning"]
+                        n.compactionModelUsed != s.compactionModelUsed -> null
+                        else -> s.compactionReasoning
+                    },
                     readingReasoning = when {
-                        "reading_reasoning" in changes -> changes["reading_reasoning"]
+                        "reading_reasoning" in changes -> text["reading_reasoning"]
                         n.readingModelUsed != s.readingModelUsed -> null
                         else -> s.readingReasoning
                     },

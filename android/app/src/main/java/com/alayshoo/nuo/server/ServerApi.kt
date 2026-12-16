@@ -75,7 +75,22 @@ data class ServerSettings(
     val transcriptionSupported: Boolean = false,
     /** The main currency totals are shown in; EUR on a server from before it had one. */
     val currency: String = "EUR",
+    /** The model that summarizes long conversations; the title model if null, then the chat model. */
+    val compactionModel: String? = null,
+    val compactionReasoning: String? = null,
+    /** How long a conversation gets, in tokens, before its start is summarized; 0 is never. */
+    val compactionTokens: Long = DefaultCompactionTokens,
+    /** Whether the server summarizes long conversations: one from before has no such settings. */
+    val compactionSupported: Boolean = false,
 ) {
+    /** The model summaries are actually written with, as the server falls back. */
+    val compactionModelUsed: String? get() = compactionModel ?: titleModel ?: chatModel
+
+    companion object {
+        /** The server's threshold when none is set. */
+        const val DefaultCompactionTokens = 60_000L
+    }
+
     /** The model searches actually run on, as the server falls back. */
     val searchModelUsed: String? get() = searchModel ?: titleModel ?: chatModel
 
@@ -129,8 +144,22 @@ class ServerApi(address: String, var token: String? = null) {
     suspend fun settings(): ServerSettings = parseSettings(request("GET", "/v1/settings").jsonObject)
 
     /** Changes only the fields given; a null value clears that field. */
-    suspend fun updateSettings(changes: Map<String, String?>): ServerSettings =
-        parseSettings(request("PATCH", "/v1/settings", JsonObject(changes.mapValues { (_, v) -> v?.let(::JsonPrimitive) ?: JsonNull })).jsonObject)
+    /** Saves the settings given: text, or a number (compaction_tokens); null clears one. */
+    suspend fun updateSettings(changes: Map<String, Any?>): ServerSettings =
+        parseSettings(
+            request(
+                "PATCH", "/v1/settings",
+                JsonObject(
+                    changes.mapValues { (_, v) ->
+                        when (v) {
+                            null -> JsonNull
+                            is Number -> JsonPrimitive(v)
+                            else -> JsonPrimitive(v.toString())
+                        }
+                    },
+                ),
+            ).jsonObject,
+        )
 
     suspend fun ledger(currency: String = "EUR"): Ledger = LedgerJson.parse(ledgerJson(), currency = currency)
 
@@ -500,6 +529,9 @@ class ServerApi(address: String, var token: String? = null) {
         transcriptionModel = o.strOrNull("transcription_model"),
         transcriptionSupported = "transcription_model" in o,
         currency = o.strOrNull("currency") ?: "EUR",
+        compactionModel = o.strOrNull("compaction_model"), compactionReasoning = o.strOrNull("compaction_reasoning"),
+        compactionTokens = o.longOrNull("compaction_tokens") ?: ServerSettings.DefaultCompactionTokens,
+        compactionSupported = "compaction_tokens" in o,
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =

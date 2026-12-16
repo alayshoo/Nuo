@@ -3003,3 +3003,63 @@ async fn a_long_conversation_is_compacted_after_the_turn_that_reaches_the_thresh
     );
     assert_eq!(compactions[0]["model"], "test/cheap");
 }
+
+/// A message streamed while its conversation is being compacted gets an
+/// answer at once: a `compacting` line, then the turn as usual once the
+/// summary is stored, so the phone's wait for a first byte doesn't run out.
+#[tokio::test]
+async fn a_streamed_message_says_it_waits_for_the_compaction() {
+    let long = json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": "Noted."}}],
+                      "usage": {"prompt_tokens": 60, "completion_tokens": 5, "cost": 0.001}});
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Trains or flights?"),
+            long,
+            json!({"model": "test/model", "choices": [{"message": {"role": "assistant",
+                "content": "## What the user wants\n- A Lisbon trip."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 20, "cost": 0.0004}}),
+            answer("Near the river."),
+        ]),
+        title: Some(answer("\"Lisbon trip.\"")),
+        // Long enough that the next message comes while the summary is written.
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 50,
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    h.unlock().await;
+
+    let (_, first) = h
+        .authed("POST", "/v1/chat", Some(say("Let's plan the Lisbon trip")))
+        .await;
+    let id = first["conversation_id"].clone();
+    let (_, second) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Flights, 3rd to 9th May"})),
+        )
+        .await;
+    assert_eq!(second["compacting"], true, "{second}");
+
+    let (status, lines) = h
+        .stream(json!({"conversation_id": id, "message": "Which hotel?"}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lines[0]["type"], "compacting", "{lines:?}");
+    let last = lines.last().unwrap();
+    assert_eq!(last["type"], "done", "{lines:?}");
+    assert_eq!(last["turn"]["reply"], "Near the river.");
+    // It went after the summary: the model saw the checkpoint.
+    let seen = model.seen.lock().unwrap();
+    let sent = seen.last().unwrap().messages[1].content.clone().unwrap();
+    assert!(sent.contains("- A Lisbon trip."), "{sent}");
+}

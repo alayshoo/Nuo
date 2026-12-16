@@ -245,11 +245,103 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
                 listOf(Exchange(nextTurn++, title, emptyList(), emptyList(), "This one is only a title in the demo.", Stop.Done, emptyList(), 0.0, null)),
             )
         }
+        holidayPlan()
     }
+
+    /** Summaries of the start of conversations, as the server stores them. */
+    private val compactions = mutableMapOf<Long, List<Compaction>>()
+
+    /** When set, the next reply says the conversation is being summarized. */
+    var compactNext = false
+
+    /** Conversations being summarized; the summary is stored once [summaryHold] completes (at once if unset). */
+    private val summarizing = mutableSetOf<Long>()
+    var summaryHold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /** A long conversation, its start summarized: four exchanges about saving for a trip to Japan. */
+    private fun holidayPlan() {
+        val id = HOLIDAY_ID
+        val turns = listOf<Pair<String, String>>(
+            "I want to go to Japan next October for two weeks with Inês. How much should I put aside?" to """
+                For two people and two weeks, plan on about **€9,600**:
+
+                | | Each | Both |
+                |---|---|---|
+                | Flights from Lisbon | €1,150 | €2,300 |
+                | Places to stay (13 nights) | | €2,860 |
+                | Rail pass, 14 days | €520 | €1,040 |
+                | Food and the rest | €1,700 | €3,400 |
+
+                From now to the end of September is ten months, so about **€960 a month** between you.
+            """.trimIndent(),
+            "Inês pays half. And we'd rather stay in ryokans for 4 of the nights, they're about €260 a night." to """
+                With four ryokan nights at €260 and nine others at €220, stays come to **€3,020**, and the trip to about **€9,760**.
+
+                Your half is **€4,880**: **€488 a month** for ten months.
+            """.trimIndent(),
+            "Ok, let's do €490 a month into the Holiday goal, from the 1st." to """
+                Done: I proposed moving **€490 on the 1st of each month** from your Millennium account into **Holiday**, starting 1 January.
+
+                At that pace you reach **€4,900** at the end of October, €20 over your half.
+            """.trimIndent(),
+            "Could I put in more in the summer, when I get the holiday bonus?" to """
+                Yes. Your June payslip usually carries the holiday bonus, about **€1,400** after tax last year.
+
+                If €900 of it goes to Holiday in June, you can drop to **€390 a month** the rest of the time and still reach your **€4,880** by October.
+            """.trimIndent(),
+        )
+        val exchanges = turns.mapIndexed { i, (q, a) ->
+            Exchange(HOLIDAY_TURN + i, q, emptyList(), emptyList(), a, Stop.Done, emptyList(), 0.006, "anthropic/claude-sonnet-5.5")
+        }
+        conversations[id] = Conversation(id, "Holiday savings plan", exchanges, listOf(holidaySummary(1, exchanges[1].turnId)))
+        summaries.removeAll { it.title == "Holiday savings plan" }
+        summaries += ConversationSummary(id, "Holiday savings plan", daysAgo(3), daysAgo(3), exchanges.size, 0.026)
+    }
+
+    private fun holidaySummary(id: Long, afterTurnId: Long) = Compaction(
+        id, throughMessageId = afterTurnId * 10, afterTurnId = afterTurnId,
+        summary = """
+            ## What the user wants
+            - Save for two weeks in Japan next October, with Inês.
+
+            ## Preferences & constraints
+            - Inês pays half of everything.
+            - Four of the 13 nights in ryokans; the rest in hotels.
+
+            ## Done so far
+            - Estimated the trip for two from flights, stays, a rail pass and daily costs.
+            - Updated the estimate with the ryokan nights.
+
+            ## Decisions made
+            - The user saves their half over the ten months to the end of September.
+
+            ## Facts & figures
+            - Flights Lisbon to Tokyo: €1,150 each, return.
+            - Ryokan: €260 a night, 4 nights. Hotels: €220 a night, 9 nights. Stays: €3,020.
+            - Rail pass, 14 days: €520 each.
+            - Trip total: €9,760. The user's half: €4,880, or €488 a month.
+
+            ## Unconfirmed
+            - Hotel prices are an average from October last year, not quotes.
+
+            ## Open items
+            - None.
+
+            ## Latest unanswered request
+            - None.
+        """.trimIndent(),
+        model = "google/gemini-3-flash", costUsd = 0.0021, createdAt = daysAgo(3),
+    )
 
     override suspend fun conversations() = summaries.sortedByDescending { it.updatedAt }
 
-    override suspend fun conversation(id: Long) = (conversations[id] ?: throw ServerError(404, "conversation_not_found", null)).let { c ->
+    override suspend fun conversation(id: Long) = (conversations[id] ?: throw ServerError(404, "conversation_not_found", null)).also { c ->
+        // A summary being written is stored once it is let through: up to the third answer from the end.
+        if (id in summarizing && summaryHold?.isCompleted != false && c.exchanges.size >= 3) {
+            summarizing -= id
+            conversations[id] = c.copy(compactions = c.compactions + holidaySummary(c.compactions.size + 1L, c.exchanges[c.exchanges.size - 3].turnId))
+        }
+    }.let { conversations.getValue(id) }.let { c ->
         c.copy(exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
     }
 
@@ -272,6 +364,12 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
     override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
+        if (conversationId != null && conversationId in summarizing) {
+            // As the server does: the message waits until the summary is stored.
+            onEvent(TurnEvent.Compacting)
+            summaryHold?.await()
+            conversation(conversationId)
+        }
         onEvent(TurnEvent.Round(1))
         if (attachments.isNotEmpty()) {
             // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
@@ -321,10 +419,12 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             dictated = dictated,
         )
         val before = conversations[id]
-        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange)
+        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange, before?.compactions.orEmpty())
         summaries.removeAll { it.id == id }
         summaries += ConversationSummary(id, conversations.getValue(id).title, before?.let { now } ?: now, System.currentTimeMillis(), conversations.getValue(id).exchanges.size, 0.0)
-        return ChatReply(id, exchange)
+        val compacting = compactNext.also { compactNext = false }
+        if (compacting) summarizing += id
+        return ChatReply(id, exchange, compacting)
     }
 
     override suspend fun rename(id: Long, title: String) {
@@ -372,3 +472,5 @@ private const val READ_FILE = "read_file"
 private const val PAYSLIP = "payslip_nov_2026.pdf"
 private const val RECEIPT = "receipt.jpg"
 private const val RECEIPT_ID = 42L
+const val HOLIDAY_ID = 4L
+private const val HOLIDAY_TURN = 400L

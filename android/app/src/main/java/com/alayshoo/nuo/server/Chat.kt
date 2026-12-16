@@ -96,11 +96,30 @@ data class Exchange(
     val dictated: Boolean = false,
 )
 
-/** A whole conversation, as stored on the server. */
-data class Conversation(val id: Long, val title: String, val exchanges: List<Exchange>)
+/**
+ * The start of a long conversation, summarized: later turns send Nuo [summary]
+ * in place of the messages up to [throughMessageId], the last of turn
+ * [afterTurnId]. The messages stay stored and shown.
+ */
+data class Compaction(
+    val id: Long,
+    val throughMessageId: Long,
+    val afterTurnId: Long?,
+    val summary: String,
+    val model: String,
+    val costUsd: Double,
+    val createdAt: Long,
+)
 
-/** What a chat call answers: the conversation it went into (new or not) and the exchange it added. */
-data class ChatReply(val conversationId: Long, val exchange: Exchange)
+/** A whole conversation, as stored on the server, with the times its start was summarized, oldest first. */
+data class Conversation(val id: Long, val title: String, val exchanges: List<Exchange>, val compactions: List<Compaction> = emptyList())
+
+/**
+ * What a chat call answers: the conversation it went into (new or not) and
+ * the exchange it added. [compacting]: the conversation got long, and its
+ * start is being summarized now; the next message waits for it.
+ */
+data class ChatReply(val conversationId: Long, val exchange: Exchange, val compacting: Boolean = false)
 
 /**
  * What a streamed turn says as it goes. Only for showing the way: the
@@ -115,6 +134,8 @@ sealed interface TurnEvent {
     data class Reasoning(val round: Int, val text: String) : TurnEvent
     data class ToolStart(val round: Int, val callId: String, val tool: String, val arguments: JsonElement?) : TurnEvent
     data class ToolEnd(val callId: String, val ok: Boolean, val error: String?, val result: String?) : TurnEvent
+    /** The conversation's start is still being summarized: the turn starts once that is done. */
+    data object Compacting : TurnEvent
 }
 
 /** Reads the server's chat JSON. Pure, so it can be tested without a server. */
@@ -154,7 +175,15 @@ object ChatJson {
                 dictated = ms.firstOrNull { it.strOrNull("role") == "user" }?.let { (it["dictated"] as? JsonPrimitive)?.booleanOrNull } == true,
             )
         }
-        return Conversation(o.long("id"), o.str("title"), exchanges)
+        val turnOf = messages.mapNotNull { m -> m.longOrNull("id")?.let { it to m.long("turn_id") } }.toMap()
+        val compactions = o["compactions"]?.jsonArray.orEmpty().map { it.jsonObject }.map { c ->
+            Compaction(
+                c.long("id"), c.long("through_message_id"), turnOf[c.long("through_message_id")],
+                c.strOrNull("summary").orEmpty(), c.strOrNull("model").orEmpty(),
+                c.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0, c.longOrNull("created_at") ?: 0L,
+            )
+        }
+        return Conversation(o.long("id"), o.str("title"), exchanges, compactions)
     }
 
     fun reply(json: JsonElement, message: String, dictated: Boolean = false): ChatReply {
@@ -177,6 +206,7 @@ object ChatJson {
                 uploads = (o["uploads"]?.jsonArray.orEmpty() + o["files"]?.jsonArray.orEmpty()).map { file(it.jsonObject) }.filter { it.uploaded },
                 dictated = dictated,
             ),
+            compacting = (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true,
         )
     }
 
@@ -247,11 +277,13 @@ object ChatJson {
             "tool_end" -> Line.Event(
                 TurnEvent.ToolEnd(o.str("call_id"), o.strOrNull("ok")?.toBoolean() ?: true, o.strOrNull("error"), o.strOrNull("result")),
             )
+            "compacting" -> Line.Event(TurnEvent.Compacting)
             "done" -> o["turn"]?.let { Line.Done(it) } ?: Line.Nothing
             "error" -> {
                 val code = o.strOrNull("error") ?: "internal"
                 val status = when (code) {
                     "conversation_not_found" -> 404
+                    "conversation_busy" -> 409
                     "llm_error" -> 502
                     "bad_history" -> 400
                     else -> 500

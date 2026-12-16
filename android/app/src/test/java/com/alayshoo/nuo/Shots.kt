@@ -111,6 +111,8 @@ class Shots {
         "search_steps", "search_open", "search_dark_open", "search_working", "search_settings", "search_model", "search_reasoning",
         "goals_filled", "goals_new_empty", "goal_source_new", "goal_source_free", "goal_pick_few", "goal_pick_closed", "goal_pick_open", "goal_pick_some", "goal_pick_search", "goal_pick_amounts", "goal_pick_needs", "goal_pick_added", "committed_dashboard", "committed_ring_detail", "committed_bar_detail", "committed_goal_opened", "committed_picker", "committed_picker_options", "goal_pick_units", "goal_unit_pick", "goal_unit_single", "goal_unit_added", "goal_source_drag", "goal_source_added", "goal_detail", "goal_source_edit", "goal_edit",
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
+        "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
+        "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -472,7 +474,8 @@ class Shots {
         }
         advance(2_000)
         compose.onAllNodesWithText("Search model").assertCountEquals(1)
-        compose.onAllNodesWithText("Same as the chat model").assertCountEquals(2)
+        // The title model's, the search model's, and the summary model's.
+        compose.onAllNodesWithText("Same as the chat model").assertCountEquals(3)
         save("search_settings")
         route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchModel
         advance(2_000)
@@ -1249,6 +1252,99 @@ class Shots {
         dark = true
         advance(1_500)
         save("skill_change_dark")
+    }
+
+    /**
+     * Long conversations: when they are summarized, and with which model, in
+     * Settings; the line where the summary takes over, and the summary; a
+     * reply that starts one, a message that waits for it, and the line moved.
+     */
+    @Test
+    fun summaries() {
+        looperTime = true
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        val session = demo()
+        session.saveSettings(mapOf("chat_model" to "anthropic/claude-sonnet-5.5"))
+        var route by mutableStateOf<SettingsRoute?>(SettingsRoute.Root)
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                val r = route
+                if (r != null) androidx.compose.runtime.key(r) { SettingsScreen(session, onBack = {}, initial = r) }
+                else NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets)
+            }
+        }
+        advance(2_000)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_000)
+        compose.onNodeWithText("60K tokens, the default").assertExists()
+        save("compaction_settings")
+        dark = true
+        advance(1_500)
+        save("compaction_settings_dark")
+        dark = false
+        route = SettingsRoute.Compaction
+        advance(2_000)
+        save("compaction_threshold")
+        compose.onNodeWithText("100K tokens").performClick()
+        advance(2_000)
+        route = SettingsRoute.Root
+        advance(2_000)
+        compose.onNodeWithTag("page").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(2_000)
+        compose.onNodeWithText("100K tokens").assertExists()
+        save("compaction_saved")
+        route = SettingsRoute.CompactionModel
+        advance(2_000)
+        save("compaction_model")
+
+        // A conversation whose start was summarized: the line, and the summary behind it.
+        route = null
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Holiday savings plan")[0].performClick()
+        advance(3_000)
+        findUp("summary")
+        save("chat_summary")
+        compose.onNodeWithTag("summary").performClick()
+        advance(2_000)
+        save("summary_sheet")
+        compose.onNodeWithTag("sheet").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(1_500)
+        save("summary_sheet_end")
+        dark = true
+        advance(1_500)
+        save("summary_sheet_dark")
+        dark = false
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_500)
+
+        // An answer that takes the conversation over the line: its start is summarized after it.
+        demoChats.compactNext = true
+        demoChats.summaryHold = kotlinx.coroutines.CompletableDeferred()
+        compose.onNodeWithTag("composer").performTextReplacement("And if the bonus is smaller this year, say €1,000?")
+        advance(300)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(4_000)
+        // The answer lands where the reader left it: down to the end, under it.
+        compose.onNodeWithTag("conversation").performTouchInput { swipeUp(startY = bottom * 0.8f, endY = top + 300f, durationMillis = 300) }
+        advance(1_500)
+        compose.onNodeWithTag("summarizing").assertExists()
+        save("chat_summarizing")
+        // A message sent meanwhile waits for the summary.
+        compose.onNodeWithTag("composer").performTextReplacement("Then let's keep €490 a month all year.")
+        advance(300)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Waiting for the summary of earlier messages").assertCountEquals(1)
+        save("chat_waiting_summary")
+        demoChats.summaryHold?.complete(Unit)
+        advance(4_000)
+        advance(5_000)
+        compose.onAllNodesWithTag("summarizing").assertCountEquals(0)
+        findUp("summary")
+        save("chat_summary_moved")
     }
 
     /** Categories on the Setup page: each one opens its form, and a sub-category is added, then deleted. */
