@@ -93,7 +93,8 @@ impl Tool for SearchConversations {
     fn description(&self) -> String {
         format!(
             "Search what you and the user said in past conversations (not this one), when they \
-             refer to something discussed before or you need context from then. query: words \
+             refer to something discussed before and no memory covers it (memories come first: \
+             they're cheaper and kept up to date). query: words \
              to find; a message matches with all of them, or else with any; case and accents \
              don't matter, and a word also finds longer ones it starts (\"travel\" finds \
              \"travelling\", not the reverse), so give short forms and the words the user \
