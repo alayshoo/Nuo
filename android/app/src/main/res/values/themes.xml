@@ -3,6 +3,9 @@
     <!-- values-night/themes.xml has the dark parent; colours come from values(-night)/colors.xml. -->
     <style name="Theme.Nuo" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/nuo_canvas</item>
+        <!-- The system date and time pickers take their accent and card from these. -->
+        <item name="android:colorAccent">@color/nuo_ink</item>
+        <item name="android:colorBackground">@color/nuo_dialog</item>
     </style>
 
     <!-- Shown while the app starts: Nuo on the canvas colour. -->

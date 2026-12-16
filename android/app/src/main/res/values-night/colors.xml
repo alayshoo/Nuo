@@ -3,4 +3,8 @@
     <!-- Mirrors NuoNightPalette in ui/theme/Color.kt. -->
     <color name="nuo_canvas">#161615</color>
     <color name="nuo_dock">#0C0C0B</color>
+    <!-- The ink: accents in the system date and time pickers. -->
+    <color name="nuo_ink">#C4E2E6</color>
+    <!-- The system pickers' card. -->
+    <color name="nuo_dialog">#232220</color>
 </resources>

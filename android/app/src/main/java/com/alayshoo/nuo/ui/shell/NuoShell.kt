@@ -94,6 +94,12 @@ import com.alayshoo.nuo.health.HealthModel
 import com.alayshoo.nuo.health.HealthSource
 import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
 import com.alayshoo.nuo.ui.health.HealthDrawer
+import com.alayshoo.nuo.ui.calendar.CalendarSource
+import com.alayshoo.nuo.ui.calendar.CalendarTab
+import com.alayshoo.nuo.ui.calendar.CalendarView
+import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.local
+import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
 import com.alayshoo.nuo.ui.health.HealthWidget
@@ -145,7 +151,7 @@ private val MenuGap = 10.dp
 fun NuoShell(
     session: Session,
     modifier: Modifier = Modifier,
-    initial: Destination = Destination.Home,
+    initial: Destination = Destination.Nuo,
     initialMenuOpen: Boolean = false,
     /** The dashboard before the user arranges their own. */
     defaultWidgets: List<Widget> = DefaultWidgets,
@@ -156,8 +162,10 @@ fun NuoShell(
     healthBackup: com.alayshoo.nuo.health.HealthBackupServer? = null,
     /** Back up after each full read; the screenshots turn it off to show what's still to send. */
     autoBackup: Boolean = true,
+    /** What the calendar takes as now; the screenshots fix it. */
+    clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock) }
 }
 
 @Composable
@@ -171,8 +179,26 @@ private fun Shell(
     defaultHealthWidgets: List<HealthWidget>,
     healthBackup: com.alayshoo.nuo.health.HealthBackupServer?,
     autoBackup: Boolean,
+    clock: java.time.Clock,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
+    // The calendar is a shell for now: made-up events, kept in memory (and through a rotation).
+    // The clock ticks on the minute, so the now line moves and today turns over at midnight.
+    val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L - value.second * 1_000L - value.nano / 1_000_000)
+            value = java.time.LocalDateTime.now(clock)
+        }
+    }
+    val today = calendarNow.toLocalDate()
+    var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
+    val calendarEvents = rememberSaveable(
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { ArrayList<CalEvent>(it) },
+            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
+        ),
+    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
+    var hiddenCalendars by rememberSaveable { mutableStateOf(emptySet<CalendarSource>()) }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -253,7 +279,7 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -284,8 +310,8 @@ private fun Shell(
         }
     }
 
-    // Back from any other tab returns home before leaving the app.
-    BackHandler(enabled = current != Destination.Home && !menuOpen && !reviewOpen) { current = Destination.Home }
+    // Back from any other tab returns to the chat before leaving the app.
+    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen) { current = Destination.Nuo }
 
     // Predictive back: the menu leans towards closed as the gesture runs.
     PredictiveBackHandler(enabled = menuOpen) { progress ->
@@ -393,6 +419,19 @@ private fun Shell(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
                             onReview = { setReview(it.id) },
                             modelName = { id -> models.firstOrNull { it.id == id }?.name ?: com.alayshoo.nuo.ui.chat.shortModelName(id) },
+                        )
+                    },
+                    calendar = {
+                        CalendarTab(
+                            view = calendarView,
+                            onView = { calendarView = it },
+                            events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
+                            onAdd = { calendarEvents += it },
+                            onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
+                            onOpenMenu = { setMenu(true) },
+                            today = today,
+                            now = calendarNow.toLocalTime(),
+                            home = clock.zone,
                         )
                     },
                     health = {
@@ -567,6 +606,14 @@ private fun Shell(
                         onSync = { syncOpen = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
+                } else if (current == Destination.Calendar) {
+                    CalendarDrawer(
+                        view = calendarView,
+                        onView = { calendarView = it; setMenu(false) },
+                        hidden = hiddenCalendars,
+                        onToggle = { s -> hiddenCalendars = if (s in hiddenCalendars) hiddenCalendars - s else hiddenCalendars + s },
+                        modifier = drawerModifier,
+                    )
                 } else if (current == Destination.Finance) {
                     FinanceDrawer(
                         records = ledger?.records.orEmpty(),
@@ -628,7 +675,7 @@ private fun Shell(
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -644,20 +691,10 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     ) { destination ->
         when (destination) {
             Destination.Nuo -> chat()
+            Destination.Calendar -> calendar()
             Destination.Finance -> finance()
             Destination.Health -> health()
-            else -> Placeholder(destination)
         }
     }
 }
 
-@Composable
-private fun Placeholder(destination: Destination) {
-    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
-        Text(
-            text = stringResource(destination.label),
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-}

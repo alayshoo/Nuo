@@ -2,5 +2,8 @@
 <resources>
     <style name="Theme.Nuo" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/nuo_canvas</item>
+        <!-- The system date and time pickers take their accent and card from these. -->
+        <item name="android:colorAccent">@color/nuo_ink</item>
+        <item name="android:colorBackground">@color/nuo_dialog</item>
     </style>
 </resources>
