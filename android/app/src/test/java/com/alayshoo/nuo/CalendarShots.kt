@@ -17,7 +17,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
@@ -59,7 +63,10 @@ class CalendarShots {
     /** A Tuesday morning in December, in Lisbon. */
     private val clock = Clock.fixed(LocalDateTime.of(2026, 12, 15, 10, 20).toInstant(ZoneOffset.UTC), ZoneId.of("Europe/Lisbon"))
 
-    private fun inForm(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("add-event")))[0]
+    private fun inForm(text: String, i: Int = 0) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("add-event")))[i].performScrollTo()
+
+    /** A button by its words, not a card that happens to say the same ("Done" on a ticked task). */
+    private fun button(text: String) = compose.onNode(hasText(text) and androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
 
     private fun view(label: String) {
         compose.onNodeWithContentDescription("Menu").performClick()
@@ -86,7 +93,12 @@ class CalendarShots {
                 advance(1_500)
                 save("light_1b_agenda_later")
                 compose.onNodeWithContentDescription("Go to today").performClick()
+                advance(2_000)
+                save("light_1c_agenda_back_to_today")
+                // Ticking a task off right in the list.
+                compose.onAllNodesWithContentDescription("Mark as done")[0].performClick()
                 advance(1_000)
+                save("light_1d_task_ticked")
                 compose.onNodeWithContentDescription("Menu").performClick()
                 advance(1_500)
                 save("light_2_menu")
@@ -99,6 +111,22 @@ class CalendarShots {
             save("${theme}_4_three_days")
             view("Week")
             save("${theme}_5_week")
+            if (theme == "light") {
+                // Two fingers apart, up and down: the hours stretch.
+                compose.onNodeWithTag("grid").performTouchInput {
+                    pinch(center + androidx.compose.ui.geometry.Offset(0f, -60f), center + androidx.compose.ui.geometry.Offset(0f, -260f), center + androidx.compose.ui.geometry.Offset(0f, 60f), center + androidx.compose.ui.geometry.Offset(0f, 260f), durationMillis = 400)
+                }
+                advance(1_500)
+                save("light_5b_week_zoomed")
+                // Mid-swipe: the days move, the hours stay.
+                compose.onNodeWithTag("grid").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(-width * 0.2f, 0f)); moveBy(androidx.compose.ui.geometry.Offset(-width * 0.2f, 0f)) }
+                advance(300)
+                save("light_5c_week_swiping")
+                compose.onNodeWithTag("grid").performTouchInput { up() }
+                advance(1_500)
+                compose.onNodeWithContentDescription("Go to today").performClick()
+                advance(2_000)
+            }
             view("Month")
             save("${theme}_6_month")
         }
@@ -115,8 +143,13 @@ class CalendarShots {
         compose.onNodeWithText("Lunch with Marta").performClick()
         advance(1_500)
         save("light_7_event")
-        compose.onNodeWithText("Done").performClick()
+        // Pulled down by its handle, it follows the finger; let go, it goes.
+        compose.onNodeWithContentDescription("Drag down to close").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 120f)); moveBy(androidx.compose.ui.geometry.Offset(0f, 120f)) }
+        advance(200)
+        save("light_7b_event_dragging")
+        compose.onNodeWithContentDescription("Drag down to close").performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, 200f)); up() }
         advance(1_500)
+        save("light_7c_event_closed")
 
         // Adding one: the empty form, then every field, the system's pickers included, and the result in the views.
         compose.onNodeWithContentDescription("New event").performClick()
@@ -129,7 +162,15 @@ class CalendarShots {
         compose.onNodeWithContentDescription("Thursday, 17 December 2026").performClick()
         advance(1_500)
         save("light_9a_date_picked")
-        compose.onNodeWithText("Done").performClick()
+        button("Done").performClick()
+        advance(1_000)
+        // The end's picker shows the start, joined to the end picked.
+        inForm("Thursday, 17 December 2026", 1).performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Saturday, 19 December 2026").performClick()
+        advance(1_500)
+        save("light_9a2_end_picker")
+        button("Cancel").performClick()
         advance(1_000)
         inForm("11:00").performClick()
         advance(1_500)
@@ -141,7 +182,7 @@ class CalendarShots {
         compose.onNodeWithTag("dial", useUnmergedTree = true).performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, height * 0.9f)) }
         advance(1_500)
         save("light_9d_time_picked")
-        compose.onNodeWithText("Done").performClick()
+        button("Done").performClick()
         advance(1_000)
         inForm("Lisbon (GMT)").performClick()
         advance(1_000)
@@ -153,6 +194,18 @@ class CalendarShots {
         advance(1_000)
         compose.onNodeWithContentDescription("Sage").performClick()
         advance(1_000)
+        // Repeat opens a sheet stacked on the form; Custom goes further in.
+        inForm("Does not repeat").performClick()
+        advance(1_500)
+        save("light_9g_repeat_stacked")
+        compose.onNodeWithText("Custom").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Th").performClick()
+        compose.onNodeWithText("After 10 times").performClick()
+        advance(1_500)
+        save("light_9g2_custom_repeat")
+        compose.onNodeWithText("Set repeat").performClick()
+        advance(1_500)
         inForm("Add a notification").performClick()
         advance(1_000)
         save("light_9h_notifications")
@@ -176,8 +229,35 @@ class CalendarShots {
         compose.onNodeWithText("Coffee with Ana").performClick()
         advance(1_500)
         save("light_11b_added_event")
-        compose.onNodeWithText("Done").performClick()
+        // Edit opens the form filled in; saving changes it in place.
+        compose.onNodeWithContentDescription("Edit").performClick()
         advance(1_500)
+        save("light_11c_editing")
+        compose.onNodeWithTag("event-title").performTextReplacement("Coffee with Ana and Rui")
+        button("Save").performClick()
+        advance(1_500)
+        save("light_11d_edited")
+        // An all-day event given times again starts at 9.
+        compose.onNodeWithText("Electricity bill due").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Edit").performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.isToggleable() and hasAnyAncestor(hasTestTag("add-event"))).performClick()
+        advance(1_500)
+        save("light_11e_all_day_off")
+        compose.onNodeWithContentDescription("Close").performClick()
+        advance(1_500)
+        // A task: the switch at the top, a title, and it's due at one time.
+        compose.onNodeWithContentDescription("New event").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Task").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("event-title").performTextInput("Call the plumber")
+        advance(500)
+        save("light_14_add_task")
+        compose.onNodeWithText("Save").performClick()
+        advance(1_500)
+        save("light_15_task_added")
         view("3 days")
         save("light_12_added_three_days")
 

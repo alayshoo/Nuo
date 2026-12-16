@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,8 +65,13 @@ internal fun AgendaView(
     today: LocalDate,
     now: LocalTime,
     anchor: LocalDate,
+    /** Bumped by the Today button: the list glides back to today. */
+    jumps: Int,
     onFocus: (LocalDate) -> Unit,
     onOpen: (CalEvent) -> Unit,
+    onToggle: (CalEvent) -> Unit,
+    /** Today is out of the list's reach: open it afresh there. */
+    onReanchor: (LocalDate) -> Unit,
 ) {
     val rows = remember(events, today, anchor) {
         val out = mutableListOf<AgendaRow>()
@@ -92,6 +98,17 @@ internal fun AgendaView(
     LaunchedEffect(list, rows) {
         snapshotFlow { list.firstVisibleItemIndex }.collect { i -> rows.drop(i).firstOrNull { it is AgendaRow.Day }?.let { onFocus(it.date) } }
     }
+    val seen = remember { jumps }
+    LaunchedEffect(jumps) {
+        if (jumps == seen) return@LaunchedEffect
+        val i = rows.indexOfFirst { it is AgendaRow.Day && it.date == today }
+        if (i < 0) { onReanchor(today); return@LaunchedEffect }
+        val at = if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
+        // A long way off, it starts close by, so the glide is short rather than a blur.
+        val far = 30
+        if (kotlin.math.abs(list.firstVisibleItemIndex - at) > far) list.scrollToItem(if (list.firstVisibleItemIndex > at) at + far else maxOf(0, at - far))
+        list.animateScrollToItem(at)
+    }
     LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize().testTag("agenda"),
@@ -105,14 +122,14 @@ internal fun AgendaView(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 6.dp),
                 )
-                is AgendaRow.Day -> AgendaDay(row.date, row.events, today, now, onOpen)
+                is AgendaRow.Day -> AgendaDay(row.date, row.events, today, now, onOpen, onToggle)
             }
         }
     }
 }
 
 @Composable
-private fun AgendaDay(day: LocalDate, events: List<CalEvent>, today: LocalDate, now: LocalTime, onOpen: (CalEvent) -> Unit) {
+private fun AgendaDay(day: LocalDate, events: List<CalEvent>, today: LocalDate, now: LocalTime, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val isToday = day == today
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)) {
@@ -136,7 +153,7 @@ private fun AgendaDay(day: LocalDate, events: List<CalEvent>, today: LocalDate, 
             val nowAt = if (isToday) events.indexOfFirst { !it.allDay && !it.multiDay && it.start.toLocalTime() > now }.let { if (it < 0) events.size else it } else -1
             events.forEachIndexed { i, e ->
                 if (i == nowAt) NowLine()
-                AgendaEvent(e, day, onOpen)
+                AgendaEvent(e, day, onOpen, onToggle)
             }
             if (nowAt == events.size && events.isNotEmpty()) NowLine()
         }
@@ -153,24 +170,31 @@ private fun NowLine() {
 }
 
 @Composable
-private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(
+private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
+    Row(
         Modifier
             .fillMaxWidth()
-            .eventBox(e.tint.fill(), 14.dp)
+            .eventCard(e, 14.dp)
             .clickable { onOpen(e) }
-            .padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
+            .padding(start = if (e.task) 10.dp else 14.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            e.title,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-            color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
-            style = MaterialTheme.typography.labelMedium,
-            color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        // A task wears its tick at the front, and can be ticked off from the list.
+        if (e.task) {
+            TaskMark(e.done, e.tint.onFill(), 22.dp, onClick = { onToggle(e) })
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                e.title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, textDecoration = if (e.done) TextDecoration.LineThrough else null),
+                color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
+                style = MaterialTheme.typography.labelMedium,
+                color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

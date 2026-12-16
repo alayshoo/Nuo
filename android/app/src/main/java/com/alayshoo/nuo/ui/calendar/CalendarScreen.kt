@@ -1,7 +1,37 @@
 package com.alayshoo.nuo.ui.calendar
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -72,6 +102,41 @@ internal fun EventTint.onFill(): Color = Color(0xFF141414)
 @Composable
 internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
 
+/** A card for an event: its colour, rounded; a task that's done fades back. */
+@Composable
+internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
+    val fade by animateFloatAsState(if (e.done) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "done")
+    return graphicsLayer { alpha = fade }.eventBox(e.tint.fill(), corner)
+}
+
+/**
+ * A task's tick: a ring while it's to do; done, the ring fills and a check
+ * pops in on a bouncy spring. With [onClick] it ticks (or unticks) right there.
+ */
+@Composable
+internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    val fill by animateFloatAsState(if (done) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = 600f), label = "tick")
+    Box(
+        modifier
+            .size(size)
+            .then(
+                if (onClick != null) Modifier
+                    .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Checkbox, onClick = onClick)
+                    .semantics { contentDescription = if (done) "Done" else "Mark as done" }
+                else Modifier,
+            )
+            .border(1.6.dp, color, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (fill > 0.01f) Box(
+            Modifier.fillMaxSize().graphicsLayer { scaleX = fill; scaleY = fill }.clip(CircleShape).background(color),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_check), null, tint = Color.White, modifier = Modifier.fillMaxSize().padding(size / 6))
+        }
+    }
+}
+
 /** A card for an event: filled with its colour, rounded. */
 internal fun Modifier.eventBox(fill: Color, corner: androidx.compose.ui.unit.Dp) =
     clip(RoundedCornerShape(corner)).background(fill)
@@ -88,6 +153,8 @@ fun CalendarTab(
     events: List<CalEvent>,
     onAdd: (CalEvent) -> Unit,
     onDelete: (CalEvent) -> Unit,
+    /** A task ticked or unticked. */
+    onToggle: (CalEvent) -> Unit,
     onOpenMenu: () -> Unit,
     today: LocalDate,
     now: LocalTime,
@@ -98,9 +165,11 @@ fun CalendarTab(
     // Where a view opens; the views report back what they show, so switching keeps the place.
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     var focus by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
-    // Bumped by Today, so the view starts over there even if the anchor didn't move.
+    // Bumped by Today: the view in front glides back to today.
     var jumps by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
+    // The event or task the form is changing, when it isn't a new one.
+    var editing by rememberSaveable { mutableStateOf<CalEvent?>(null) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     // A view picked from the menu opens on the day the last one was showing.
     var shownView by rememberSaveable { mutableStateOf(view) }
@@ -118,21 +187,29 @@ fun CalendarTab(
             NuoTopBar(
                 title = monthName(focused) + if (focused.year != today.year) " ${focused.year}" else "",
                 onOpenMenu = onOpenMenu,
-                actions = { TodayButton(today) { anchor = today.toEpochDay(); focus = anchor; jumps++ } },
+                actions = { TodayButton(today) { jumps++ } },
             )
         }
-        val at = LocalDate.ofEpochDay(anchor)
+        val motion = MaterialTheme.motionScheme
         val onFocus: (LocalDate) -> Unit = { focus = it.toEpochDay() }
         val onOpen: (CalEvent) -> Unit = { opened = it.id }
         // The list scrolls under the bar's fade; the other views keep their own header over it.
         if (view != CalendarView.Agenda) bar()
-        key(view, jumps, anchor) {
-            when (view) {
-                CalendarView.Agenda -> AgendaView(events, today, now, at, onFocus, onOpen)
-                CalendarView.Month -> MonthView(events, today, at, onFocus, onPick = { switchTo(CalendarView.Day, it) })
+        // Switching views cross-fades, the new one rising a touch into place.
+        AnimatedContent(
+            view to anchor,
+            transitionSpec = {
+                (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.97f)) togetherWith fadeOut(motion.fastEffectsSpec())
+            },
+            label = "view",
+        ) { (v, a) ->
+            val at = LocalDate.ofEpochDay(a)
+            when (v) {
+                CalendarView.Agenda -> AgendaView(events, today, now, at, jumps, onFocus, onOpen, onToggle, onReanchor = { anchor = it.toEpochDay() })
+                CalendarView.Month -> MonthView(events, today, at, jumps, onFocus, onPick = { switchTo(CalendarView.Day, it) })
                 else -> TimeGridView(
-                    view.days, events, today, now, at, onFocus, onOpen,
-                    onCreate = { draft = it },
+                    v.days, events, today, now, at, jumps, onFocus, onOpen,
+                    onCreate = { draft = it }, onToggle = onToggle,
                 )
             }
         }
@@ -145,8 +222,13 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
-        AddEventSheet(draft, today, home, onSave = { onAdd(it); draft = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus }, onDismiss = { draft = null })
+        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        AddEventSheet(
+            draft, today, home,
+            onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
+            onDismiss = { draft = null; editing = null },
+            editing = editing,
+        )
     }
 }
 
@@ -192,49 +274,131 @@ private fun AddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** The page behind a sheet: dimmed, and a tap on it closes the sheet. */
+/** The page behind a sheet: dimmed, and a tap on it closes the sheet. [fade] lightens it as the sheet is dragged away. */
 @Composable
-internal fun Scrim(visible: Boolean, onDismiss: () -> Unit) {
+internal fun Scrim(visible: Boolean, onDismiss: () -> Unit, fade: () -> Float = { 1f }) {
     val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+    AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.defaultEffectsSpec())) {
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = fade() }
                 .background(Color.Black.copy(alpha = 0.32f))
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         )
     }
 }
 
-/** A sheet rising from the bottom of the page, over a scrim. */
+/** Sheets rise on a soft spring and settle without bouncing past their place. */
+private val SheetIn = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
+private val SheetOut = spring<IntOffset>(dampingRatio = 1f, stiffness = 650f)
+
+/**
+ * A sheet rising from the bottom of the page, over a scrim. It follows a
+ * finger down, from its handle or anywhere its content isn't scrolling, and
+ * goes if let go far enough down or with a flick; otherwise it springs back.
+ * With [fraction] it's that share of the page tall, whatever's inside, and
+ * its content scrolls. With [behind] another sheet sits on top of it: it
+ * steps back, a little smaller.
+ */
 @Composable
-internal fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, tag: String, content: @Composable () -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    BackHandler(enabled = visible, onBack = onDismiss)
-    Box(Modifier.fillMaxSize()) {
-        Scrim(visible, onDismiss)
+internal fun BottomSheet(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    tag: String,
+    fraction: Float? = null,
+    behind: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    // How far the finger has pulled it down, in pixels.
+    var drag by remember { mutableFloatStateOf(0f) }
+    var height by remember { mutableIntStateOf(1) }
+    LaunchedEffect(visible) { if (visible) drag = 0f }
+    // The nested-scroll hook below outlives this call, so it reads the latest dismiss.
+    val dismiss by rememberUpdatedState(onDismiss)
+    // The spring back after a short pull; a new pull stops it rather than fight it.
+    val springBack = remember { mutableStateOf<Job?>(null) }
+    fun grab() { springBack.value?.cancel(); springBack.value = null }
+    fun settle(velocity: Float) {
+        grab()
+        // Flicked back up, it stays whatever the pull.
+        if (velocity > 1800f || (drag > height * 0.28f && velocity > -600f)) dismiss()
+        else springBack.value = scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
+    }
+    val pull = remember {
+        object : NestedScrollConnection {
+            // Pushing back up takes the sheet up first, then scrolls.
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0f && drag > 0f) {
+                    if (source == NestedScrollSource.UserInput) grab()
+                    val take = maxOf(available.y, -drag)
+                    drag += take
+                    return Offset(0f, take)
+                }
+                return Offset.Zero
+            }
+            // Pulling down past the top of the content pulls the sheet.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    grab()
+                    drag += available.y
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (drag > 0f) { settle(available.y); return available }
+                return Velocity.Zero
+            }
+        }
+    }
+    val back by animateFloatAsState(if (behind) 1f else 0f, spring(dampingRatio = 0.9f, stiffness = 380f), label = "behind")
+    BackHandler(enabled = visible && !behind, onBack = onDismiss)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tall = fraction?.let { maxHeight * it }
+        Scrim(visible, onDismiss) { 1f - (drag / height).coerceIn(0f, 1f) }
         AnimatedVisibility(
             visible,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(motion.defaultSpatialSpec()) { it },
-            exit = slideOutVertically(motion.fastSpatialSpec()) { it },
+            enter = slideInVertically(SheetIn) { it },
+            exit = slideOutVertically(SheetOut) { it },
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .then(if (tall != null) Modifier.height(tall) else Modifier.heightIn(max = maxHeight * 0.92f))
+                    .onSizeChanged { height = it.height.coerceAtLeast(1) }
+                    .graphicsLayer {
+                        translationY = drag
+                        // Stepping back: a touch smaller, nudged up, its top still showing above the sheet in front.
+                        val k = 1f - 0.06f * back
+                        scaleX = k; scaleY = k
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        translationY -= 18.dp.toPx() * back
+                    }
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(MaterialTheme.colorScheme.surface)
+                    // Dimmed while another sheet is in front.
+                    .drawWithContent { drawContent(); if (back > 0.01f) drawRect(Color.Black.copy(alpha = 0.16f * back)) }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {}
+                    .nestedScroll(pull)
+                    .draggable(
+                        rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) },
+                        Orientation.Vertical,
+                        onDragStarted = { grab() },
+                        onDragStopped = { v -> settle(v) },
+                    )
                     .testTag(tag),
             ) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 10.dp, bottom = 2.dp)
-                        .size(36.dp, 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
-                )
+                Box(Modifier.fillMaxWidth().height(22.dp).semantics { contentDescription = "Drag down to close" }, contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(36.dp, 4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+                    )
+                }
                 content()
             }
         }
@@ -243,21 +407,39 @@ internal fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, tag: String, c
 
 /** An event, opened: what, when, where and which calendar. */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
     val colors = MaterialTheme.colorScheme
     BottomSheet(event != null, onDismiss, "event") {
         val e = last ?: return@BottomSheet
-        Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 20.dp)) {
+        // Scrolls when long notes or a phone on its side leave too little room.
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                Box(Modifier.padding(top = 7.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(e.tint.color))
+                if (e.task) TaskMark(e.done, e.tint.color, 22.dp, Modifier.padding(top = 4.dp), onClick = { onToggle(e) })
+                else Box(Modifier.padding(top = 7.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(e.tint.color))
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(e.title, style = CalTitle.copy(fontSize = 22.sp, lineHeight = 28.sp), color = colors.onSurface)
+                    Text(
+                        e.title, style = CalTitle.copy(fontSize = 22.sp, lineHeight = 28.sp, textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
+                        color = if (e.done) colors.onSurfaceVariant else colors.onSurface,
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
+                // Edit, in a soft round button beside the title.
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainer)
+                        .clickable(role = Role.Button) { onEdit(e) }
+                        .semantics { contentDescription = "Edit" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.ic_edit), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -270,14 +452,15 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                         "${hm(s.toLocalTime())} – ${hm(e.inOwnZone(e.end, home).toLocalTime())}  ·  "
                 DetailRow(R.drawable.ic_globe, "$there${city(z)} time  ·  ${gmt(z, s)}")
             }
-            if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, e.repeat.label)
+            if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule))
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it)) }
             DetailRow(R.drawable.ic_cal_month, e.source.label)
             e.notes?.let { DetailRow(R.drawable.ic_notes, it) }
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SheetPill("Delete", primary = false, modifier = Modifier.weight(1f)) { onDelete(e) }
-                SheetPill("Done", primary = true, modifier = Modifier.weight(1f), onClick = onDismiss)
+                if (e.task) SheetPill(if (e.done) "Not done yet" else "Mark as done", primary = true, modifier = Modifier.weight(1f)) { onToggle(e) }
+                else SheetPill("Done", primary = true, modifier = Modifier.weight(1f), onClick = onDismiss)
             }
         }
     }
@@ -288,6 +471,7 @@ private fun whenLong(e: CalEvent, today: LocalDate): String {
     fun d(x: LocalDate) = x.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) +
         ", ${x.dayOfMonth} ${monthName(x)}" + if (x.year != today.year) " ${x.year}" else ""
     return when {
+        e.task -> "${d(e.firstDay)}  ·  " + if (e.allDay) "Any time" else "Due ${hm(e.start.toLocalTime())}"
         e.allDay && e.multiDay -> "${dayLabel(e.firstDay, today)} – ${dayLabel(e.lastDay, today)}"
         e.allDay -> "${d(e.firstDay)}  ·  All day"
         e.multiDay -> "${dayLabel(e.firstDay, today)}, ${hm(e.start.toLocalTime())} – ${dayLabel(e.lastDay, today)}, ${hm(e.end.toLocalTime())}"

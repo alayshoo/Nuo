@@ -89,7 +89,8 @@ import kotlin.math.sin
 
 /** What the form asked to pick: a day or a time, and where the answer goes. */
 internal sealed interface PickRequest {
-    class Date(val initial: LocalDate, val onPick: (LocalDate) -> Unit) : PickRequest
+    /** [from], when picking an end, is the start: shown in the grid, with the days between joined up. */
+    class Date(val initial: LocalDate, val from: LocalDate? = null, val onPick: (LocalDate) -> Unit) : PickRequest
     class Time(val initial: LocalTime, val onPick: (LocalTime) -> Unit) : PickRequest
 }
 
@@ -108,7 +109,8 @@ internal fun <T> bouncy() = spring<T>(dampingRatio = 0.55f, stiffness = Spring.S
 internal fun PickerHost(request: PickRequest?, today: LocalDate, onDone: () -> Unit) {
     var last by remember { mutableStateOf(request) }
     if (request != null) last = request
-    BackHandler(enabled = request != null, onBack = onDone)
+    // Added only while open, so it is the newest handler and Back closes the picker before the sheets under it.
+    if (request != null) BackHandler(onBack = onDone)
     Box(Modifier.fillMaxSize()) {
         Scrim(request != null, onDone)
         AnimatedVisibility(
@@ -128,7 +130,7 @@ internal fun PickerHost(request: PickRequest?, today: LocalDate, onDone: () -> U
                     .padding(horizontal = 20.dp, vertical = 22.dp),
             ) {
                 when (val r = last) {
-                    is PickRequest.Date -> DatePicker(r.initial, today, onCancel = onDone) { r.onPick(it); onDone() }
+                    is PickRequest.Date -> DatePicker(r.initial, r.from, today, onCancel = onDone) { r.onPick(it); onDone() }
                     is PickRequest.Time -> TimePicker(r.initial, onCancel = onDone) { r.onPick(it); onDone() }
                     null -> {}
                 }
@@ -149,14 +151,14 @@ private fun Buttons(onCancel: () -> Unit, onDone: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DatePicker(initial: LocalDate, today: LocalDate, onCancel: () -> Unit, onPick: (LocalDate) -> Unit) {
+private fun DatePicker(initial: LocalDate, from: LocalDate?, today: LocalDate, onCancel: () -> Unit, onPick: (LocalDate) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var picked by remember { mutableStateOf(initial) }
     var month by remember { mutableStateOf(YearMonth.from(initial)) }
     fun choose(d: LocalDate) { picked = d; month = YearMonth.from(d) }
 
     Column(Modifier.testTag("date-picker")) {
-        Text("Pick a day", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
+        Text(if (from != null) "Pick the end  ·  starts ${weekdayShort(from)}, ${from.dayOfMonth} ${monthShort(from)}" else "Pick a day", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
         AnimatedContent(picked, transitionSpec = { (fadeIn() + scaleIn(bouncy(), initialScale = 0.92f)) togetherWith fadeOut() }, label = "day") { d ->
             Text(
                 "${weekdayShort(d)}, ${d.dayOfMonth} ${monthShort(d)}" + if (d.year != today.year) " ${d.year}" else "",
@@ -206,7 +208,10 @@ private fun DatePicker(initial: LocalDate, today: LocalDate, onCancel: () -> Uni
                         for (i in 0 until 7) {
                             val d = first.plusDays(w * 7L + i)
                             Box(Modifier.weight(1f).height(46.dp), contentAlignment = Alignment.Center) {
-                                if (d.month == m.month) Day(d, picked == d, d == today) { picked = d }
+                                if (d.month == m.month) {
+                                    if (from != null) RangeBand(d, from, picked, i)
+                                    Day(d, picked == d, d == today, isFrom = d == from && picked != d) { picked = d }
+                                }
                             }
                         }
                     }
@@ -217,10 +222,31 @@ private fun DatePicker(initial: LocalDate, today: LocalDate, onCancel: () -> Uni
     }
 }
 
+/**
+ * The soft pink band joining the start to the end picked, under the days
+ * between; rounded where the run starts and stops, and at the week's edges.
+ */
+@Composable
+private fun RangeBand(d: LocalDate, from: LocalDate, to: LocalDate, column: Int) {
+    val lo = minOf(from, to)
+    val hi = maxOf(from, to)
+    if (lo == hi || d < lo || d > hi) return
+    val startCap = d == lo || column == 0 || d.dayOfMonth == 1
+    val endCap = d == hi || column == 6 || d.dayOfMonth == d.lengthOfMonth()
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .padding(start = if (startCap) 3.dp else 0.dp, end = if (endCap) 3.dp else 0.dp)
+            .clip(RoundedCornerShape(topStartPercent = if (startCap) 50 else 0, bottomStartPercent = if (startCap) 50 else 0, topEndPercent = if (endCap) 50 else 0, bottomEndPercent = if (endCap) 50 else 0))
+            .background(NuoPalette.Pink.copy(alpha = 0.32f)),
+    )
+}
+
 /** A day in the grid. Picked, it becomes a pink scalloped cookie that spins and bounces into place. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Day(d: LocalDate, on: Boolean, isToday: Boolean, onClick: () -> Unit) {
+private fun Day(d: LocalDate, on: Boolean, isToday: Boolean, isFrom: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val grow by animateFloatAsState(if (on) 1f else 0f, bouncy(), label = "grow")
     val spin by animateFloatAsState(if (on) 0f else -90f, bouncy(), label = "spin")
@@ -240,11 +266,13 @@ private fun Day(d: LocalDate, on: Boolean, isToday: Boolean, onClick: () -> Unit
                 .clip(cookie)
                 .background(NuoPalette.Pink),
         )
-        if (isToday && !on) Box(Modifier.size(38.dp).border(2.dp, colors.primary, CircleShape))
+        // The start, when picking an end: a quieter pink circle where the band begins.
+        if (isFrom) Box(Modifier.size(40.dp).clip(CircleShape).background(NuoPalette.Pink.copy(alpha = 0.6f)))
+        if (isToday && !on && !isFrom) Box(Modifier.size(38.dp).border(2.dp, colors.primary, CircleShape))
         Text(
             "${d.dayOfMonth}",
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (on || isToday) FontWeight.Bold else FontWeight.Medium),
-            color = if (on) NuoPalette.Ink else colors.onSurface,
+            color = if (on || isFrom) NuoPalette.Ink else colors.onSurface,
         )
     }
 }
