@@ -409,6 +409,28 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/memories/$id/restore", buildJsonObject { put("version_id", versionId) }).jsonObject,
     )
 
+    suspend fun skills(deleted: Boolean = false): List<UserSkill> =
+        AgentJson.skills(request("GET", if (deleted) "/v1/skills?deleted=true" else "/v1/skills"))
+
+    suspend fun skill(id: Long): SkillHistory = AgentJson.skillHistory(request("GET", "/v1/skills/$id"))
+
+    private fun skillBody(name: String, description: String, instructions: String) =
+        buildJsonObject { put("name", name); put("description", description); put("instructions", instructions) }
+
+    suspend fun createSkill(name: String, description: String, instructions: String): UserSkill =
+        AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions)).jsonObject)
+
+    suspend fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill =
+        AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions)).jsonObject)
+
+    suspend fun deleteSkill(id: Long) {
+        request("DELETE", "/v1/skills/$id")
+    }
+
+    suspend fun restoreSkill(id: Long, versionId: Long): UserSkill = AgentJson.skill(
+        request("POST", "/v1/skills/$id/restore", buildJsonObject { put("version_id", versionId) }).jsonObject,
+    )
+
     suspend fun proposal(id: Long): Proposal = AgentJson.proposal(request("GET", "/v1/proposals/$id"))
 
     suspend fun approveProposal(id: Long): Proposal = AgentJson.proposal(request("POST", "/v1/proposals/$id/approve", slow = true))

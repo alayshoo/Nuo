@@ -57,6 +57,8 @@ sealed interface Turn {
         val footer: String? = null,
         /** What this answer did to Nuo's memories. */
         val memoryChanges: List<com.alayshoo.nuo.server.MemoryChange> = emptyList(),
+        /** What this answer did to the user's skills. */
+        val skillChanges: List<com.alayshoo.nuo.server.SkillChange> = emptyList(),
         /** Changes this answer proposed that are decided; those still waiting are at the end of the chat. */
         val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
     ) : Turn
@@ -90,7 +92,7 @@ fun turns(
         add(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
-                memoryChanges = e.memoryChanges, decided = e.proposals.filterNot { it.open },
+                memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
             ),
         )
     }

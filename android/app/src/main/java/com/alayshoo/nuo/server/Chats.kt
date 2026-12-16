@@ -32,6 +32,12 @@ interface ChatBackend {
     suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = throw ServerError(404, "memory_not_found", null)
     suspend fun deleteMemory(id: Long): Unit = throw ServerError(404, "memory_not_found", null)
     suspend fun restoreMemory(id: Long, versionId: Long): Memory = throw ServerError(404, "memory_not_found", null)
+    suspend fun skills(deleted: Boolean = false): List<UserSkill> = throw ServerError(404, "not_found", null)
+    suspend fun skill(id: Long): SkillHistory = throw ServerError(404, "skill_not_found", null)
+    suspend fun createSkill(name: String, description: String, instructions: String): UserSkill = throw ServerError(404, "not_found", null)
+    suspend fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill = throw ServerError(404, "skill_not_found", null)
+    suspend fun deleteSkill(id: Long): Unit = throw ServerError(404, "skill_not_found", null)
+    suspend fun restoreSkill(id: Long, versionId: Long): UserSkill = throw ServerError(404, "skill_not_found", null)
     suspend fun proposal(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
     suspend fun approve(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
     suspend fun reject(id: Long, note: String?): Proposal = throw ServerError(404, "proposal_not_found", null)
@@ -43,6 +49,13 @@ sealed interface MemoriesState {
     data object Loading : MemoriesState
     data class Loaded(val live: List<Memory>, val deleted: List<Memory>) : MemoriesState
     data class Failed(val message: String) : MemoriesState
+}
+
+/** The user's skills, as the skills page lists them. */
+sealed interface SkillsState {
+    data object Loading : SkillsState
+    data class Loaded(val live: List<UserSkill>, val deleted: List<UserSkill>) : SkillsState
+    data class Failed(val message: String) : SkillsState
 }
 
 sealed interface ChatListState {
@@ -448,6 +461,54 @@ class Chats(
         Unit
     }
 
+    var skills: SkillsState by mutableStateOf(SkillsState.Loading)
+        private set
+
+    fun refreshSkills() {
+        launch({ e -> if (skills !is SkillsState.Loaded) skills = SkillsState.Failed(describe(e)) }) { fetchSkills() }
+    }
+
+    private suspend fun fetchSkills() {
+        val gen = generation
+        val live = backend.skills()
+        val deleted = quietly { backend.skills(deleted = true) } ?: emptyList()
+        if (gen != generation) return
+        skills = SkillsState.Loaded(live, deleted.sortedByDescending { it.deletedAt ?: it.updatedAt })
+    }
+
+    /** A skill with every state it has been in. */
+    suspend fun skillHistory(id: Long): Result<SkillHistory> = attempt { backend.skill(id) }
+
+    /** Saves a skill written or edited by the person: a new one when [id] is null. */
+    suspend fun saveSkill(id: Long?, name: String, description: String, instructions: String): Result<UserSkill> = attempt {
+        (if (id == null) backend.createSkill(name, description, instructions) else backend.editSkill(id, name, description, instructions))
+            .also { quietly { fetchSkills() } }
+    }
+
+    suspend fun deleteSkill(id: Long): Result<Unit> = attempt {
+        backend.deleteSkill(id)
+        quietly { fetchSkills() }
+        Unit
+    }
+
+    /** Puts a skill back as one of its versions left it; a deleted version deletes it. */
+    suspend fun restoreSkill(id: Long, versionId: Long): Result<UserSkill> = attempt {
+        backend.restoreSkill(id, versionId).also { quietly { fetchSkills() } }
+    }
+
+    /** Undoes what [change] did: a skill Nuo wrote is deleted, an edit or a deletion goes back to the version before it. */
+    suspend fun revertSkillChange(change: SkillChange): Result<Unit> = attempt {
+        if (change.action == MemoryChange.Action.Created) {
+            backend.deleteSkill(change.skillId)
+        } else {
+            val versions = backend.skill(change.skillId).versions
+            val before = versions.lastOrNull { it.id < change.versionId } ?: throw ServerError(404, "skill_not_found", null)
+            backend.restoreSkill(change.skillId, before.id)
+        }
+        quietly { fetchSkills() }
+        Unit
+    }
+
     /** The proposal as the server has it now, for a review opened later. */
     suspend fun proposal(id: Long): Result<Proposal> = attempt { fetchProposal(id) }
 
@@ -545,6 +606,7 @@ class Chats(
         readingFiles = 0
         notice = null
         memories = MemoriesState.Loading
+        skills = SkillsState.Loading
         files.clear()
     }
 
@@ -683,13 +745,14 @@ class Chats(
             e is ServerError && e.code == "http_413" -> "The server couldn't take files this large. If it hasn't been updated lately, update it to the latest version."
             // A server from before files in chat refuses a message that carries some.
             e is ServerError && e.code == "http_422" -> "The server couldn't take that message. If it had files, update your server to the latest version."
-            e is ServerError && e.code in setOf("invalid_memory", "proposal_stale", "revert_conflict") ->
+            e is ServerError && e.code in setOf("invalid_memory", "invalid_skill", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
             e is ServerError && e.code == "proposal_decided" -> "This was already decided."
             e is ServerError && e.code == "record_not_found" -> "These changes aren't on the server any more."
             e is Uncertain -> "Lost touch with the server, so this may or may not have gone through. Check again in a moment."
             e is ServerError && e.code == "memory_not_found" -> "That memory isn't on the server any more."
+            e is ServerError && e.code == "skill_not_found" -> "That skill isn't on the server any more."
             e is ServerError && e.code == "proposal_not_found" -> "That proposal isn't on the server any more."
             e is ServerError && e.code == "already_reverted" -> "These changes were already undone."
             e is ServerError && e.code == "not_revertable" -> "These changes can't be undone from here."

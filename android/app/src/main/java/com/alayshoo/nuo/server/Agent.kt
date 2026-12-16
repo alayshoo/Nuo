@@ -53,6 +53,55 @@ data class MemoryChange(
     enum class Action { Created, Updated, Deleted }
 }
 
+/**
+ * One of the user's skills: how Nuo does a task the way this user wants it,
+ * written by Nuo (or the user) and loaded when the task comes up.
+ */
+data class UserSkill(
+    val id: Long,
+    /** Lowercase letters, digits and `_`: what Nuo loads it by. */
+    val name: String,
+    /** One line Nuo sees in every chat, to know when to load it. */
+    val description: String,
+    val instructions: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+)
+
+/** One state a skill has been in. */
+data class SkillVersion(
+    val id: Long,
+    val skillId: Long,
+    val name: String,
+    val description: String,
+    val instructions: String,
+    val deleted: Boolean,
+    /** "agent" or "user". */
+    val author: String,
+    val conversationId: Long?,
+    val turnId: Long?,
+    val at: Long,
+) {
+    val byNuo: Boolean get() = author == "agent"
+}
+
+/** A skill and every state it has been in, oldest first. */
+data class SkillHistory(val skill: UserSkill, val versions: List<SkillVersion>)
+
+/** What a turn did to a skill, as the chat shows it. */
+data class SkillChange(
+    val skillId: Long,
+    val versionId: Long,
+    val action: MemoryChange.Action,
+    val name: String,
+    val description: String,
+    val author: String,
+    val conversationId: Long?,
+    val turnId: Long?,
+    val at: Long,
+)
+
 /** A batch of ledger changes Nuo proposed, and where it stands. */
 data class Proposal(
     val id: Long,
@@ -150,6 +199,39 @@ object AgentJson {
 
     fun memoryChanges(json: JsonElement?): List<MemoryChange> =
         (json as? JsonArray).orEmpty().map { memoryChange(it.jsonObject) }
+
+    fun skill(o: JsonObject) = UserSkill(
+        o.long("id"), o.str("name"), o.strOrNull("description").orEmpty(), o.strOrNull("instructions").orEmpty(),
+        o.longOrNull("created_at") ?: 0, o.longOrNull("updated_at") ?: 0, o.longOrNull("deleted_at"),
+    )
+
+    fun skills(json: JsonElement): List<UserSkill> = json.jsonArray.map { skill(it.jsonObject) }
+
+    fun skillHistory(json: JsonElement): SkillHistory {
+        val o = json.jsonObject
+        return SkillHistory(skill(o), o["versions"]?.jsonArray.orEmpty().map { skillVersion(it.jsonObject) })
+    }
+
+    private fun skillVersion(o: JsonObject) = SkillVersion(
+        o.long("id"), o.longOrNull("skill_id") ?: 0, o.str("name"), o.strOrNull("description").orEmpty(), o.strOrNull("instructions").orEmpty(),
+        o.strOrNull("deleted")?.toBoolean() ?: false, o.strOrNull("author") ?: "user",
+        o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+    )
+
+    fun skillChange(o: JsonObject) = SkillChange(
+        o.long("skill_id"), o.long("version_id"),
+        when (o.strOrNull("action")) {
+            "created" -> MemoryChange.Action.Created
+            "deleted" -> MemoryChange.Action.Deleted
+            else -> MemoryChange.Action.Updated
+        },
+        o.strOrNull("name").orEmpty(), o.strOrNull("description").orEmpty(), o.strOrNull("author") ?: "agent",
+        o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+    )
+
+    /** Changes to skills; a server from before skills sends none. */
+    fun skillChanges(json: JsonElement?): List<SkillChange> =
+        (json as? JsonArray).orEmpty().map { skillChange(it.jsonObject) }
 
     fun proposal(json: JsonElement): Proposal {
         val o = json.jsonObject

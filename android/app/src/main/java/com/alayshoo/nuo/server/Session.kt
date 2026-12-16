@@ -879,6 +879,12 @@ class Session(
             override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = server { it.editMemory(id, text, summary, pinned) }
             override suspend fun deleteMemory(id: Long) = server { it.deleteMemory(id) }
             override suspend fun restoreMemory(id: Long, versionId: Long) = server { it.restoreMemory(id, versionId) }
+            override suspend fun skills(deleted: Boolean) = server { it.skills(deleted) }
+            override suspend fun skill(id: Long) = server { it.skill(id) }
+            override suspend fun createSkill(name: String, description: String, instructions: String) = server { it.createSkill(name, description, instructions) }
+            override suspend fun editSkill(id: Long, name: String, description: String, instructions: String) = server { it.editSkill(id, name, description, instructions) }
+            override suspend fun deleteSkill(id: Long) = server { it.deleteSkill(id) }
+            override suspend fun restoreSkill(id: Long, versionId: Long) = server { it.restoreSkill(id, versionId) }
             override suspend fun proposal(id: Long) = server { it.proposal(id) }
             override suspend fun approve(id: Long) = server { it.approveProposal(id) }
             override suspend fun reject(id: Long, note: String?) = server { it.rejectProposal(id, note) }
