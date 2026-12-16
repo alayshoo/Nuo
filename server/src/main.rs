@@ -245,6 +245,9 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 chat_reasoning: settings.chat_reasoning.clone(),
                 title_reasoning: settings.title_reasoning.clone(),
                 currency: settings.currency().to_string(),
+                compaction_model: settings.compaction_model.clone(),
+                compaction_reasoning: settings.compaction_reasoning.clone(),
+                compaction_tokens: settings.compaction_tokens(),
                 ..agent_config.clone()
             },
         );

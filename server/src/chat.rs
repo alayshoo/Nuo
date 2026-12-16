@@ -60,6 +60,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN dictated INTEGER NOT NULL DEFAULT 0",
     // Full-text search over what was said in past conversations (see `search`).
     crate::search::MIGRATION,
+    // Summaries of the start of long conversations (see `compaction`).
+    crate::compaction::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -296,7 +298,36 @@ fn tool_calls_column(
 /// was sent (see `notes`). The result of a `propose_changes` call made
 /// before the conversation was frozen is the proposal's status then; later
 /// decisions reach the model in notes.
+///
+/// A compacted conversation starts at its latest checkpoint instead: the
+/// messages it summarizes are left out, and its text goes before the first
+/// message kept (a user message), so roles still alternate as they did.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
+    let checkpoint = crate::compaction::latest(conn, id)?;
+    let after = checkpoint.as_ref().map_or(0, |c| c.through_message_id);
+    let mut messages: Vec<Message> = history_from(conn, id, after)?
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect();
+    if let Some(c) = checkpoint {
+        match messages.first_mut() {
+            Some(first) if first.role == "user" => {
+                let rest = first.content.take().unwrap_or_default();
+                first.content = Some(format!("{}\n\n{rest}", c.checkpoint));
+            }
+            _ => messages.insert(0, Message::user(c.checkpoint)),
+        }
+    }
+    Ok(messages)
+}
+
+/// The messages after message `after` (0: all), each with its id, as
+/// [`history`] gives them to the model.
+pub fn history_from(
+    conn: &Connection,
+    id: i64,
+    after: i64,
+) -> rusqlite::Result<Vec<(i64, Message)>> {
     // The files sent with each message, so the model knows they are there.
     let mut sent: std::collections::HashMap<i64, Vec<(String, usize)>> = Default::default();
     for row in conn
@@ -346,10 +377,10 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             })
             .collect();
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, turn_id, note, dictated FROM messages
-         WHERE conversation_id = ?1 ORDER BY id",
+        "SELECT role, content, tool_calls, tool_call_id, turn_id, note, dictated, id FROM messages
+         WHERE conversation_id = ?1 AND id > ?2 ORDER BY id",
     )?;
-    stmt.query_map([id], |r| {
+    stmt.query_map(params![id, after], |r| {
         let tool_calls: Option<String> = r.get(2)?;
         let tool_call_id: Option<String> = r.get(3)?;
         let content: Option<String> = r.get(1)?;
@@ -370,17 +401,20 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             )),
             None => content,
         };
-        Ok(Message {
-            annotations: None,
-            parts: None,
-            role,
-            content,
-            tool_calls: tool_calls_column(2, tool_calls)?,
-            tool_call_id,
-            reasoning_details: None,
-            // Only for reading: a later turn's model never sees it.
-            reasoning: None,
-        })
+        Ok((
+            r.get(7)?,
+            Message {
+                annotations: None,
+                parts: None,
+                role,
+                content,
+                tool_calls: tool_calls_column(2, tool_calls)?,
+                tool_call_id,
+                reasoning_details: None,
+                // Only for reading: a later turn's model never sees it.
+                reasoning: None,
+            },
+        ))
     })?
     .collect()
 }
@@ -433,7 +467,7 @@ fn with_uploads(message: &str, files: &[(String, usize)]) -> String {
     }
 }
 
-fn human_size(bytes: usize) -> String {
+pub fn human_size(bytes: usize) -> String {
     match bytes {
         b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1_000_000.0),
         b if b >= 1_000 => format!("{} KB", b / 1_000),
@@ -755,6 +789,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.title, c.created_at, c.updated_at,
                 COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
+                  + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id)
          FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
          GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
     )?;
@@ -827,6 +862,9 @@ pub struct Conversation {
     pub memory_changes: Vec<crate::memory::Change>,
     /// Changes the model made to the user's skills in this conversation, each with its turn.
     pub skill_changes: Vec<crate::user_skills::Change>,
+    /// Times its start was summarized, oldest first: the model sees the
+    /// latest summary and the messages after its `through_message_id`.
+    pub compactions: Vec<crate::compaction::Compaction>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -920,6 +958,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         proposals: crate::proposals::of_conversation(conn, id)?,
         memory_changes: crate::memory::changes_in_conversation(conn, id)?,
         skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
+        compactions: crate::compaction::of_conversation(conn, id)?,
     }))
 }
 

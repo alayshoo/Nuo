@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use nuo_server::{
     agent::{
         Agent, AgentConfig, ChatModel, SpeechModel,
+        compaction::COMPACTION_INSTRUCTIONS,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
@@ -849,7 +850,8 @@ async fn chat_needs_an_agent_and_unlocked_vaults() {
     let (_, status_body) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(
         status_body["agent"],
-        json!({"model": "test/model", "title_model": "test/model", "search_model": "test/model", "tools": [], "skills": []})
+        json!({"model": "test/model", "title_model": "test/model", "search_model": "test/model",
+               "compaction_model": "test/model", "tools": [], "skills": []})
     );
     assert_eq!(status_body["vaults"][2]["domain"], "chat");
     assert_eq!(status_body["vaults"][3]["domain"], "settings");
@@ -1476,7 +1478,8 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
-               "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR"})
+               "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR",
+               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1495,7 +1498,8 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
-               "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP"})
+               "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP",
+               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
@@ -1516,6 +1520,7 @@ async fn the_phone_sets_the_key_and_models() {
         json!({"openrouter_api_key": 12345}),
         json!({"chat_model": "has spaces"}),
         json!({"chat_reasoning": "very high"}),
+        json!({"compaction_tokens": 100}),
         json!({"model": "provider/x"}),
     ] {
         let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
@@ -2883,4 +2888,118 @@ async fn past_conversations_are_searched_and_read_by_the_model_and_the_app() {
         .authed("GET", "/v1/conversations/search?q=trip", None)
         .await;
     assert_eq!(list, json!([]));
+}
+
+/// A conversation that reaches its compaction threshold is summarized
+/// after the reply; the next message waits for it, and from then on the
+/// model is sent the summary in place of the earlier messages. The app
+/// still has them all, and sees where the summary ends.
+#[tokio::test]
+async fn a_long_conversation_is_compacted_after_the_turn_that_reaches_the_threshold() {
+    let long = |text: &str| {
+        json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": text}}],
+               "usage": {"prompt_tokens": 60, "completion_tokens": 5, "cost": 0.001}})
+    };
+    let model = scripted(vec![
+        answer("Trains or flights?"),
+        answer("Flights it is."),
+        long("The 3rd to the 9th of May, noted."),
+        json!({"model": "test/model", "choices": [{"message": {"role": "assistant",
+            "content": "## What the user wants\n- A Lisbon trip, by plane."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 20, "cost": 0.0004}}),
+        answer("Near the river."),
+    ]);
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 50,
+            compaction_model: Some("test/cheap".into()),
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    h.unlock().await;
+
+    let mut id = Value::Null;
+    for (message, compacting) in [
+        ("Let's plan the Lisbon trip", false),
+        ("Flights", false),
+        ("From the 3rd to the 9th of May", true),
+    ] {
+        let mut body = say(message);
+        body["conversation_id"] = id.clone();
+        let (status, turn) = h.authed("POST", "/v1/chat", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{turn}");
+        assert_eq!(turn["compacting"], compacting, "{message}: {turn}");
+        assert!(turn["usage"]["context_tokens"].as_u64().unwrap() > 0);
+        id = turn["conversation_id"].clone();
+    }
+    // Sent while the summary is being written: it waits, then goes.
+    let (status, turn) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Which hotel?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    assert_eq!(turn["compacting"], false);
+
+    {
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen.len(), 5);
+        let summarizing = &seen[3];
+        assert_eq!(summarizing.model, "test/cheap");
+        assert_eq!(
+            summarizing.messages[0].content.as_deref(),
+            Some(COMPACTION_INSTRUCTIONS)
+        );
+        let input = summarizing.messages[1].content.as_deref().unwrap();
+        assert!(input.contains("Let's plan the Lisbon trip"), "{input}");
+        assert!(input.contains("NUO:\nFlights it is."), "{input}");
+        assert!(
+            !input.contains("3rd to the 9th"),
+            "the last turn is kept: {input}"
+        );
+
+        let next = &seen[4];
+        // The frozen system prompt, then the checkpoint before the kept turn.
+        assert_eq!(next.messages[0].content, seen[0].messages[0].content);
+        let first = next.messages[1].content.as_deref().unwrap();
+        assert!(
+            first.starts_with("[System: The start of this conversation was summarized"),
+            "{first}"
+        );
+        assert!(first.contains("- A Lisbon trip, by plane."), "{first}");
+        assert!(first.ends_with("From the 3rd to the 9th of May"), "{first}");
+        let all: String = next
+            .messages
+            .iter()
+            .filter_map(|m| m.content.clone())
+            .collect();
+        assert!(!all.contains("Trains or flights?"), "{all}");
+        assert_eq!(
+            next.messages.last().unwrap().content.as_deref(),
+            Some("Which hotel?")
+        );
+    }
+
+    // The app has every message, and where the summary ends.
+    let (_, conversation) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conversation["messages"].as_array().unwrap().len(), 8);
+    let compactions = conversation["compactions"].as_array().unwrap();
+    assert_eq!(compactions.len(), 1, "{conversation}");
+    assert_eq!(
+        compactions[0]["through_message_id"], conversation["messages"][3]["id"],
+        "after the second turn's answer"
+    );
+    assert_eq!(
+        compactions[0]["summary"],
+        "## What the user wants\n- A Lisbon trip, by plane."
+    );
+    assert_eq!(compactions[0]["model"], "test/cheap");
 }

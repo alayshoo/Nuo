@@ -64,8 +64,10 @@ pub struct AppState {
     /// Pairing attempts, one at a time, with a wait after wrong keys, per
     /// caller address (None when the server isn't told it, as in tests).
     pairing: Arc<tokio::sync::Mutex<HashMap<Option<IpAddr>, PairingBackoff>>>,
-    /// Conversations with a turn in flight.
+    /// Conversations with a turn in flight, or being compacted.
     chat_busy: Arc<Mutex<HashSet<i64>>>,
+    /// Of those, the ones being compacted: a turn waits for these.
+    chat_compacting: Arc<Mutex<HashSet<i64>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
 }
@@ -96,6 +98,7 @@ impl AppState {
             }),
             pairing: Arc::default(),
             chat_busy: Arc::default(),
+            chat_compacting: Arc::default(),
             fx: None,
         }
     }
@@ -269,6 +272,8 @@ struct AgentStatus {
     model: String,
     title_model: String,
     search_model: String,
+    /// Summarizes long conversations; see `compaction_tokens` in settings.
+    compaction_model: String,
     tools: Vec<&'static str>,
     /// Skills the model can load (their tools are in `tools` too).
     skills: Vec<&'static str>,
@@ -294,6 +299,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
             model: a.model_id().into(),
             title_model: a.title_model_id().into(),
             search_model: a.search_model_id().into(),
+            compaction_model: a.compaction_model_id().into(),
             tools: a.tool_names(),
             skills: a.skill_names(),
         }),
@@ -612,6 +618,9 @@ struct ChatResponse {
     skill_changes: Vec<user_skills::Change>,
     /// The files sent with the message, as stored (no bytes: the phone has them).
     uploads: Vec<chat::StoredFile>,
+    /// The conversation reached its compaction threshold: its earlier
+    /// messages are being summarized now. The next message waits for it.
+    compacting: bool,
 }
 
 #[derive(Serialize)]
@@ -1110,9 +1119,107 @@ impl Drop for Busy {
     }
 }
 
-/// A turn under way: its task, which stores it when it ends.
+/// How long a message waits for its conversation's compaction to end;
+/// past it, the conversation is busy. Above the summary call's own limit.
+const COMPACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl Busy {
+    /// As [`Busy::acquire`], but a conversation being compacted is waited
+    /// for: it is busy only with a turn.
+    async fn acquire_after_compaction(state: &AppState, id: i64) -> Result<Self, ApiError> {
+        let start = tokio::time::Instant::now();
+        loop {
+            match Self::acquire(state, id) {
+                Err(ApiError::ConversationBusy)
+                    if state.chat_compacting.lock().unwrap().contains(&id)
+                        && start.elapsed() < COMPACTION_WAIT =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+/// Marks a conversation as being compacted while it lives.
+struct Compacting {
+    set: Arc<Mutex<HashSet<i64>>>,
+    id: i64,
+}
+
+impl Compacting {
+    fn mark(state: &AppState, id: i64) -> Self {
+        state.chat_compacting.lock().unwrap().insert(id);
+        Self {
+            set: state.chat_compacting.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Compacting {
+    fn drop(&mut self) {
+        self.set.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// A turn under way: its task, which stores it when it ends, and says
+/// whether a compaction of its conversation started after it.
 type TurnTask =
-    tokio::task::JoinHandle<Result<(Arc<crate::agent::Turn>, chat::SavedTurn), ApiError>>;
+    tokio::task::JoinHandle<Result<(Arc<crate::agent::Turn>, chat::SavedTurn, bool), ApiError>>;
+
+/// Summarize the start of conversation `id` (see `compaction`), holding it
+/// busy throughout (a message sent meanwhile waits). Failures are logged:
+/// the conversation stays as it was, and the next turn tries again.
+async fn compact(state: AppState, agent: Arc<Agent>, id: i64, busy: Busy) {
+    let _busy = busy;
+    let threshold = agent.compaction_tokens();
+    let plan = match chat_db(&state, move |c| crate::compaction::plan(c, id, threshold)).await {
+        Ok(Some(plan)) => plan,
+        Ok(None) => {
+            tracing::info!(conversation = id, "compaction: nothing to fold yet");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(conversation = id, error = ?e, "compaction: not planned");
+            return;
+        }
+    };
+    let summary = match agent
+        .summarize(plan.previous_summary.as_deref(), &plan.transcript)
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(conversation = id, error = %e, "compaction: no summary");
+            return;
+        }
+    };
+    let skills = agent.skill_instructions();
+    // A fifth of the threshold, in characters (about four to a token).
+    let keep_chars = (threshold as usize).saturating_mul(4) / 5;
+    let (prompt_tokens, cost) = (summary.prompt_tokens, summary.cost_usd);
+    let stored = chat_db(&state, move |c| {
+        let today = crate::agent::prompt::today();
+        crate::compaction::finish(
+            c,
+            &plan,
+            &summary,
+            &crate::compaction::Context {
+                today: &today,
+                skills: &skills,
+                keep_chars,
+            },
+        )
+    })
+    .await;
+    match stored {
+        Ok(true) => tracing::info!(conversation = id, prompt_tokens, cost, "compacted"),
+        Ok(false) => tracing::info!(conversation = id, "compaction: conversation changed"),
+        Err(e) => tracing::warn!(conversation = id, error = ?e, "compaction: not stored"),
+    }
+}
 
 /// One agent turn in a stored conversation. Needs every vault unlocked: the
 /// conversation lives in the chat vault and the agent's tools read the rest.
@@ -1227,15 +1334,15 @@ async fn start_turn(
     }
     let sent = decode_uploads(body.attachments)?;
 
-    let busy = body
-        .conversation_id
-        .map(|id| Busy::acquire(&state, id))
-        .transpose()?;
+    let busy = match body.conversation_id {
+        Some(id) => Some(Busy::acquire_after_compaction(&state, id).await?),
+        None => None,
+    };
     // The turn and its save run in their own task: if the phone disconnects,
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
-        let _busy = busy;
+        let busy = busy;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1378,13 +1485,32 @@ async fn start_turn(
             })
             .await?
         };
-        Ok::<_, ApiError>((turn, saved))
+        // Long enough now: the start is summarized after the reply, which
+        // doesn't wait for it. The conversation stays busy until it's done.
+        let threshold = agent.compaction_tokens();
+        let compacting = threshold > 0 && turn.usage.context_tokens >= threshold && {
+            let id = saved.conversation_id;
+            // A new conversation isn't held busy by its first turn.
+            match busy.or_else(|| Busy::acquire(&state, id).ok()) {
+                Some(busy) => {
+                    let marked = Compacting::mark(&state, id);
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        let _marked = marked;
+                        compact(state, agent, id, busy).await;
+                    });
+                    true
+                }
+                None => false,
+            }
+        };
+        Ok::<_, ApiError>((turn, saved, compacting))
     }))
 }
 
 /// Waits for a turn to end and be stored, and says what it was.
 async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
-    let (turn, saved) = task.await.map_err(|_| ApiError::Internal)??;
+    let (turn, saved, compacting) = task.await.map_err(|_| ApiError::Internal)??;
     let turn = Arc::into_inner(turn).ok_or(ApiError::Internal)?;
     Ok(ChatResponse {
         conversation_id: saved.conversation_id,
@@ -1410,6 +1536,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
         memory_changes: saved.memory_changes,
         skill_changes: saved.skill_changes,
         uploads: saved.uploads,
+        compacting,
     })
 }
 

@@ -1,0 +1,1151 @@
+//! Compaction: the start of a long conversation, summarized.
+//!
+//! Every turn sends the whole conversation again, so a long one costs more
+//! on each turn and models recall its middle less well. Once a turn ends
+//! with the conversation at the user's threshold (in tokens, set in the
+//! app), its earlier messages are folded into a checkpoint, and later turns
+//! send the checkpoint in their place. The messages stay stored: the app
+//! shows them all, search finds them, and `read_conversation` reads them.
+//!
+//! What the model sees after a compaction, in order:
+//!
+//! 1. The conversation's frozen system prompt, unchanged, so the provider's
+//!    cache of it still holds.
+//! 2. The checkpoint, before the first message kept:
+//!    - a summary under fixed headings, written by a model ([`plan`] gives
+//!      it the messages to fold in, and the previous summary to update);
+//!    - the conversation's files, from the database;
+//!    - what is true now that the system prompt says otherwise: the date,
+//!      the memories, the user's skills and the proposals' status;
+//!    - the skills loaded, Nuo's own word for word, and the memories read
+//!      and the user's skills loaded, word for word as they read now, most
+//!      recently used first while they fit in a budget; the rest by name,
+//!      to read or load again (they are stored, so nothing is lost).
+//! 3. The last turns, word for word: at least the last, up to
+//!    [`MIN_TAIL_TURNS`] while they fit in half the threshold, more while
+//!    they fit in a quarter. The cut is always before a user message, so a
+//!    tool call is never parted from its result.
+//!
+//! What the model knows (`notes::Known`) becomes what the checkpoint told
+//! it, so the notes of later turns say what changed since.
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::{
+    gateway::Message,
+    memory::Memory,
+    notes::{KnownMemory, KnownSkill, digest},
+    user_skills::UserSkill,
+};
+
+pub const MIGRATION: &str = "
+CREATE TABLE compactions (
+    id INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    -- The last message it summarizes; later turns send the messages after it.
+    through_message_id INTEGER NOT NULL,
+    -- The model's summary, which the next compaction updates.
+    summary TEXT NOT NULL,
+    -- What the model is sent in place of the messages: the summary and the rest.
+    checkpoint TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX compactions_conversation ON compactions(conversation_id, id);
+";
+
+/// Turns kept word for word if they fit in half the threshold.
+pub const MIN_TAIL_TURNS: usize = 3;
+/// A rough count, for sizes no provider has reported: about four
+/// characters to a token in English, fewer in most other languages, so
+/// this errs towards keeping less.
+const CHARS_PER_TOKEN: u64 = 4;
+/// What the summarizer reads of each message: a long one is cut in the
+/// middle. Tool results are cut harder, as the answer that used them says
+/// what mattered.
+const MESSAGE_CHARS: usize = 6_000;
+const TOOL_RESULT_CHARS: usize = 1_500;
+const TOOL_ARGUMENTS_CHARS: usize = 500;
+/// At most this much transcript in one summary request (about 100K
+/// tokens, which cheap models take): past it, the oldest messages after
+/// the first part are left out.
+const TRANSCRIPT_CHARS: usize = 400_000;
+
+/// The latest compaction of a conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checkpoint {
+    pub through_message_id: i64,
+    pub summary: String,
+    pub checkpoint: String,
+}
+
+pub fn latest(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Option<Checkpoint>> {
+    conn.query_row(
+        "SELECT through_message_id, summary, checkpoint FROM compactions
+         WHERE conversation_id = ?1 ORDER BY id DESC LIMIT 1",
+        [conversation_id],
+        |r| {
+            Ok(Checkpoint {
+                through_message_id: r.get(0)?,
+                summary: r.get(1)?,
+                checkpoint: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// A compaction, for the app.
+#[derive(Debug, Serialize)]
+pub struct Compaction {
+    pub id: i64,
+    /// Messages up to this one were summarized: the model no longer sees
+    /// them (the app shows a divider after it).
+    pub through_message_id: i64,
+    pub summary: String,
+    pub model: String,
+    pub cost_usd: f64,
+    pub created_at: i64,
+}
+
+/// A conversation's compactions, oldest first.
+pub fn of_conversation(
+    conn: &Connection,
+    conversation_id: i64,
+) -> rusqlite::Result<Vec<Compaction>> {
+    conn.prepare(
+        "SELECT id, through_message_id, summary, model, cost_usd, created_at FROM compactions
+         WHERE conversation_id = ?1 ORDER BY id",
+    )?
+    .query_map([conversation_id], |r| {
+        Ok(Compaction {
+            id: r.get(0)?,
+            through_message_id: r.get(1)?,
+            summary: r.get(2)?,
+            model: r.get(3)?,
+            cost_usd: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?
+    .collect()
+}
+
+/// What a compaction folds in, for the summarizer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub conversation_id: i64,
+    /// The summary to update; None for the first compaction.
+    pub previous_summary: Option<String>,
+    /// The last message the previous compaction summarized; 0 for none.
+    pub previous_through: i64,
+    /// The messages to fold in, written out for the summarizer.
+    pub transcript: String,
+    /// The last of them: later turns start after it.
+    pub through_message_id: i64,
+}
+
+/// What to fold in, now that the conversation is `threshold` tokens long;
+/// None when there is nothing to fold (its turns since the last compaction
+/// all have to be kept).
+pub fn plan(
+    conn: &Connection,
+    conversation_id: i64,
+    threshold: u64,
+) -> rusqlite::Result<Option<Plan>> {
+    let previous = latest(conn, conversation_id)?;
+    let previous_through = previous.as_ref().map_or(0, |c| c.through_message_id);
+    let messages = crate::chat::history_from(conn, conversation_id, previous_through)?;
+    let sizes: Vec<(bool, u64)> = messages
+        .iter()
+        .map(|(_, m)| (m.role == "user", tokens(m)))
+        .collect();
+    let Some(cut) = cut(&sizes, threshold) else {
+        return Ok(None);
+    };
+    let times: HashMap<i64, i64> = conn
+        .prepare("SELECT id, created_at FROM messages WHERE conversation_id = ?1 AND id > ?2")?
+        .query_map(params![conversation_id, previous_through], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let folded = &messages[..cut];
+    Ok(Some(Plan {
+        conversation_id,
+        previous_summary: previous.map(|c| c.summary),
+        previous_through,
+        transcript: transcript(folded, &times),
+        through_message_id: folded.last().map_or(previous_through, |(id, _)| *id),
+    }))
+}
+
+/// A message's size in tokens, roughly.
+fn tokens(m: &Message) -> u64 {
+    let chars = m.content.as_deref().map_or(0, str::len)
+        + m.tool_calls.as_ref().map_or(0, |calls| {
+            calls
+                .iter()
+                .map(|c| c.function.name.len() + c.function.arguments.len())
+                .sum()
+        });
+    chars as u64 / CHARS_PER_TOKEN + 4
+}
+
+/// Where the kept turns start, given each message's (is a user message,
+/// tokens): at least the last turn, up to [`MIN_TAIL_TURNS`] while they fit
+/// in half the threshold, more while they fit in a quarter. None if that
+/// keeps everything.
+pub fn cut(sizes: &[(bool, u64)], threshold: u64) -> Option<usize> {
+    let starts: Vec<usize> = (0..sizes.len()).filter(|&i| sizes[i].0).collect();
+    let mut start = *starts.last()?;
+    let size_from = |i: usize| sizes[i..].iter().map(|(_, t)| t).sum::<u64>();
+    for (turns, &earlier) in starts.iter().rev().enumerate().skip(1) {
+        let size = size_from(earlier);
+        if size <= threshold / 4 || (turns < MIN_TAIL_TURNS && size <= threshold / 2) {
+            start = earlier;
+        } else {
+            break;
+        }
+    }
+    (start > 0).then_some(start)
+}
+
+/// The messages to fold in, as the summarizer reads them.
+fn transcript(messages: &[(i64, Message)], times: &HashMap<i64, i64>) -> String {
+    let mut out = String::new();
+    for (id, m) in messages {
+        let text = m.content.as_deref().unwrap_or("").trim();
+        match m.role.as_str() {
+            "user" => {
+                let when = times
+                    .get(id)
+                    .map(|t| format!(" ({})", local_time(*t)))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "USER{when}:\n{}\n\n",
+                    shorten(text, MESSAGE_CHARS)
+                ));
+            }
+            "assistant" => {
+                if !text.is_empty() {
+                    out.push_str(&format!("NUO:\n{}\n\n", shorten(text, MESSAGE_CHARS)));
+                }
+                for c in m.tool_calls.iter().flatten() {
+                    out.push_str(&format!(
+                        "NUO CALLED {}: {}\n\n",
+                        c.function.name,
+                        shorten(&c.function.arguments, TOOL_ARGUMENTS_CHARS)
+                    ));
+                }
+            }
+            _ => out.push_str(&format!(
+                "RESULT:\n{}\n\n",
+                shorten(text, TOOL_RESULT_CHARS)
+            )),
+        }
+    }
+    if out.len() > TRANSCRIPT_CHARS {
+        let head = floor(&out, TRANSCRIPT_CHARS / 8);
+        let tail = ceil(&out, out.len() - (TRANSCRIPT_CHARS - head.len()));
+        out = format!(
+            "{head}\n[… messages left out: too long to summarize at once …]\n\n{}",
+            &out[tail..]
+        );
+    }
+    out
+}
+
+/// `text`, its middle cut out if longer than `max` bytes.
+fn shorten(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let head = floor(text, max * 2 / 3);
+    let tail = ceil(text, text.len() - max / 3);
+    format!("{head} […] {}", &text[tail..])
+}
+
+/// The longest start of `text` at most `max` bytes, on a character boundary.
+fn floor(text: &str, max: usize) -> &str {
+    let mut i = max.min(text.len());
+    while !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    &text[..i]
+}
+
+/// The first character boundary at or after `i`.
+fn ceil(text: &str, mut i: usize) -> usize {
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+fn local_time(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%a %Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// What a finished summary is stored with.
+#[derive(Debug, Clone)]
+pub struct Summary {
+    pub text: String,
+    pub model: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cost_usd: f64,
+}
+
+/// What [`finish`] needs besides the summary.
+#[derive(Debug, Clone)]
+pub struct Context<'a> {
+    /// Today, as the system prompt writes it.
+    pub today: &'a str,
+    /// Nuo's own skills, by name, with their instructions as `load_skill`
+    /// gives them: those the conversation loaded are kept word for word.
+    pub skills: &'a [(String, String)],
+    /// Characters of memories and the user's skills kept word for word.
+    pub keep_chars: usize,
+}
+
+/// Store the compaction `plan` was for, with its `summary`, and what the
+/// model knows after it; false (nothing stored) if the conversation
+/// changed since the plan was made: it was compacted already, or deleted.
+pub fn finish(
+    conn: &Connection,
+    plan: &Plan,
+    summary: &Summary,
+    cx: &Context<'_>,
+) -> rusqlite::Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let id = plan.conversation_id;
+    let still = latest(&tx, id)?.map_or(0, |c| c.through_message_id) == plan.previous_through
+        && crate::chat::exists(&tx, id)?;
+    if !still {
+        return Ok(false);
+    }
+    let memories = crate::memory::list(&tx)?;
+    let user_skills = crate::user_skills::list(&tx)?;
+    let proposals = crate::proposals::of_conversation(&tx, id)?;
+    let known = crate::chat::frozen(&tx, id)?
+        .map(|(_, k)| k)
+        .unwrap_or_default();
+    let loaded = crate::chat::loaded_skills(&tx, id)?;
+    let uses = uses(&tx, id)?;
+    let in_tail = |u: &Use| uses.get(u).is_some_and(|at| *at > plan.through_message_id);
+
+    // Memories it read and user's skills it loaded that still read as it
+    // saw them, most recently used first, word for word while they fit.
+    // Pinned memories are written out in full anyway.
+    let mut candidates: Vec<(i64, Use, usize, Kept)> = Vec::new();
+    for m in &memories {
+        let seen = known.memories.get(&m.id).and_then(|k| k.text.as_deref());
+        let u = Use::Memory(m.id);
+        if !m.pinned && seen == Some(digest(&m.text).as_str()) && !in_tail(&u) {
+            let at = uses.get(&u).copied().unwrap_or(0);
+            candidates.push((at, u, m.text.len(), Kept::Memory(m)));
+        }
+    }
+    for s in &user_skills {
+        let seen = known
+            .skills
+            .get(&s.id)
+            .and_then(|k| k.instructions.as_deref());
+        let u = Use::Skill(s.name.clone());
+        if seen == Some(digest(&s.instructions).as_str()) && !in_tail(&u) {
+            let at = uses.get(&u).copied().unwrap_or(0);
+            candidates.push((at, u, s.instructions.len(), Kept::Skill(s)));
+        }
+    }
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let mut used = 0;
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for (_, _, size, k) in candidates {
+        if used + size <= cx.keep_chars {
+            used += size;
+            kept.push(k);
+        } else {
+            dropped.push(k);
+        }
+    }
+
+    let mut text = format!(
+        "[System: The start of this conversation was summarized to keep it short. This \
+         summary replaces those messages for you; the user still sees them all. To read them \
+         word for word, use read_conversation with conversation_id {id} (they end at message \
+         {}).]\n\n{}",
+        plan.through_message_id,
+        summary.text.trim()
+    );
+    let files = files(&tx, id)?;
+    if !files.is_empty() {
+        text.push_str(
+            "\n\n## Files in this conversation\nPython finds them in /work/data; open one with \
+             read_file.\n",
+        );
+        for f in &files {
+            text.push_str(&format!("- {f}\n"));
+        }
+    }
+    text.push_str(&now_section(cx.today, &memories, &user_skills, &proposals));
+    let system: Vec<&(String, String)> = cx
+        .skills
+        .iter()
+        .filter(|(name, _)| loaded.contains(name) && !in_tail(&Use::Skill(name.clone())))
+        .collect();
+    let kept_skills: Vec<&UserSkill> = kept
+        .iter()
+        .filter_map(|k| match k {
+            Kept::Skill(s) => Some(*s),
+            Kept::Memory(_) => None,
+        })
+        .collect();
+    if !system.is_empty() || !kept_skills.is_empty() {
+        text.push_str("\n\n## Skills you loaded (still loaded: follow them)");
+        for (name, instructions) in &system {
+            text.push_str(&format!("\n\n### {name}\n{}", instructions.trim()));
+        }
+        for s in &kept_skills {
+            text.push_str(&format!(
+                "\n\n### {} (the user's skill, which you wrote with them)\n{}",
+                s.name,
+                s.instructions.trim()
+            ));
+        }
+    }
+    let kept_memories: Vec<&Memory> = kept
+        .iter()
+        .filter_map(|k| match k {
+            Kept::Memory(m) => Some(*m),
+            Kept::Skill(_) => None,
+        })
+        .collect();
+    if !kept_memories.is_empty() {
+        text.push_str("\n\n## Memories you read");
+        for m in &kept_memories {
+            text.push_str(&format!(
+                "\n\n### Memory {} ({})\n{}",
+                m.id,
+                m.summary,
+                m.text.trim()
+            ));
+        }
+    }
+    if !dropped.is_empty() {
+        text.push_str(
+            "\n\n## Read again when needed\nYou used these earlier; they are too long to keep \
+             here. Read or load one again before relying on it.\n",
+        );
+        for k in &dropped {
+            text.push_str(&match k {
+                Kept::Memory(m) => format!("- Memory {} ({}): read_memory\n", m.id, m.summary),
+                Kept::Skill(s) => format!("- Skill {}: load_skill\n", s.name),
+            });
+        }
+    }
+    let checkpoint = format!("{}\n\n[End of summary]", text.trim_end());
+
+    // What it knows now is what the checkpoint says, plus what it read in
+    // the turns kept: notes from here on say what changed since.
+    let mut next = known.clone();
+    next.date = cx.today.to_string();
+    next.memories = memories
+        .iter()
+        .map(|m| {
+            let text = if m.pinned || kept_memories.iter().any(|k| k.id == m.id) {
+                Some(digest(&m.text))
+            } else if in_tail(&Use::Memory(m.id)) {
+                known.memories.get(&m.id).and_then(|k| k.text.clone())
+            } else {
+                None
+            };
+            (
+                m.id,
+                KnownMemory {
+                    summary: m.summary.clone(),
+                    text,
+                },
+            )
+        })
+        .collect();
+    next.skills = user_skills
+        .iter()
+        .map(|s| {
+            let instructions = if kept_skills.iter().any(|k| k.id == s.id) {
+                Some(digest(&s.instructions))
+            } else if in_tail(&Use::Skill(s.name.clone())) {
+                known.skills.get(&s.id).and_then(|k| k.instructions.clone())
+            } else {
+                None
+            };
+            (
+                s.id,
+                KnownSkill {
+                    name: s.name.clone(),
+                    description: s.description.clone(),
+                    instructions,
+                },
+            )
+        })
+        .collect();
+    for p in &proposals {
+        next.proposals.insert(p.id, p.status.clone());
+    }
+
+    tx.execute(
+        "INSERT INTO compactions (conversation_id, through_message_id, summary, checkpoint, model,
+                                  prompt_tokens, completion_tokens, cost_usd, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            plan.through_message_id,
+            summary.text.trim(),
+            checkpoint,
+            summary.model,
+            summary.prompt_tokens as i64,
+            summary.completion_tokens as i64,
+            summary.cost_usd,
+            chrono::Utc::now().timestamp_millis(),
+        ],
+    )?;
+    tx.execute(
+        "UPDATE conversations SET known = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&next).expect("plain data")],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// A memory or a skill, as tool calls name it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Use {
+    Memory(i64),
+    Skill(String),
+}
+
+enum Kept<'a> {
+    Memory(&'a Memory),
+    Skill(&'a UserSkill),
+}
+
+/// The last message in which the model read or wrote each memory, or
+/// loaded or wrote each skill.
+fn uses(conn: &Connection, id: i64) -> rusqlite::Result<HashMap<Use, i64>> {
+    let mut out = HashMap::new();
+    for (message_id, m) in crate::chat::history_from(conn, id, 0)? {
+        for c in m.tool_calls.iter().flatten() {
+            let args: serde_json::Value =
+                serde_json::from_str(&c.function.arguments).unwrap_or_default();
+            let u = match c.function.name.as_str() {
+                "read_memory" | "write_memory" => args["id"]
+                    .as_i64()
+                    .or_else(|| args["id"].as_str().and_then(|s| s.trim().parse().ok()))
+                    .map(Use::Memory),
+                "load_skill" | "write_skill" => args["name"]
+                    .as_str()
+                    .map(|n| Use::Skill(n.trim().to_lowercase())),
+                _ => None,
+            };
+            if let Some(u) = u {
+                out.insert(u, message_id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The newest version of each of the conversation's files, oldest first,
+/// as the checkpoint lists them.
+fn files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(
+        "SELECT name, length(bytes), uploaded, created_at FROM files WHERE id IN
+           (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
+         ORDER BY id",
+    )?
+    .query_map([id], |r| {
+        let (name, size, uploaded, at): (String, i64, bool, i64) =
+            (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+        Ok(format!(
+            "{name} ({}), {} {}",
+            crate::chat::human_size(size as usize),
+            if uploaded {
+                "sent by the user"
+            } else {
+                "made by you"
+            },
+            local_time(at)
+        ))
+    })?
+    .collect()
+}
+
+/// What is true now that the system prompt may say otherwise.
+fn now_section(
+    today: &str,
+    memories: &[Memory],
+    skills: &[UserSkill],
+    proposals: &[crate::proposals::Proposal],
+) -> String {
+    let mut out = format!(
+        "\n\n## Now\nToday is {today}. What follows is current as of this summary and replaces \
+         what the system prompt lists; notes in the messages below are older."
+    );
+    let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
+    if !pinned.is_empty() {
+        out.push_str("\n\nPinned memories:");
+        for m in pinned {
+            out.push_str(&format!(
+                "\nMemory {} ({}):\n{}\n",
+                m.id,
+                m.summary,
+                m.text.trim()
+            ));
+        }
+    }
+    if !listed.is_empty() {
+        out.push_str("\n\nOther memories (id: summary). Read one in full with read_memory when it's relevant:");
+        for m in listed {
+            out.push_str(&format!("\n- {}: {}", m.id, m.summary));
+        }
+    }
+    if !skills.is_empty() {
+        out.push_str("\n\nThe user's skills (name: when to use it):");
+        for s in skills {
+            out.push_str(&format!("\n- {}: {}", s.name, s.description));
+        }
+    }
+    if !proposals.is_empty() {
+        out.push_str("\n\nYour proposals in this conversation:");
+        for p in proposals {
+            out.push_str(&format!(
+                "\n- \"{}\": {}",
+                p.summary,
+                crate::proposals::meaning(&p.status)
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cut_keeps_the_last_turn_and_more_while_they_fit() {
+        let turn = |user: u64, rest: &[u64]| {
+            let mut v = vec![(true, user)];
+            v.extend(rest.iter().map(|t| (false, *t)));
+            v
+        };
+        // Five turns of 10 tokens each (user 2, answer 8), threshold 100:
+        // a quarter (25) holds two turns, half (50) up to three.
+        let sizes: Vec<_> = (0..5).flat_map(|_| turn(2, &[8])).collect();
+        assert_eq!(cut(&sizes, 100), Some(4));
+        // A bigger threshold keeps more, but never everything.
+        assert_eq!(cut(&sizes, 1000), None);
+        assert_eq!(cut(&sizes, 160), Some(2));
+        // A huge last turn is kept alone; one before it that doesn't fit is folded.
+        let mut sizes: Vec<_> = (0..3).flat_map(|_| turn(2, &[8])).collect();
+        sizes.extend(turn(2, &[500]));
+        assert_eq!(cut(&sizes, 100), Some(6));
+        // Only one turn: nothing to fold.
+        assert_eq!(cut(&turn(2, &[500, 500]), 100), None);
+        assert_eq!(cut(&[], 100), None);
+    }
+
+    #[test]
+    fn long_text_is_cut_in_the_middle_on_character_boundaries() {
+        let text = "é".repeat(100);
+        let short = shorten(&text, 50);
+        assert!(short.starts_with('é') && short.ends_with('é'), "{short}");
+        assert!(short.contains(" […] "));
+        assert!(short.len() < 60);
+        assert_eq!(shorten("short", 50), "short");
+    }
+
+    use crate::{
+        agent::{StopReason, Turn},
+        chat::{Frozen, history, save_turn},
+        gateway::{FunctionCall, ToolCall},
+        memory::By,
+        notes::{Known, Seen},
+    };
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        for m in crate::chat::MIGRATIONS {
+            c.execute_batch(m).unwrap();
+        }
+        c
+    }
+
+    fn call(id: &str, name: &str, args: serde_json::Value) -> Message {
+        Message {
+            annotations: None,
+            parts: None,
+            reasoning: None,
+            role: "assistant".into(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: id.into(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: name.into(),
+                    arguments: args.to_string(),
+                },
+            }]),
+            tool_call_id: None,
+            reasoning_details: None,
+        }
+    }
+
+    fn said(text: &str) -> Message {
+        Message {
+            content: Some(text.into()),
+            tool_calls: None,
+            ..call("", "", serde_json::Value::Null)
+        }
+    }
+
+    fn turn(messages: Vec<Message>, seen: Vec<Seen>, skills_loaded: &[&str]) -> Turn {
+        Turn {
+            reply: messages.last().and_then(|m| m.content.clone()),
+            messages,
+            stop: StopReason::Done,
+            trace: vec![],
+            usage: Default::default(),
+            files: vec![],
+            skills_loaded: skills_loaded.iter().map(|s| s.to_string()).collect(),
+            proposals: vec![],
+            memory_versions: vec![],
+            skill_versions: vec![],
+            seen,
+            file_texts: vec![],
+        }
+    }
+
+    /// One turn of conversation `id` (None: a new one), saved as `start_turn` does.
+    fn chat(c: &Connection, id: Option<i64>, message: &str, t: Turn) -> i64 {
+        let today = "Monday 2026-12-14";
+        let (prompt, known) = match id.and_then(|id| crate::chat::frozen(c, id).unwrap()) {
+            Some(f) => f,
+            None => (
+                "prompt".to_string(),
+                Known::at_start(
+                    today,
+                    &crate::memory::list(c).unwrap(),
+                    &crate::user_skills::list(c).unwrap(),
+                    &[],
+                ),
+            ),
+        };
+        let (note, known) = known.note(
+            today,
+            &crate::memory::list(c).unwrap(),
+            &crate::user_skills::list(c).unwrap(),
+            &[],
+        );
+        let frozen = Frozen {
+            system_prompt: prompt,
+            known,
+            note,
+        };
+        save_turn(c, id, message, false, &[], None, "m", 0, &t, &frozen)
+            .unwrap()
+            .conversation_id
+    }
+
+    fn summary(text: &str) -> Summary {
+        Summary {
+            text: text.into(),
+            model: "p/cheap".into(),
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            cost_usd: 0.01,
+        }
+    }
+
+    fn memory(c: &Connection, text: &str, summary: &str, pinned: bool) -> Memory {
+        crate::memory::write(
+            c,
+            None,
+            crate::memory::Edit {
+                text: Some(text.into()),
+                summary: Some(summary.into()),
+                pinned: Some(pinned),
+            },
+            By::user(),
+            0,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// A conversation that pinned, read, loaded and deleted things, then
+    /// chatted on: returns its id and the read memory and loaded skill.
+    fn long_conversation(c: &Connection) -> (i64, Memory, UserSkill) {
+        memory(c, "Ana, 34, lives in Lisbon.", "Who the user is", true);
+        let payslip = memory(
+            c,
+            "Gross on line 3, net on line 9.",
+            "Payslip layout",
+            false,
+        );
+        let old = memory(c, "Likes trains.", "Travel", false);
+        let (skill, _) = crate::user_skills::write(
+            c,
+            None,
+            crate::user_skills::Edit {
+                name: Some("budget_review".into()),
+                description: Some("The monthly budget review".into()),
+                instructions: Some("Start with the biggest category.".into()),
+            },
+            &["finance"],
+            By::user(),
+            0,
+        )
+        .unwrap();
+        let id = chat(
+            c,
+            None,
+            "Plan my Lisbon trip",
+            turn(
+                vec![
+                    call("c1", "read_memory", serde_json::json!({"id": payslip.id})),
+                    Message::tool_result("c1", "{\"text\":\"Gross on line 3, net on line 9.\"}"),
+                    said("Trains or flights?"),
+                ],
+                vec![Seen::Read {
+                    id: payslip.id,
+                    summary: payslip.summary.clone(),
+                    text: digest(&payslip.text),
+                }],
+                &[],
+            ),
+        );
+        chat(
+            c,
+            Some(id),
+            "Flights, and review my budget",
+            turn(
+                vec![
+                    call(
+                        "c2",
+                        "load_skill",
+                        serde_json::json!({"name": "budget_review"}),
+                    ),
+                    Message::tool_result("c2", "The user's skill budget_review"),
+                    call("c3", "load_skill", serde_json::json!({"name": "finance"})),
+                    Message::tool_result("c3", "Finance instructions"),
+                    said("Flights it is. Your budget: food is the biggest."),
+                ],
+                vec![Seen::SkillLoaded {
+                    id: skill.id,
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    instructions: digest(&skill.instructions),
+                }],
+                &["finance"],
+            ),
+        );
+        crate::memory::delete(c, old.id, By::user(), 0).unwrap();
+        for (ask, answer) in [
+            ("Which dates?", "The 3rd to the 9th of May."),
+            ("Budget for it?", "About 800 EUR."),
+            ("Book it", "I can't book, but here are the links."),
+        ] {
+            chat(c, Some(id), ask, turn(vec![said(answer)], vec![], &[]));
+        }
+        (id, payslip, skill)
+    }
+
+    fn cx<'a>(skills: &'a [(String, String)], keep_chars: usize) -> Context<'a> {
+        Context {
+            today: "Tuesday 2026-12-15",
+            skills,
+            keep_chars,
+        }
+    }
+
+    #[test]
+    fn a_compacted_conversation_starts_from_its_checkpoint() {
+        let c = db();
+        let (id, payslip, skill) = long_conversation(&c);
+        let before = history(&c, id).unwrap();
+        // Tiny turns: a threshold of 40 tokens keeps the last one or two.
+        let plan = plan(&c, id, 40).unwrap().unwrap();
+        assert_eq!(
+            (plan.previous_summary.as_deref(), plan.previous_through),
+            (None, 0)
+        );
+        assert!(plan.transcript.starts_with("USER ("), "{}", plan.transcript);
+        assert!(plan.transcript.contains("Plan my Lisbon trip"));
+        assert!(plan.transcript.contains("NUO CALLED read_memory"));
+        assert!(plan.transcript.contains("RESULT:\n{\"text\""));
+        assert!(
+            !plan.transcript.contains("Book it"),
+            "the last turn is kept"
+        );
+
+        let skills = vec![("finance".to_string(), "Finance instructions.".to_string())];
+        assert!(
+            finish(
+                &c,
+                &plan,
+                &summary("## What the user wants\n- A trip."),
+                &cx(&skills, 10_000)
+            )
+            .unwrap()
+        );
+
+        let after = history(&c, id).unwrap();
+        assert!(after.len() < before.len());
+        assert_eq!(
+            after.last(),
+            before.last(),
+            "the kept turns are as they were"
+        );
+        let first = after[0].content.as_deref().unwrap();
+        assert_eq!(after[0].role, "user");
+        assert!(
+            first.starts_with("[System: The start of this conversation was summarized"),
+            "{first}"
+        );
+        assert!(first.contains(&format!("read_conversation with conversation_id {id}")));
+        assert!(first.contains("## What the user wants\n- A trip."));
+        assert!(first.contains("Today is Tuesday 2026-12-15."));
+        assert!(
+            first.contains(
+                "Pinned memories:\nMemory 1 (Who the user is):\nAna, 34, lives in Lisbon."
+            )
+        );
+        assert!(first.contains("- 2: Payslip layout"));
+        assert!(
+            !first.contains("Travel"),
+            "a deleted memory isn't listed: {first}"
+        );
+        assert!(first.contains("- budget_review: The monthly budget review"));
+        assert!(first.contains("### finance\nFinance instructions."));
+        assert!(first.contains("### budget_review (the user's skill, which you wrote with them)\nStart with the biggest category."));
+        assert!(first.contains("### Memory 2 (Payslip layout)\nGross on line 3, net on line 9."));
+        assert!(!first.contains("Read again"), "{first}");
+        assert!(!first.contains("## Files"), "no files: {first}");
+        // The kept user message follows the checkpoint, as sent before.
+        let kept = before
+            .iter()
+            .find(|m| m.role == "user" && first.ends_with(m.content.as_deref().unwrap()));
+        assert!(kept.is_some(), "{first}");
+        assert!(first.contains("[End of summary]\n\n"));
+
+        // What it knows is what it was told: nothing to note on the next turn.
+        let (_, known) = crate::chat::frozen(&c, id).unwrap().unwrap();
+        assert_eq!(known.date, "Tuesday 2026-12-15");
+        assert_eq!(
+            known.memories[&payslip.id].text,
+            Some(digest(&payslip.text))
+        );
+        assert_eq!(
+            known.skills[&skill.id].instructions,
+            Some(digest(&skill.instructions))
+        );
+        let (note, _) = known.note(
+            "Tuesday 2026-12-15",
+            &crate::memory::list(&c).unwrap(),
+            &crate::user_skills::list(&c).unwrap(),
+            &[],
+        );
+        assert_eq!(note, None);
+
+        // The app sees it, with its cost.
+        let listed = of_conversation(&c, id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].through_message_id, plan.through_message_id);
+        assert_eq!(listed[0].summary, "## What the user wants\n- A trip.");
+        let all = crate::chat::list(&c).unwrap();
+        assert!((all[0].cost_usd - 0.01).abs() < 1e-9, "{}", all[0].cost_usd);
+
+        // A plan made before this compaction is stale now.
+        assert!(
+            !finish(
+                &c,
+                &plan,
+                &summary("## What the user wants\n- Again."),
+                &cx(&skills, 10_000)
+            )
+            .unwrap()
+        );
+
+        // The next compaction updates this summary with what came since.
+        for (ask, answer) in [
+            ("Hotel?", "Near the river."),
+            ("Price?", "90 EUR a night."),
+            ("Thanks", "Enjoy!"),
+        ] {
+            chat(&c, Some(id), ask, turn(vec![said(answer)], vec![], &[]));
+        }
+        let next = super::plan(&c, id, 40).unwrap().unwrap();
+        assert_eq!(
+            next.previous_summary.as_deref(),
+            Some("## What the user wants\n- A trip.")
+        );
+        assert_eq!(next.previous_through, plan.through_message_id);
+        assert!(
+            !next.transcript.contains("Plan my Lisbon trip"),
+            "{}",
+            next.transcript
+        );
+        assert!(next.transcript.contains("Hotel?"));
+        assert!(
+            finish(
+                &c,
+                &next,
+                &summary("## What the user wants\n- A trip, hotel too."),
+                &cx(&skills, 10_000)
+            )
+            .unwrap()
+        );
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(first.contains("hotel too"), "{first}");
+        assert!(
+            !first.contains("- A trip.\n"),
+            "only the latest checkpoint: {first}"
+        );
+    }
+
+    #[test]
+    fn memories_and_skills_past_the_budget_are_listed_to_read_again() {
+        let c = db();
+        let (id, payslip, skill) = long_conversation(&c);
+        let plan = plan(&c, id, 40).unwrap().unwrap();
+        // Room for the skill's instructions (used last) but not the memory too.
+        let skills = vec![];
+        assert!(
+            finish(
+                &c,
+                &plan,
+                &summary("## What the user wants\n- A trip."),
+                &cx(&skills, skill.instructions.len())
+            )
+            .unwrap()
+        );
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(
+            first.contains("### budget_review (the user's skill"),
+            "{first}"
+        );
+        assert!(!first.contains("### Memory 2"), "{first}");
+        assert!(first.contains("## Read again when needed"), "{first}");
+        assert!(
+            first.contains("- Memory 2 (Payslip layout): read_memory"),
+            "{first}"
+        );
+        let (_, known) = crate::chat::frozen(&c, id).unwrap().unwrap();
+        assert_eq!(
+            known.memories[&payslip.id].text, None,
+            "it must read it again"
+        );
+        assert!(known.skills[&skill.id].instructions.is_some());
+        // Nothing kept at all: both listed.
+        let c = db();
+        let (id, _, _) = long_conversation(&c);
+        let plan = super::plan(&c, id, 40).unwrap().unwrap();
+        assert!(
+            finish(
+                &c,
+                &plan,
+                &summary("## What the user wants\nNone."),
+                &cx(&skills, 0)
+            )
+            .unwrap()
+        );
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(
+            first.contains("- Skill budget_review: load_skill"),
+            "{first}"
+        );
+        assert!(
+            first.contains("- Memory 2 (Payslip layout): read_memory"),
+            "{first}"
+        );
+        assert!(!first.contains("## Skills you loaded"), "{first}");
+    }
+
+    #[test]
+    fn a_memory_changed_since_it_was_read_is_not_kept_as_it_was() {
+        let c = db();
+        let (id, payslip, _) = long_conversation(&c);
+        crate::memory::write(
+            &c,
+            Some(payslip.id),
+            crate::memory::Edit {
+                text: Some("Net on line 10 now.".into()),
+                summary: None,
+                pinned: None,
+            },
+            By::user(),
+            1,
+        )
+        .unwrap();
+        // The next turn is told it changed, which is what it knows then.
+        chat(
+            &c,
+            Some(id),
+            "Anything else?",
+            turn(vec![said("No.")], vec![], &[]),
+        );
+        let plan = plan(&c, id, 40).unwrap().unwrap();
+        assert!(
+            finish(
+                &c,
+                &plan,
+                &summary("## What the user wants\nNone."),
+                &cx(&[], 10_000)
+            )
+            .unwrap()
+        );
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(!first.contains("line 9"), "{first}");
+        assert!(!first.contains("### Memory 2"), "{first}");
+        assert!(first.contains("- 2: Payslip layout"), "{first}");
+    }
+
+    #[test]
+    fn files_are_listed_once_each_newest_version() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(&crate::chat::MIGRATIONS.join(";\n"))
+            .unwrap();
+        c.execute_batch(
+            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (1, 't', 0, 0);
+             INSERT INTO turns (id, conversation_id, model, stop, started_at, finished_at, model_calls,
+                                prompt_tokens, completion_tokens, cost_usd, trace)
+             VALUES (1, 1, 'm', 'done', 0, 0, 1, 1, 1, 0, '[]');
+             INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at, uploaded)
+             VALUES (1, 1, 'receipt.jpg', 'image/jpeg', x'0102', 0, 1),
+                    (1, 1, 'budget.csv', 'text/csv', x'01', 0, 0),
+                    (1, 1, 'budget.csv', 'text/csv', x'010203', 0, 0);",
+        )
+        .unwrap();
+        let lines = files(&c, 1).unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("receipt.jpg (2 bytes), sent by the user"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("budget.csv (3 bytes), made by you"),
+            "{lines:?}"
+        );
+    }
+}

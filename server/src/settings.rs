@@ -1,5 +1,6 @@
 //! Settings the phone sets: the OpenRouter API key, the models the agent
-//! uses and how hard each reasons, and the user's main currency. They live in their own vault, so the key is encrypted at rest and
+//! uses and how hard each reasons, when long conversations are compacted,
+//! and the user's main currency. They live in their own vault, so the key is encrypted at rest and
 //! in memory only while the vaults are unlocked. The server's config file
 //! sets neither.
 
@@ -24,6 +25,20 @@ const READING_MODEL: &str = "reading_model";
 const READING_REASONING: &str = "reading_reasoning";
 const TRANSCRIPTION_MODEL: &str = "transcription_model";
 const CURRENCY: &str = "currency";
+const COMPACTION_MODEL: &str = "compaction_model";
+const COMPACTION_REASONING: &str = "compaction_reasoning";
+const COMPACTION_TOKENS: &str = "compaction_tokens";
+
+/// Compaction's threshold when none is set (see `compaction`): high enough
+/// that a compacted conversation (about 25 to 35K tokens) has room for many
+/// turns before the next, low enough that models still recall it well and
+/// each call stays cheap.
+pub const DEFAULT_COMPACTION_TOKENS: u64 = 60_000;
+/// The lowest threshold: below it, what compaction keeps (the fixed prompt,
+/// the summary, recent turns) would come close to filling it again.
+pub const MIN_COMPACTION_TOKENS: u64 = 16_000;
+/// The highest: above the largest context windows models have.
+pub const MAX_COMPACTION_TOKENS: u64 = 2_000_000;
 
 /// The main currency when none is set.
 pub const DEFAULT_CURRENCY: &str = "EUR";
@@ -59,6 +74,13 @@ pub struct Settings {
     pub reading_reasoning: Option<String>,
     /// The currency totals are shown and reported in; EUR if unset.
     pub currency: Option<String>,
+    /// The model that summarizes long conversations; the title model if
+    /// unset, then the chat model.
+    pub compaction_model: Option<String>,
+    pub compaction_reasoning: Option<String>,
+    /// How long (in tokens) a conversation gets before its earlier messages
+    /// are summarized: [`DEFAULT_COMPACTION_TOKENS`] if unset, 0 for never.
+    pub compaction_tokens: Option<u64>,
 }
 
 impl Settings {
@@ -73,6 +95,20 @@ impl Settings {
             .as_deref()
             .or(self.title_model.as_deref())
             .or(self.chat_model.as_deref())
+    }
+
+    /// The model conversations are summarized with, falling back as
+    /// [`Settings::compaction_model`] says.
+    pub fn compaction_model_id(&self) -> Option<&str> {
+        self.compaction_model
+            .as_deref()
+            .or(self.title_model.as_deref())
+            .or(self.chat_model.as_deref())
+    }
+
+    /// The compaction threshold in tokens; 0 when compaction is off.
+    pub fn compaction_tokens(&self) -> u64 {
+        self.compaction_tokens.unwrap_or(DEFAULT_COMPACTION_TOKENS)
     }
 
     /// The model files are read with, falling back as [`Settings::reading_model`] says.
@@ -96,6 +132,10 @@ pub struct SettingsView {
     pub reading_reasoning: Option<String>,
     /// Always set: EUR unless the user chose another.
     pub currency: String,
+    pub compaction_model: Option<String>,
+    pub compaction_reasoning: Option<String>,
+    /// Always set: the default unless the user chose another; 0 is off.
+    pub compaction_tokens: u64,
 }
 
 impl Settings {
@@ -112,6 +152,9 @@ impl Settings {
             search_reasoning: self.search_reasoning.clone(),
             reading_reasoning: self.reading_reasoning.clone(),
             currency: self.currency().to_string(),
+            compaction_model: self.compaction_model.clone(),
+            compaction_reasoning: self.compaction_reasoning.clone(),
+            compaction_tokens: self.compaction_tokens(),
         }
     }
 }
@@ -122,7 +165,8 @@ impl Settings {
 /// With no title model set, changing the chat model changes the title model
 /// too, so it clears the title level as well; the same goes for the search
 /// model, which falls back to the title model, then the chat model, and the
-/// reading model, which falls back to the chat model.
+/// reading model, which falls back to the chat model, and the compaction
+/// model, which falls back like the search model.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsChange {
@@ -149,6 +193,14 @@ pub struct SettingsChange {
     /// Three letters; `null` goes back to EUR.
     #[serde(default, deserialize_with = "present")]
     pub currency: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub compaction_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub compaction_reasoning: Option<Option<String>>,
+    /// Tokens, from [`MIN_COMPACTION_TOKENS`] to [`MAX_COMPACTION_TOKENS`],
+    /// or 0 for never; `null` goes back to the default.
+    #[serde(default, deserialize_with = "present")]
+    pub compaction_tokens: Option<Option<u64>>,
 }
 
 /// Tells a field set to `null` (Some(None)) from one left out (None).
@@ -180,6 +232,10 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         reading_reasoning: get(conn, READING_REASONING)?,
         transcription_model: get(conn, TRANSCRIPTION_MODEL)?,
         currency: get(conn, CURRENCY)?,
+        compaction_model: get(conn, COMPACTION_MODEL)?,
+        compaction_reasoning: get(conn, COMPACTION_REASONING)?,
+        // Written only by `apply`, as a number; anything else is the default.
+        compaction_tokens: get(conn, COMPACTION_TOKENS)?.and_then(|t| t.parse().ok()),
     })
 }
 
@@ -212,6 +268,15 @@ pub fn apply(
         && change.search_reasoning.is_none()
     {
         change.search_reasoning = Some(None);
+    }
+    let compaction_before = get(conn, COMPACTION_MODEL)?;
+    let compaction_after =
+        trimmed(&change.compaction_model).unwrap_or_else(|| compaction_before.clone());
+    if search_used(&compaction_after, &title_after, &chat_after)
+        != search_used(&compaction_before, &title_before, &chat_before)
+        && change.compaction_reasoning.is_none()
+    {
+        change.compaction_reasoning = Some(None);
     }
     let reading_before = get(conn, READING_MODEL)?;
     let reading_after = trimmed(&change.reading_model).unwrap_or_else(|| reading_before.clone());
@@ -268,6 +333,11 @@ pub fn apply(
             change.transcription_model,
             "transcription_model must be an OpenRouter model id",
         ),
+        (
+            COMPACTION_MODEL,
+            change.compaction_model,
+            "compaction_model must be an OpenRouter model id",
+        ),
     ] {
         if let Some(v) = value {
             let v = v.map(|m| m.trim().to_string());
@@ -298,6 +368,11 @@ pub fn apply(
             change.reading_reasoning,
             "reading_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
         ),
+        (
+            COMPACTION_REASONING,
+            change.compaction_reasoning,
+            "compaction_reasoning must be one of max, xhigh, high, medium, low, minimal, none",
+        ),
     ] {
         if let Some(v) = value {
             if v.as_deref()
@@ -318,6 +393,16 @@ pub fn apply(
             ));
         }
         writes.push((CURRENCY, c));
+    }
+    if let Some(t) = change.compaction_tokens {
+        if t.is_some_and(|t| {
+            t != 0 && !(MIN_COMPACTION_TOKENS..=MAX_COMPACTION_TOKENS).contains(&t)
+        }) {
+            return Err(SettingsError::Invalid(
+                "compaction_tokens must be 0 (never) or from 16000 to 2000000",
+            ));
+        }
+        writes.push((COMPACTION_TOKENS, t.map(|t| t.to_string())));
     }
     let tx = conn.unchecked_transaction()?;
     for (name, value) in writes {
@@ -370,6 +455,84 @@ mod tests {
     }
 
     #[test]
+    fn compaction_has_a_default_threshold_that_can_be_changed_or_turned_off() {
+        let c = db();
+        assert_eq!(
+            load(&c).unwrap().compaction_tokens(),
+            DEFAULT_COMPACTION_TOKENS
+        );
+        let s = apply(
+            &c,
+            change(serde_json::json!({"compaction_tokens": 120_000})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.view().compaction_tokens, 120_000);
+        for bad in [
+            serde_json::json!(15_999),
+            serde_json::json!(2_000_001),
+            serde_json::json!(-1),
+            serde_json::json!("60000"),
+        ] {
+            assert!(
+                serde_json::from_value::<SettingsChange>(
+                    serde_json::json!({"compaction_tokens": bad.clone()})
+                )
+                .map_err(|_| ())
+                .and_then(|ch| apply(&c, ch, 2).map_err(|_| ()))
+                .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(load(&c).unwrap().compaction_tokens(), 120_000);
+        let s = apply(&c, change(serde_json::json!({"compaction_tokens": 0})), 3).unwrap();
+        assert_eq!(s.compaction_tokens(), 0);
+        let s = apply(
+            &c,
+            change(serde_json::json!({"compaction_tokens": null})),
+            4,
+        )
+        .unwrap();
+        assert_eq!(s.compaction_tokens(), DEFAULT_COMPACTION_TOKENS);
+    }
+
+    #[test]
+    fn the_compaction_model_falls_back_like_the_search_model() {
+        let c = db();
+        let s = apply(
+            &c,
+            change(serde_json::json!({"chat_model": "p/big", "compaction_reasoning": "low"})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.compaction_model_id(), Some("p/big"));
+        // A title model changes the model used, so its level goes.
+        let s = apply(&c, change(serde_json::json!({"title_model": "p/small"})), 2).unwrap();
+        assert_eq!(
+            (s.compaction_model_id(), s.compaction_reasoning.as_deref()),
+            (Some("p/small"), None)
+        );
+        let s = apply(
+            &c,
+            change(serde_json::json!({"compaction_model": "p/cheap", "compaction_reasoning": "minimal"})),
+            3,
+        )
+        .unwrap();
+        assert_eq!(s.compaction_model_id(), Some("p/cheap"));
+        // Its own model set, the chat model changing leaves it be.
+        let s = apply(&c, change(serde_json::json!({"chat_model": "p/other"})), 4).unwrap();
+        assert_eq!(s.compaction_reasoning.as_deref(), Some("minimal"));
+        assert!(
+            apply(
+                &c,
+                change(serde_json::json!({"compaction_model": "no spaces"})),
+                5
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn the_main_currency_defaults_to_euros() {
         let c = db();
         assert_eq!(load(&c).unwrap().view().currency, "EUR");
@@ -414,6 +577,9 @@ mod tests {
                 search_reasoning: None,
                 reading_reasoning: None,
                 currency: "EUR".into(),
+                compaction_model: None,
+                compaction_reasoning: None,
+                compaction_tokens: DEFAULT_COMPACTION_TOKENS,
             }
         );
         let s = apply(
