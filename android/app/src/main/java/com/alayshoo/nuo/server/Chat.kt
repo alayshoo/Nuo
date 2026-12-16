@@ -111,8 +111,17 @@ data class Compaction(
     val createdAt: Long,
 )
 
-/** A whole conversation, as stored on the server, with the times its start was summarized, oldest first. */
-data class Conversation(val id: Long, val title: String, val exchanges: List<Exchange>, val compactions: List<Compaction> = emptyList())
+/**
+ * A whole conversation, as stored on the server, with the times its start
+ * was summarized, oldest first; [compacting] while it is being summarized.
+ */
+data class Conversation(
+    val id: Long,
+    val title: String,
+    val exchanges: List<Exchange>,
+    val compactions: List<Compaction> = emptyList(),
+    val compacting: Boolean = false,
+)
 
 /**
  * What a chat call answers: the conversation it went into (new or not) and
@@ -183,7 +192,7 @@ object ChatJson {
                 c.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0, c.longOrNull("created_at") ?: 0L,
             )
         }
-        return Conversation(o.long("id"), o.str("title"), exchanges, compactions)
+        return Conversation(o.long("id"), o.str("title"), exchanges, compactions, (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true)
     }
 
     fun reply(json: JsonElement, message: String, dictated: Boolean = false): ChatReply {

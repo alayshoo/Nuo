@@ -1169,23 +1169,40 @@ impl Drop for Compacting {
 type TurnTask =
     tokio::task::JoinHandle<Result<(Arc<crate::agent::Turn>, chat::SavedTurn, bool), ApiError>>;
 
-/// Summarize the start of conversation `id` (see `compaction`), holding it
-/// busy throughout (a message sent meanwhile waits). Failures are logged:
-/// the conversation stays as it was, and the next turn tries again.
-async fn compact(state: AppState, agent: Arc<Agent>, id: i64, busy: Busy) {
-    let _busy = busy;
-    let threshold = agent.compaction_tokens();
-    let plan = match chat_db(&state, move |c| crate::compaction::plan(c, id, threshold)).await {
-        Ok(Some(plan)) => plan,
+/// What to fold into a summary of conversation `id`, now that it has
+/// reached `threshold`; None when there is nothing to fold yet (a single
+/// long turn) or it couldn't be read, so no compaction is said to start.
+async fn compaction_plan(
+    state: &AppState,
+    id: i64,
+    threshold: u64,
+) -> Option<crate::compaction::Plan> {
+    match chat_db(state, move |c| crate::compaction::plan(c, id, threshold)).await {
+        Ok(Some(plan)) => Some(plan),
         Ok(None) => {
             tracing::info!(conversation = id, "compaction: nothing to fold yet");
-            return;
+            None
         }
         Err(e) => {
             tracing::warn!(conversation = id, error = ?e, "compaction: not planned");
-            return;
+            None
         }
-    };
+    }
+}
+
+/// Summarize the start of conversation `id` as `plan` says (see
+/// `compaction`), holding it busy throughout (a message sent meanwhile
+/// waits). Failures are logged: the conversation stays as it was, and the
+/// next turn tries again.
+async fn compact(
+    state: AppState,
+    agent: Arc<Agent>,
+    id: i64,
+    plan: crate::compaction::Plan,
+    busy: Busy,
+) {
+    let _busy = busy;
+    let threshold = agent.compaction_tokens();
     let summary = match agent
         .summarize(plan.previous_summary.as_deref(), &plan.transcript)
         .await
@@ -1526,13 +1543,24 @@ async fn start_turn(
             // A new conversation isn't held busy by its first turn.
             match busy.or_else(|| Busy::acquire(&state, id).ok()) {
                 Some(busy) => {
+                    // Marked before the reply goes, so a message sent next waits.
                     let marked = Compacting::mark(&state, id);
-                    let state = state.clone();
-                    tokio::spawn(async move {
-                        let _marked = marked;
-                        compact(state, agent, id, busy).await;
-                    });
-                    true
+                    match compaction_plan(&state, id, threshold).await {
+                        Some(plan) => {
+                            let state = state.clone();
+                            tokio::spawn(async move {
+                                let _marked = marked;
+                                compact(state, agent, id, plan, busy).await;
+                            });
+                            true
+                        }
+                        None => {
+                            // Free before unmarked, so a message waiting on it goes.
+                            drop(busy);
+                            drop(marked);
+                            false
+                        }
+                    }
                 }
                 None => false,
             }
@@ -1627,14 +1655,26 @@ async fn search_conversations(
     ))
 }
 
+/// A stored conversation, and whether its start is being summarized now.
+#[derive(Serialize)]
+struct ConversationView {
+    #[serde(flatten)]
+    conversation: chat::Conversation,
+    compacting: bool,
+}
+
 async fn get_conversation(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-) -> Result<Json<chat::Conversation>, ApiError> {
-    chat_db(&state, move |c| chat::get(c, id))
+) -> Result<Json<ConversationView>, ApiError> {
+    let conversation = chat_db(&state, move |c| chat::get(c, id))
         .await?
-        .map(Json)
-        .ok_or(ApiError::ConversationNotFound)
+        .ok_or(ApiError::ConversationNotFound)?;
+    let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+    Ok(Json(ConversationView {
+        conversation,
+        compacting,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1662,7 +1702,8 @@ async fn delete_conversation(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let _busy = Busy::acquire(&state, id)?;
+    // A compaction under way is waited for, as a message is.
+    let _busy = Busy::acquire_after_compaction(&state, id).await?;
     match chat_db(&state, move |c| chat::delete(c, id)).await? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::ConversationNotFound),

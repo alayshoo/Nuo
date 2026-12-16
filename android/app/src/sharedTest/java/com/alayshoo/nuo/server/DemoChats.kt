@@ -342,7 +342,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             conversations[id] = c.copy(compactions = c.compactions + holidaySummary(c.compactions.size + 1L, c.exchanges[c.exchanges.size - 3].turnId))
         }
     }.let { conversations.getValue(id) }.let { c ->
-        c.copy(exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
+        c.copy(compacting = id in summarizing, exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
     }
 
     override suspend fun memories(deleted: Boolean) = agent.memories(deleted)

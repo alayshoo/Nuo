@@ -56,6 +56,9 @@ class ChatJsonTest {
         assertEquals(0.0021, summary.costUsd, 1e-9)
         assertTrue(summary.summary.startsWith("## What the user wants"))
 
+        assertTrue(!c.compacting)
+        assertTrue(ChatJson.conversation(ChatJson.parse(json.removeSuffix("}") + """, "compacting": true}""")).compacting)
+
         val turns = com.alayshoo.nuo.ui.chat.turns(c.exchanges, null, compactions = c.compactions, summarizing = true)
         assertEquals(listOf("ut10", "nt10", "s7", "ut11", "nt11", "summarizing"), turns.map { it.key })
     }

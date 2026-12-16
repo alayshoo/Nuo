@@ -3050,6 +3050,12 @@ async fn a_streamed_message_says_it_waits_for_the_compaction() {
         .await;
     assert_eq!(second["compacting"], true, "{second}");
 
+    // The app can see it is under way, to say so.
+    let (_, during) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(during["compacting"], true);
+
     let (status, lines) = h
         .stream(json!({"conversation_id": id, "message": "Which hotel?"}))
         .await;
@@ -3062,4 +3068,43 @@ async fn a_streamed_message_says_it_waits_for_the_compaction() {
     let seen = model.seen.lock().unwrap();
     let sent = seen.last().unwrap().messages[1].content.clone().unwrap();
     assert!(sent.contains("- A Lisbon trip."), "{sent}");
+}
+
+/// A first turn past the threshold has nothing earlier to fold in: no
+/// compaction is said to start, and the conversation isn't held busy.
+#[tokio::test]
+async fn one_long_turn_starts_no_compaction() {
+    let model = scripted(vec![
+        json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": "A long read."}}],
+               "usage": {"prompt_tokens": 60, "completion_tokens": 5, "cost": 0.001}}),
+        answer("Sure."),
+    ]);
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 50,
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    h.unlock().await;
+    let (_, turn) = h
+        .authed("POST", "/v1/chat", Some(say("Read this long PDF")))
+        .await;
+    assert_eq!(turn["compacting"], false, "{turn}");
+    let id = turn["conversation_id"].clone();
+    let (_, conversation) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conversation["compacting"], false);
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Thanks"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
 }

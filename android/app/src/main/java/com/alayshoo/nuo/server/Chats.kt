@@ -748,20 +748,32 @@ class Chats(
 
     /**
      * The server is summarizing the start of conversation [id]: says so until
-     * a new summary is stored, checking every few seconds for as long as one
-     * can take. One that fails leaves the conversation as it was, and goes.
+     * the server says it is done, checking every few seconds for as long as
+     * one can take, and shows the summary it stored, if any (one that fails
+     * leaves the conversation as it was). A check that doesn't get through is
+     * tried again at the next. One already being watched goes on being watched.
      */
     private fun summarizing(id: Long) {
         if (id in compacting) return
         compacting = compacting + id
-        launch({ compacting = compacting - id }) {
+        launch {
             try {
-                val before = if (openId == id) compactions.lastOrNull()?.id else backend.conversation(id).compactions.lastOrNull()?.id
                 repeat(SummaryTries) {
                     delay(SummaryEveryMs)
-                    val c = backend.conversation(id)
-                    val latest = c.compactions.lastOrNull()
-                    if (latest != null && latest.id != before) {
+                    val c = try {
+                        backend.conversation(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Session.SignedOut) {
+                        throw e
+                    } catch (e: ServerError) {
+                        // The conversation is gone: nothing more to watch.
+                        if (e.code == "conversation_not_found") return@launch
+                        null
+                    } catch (e: Exception) {
+                        null
+                    } ?: return@repeat
+                    if (!c.compacting) {
                         if (openId == id && !opening) compactions = c.compactions
                         return@launch
                     }
