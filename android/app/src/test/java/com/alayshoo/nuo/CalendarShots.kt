@@ -21,6 +21,7 @@ import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
@@ -228,8 +229,14 @@ class CalendarShots {
         compose.onNodeWithText("Coffee with Ana").performClick()
         advance(1_500)
         save("light_11b_added_event")
-        button("Done").performClick()
+        // Edit opens the form filled in; saving changes it in place.
+        compose.onNodeWithContentDescription("Edit").performClick()
         advance(1_500)
+        save("light_11c_editing")
+        compose.onNodeWithTag("event-title").performTextReplacement("Coffee with Ana and Rui")
+        button("Save").performClick()
+        advance(1_500)
+        save("light_11d_edited")
         // A task: the switch at the top, a title, and it's due at one time.
         compose.onNodeWithContentDescription("New event").performClick()
         advance(1_500)

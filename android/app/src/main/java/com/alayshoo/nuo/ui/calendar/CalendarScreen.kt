@@ -164,6 +164,8 @@ fun CalendarTab(
     // Bumped by Today: the view in front glides back to today.
     var jumps by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
+    // The event or task the form is changing, when it isn't a new one.
+    var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     // A view picked from the menu opens on the day the last one was showing.
     var shownView by rememberSaveable { mutableStateOf(view) }
@@ -216,8 +218,13 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onToggle = onToggle, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
-        AddEventSheet(draft, today, home, onSave = { onAdd(it); draft = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus }, onDismiss = { draft = null })
+        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e.id; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        AddEventSheet(
+            draft, today, home,
+            onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
+            onDismiss = { draft = null; editing = null },
+            editing = editing?.let { id -> events.firstOrNull { it.id == id } },
+        )
     }
 }
 
@@ -386,7 +393,7 @@ internal fun BottomSheet(
 
 /** An event, opened: what, when, where and which calendar. */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
@@ -405,6 +412,19 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
+                // Edit, in a soft round button beside the title.
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainer)
+                        .clickable(role = Role.Button) { onEdit(e) }
+                        .semantics { contentDescription = "Edit" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.ic_edit), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.height(18.dp))

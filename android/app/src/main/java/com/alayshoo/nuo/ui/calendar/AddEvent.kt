@@ -94,17 +94,29 @@ import java.time.LocalDateTime
  * back while it's up. Saving only adds it here for now.
  */
 @Composable
-internal fun AddEventSheet(draft: LocalDateTime?, today: LocalDate, home: ZoneId, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+internal fun AddEventSheet(
+    draft: LocalDateTime?,
+    today: LocalDate,
+    home: ZoneId,
+    onSave: (CalEvent) -> Unit,
+    onDismiss: () -> Unit,
+    /** An event or task being changed rather than a new one: the form opens filled in, and saving keeps its place. */
+    editing: CalEvent? = null,
+) {
     var last by remember { mutableStateOf(draft) }
     if (draft != null) last = draft
+    var lastEditing by remember { mutableStateOf(editing) }
+    if (draft != null) lastEditing = editing
     // A date or time being picked: Nuo's picker opens over the whole page, the sheets included.
     var picking by remember { mutableStateOf<PickRequest?>(null) }
     // A fresh form for each new draft, kept through a rotation.
-    val form = rememberSaveable(last, saver = EventForm.Saver) { EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home) }
+    val form = rememberSaveable(last, lastEditing?.id, saver = EventForm.Saver) {
+        lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home)
+    }
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {
-        Form(form, today, home, { picking = it }, onSave, onDismiss)
+        Form(form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done) } ?: e) }, onDismiss)
     }
     // What the stacked sheet shows, kept while it slides away.
     var shown by remember { mutableStateOf(Choosing.None) }
@@ -155,6 +167,14 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
     )
 
     companion object {
+        /** A form filled in from [e], its times back in its own zone. */
+        fun of(e: CalEvent, home: ZoneId) = EventForm(e.inOwnZone(e.start, home), e.zone ?: home).apply {
+            task = e.task; title = e.title; allDay = e.allDay
+            end = if (e.task) start.plusHours(1) else e.inOwnZone(e.end, home)
+            repeat = e.repeat; rule = e.rule; tint = e.tint; source = e.source
+            place = e.place.orEmpty(); reminders = e.reminders; notes = e.notes.orEmpty()
+        }
+
         val Saver = androidx.compose.runtime.saveable.listSaver<EventForm, Any?>(
             save = { listOf(it.task, it.title, it.allDay, it.start, it.end, it.zone, it.repeat, it.rule, it.tint, it.source, it.place, ArrayList(it.reminders), it.notes, it.choosing) },
             restore = { v ->
@@ -286,8 +306,7 @@ private fun KindSwitch(task: Boolean, onTask: (Boolean) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val tint = if (task == t) colors.onSecondaryContainer else colors.onSurfaceVariant
-                    if (t) TaskMark(done = task, color = tint, size = 16.dp)
-                    else Icon(painterResource(R.drawable.ic_cal_month), null, tint = tint, modifier = Modifier.size(18.dp))
+                    Icon(painterResource(if (t) R.drawable.ic_kind_task else R.drawable.ic_kind_event), null, tint = tint, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (t) "Task" else "Event", style = MaterialTheme.typography.labelLarge, color = tint)
                 }
