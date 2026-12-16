@@ -8,8 +8,10 @@
 //! the vault's `secure_delete` does for its tables.
 //!
 //! Words match without regard to case or accents ("amanha" finds
-//! "amanhã"), and longer ones by prefix ("viag" finds "viagem"). No
-//! stemming: the user may write in any language.
+//! "amanhã"), and words of 3 or more letters find longer ones they start
+//! ("viag" finds "viagem"). No stemming: the user may write in any of
+//! several languages. Languages written without spaces (Chinese, Japanese)
+//! aren't split into words, so they are searched poorly.
 
 use std::collections::HashMap;
 
@@ -107,10 +109,13 @@ fn fts_query(text: &str, joiner: &str) -> Option<String> {
 
 fn day_start(day: NaiveDate) -> i64 {
     let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        // A day starting in a DST gap: its first hour is near enough.
+    // A day that starts in a DST gap starts at the first time that exists.
+    (0..=24 * 4)
+        .find_map(|quarter| {
+            Local
+                .from_local_datetime(&(midnight + chrono::Duration::minutes(15 * quarter)))
+                .earliest()
+        })
         .unwrap_or_else(|| Local.from_utc_datetime(&midnight))
         .timestamp_millis()
 }
@@ -252,9 +257,11 @@ fn by_date(conn: &Connection, filter: &Filter, limit: usize) -> rusqlite::Result
 const BEFORE: usize = 4;
 /// Messages a read returns, at most.
 pub const READ_MESSAGES: usize = 20;
-/// Characters a read returns, at most; a longer message is cut.
+/// Characters a read returns, at most.
 pub const READ_CHARS: usize = 12_000;
-const MESSAGE_CHARS: usize = 2_000;
+/// Characters of each message a page shows; the rest is read with
+/// [`read_message`].
+pub const MESSAGE_CHARS: usize = 2_000;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Said {
@@ -262,7 +269,7 @@ pub struct Said {
     pub role: String,
     pub created_at: i64,
     pub text: String,
-    /// The text was cut to fit.
+    /// The text was cut to fit: read the rest with [`read_message`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }
@@ -274,31 +281,71 @@ pub struct Excerpt {
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: Vec<Said>,
-    /// Messages before and after these, to read next around their ids.
+    /// There are messages before the first of these (read them with
+    /// `Page::Before` its id) and after the last (`Page::After`).
     pub more_before: bool,
     pub more_after: bool,
 }
 
+/// Which messages of a conversation to read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Page {
+    /// From its start.
+    Start,
+    /// From a few messages before this one (a search match) on.
+    Around(i64),
+    /// Those right after this one.
+    After(i64),
+    /// Those right before this one.
+    Before(i64),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Read<T> {
+    Found(T),
+    NoConversation,
+    /// The message given isn't one of the conversation's.
+    NoMessage,
+}
+
+type Row = (i64, String, i64, String);
+
+fn header(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Option<(String, i64, i64)>> {
+    conn.query_row(
+        "SELECT title, created_at, updated_at FROM conversations WHERE id = ?1",
+        [conversation_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+}
+
+fn is_message_of(conn: &Connection, conversation_id: i64, id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND conversation_id = ?2)",
+        params![id, conversation_id],
+        |r| r.get(0),
+    )
+}
+
 /// What the user and the model said in a conversation (tool calls and
-/// results left out): from its start, or around `around` (a message id),
-/// within `READ_MESSAGES` and `READ_CHARS`. None if there is no such
-/// conversation.
+/// results left out), a page at a time: at most `READ_MESSAGES` messages
+/// and `READ_CHARS` characters, each message cut at `MESSAGE_CHARS`, and
+/// always at least one message if there is one. Pages read with `After` the
+/// last id, or `Before` the first, follow on without overlapping.
 pub fn read(
     conn: &Connection,
     conversation_id: i64,
-    around: Option<i64>,
-) -> rusqlite::Result<Option<Excerpt>> {
-    let Some((title, created_at, updated_at)) = conn
-        .query_row(
-            "SELECT title, created_at, updated_at FROM conversations WHERE id = ?1",
-            [conversation_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?
-    else {
-        return Ok(None);
+    page: Page,
+) -> rusqlite::Result<Read<Excerpt>> {
+    let Some((title, created_at, updated_at)) = header(conn, conversation_id)? else {
+        return Ok(Read::NoConversation);
     };
-    let all: Vec<(i64, String, i64, String)> = conn
+    if let Page::Around(id) | Page::After(id) | Page::Before(id) = page {
+        if !is_message_of(conn, conversation_id, id)? {
+            return Ok(Read::NoMessage);
+        }
+    }
+    let all: Vec<Row> = conn
         .prepare(
             "SELECT id, role, created_at, content FROM messages
              WHERE conversation_id = ?1 AND role IN ('user', 'assistant')
@@ -309,46 +356,114 @@ pub fn read(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    // The first message at or after the one asked for: a tool message's id
-    // still lands where it was.
-    let start = match around {
-        None => 0,
-        Some(id) => all
-            .iter()
-            .position(|m| m.0 >= id)
-            .unwrap_or(all.len())
-            .saturating_sub(BEFORE),
+    // Ids are positions in `all`: a tool message's id still lands where it was.
+    let first_from = |id: i64| all.iter().position(|m| m.0 >= id).unwrap_or(all.len());
+    let first_after = |id: i64| all.iter().position(|m| m.0 > id).unwrap_or(all.len());
+    let (start, end) = match page {
+        Page::Start => fill(&all, 0, true),
+        Page::Around(id) => fill(&all, first_from(id).saturating_sub(BEFORE), true),
+        Page::After(id) => fill(&all, first_after(id), true),
+        Page::Before(id) => fill(&all, first_from(id), false),
     };
-    let mut messages = Vec::new();
-    let mut chars = 0;
-    for (id, role, at, text) in &all[start..] {
-        if messages.len() == READ_MESSAGES || chars >= READ_CHARS {
-            break;
-        }
-        let room = MESSAGE_CHARS.min(READ_CHARS - chars);
-        let cut = text.chars().count() > room;
-        let text: String = if cut {
-            text.chars().take(room).collect::<String>() + "…"
-        } else {
-            text.clone()
-        };
-        chars += text.chars().count();
-        messages.push(Said {
-            message_id: *id,
-            role: role.clone(),
-            created_at: *at,
-            text,
-            cut,
-        });
-    }
-    Ok(Some(Excerpt {
+    Ok(Read::Found(Excerpt {
         conversation_id,
         title,
         created_at,
         updated_at,
+        messages: all[start..end].iter().map(shown).collect(),
         more_before: start > 0,
-        more_after: start + messages.len() < all.len(),
-        messages,
+        more_after: end < all.len(),
+    }))
+}
+
+/// A message as a page shows it: cut at `MESSAGE_CHARS`.
+fn shown((id, role, at, text): &Row) -> Said {
+    let cut = text.chars().count() > MESSAGE_CHARS;
+    Said {
+        message_id: *id,
+        role: role.clone(),
+        created_at: *at,
+        text: if cut {
+            text.chars().take(MESSAGE_CHARS).collect::<String>() + "…"
+        } else {
+            text.clone()
+        },
+        cut,
+    }
+}
+
+/// The range `[start, end)` of a page starting at `from` (forward) or
+/// ending at `from` (backward), within the page's budgets.
+fn fill(all: &[Row], from: usize, forward: bool) -> (usize, usize) {
+    let (mut start, mut end) = (from, from);
+    let mut chars = 0;
+    loop {
+        let next = if forward {
+            all.get(end)
+        } else {
+            start.checked_sub(1).and_then(|i| all.get(i))
+        };
+        let Some(m) = next else { break };
+        let size = m.3.chars().count().min(MESSAGE_CHARS);
+        if end > start && (end - start == READ_MESSAGES || chars + size > READ_CHARS) {
+            break;
+        }
+        chars += size;
+        if forward {
+            end += 1;
+        } else {
+            start -= 1;
+        }
+    }
+    (start, end)
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Piece {
+    pub message_id: i64,
+    pub role: String,
+    pub created_at: i64,
+    /// Characters from `offset` on, up to `READ_CHARS`.
+    pub text: String,
+    pub offset: usize,
+    /// Where the rest starts, if there is more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+}
+
+/// One message read in full, `READ_CHARS` characters at a time from
+/// `offset`: for one a page cut. Only what the user or the model said.
+pub fn read_message(
+    conn: &Connection,
+    conversation_id: i64,
+    message_id: i64,
+    offset: usize,
+) -> rusqlite::Result<Read<Piece>> {
+    if header(conn, conversation_id)?.is_none() {
+        return Ok(Read::NoConversation);
+    }
+    let Some((role, created_at, text)) = conn
+        .query_row(
+            "SELECT role, created_at, content FROM messages
+             WHERE id = ?1 AND conversation_id = ?2 AND role IN ('user', 'assistant')
+               AND content IS NOT NULL AND content <> ''",
+            params![message_id, conversation_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?
+    else {
+        return Ok(Read::NoMessage);
+    };
+    let total = text.chars().count();
+    let text: String = text.chars().skip(offset).take(READ_CHARS).collect();
+    let end = offset.saturating_add(READ_CHARS);
+    Ok(Read::Found(Piece {
+        message_id,
+        role,
+        created_at,
+        text,
+        offset,
+        next_offset: (end < total).then_some(end),
     }))
 }
 
@@ -579,40 +694,153 @@ mod tests {
         assert_eq!(find(&c, "older")[0].hits.len(), 1);
     }
 
-    #[test]
-    fn reads_what_was_said_from_the_start_or_around_a_message() {
-        let c = db();
-        let messages: Vec<(&str, String)> = (0..30)
-            .map(|i| {
-                (
-                    if i % 2 == 0 { "user" } else { "assistant" },
-                    format!("m{i}"),
-                )
+    fn found<T>(r: Read<T>) -> T {
+        match r {
+            Read::Found(t) => t,
+            _ => panic!("not found"),
+        }
+    }
+
+    fn texts(e: &Excerpt) -> Vec<&str> {
+        e.messages.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    /// A conversation of `n` messages, user and assistant in turn, with a
+    /// tool message after each assistant one (left out of reads).
+    fn long_conversation(c: &Connection, n: usize, text: impl Fn(usize) -> String) -> i64 {
+        let messages: Vec<(&str, String)> = (0..n)
+            .flat_map(|i| {
+                let said = (if i % 2 == 0 { "user" } else { "assistant" }, text(i));
+                let tool = ("tool", "{}".to_string());
+                if i % 2 == 1 {
+                    vec![said, tool]
+                } else {
+                    vec![said]
+                }
             })
             .collect();
         let refs: Vec<(&str, &str)> = messages.iter().map(|(r, t)| (*r, t.as_str())).collect();
-        let id = conversation(&c, "Long", 1, &refs);
-        let from_start = read(&c, id, None).unwrap().unwrap();
-        assert_eq!(from_start.messages.len(), READ_MESSAGES);
-        assert_eq!(from_start.messages[0].text, "m0");
-        assert!(!from_start.more_before && from_start.more_after);
-        let target = from_start.messages[15].message_id;
-        let around = read(&c, id, Some(target)).unwrap().unwrap();
-        assert_eq!(around.messages[0].text, "m11");
-        assert!(around.more_before && !around.more_after);
-        assert!(read(&c, id + 1, None).unwrap().is_none());
+        conversation(c, "Long", 1, &refs)
     }
 
     #[test]
-    fn reads_within_the_character_budget() {
+    fn reads_from_the_start_or_around_a_message() {
         let c = db();
-        let long = "x".repeat(5_000);
-        let refs: Vec<(&str, &str)> = (0..10).map(|_| ("user", long.as_str())).collect();
-        let id = conversation(&c, "Long", 1, &refs);
-        let r = read(&c, id, None).unwrap().unwrap();
-        assert!(r.messages.iter().all(|m| m.cut));
-        let total: usize = r.messages.iter().map(|m| m.text.chars().count()).sum();
-        assert!(total <= READ_CHARS + r.messages.len(), "{total}");
-        assert!(r.more_after);
+        let id = long_conversation(&c, 30, |i| format!("m{i}"));
+        let start = found(read(&c, id, Page::Start).unwrap());
+        assert_eq!(start.messages.len(), READ_MESSAGES);
+        assert_eq!(start.messages[0].text, "m0");
+        assert!(!start.more_before && start.more_after);
+        let around = found(read(&c, id, Page::Around(start.messages[15].message_id)).unwrap());
+        assert_eq!(around.messages[0].text, "m11");
+        assert!(around.more_before && !around.more_after);
+    }
+
+    fn names(e: &Excerpt) -> Vec<String> {
+        texts(e)
+            .iter()
+            .map(|t| t.split(' ').next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn pages_follow_on_without_overlap_both_ways() {
+        let c = db();
+        let all: Vec<String> = (0..45).map(|i| format!("m{i}")).collect();
+        for size in [3, 1_500, 5_000] {
+            let id = long_conversation(&c, 45, |i| format!("m{i} {}", "x".repeat(size)));
+            let mut page = found(read(&c, id, Page::Start).unwrap());
+            let mut forward = names(&page);
+            while page.more_after {
+                let last = page.messages.last().unwrap().message_id;
+                page = found(read(&c, id, Page::After(last)).unwrap());
+                forward.extend(names(&page));
+            }
+            assert_eq!(forward, all, "forward, size {size}");
+
+            // Back from the last page.
+            let mut backward = names(&page);
+            while page.more_before {
+                page = found(read(&c, id, Page::Before(page.messages[0].message_id)).unwrap());
+                backward.splice(0..0, names(&page));
+            }
+            assert_eq!(backward, all, "backward, size {size}");
+        }
+    }
+
+    #[test]
+    fn a_page_keeps_to_its_budget_and_a_cut_message_reads_in_full() {
+        let c = db();
+        let long = "é".repeat(30_000);
+        let id = conversation(
+            &c,
+            "x",
+            1,
+            &[("user", "hi"), ("assistant", &long), ("user", "ok")],
+        );
+        let page = found(read(&c, id, Page::Start).unwrap());
+        assert_eq!(page.messages.len(), 3);
+        let cut = &page.messages[1];
+        assert!(cut.cut && !page.messages[0].cut);
+        assert_eq!(cut.text.chars().count(), MESSAGE_CHARS + 1);
+        let mut whole = String::new();
+        let mut offset = 0;
+        loop {
+            let piece = found(read_message(&c, id, cut.message_id, offset).unwrap());
+            assert!(piece.text.chars().count() <= READ_CHARS);
+            whole += &piece.text;
+            match piece.next_offset {
+                Some(n) => offset = n,
+                None => break,
+            }
+        }
+        assert_eq!(whole, long);
+        let many = "y".repeat(MESSAGE_CHARS);
+        let refs: Vec<(&str, &str)> = (0..10).map(|_| ("user", many.as_str())).collect();
+        let id = conversation(&c, "y", 1, &refs);
+        let page = found(read(&c, id, Page::Start).unwrap());
+        assert_eq!(page.messages.len(), READ_CHARS / MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn ids_from_elsewhere_are_refused() {
+        let c = db();
+        let a = conversation(&c, "a", 1, &[("user", "one"), ("tool", "{}")]);
+        let b = conversation(&c, "b", 1, &[("user", "two")]);
+        let in_b = found(read(&c, b, Page::Start).unwrap()).messages[0].message_id;
+        for page in [
+            Page::Around(in_b),
+            Page::After(in_b),
+            Page::Before(in_b),
+            Page::After(i64::MAX),
+        ] {
+            assert_eq!(read(&c, a, page).unwrap(), Read::NoMessage, "{page:?}");
+        }
+        assert_eq!(read(&c, b + 1, Page::Start).unwrap(), Read::NoConversation);
+        assert_eq!(read_message(&c, a, in_b, 0).unwrap(), Read::NoMessage);
+        // A tool message isn't read out.
+        let tool: i64 = c
+            .query_row("SELECT id FROM messages WHERE role = 'tool'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(read_message(&c, a, tool, 0).unwrap(), Read::NoMessage);
+        assert_eq!(
+            found(read(&c, a, Page::After(tool)).unwrap())
+                .messages
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_day_starting_in_a_dst_gap_starts_when_it_exists() {
+        // Whatever the server's zone: never later than the next day's start
+        // and never more than a day before it.
+        for d in 1..=365 {
+            let day = NaiveDate::from_yo_opt(2026, d).unwrap();
+            let (a, b) = (day_start(day), day_start(day.succ_opt().unwrap()));
+            assert!(b > a && b - a <= 25 * 3_600_000, "{day}");
+        }
     }
 }
