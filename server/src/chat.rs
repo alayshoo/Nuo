@@ -252,6 +252,15 @@ fn title_from(message: &str) -> String {
     }
 }
 
+/// When a conversation started, in Unix milliseconds.
+pub fn created_at(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT created_at FROM conversations WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+}
+
 pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM conversations WHERE id = ?1",
@@ -276,9 +285,10 @@ fn tool_calls_column(
         })
 }
 
-/// The history to give the agent: every stored message, in order. The
-/// result of each `propose_changes` call is the proposal's status as it is
-/// now, so the model knows whether the user approved it.
+/// The history to give the agent: every stored message, in order, as it
+/// was sent (see `notes`). The result of a `propose_changes` call made
+/// before the conversation was frozen is the proposal's status then; later
+/// decisions reach the model in notes.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     // The files sent with each message, so the model knows they are there.
     let mut sent: std::collections::HashMap<i64, Vec<(String, usize)>> = Default::default();
@@ -313,10 +323,14 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
                     None => p.status.clone(),
                 };
                 if shown != p.status {
-                    // Decided since: what came with the decision isn't shown.
+                    // Pending when frozen: what came with the decision since
+                    // isn't shown. Applied then (and reverted since): its
+                    // note and record were sent with it, and still are.
+                    if matches!(shown.as_str(), "pending" | "applying") {
+                        p.note = None;
+                        p.record_id = None;
+                    }
                     p.status = shown;
-                    p.note = None;
-                    p.record_id = None;
                 }
                 Some((
                     (p.turn_id, p.call_id.clone()),
@@ -426,12 +440,15 @@ pub fn frozen(conn: &Connection, id: i64) -> rusqlite::Result<Option<(String, Kn
         )
         .optional()?;
     Ok(match row {
-        Some((Some(prompt), Some(known))) => Some((
-            prompt,
-            serde_json::from_str(&known).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
-            })?,
-        )),
+        Some((Some(prompt), Some(known))) => {
+            // Unreadable (it never should be): the model is told everything
+            // again rather than the conversation failing every turn.
+            let known = serde_json::from_str(&known).unwrap_or_else(|e| {
+                tracing::error!(conversation = id, error = %e, "unreadable known state");
+                Known::default()
+            });
+            Some((prompt, known))
+        }
         _ => None,
     })
 }
@@ -1195,10 +1212,17 @@ mod tests {
             .conversation_id;
         c.execute_batch(
             "UPDATE conversations SET system_prompt = NULL, known = NULL;
-             UPDATE proposals SET status = 'applied';",
+             UPDATE proposals SET status = 'applied', record_id = 7;",
         )
         .unwrap();
         let before = history(&c, id).unwrap();
+        assert!(
+            before[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"record\":7")
+        );
         let proposals = crate::proposals::of_conversation(&c, id).unwrap();
         let freeze = Frozen {
             system_prompt: "p".into(),

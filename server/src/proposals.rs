@@ -3,9 +3,10 @@
 //! the turn that made them; applied to the finance vault on approval
 //! (`finance::changes`).
 //!
-//! The model learns the outcome through its own tool result: when a
-//! conversation is replayed, the result of each `propose_changes` call is
-//! replaced by the proposal's current status ([`status_for_model`]).
+//! The model learns the outcome in a note before the user's next message
+//! (`notes`); the result of its `propose_changes` call is replayed as it
+//! was sent ([`status_for_model`] wrote it), except in conversations from
+//! before prompts were frozen, whose proposals show their status then.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
