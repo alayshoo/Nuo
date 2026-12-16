@@ -29,7 +29,7 @@ use tokio::time::Instant;
 use crate::{
     gateway::{
         CacheControl, ChatRequest, ChatResponse, Gateway, GatewayError, Message, OnText, Reasoning,
-        Streamed, ToolCall, Usage,
+        Streamed, ToolCall, Transcript, TranscriptionRequest, Usage,
     },
     python::File,
 };
@@ -78,6 +78,23 @@ impl ChatModel for Gateway {
         on_text: OnText<'a>,
     ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
         Box::pin(Gateway::chat_stream(self, request, on_text))
+    }
+}
+
+/// Anything that writes out recordings: the gateway, or a fake in tests.
+pub trait SpeechModel: Send + Sync {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<Transcript, GatewayError>>;
+}
+
+impl SpeechModel for Gateway {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<Transcript, GatewayError>> {
+        Box::pin(Gateway::transcribe(self, request))
     }
 }
 
@@ -278,6 +295,9 @@ pub struct Agent {
     cfg: AgentConfig,
     /// Skills whose tools are all here, so the model can load them.
     skills: Vec<&'static skills::Skill>,
+    /// Writes out dictated messages, with its model id; None until the
+    /// phone picks a transcription model.
+    speech: Option<(Arc<dyn SpeechModel>, String)>,
 }
 
 impl Agent {
@@ -316,7 +336,34 @@ impl Agent {
             tools,
             cfg,
             skills,
+            speech: None,
         }
+    }
+
+    /// Dictation, through `speech` with the model `model_id`.
+    pub fn with_speech(mut self, speech: Arc<dyn SpeechModel>, model_id: String) -> Self {
+        self.speech = Some((speech, model_id));
+        self
+    }
+
+    /// The model dictation uses, if one is chosen.
+    pub fn transcription_model_id(&self) -> Option<&str> {
+        self.speech.as_ref().map(|(_, id)| id.as_str())
+    }
+
+    /// Write out a recording; None when no transcription model is chosen.
+    pub async fn transcribe(
+        &self,
+        audio: Vec<u8>,
+        format: &str,
+    ) -> Option<Result<Transcript, GatewayError>> {
+        let (speech, model) = self.speech.as_ref()?;
+        let request = TranscriptionRequest {
+            model: model.clone(),
+            audio,
+            format: format.to_string(),
+        };
+        Some(speech.transcribe(&request).await)
     }
 
     /// The skill a tool belongs to, if any: such a tool is offered only

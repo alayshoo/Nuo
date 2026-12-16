@@ -69,6 +69,10 @@ data class ServerSettings(
     val readingReasoning: String? = null,
     /** Whether the server reads files sent in chat: one from before has no reading settings. */
     val readingSupported: Boolean = false,
+    /** The speech-to-text model dictated messages are written out with; dictation is off while null. */
+    val transcriptionModel: String? = null,
+    /** Whether the server takes dictation: one from before has no transcription setting. */
+    val transcriptionSupported: Boolean = false,
     /** The main currency totals are shown in; EUR on a server from before it had one. */
     val currency: String = "EUR",
 ) {
@@ -309,9 +313,11 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     /** A chat request: the message, its conversation, and the files sent with it, their bytes in base64. */
-    private fun chatBody(conversationId: Long?, message: String, attachments: List<Attachment>) = buildJsonObject {
+    private fun chatBody(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean = false) = buildJsonObject {
         put("message", message)
         conversationId?.let { put("conversation_id", it) }
+        // Only when true: a server from before dictation refuses fields it doesn't know.
+        if (dictated) put("dictated", true)
         if (attachments.isNotEmpty()) {
             put(
                 "attachments",
@@ -333,9 +339,33 @@ class ServerApi(address: String, var token: String? = null) {
     suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
 
     /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
-    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList()): ChatReply {
-        val body = chatBody(conversationId, message, attachments)
-        return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message)
+    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply {
+        val body = chatBody(conversationId, message, attachments, dictated)
+        return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message, dictated)
+    }
+
+    /**
+     * What a recording says: the server sends it to its transcription model
+     * (under the same zero-data-retention rule as chat) and keeps it nowhere.
+     * The body is the recording itself, as [mediaType].
+     */
+    suspend fun transcribe(audio: ByteArray, mediaType: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$base/v1/transcribe")
+            .header("Accept", "application/json")
+            .apply { token?.let { header("Authorization", "Bearer $it") } }
+            .post(audio.toRequestBody(mediaType.toMediaType()))
+            .build()
+        try {
+            // Not resent behind the app's back: each try is paid for.
+            slowClient.newCall(req).execute().use { res ->
+                val text = res.body.string()
+                val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                if (!res.isSuccessful) throw ServerError(res.code, o?.strOrNull("error") ?: "http_${res.code}", o?.strOrNull("detail"))
+                o?.strOrNull("text") ?: throw IOException("the server's answer had no text")
+            }
+        } catch (e: IOException) {
+            throw Unreachable(e)
+        }
     }
 
     /**
@@ -344,8 +374,8 @@ class ServerApi(address: String, var token: String? = null) {
      * the plain call instead. A stream that breaks off is [Unreachable]:
      * the turn may still finish, and is stored if it does.
      */
-    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), onEvent: (TurnEvent) -> Unit): ChatReply {
-        val body = chatBody(conversationId, message, attachments)
+    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false, onEvent: (TurnEvent) -> Unit): ChatReply {
+        val body = chatBody(conversationId, message, attachments, dictated)
         val req = Request.Builder().url("$base/v1/chat/stream")
             .header("Accept", "application/x-ndjson")
             .apply { token?.let { header("Authorization", "Bearer $it") } }
@@ -366,7 +396,7 @@ class ServerApi(address: String, var token: String? = null) {
                         val text = source.readUtf8Line() ?: break
                         when (val line = ChatJson.line(text)) {
                             is ChatJson.Line.Event -> onEvent(line.event)
-                            is ChatJson.Line.Done -> return@withContext ChatJson.reply(line.turn, message)
+                            is ChatJson.Line.Done -> return@withContext ChatJson.reply(line.turn, message, dictated)
                             is ChatJson.Line.Failed -> throw line.error
                             ChatJson.Line.Nothing -> {}
                         }
@@ -377,7 +407,7 @@ class ServerApi(address: String, var token: String? = null) {
                 throw Unreachable(e)
             }
         }
-        return outcome ?: chat(conversationId, message)
+        return outcome ?: chat(conversationId, message, dictated = dictated)
     }
 
     suspend fun renameConversation(id: Long, title: String) {
@@ -467,6 +497,8 @@ class ServerApi(address: String, var token: String? = null) {
         searchSupported = "search_model" in o,
         readingModel = o.strOrNull("reading_model"), readingReasoning = o.strOrNull("reading_reasoning"),
         readingSupported = "reading_model" in o,
+        transcriptionModel = o.strOrNull("transcription_model"),
+        transcriptionSupported = "transcription_model" in o,
         currency = o.strOrNull("currency") ?: "EUR",
     )
 

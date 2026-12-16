@@ -164,8 +164,10 @@ fun NuoShell(
     autoBackup: Boolean = true,
     /** What the calendar takes as now; the screenshots fix it. */
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
+    /** The microphone for dictation: the phone's own, unless the screenshots bring their own. */
+    voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput? = null,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput) }
 }
 
 @Composable
@@ -180,8 +182,11 @@ private fun Shell(
     healthBackup: com.alayshoo.nuo.health.HealthBackupServer?,
     autoBackup: Boolean,
     clock: java.time.Clock,
+    voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput?,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
+    // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (session.settings == null) session.loadSettings() }
     // The calendar is a shell for now: made-up events, kept in memory (and through a rotation).
     // The clock ticks on the minute, so the now line moves and today turns over at midnight.
     val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
@@ -420,6 +425,9 @@ private fun Shell(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
                             onReview = { setReview(it.id) },
                             modelName = { id -> models.firstOrNull { it.id == id }?.name ?: com.alayshoo.nuo.ui.chat.shortModelName(id) },
+                            // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
+                            dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
+                            voiceInput = voiceInput,
                         )
                     },
                     calendar = {

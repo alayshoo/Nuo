@@ -33,6 +33,8 @@ data class AiModel(
     val reasoning: ReasoningLevels? = null,
     /** Whether it takes pictures, which reading photos needs. */
     val images: Boolean = false,
+    /** For a speech-to-text model billed by the second: USD per minute of audio. */
+    val perMinute: Double? = null,
 )
 
 /** How hard a model can be asked to think, from OpenRouter's list. */
@@ -96,6 +98,8 @@ data class Provider(val slug: String, val name: String, val logo: Int?) {
 /** OpenRouter's public model list: no key needed, so the phone fetches it itself. */
 object OpenRouter {
     private const val ModelsUrl = "https://openrouter.ai/api/v1/models"
+    private const val SpeechUrl = "https://openrouter.ai/api/v1/models?output_modalities=transcription"
+    private const val ZdrUrl = "https://openrouter.ai/api/v1/endpoints/zdr"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -112,6 +116,57 @@ object OpenRouter {
             throw ModelsUnavailable(e)
         }
     }
+
+    /**
+     * The speech-to-text models dictation can use: only those with an endpoint
+     * that keeps nothing (zero data retention), since the server sends audio
+     * nowhere else and a model without one would always fail. Newest first.
+     */
+    suspend fun speechModels(): List<AiModel> = withContext(Dispatchers.IO) {
+        try {
+            val all = get(SpeechUrl)
+            val zdr = get(ZdrUrl)
+            parseSpeechModels(all, zdrModelIds(zdr))
+        } catch (e: IOException) {
+            throw ModelsUnavailable(e)
+        }
+    }
+
+    private fun get(url: String): String =
+        client.newCall(Request.Builder().url(url).build()).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("OpenRouter answered ${res.code}")
+            res.body.string()
+        }
+
+    /** The ids of models with at least one zero-data-retention endpoint. */
+    fun zdrModelIds(json: String): Set<String> =
+        Json.parseToJsonElement(json).jsonObject["data"]!!.jsonArray.mapNotNull { (it as? JsonObject)?.strOrNull("model_id") }.toSet()
+
+    /** OpenRouter's transcription models that [zdr] lists, newest first. */
+    fun parseSpeechModels(json: String, zdr: Set<String>): List<AiModel> =
+        Json.parseToJsonElement(json).jsonObject["data"]!!.jsonArray.mapNotNull { e ->
+            val o = e.jsonObject
+            val id = o.str("id")
+            if (id !in zdr) return@mapNotNull null
+            val fullName = o.strOrNull("name") ?: id
+            val pricing = o["pricing"] as? JsonObject
+            val prompt = pricing?.strOrNull("prompt")?.toDoubleOrNull()
+            val completion = pricing?.strOrNull("completion")?.toDoubleOrNull()
+            // Billed by the second when nothing is charged for what it writes; more than a dollar a minute
+            // is a price per something else, so none is shown rather than a wrong one.
+            val perMinute = prompt?.takeIf { completion == 0.0 && it >= 0 }?.times(60)?.takeIf { it <= 1.0 }
+            AiModel(
+                id = id,
+                name = fullName.substringAfter(": "),
+                provider = Provider.of(id, fullName),
+                inputPrice = if (perMinute == null) prompt?.takeIf { it >= 0 }?.times(1_000_000) else null,
+                outputPrice = if (perMinute == null) completion?.takeIf { it >= 0 }?.times(1_000_000) else null,
+                context = 0,
+                tools = false,
+                created = o.longOrNull("created") ?: 0,
+                perMinute = perMinute,
+            )
+        }.sortedByDescending { it.created }
 
     /** The models that answer in text, newest first. */
     fun parseModels(json: String): List<AiModel> =
@@ -161,8 +216,12 @@ object OpenRouter {
 /** OpenRouter couldn't be reached, so there is no list to pick from. */
 class ModelsUnavailable(cause: Throwable) : Exception(cause.message, cause)
 
-/** "$3 in · $15 out" per million tokens, "Free", or null when the price varies. */
+/** "$3 in · $15 out" per million tokens, "$0.0035 a minute" for audio, "Free", or null when the price varies. */
 fun AiModel.priceLabel(): String? {
+    perMinute?.let { m ->
+        // Fractions of a cent: two significant figures, $0.0035.
+        return if (m == 0.0) "Free" else "$" + java.math.BigDecimal(m).round(java.math.MathContext(2)).stripTrailingZeros().toPlainString() + " a minute"
+    }
     val i = inputPrice ?: return null
     val o = outputPrice ?: return null
     if (i == 0.0 && o == 0.0) return "Free"

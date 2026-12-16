@@ -271,7 +271,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     override suspend fun revertRecord(id: Long) = agent.revert(id)
 
     /** Streams like the server: a tool, then the start of the answer, then the rest once the reply is due. */
-    override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit): ChatReply {
+    override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
         onEvent(TurnEvent.Round(1))
         if (attachments.isNotEmpty()) {
             // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
@@ -280,14 +280,14 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
                 if (i == attachments.lastIndex) hold?.await()
                 onEvent(TurnEvent.ToolEnd("read$i", true, null, """{"name":"${a.name}","text":"…"}"""))
             }
-            return chat(conversationId, message, attachments)
+            return chat(conversationId, message, attachments, dictated)
         }
         if ("Euribor" in message) {
             // A search still running while the reply is held: "Searching the web".
             onEvent(TurnEvent.ToolStart(1, "search", WEB_SEARCH, buildJsonObject { put("query", JsonPrimitive("12-month Euribor today")) }))
             hold?.await()
             onEvent(TurnEvent.ToolEnd("search", true, null, """{"answer":"About 2.3%.","sources":[]}"""))
-            return chat(conversationId, message, attachments)
+            return chat(conversationId, message, attachments, dictated)
         }
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
@@ -295,10 +295,21 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
         onEvent(TurnEvent.Round(2))
         writing?.let { pieces -> for (piece in pieces) { written += piece; onEvent(TurnEvent.Text(2, piece)) } }
             ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
-        return chat(conversationId, message, attachments)
+        return chat(conversationId, message, attachments, dictated)
     }
 
-    override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>): ChatReply {
+    /** What every recording says in the demo. */
+    var heard = "How much did I spend on groceries last month compared to eating out?"
+
+    /** Holds a recording's words back until completed, as [hold] does replies. */
+    var transcribing: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun transcribe(audio: ByteArray, mediaType: String): String {
+        transcribing?.await() ?: delay(600)
+        return heard
+    }
+
+    override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val id = conversationId ?: (summaries.maxOf { it.id } + 1)
         val exchange = Exchange(
@@ -307,6 +318,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" },
             Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
             uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
+            dictated = dictated,
         )
         val before = conversations[id]
         conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange)

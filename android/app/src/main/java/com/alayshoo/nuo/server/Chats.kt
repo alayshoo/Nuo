@@ -17,10 +17,13 @@ import kotlinx.coroutines.launch
 interface ChatBackend {
     suspend fun conversations(): List<ConversationSummary>
     suspend fun conversation(id: Long): Conversation
-    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList()): ChatReply
+    /** One turn; [dictated] says the person spoke [message] rather than typed it. */
+    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
-    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), onEvent: (TurnEvent) -> Unit): ChatReply =
-        chat(conversationId, message, attachments)
+    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false, onEvent: (TurnEvent) -> Unit): ChatReply =
+        chat(conversationId, message, attachments, dictated)
+    /** What a recording says, written out by the server's transcription model. The recording is kept nowhere. */
+    suspend fun transcribe(audio: ByteArray, mediaType: String): String = throw ServerError(409, "transcription_unavailable", null)
     suspend fun rename(id: Long, title: String)
     suspend fun delete(id: Long)
     suspend fun file(conversationId: Long, fileId: Long): ByteArray
@@ -89,7 +92,18 @@ data class Pending(
     val known: Set<Long> = emptySet(),
     /** When it was sent, on the phone's clock. */
     val sentAt: Long = System.currentTimeMillis(),
-)
+    /** Spoken, not typed: [message] is what the recording said. */
+    val dictated: Boolean = false,
+    /**
+     * The recording, while it is being written out (or that failed): held in
+     * memory only, so trying again needn't ask the person to say it again,
+     * and dropped as soon as the words are back.
+     */
+    val audio: ByteArray? = null,
+) {
+    /** The recording is still being written out: there are no words to show yet. */
+    val transcribing: Boolean get() = audio != null && error == null
+}
 
 /** What Nuo has done so far on the message being answered, as the server streams it. */
 data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) {
@@ -313,16 +327,58 @@ class Chats(
         return true
     }
 
-    private fun sendTo(to: Long?, message: String, files: List<Attachment>, after: Long) {
-        val p = Pending(
-            ++nextPending, to, message, files, after = after,
-            known = if (to == null) (list as? ChatListState.Loaded)?.chats?.map { it.id }?.toSet().orEmpty() else emptySet(),
+    /**
+     * Sends a spoken message to the conversation on screen: [audio] (a WAV
+     * recording) is written out first, then goes as a message of its own,
+     * marked as dictated. False if it can't go now.
+     */
+    fun sendVoice(audio: ByteArray): Boolean {
+        if (audio.isEmpty() || !canSend) return false
+        transcribeThen(
+            Pending(++nextPending, openId, "", after = exchanges.lastOrNull()?.turnId ?: -1, known = knownIds(openId), dictated = true, audio = audio),
         )
+        return true
+    }
+
+    private fun knownIds(to: Long?): Set<Long> =
+        if (to == null) (list as? ChatListState.Loaded)?.chats?.map { it.id }?.toSet().orEmpty() else emptySet()
+
+    /** Writes [p]'s recording out, then sends what it says. */
+    private fun transcribeThen(p: Pending) {
+        val audio = p.audio ?: return
+        pending = p
+        live = null
+        launch({ e ->
+            if (pending?.id == p.id) {
+                pending = p.copy(error = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable")
+            }
+        }) {
+            val text = backend.transcribe(audio, "audio/wav").trim()
+            if (pending?.id != p.id) return@launch
+            if (text.isEmpty()) {
+                pending = p.copy(error = "Nuo didn't catch any words in that recording.")
+                return@launch
+            }
+            // The words replace the recording, which is let go here.
+            sendTo(p.conversationId, text, emptyList(), p.after, dictated = true, id = p.id, known = p.known)
+        }
+    }
+
+    private fun sendTo(
+        to: Long?,
+        message: String,
+        files: List<Attachment>,
+        after: Long,
+        dictated: Boolean = false,
+        id: Long = ++nextPending,
+        known: Set<Long> = knownIds(to),
+    ) {
+        val p = Pending(id, to, message, files, after = after, known = known, dictated = dictated)
         pending = p
         live = Live(p.id)
         val here = scope
         launch({ e -> failed(p, e) }) {
-            val reply = backend.chatStream(to, message, files) { e ->
+            val reply = backend.chatStream(to, message, files, dictated) { e ->
                 // Heard on the network's thread; taken in on this scope's, in order. Gone once the app locks.
                 here.launch { live?.takeIf { it.pendingId == p.id }?.let { live = it.with(e) } }
             }
@@ -346,7 +402,10 @@ class Chats(
             return
         }
         pending = null
-        sendTo(p.conversationId, p.message, p.attachments, after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after)
+        val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
+        // A recording that wasn't written out is tried again as it is: nothing to say twice.
+        if (p.audio != null) return transcribeThen(p.copy(error = null, needsSetup = false, after = after))
+        sendTo(p.conversationId, p.message, p.attachments, after = after, dictated = p.dictated)
     }
 
     /** Drops the failed message, putting its text back where it can be edited. Not while it may still be answered. */
@@ -733,6 +792,18 @@ class Chats(
         class Uncertain(cause: Throwable) : Exception(cause)
 
         const val Lost = "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
+
+        /** A recording that couldn't be written out, in words for the user. */
+        fun describeVoice(e: Throwable): String = when {
+            e is ServerError && e.code == "transcription_unavailable" -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+            e is ServerError && e.code == "transcription_error" -> "The dictation model couldn't write that out" + (e.detail?.let { ": $it" } ?: ".")
+            e is ServerError && e.code == "invalid_audio" -> e.detail?.replaceFirstChar { it.uppercase() }?.let { "The server couldn't take that recording: $it." } ?: "The server couldn't take that recording."
+            e is ServerError && e.code == "http_413" -> "That recording is too long for the server. Try a shorter one."
+            // A server from before dictation has no such route.
+            e is ServerError && (e.code == "http_404" || e.code == "not_found") -> "Your server can't take dictation yet. Update it to the latest version."
+            e is Unreachable -> "Lost touch with the server before the recording was written out. Try again."
+            else -> describe(e)
+        }
 
         /** A chat failure, in words for the user. */
         fun describe(e: Throwable): String = when {

@@ -1,7 +1,8 @@
 //! LLM gateway (decision D3): the only code that talks to OpenRouter.
 //!
-//! Every request carries `provider: { zdr: true, data_collection: "deny" }`.
-//! Callers cannot change it: `ChatRequest` has no provider field and the
+//! Every request, chat or transcription, carries
+//! `provider: { zdr: true, data_collection: "deny" }`. Callers cannot change
+//! it: `ChatRequest` and `TranscriptionRequest` have no provider field and the
 //! policy is added when the request is serialized. With `zdr: true`,
 //! OpenRouter routes only to zero-data-retention endpoints and returns an
 //! error when there is none, so the gateway fails closed.
@@ -451,6 +452,128 @@ impl Gateway {
     }
 }
 
+/// Speech to text: a recording and the model that writes it out.
+#[derive(Debug, Clone)]
+pub struct TranscriptionRequest {
+    pub model: String,
+    /// The recording's bytes; sent in base64 and never kept.
+    pub audio: Vec<u8>,
+    /// Its container, as OpenRouter names it: `wav`, `mp3`, `m4a`, `ogg`...
+    pub format: String,
+}
+
+/// What a recording said, and what writing it out cost.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Transcript {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub usage: Option<TranscriptionUsage>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TranscriptionUsage {
+    /// Length of the recording, when the provider says.
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub cost: Option<f64>,
+}
+
+/// A transcription request as it goes to OpenRouter: the policy is added
+/// here, as for chat, so no caller can leave it out.
+#[derive(Serialize)]
+struct WireTranscription<'a> {
+    model: &'a str,
+    input_audio: WireAudio<'a>,
+    provider: ProviderPolicy,
+}
+
+#[derive(Serialize)]
+struct WireAudio<'a> {
+    data: String,
+    format: &'a str,
+}
+
+impl Gateway {
+    /// Write out what a recording says, retrying temporary failures as
+    /// [`Gateway::chat`] does and with the same ZDR policy. The audio is
+    /// sent once per attempt and kept nowhere; logs carry metadata only.
+    pub async fn transcribe(
+        &self,
+        request: &TranscriptionRequest,
+    ) -> Result<Transcript, GatewayError> {
+        let mut retry = 0;
+        loop {
+            match self.transcribe_once(request).await {
+                Err(e) if e.is_retryable() && retry < self.retry.max_retries => {
+                    let delay = self.retry.delay(retry);
+                    retry += 1;
+                    tracing::warn!(
+                        model = %request.model,
+                        error = %e,
+                        retry,
+                        of = self.retry.max_retries,
+                        delay_ms = delay.as_millis() as u64,
+                        "transcription failed, retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn transcribe_once(
+        &self,
+        request: &TranscriptionRequest,
+    ) -> Result<Transcript, GatewayError> {
+        use base64::Engine;
+        let started = Instant::now();
+        let resp = self
+            .http
+            .post(format!("{}/audio/transcriptions", self.base_url))
+            .bearer_auth(self.api_key.expose_secret())
+            .header("X-Title", "Nuo")
+            .json(&WireTranscription {
+                model: &request.model,
+                input_audio: WireAudio {
+                    data: base64::engine::general_purpose::STANDARD.encode(&request.audio),
+                    format: &request.format,
+                },
+                provider: POLICY,
+            })
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let message = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            tracing::warn!(model = %request.model, status = status.as_u16(), "transcription failed");
+            return Err(GatewayError::Upstream {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        let body: Transcript = resp.json().await?;
+        let usage = body.usage.clone().unwrap_or_default();
+        tracing::info!(
+            model = %request.model,
+            audio_bytes = request.audio.len(),
+            seconds = usage.seconds.unwrap_or(0.0),
+            cost = usage.cost.unwrap_or(0.0),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "transcription"
+        );
+        Ok(body)
+    }
+}
+
 /// A piece of what the model is writing, as it writes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Streamed<'a> {
@@ -839,22 +962,20 @@ mod tests {
     /// Answers with `replies` in order; the last one repeats.
     async fn fake_openrouter_seq(replies: Vec<(StatusCode, Value)>) -> (String, Seen) {
         let seen = Seen::default();
+        let answer = post(
+            move |State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| {
+                let replies = replies.clone();
+                async move {
+                    let mut seen = seen.0.lock().unwrap();
+                    seen.push((headers, body));
+                    let (status, reply) = replies[(seen.len() - 1).min(replies.len() - 1)].clone();
+                    (status, Json(reply))
+                }
+            },
+        );
         let app = Router::new()
-            .route(
-                "/api/v1/chat/completions",
-                post(
-                    move |State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| {
-                        let replies = replies.clone();
-                        async move {
-                            let mut seen = seen.0.lock().unwrap();
-                            seen.push((headers, body));
-                            let (status, reply) =
-                                replies[(seen.len() - 1).min(replies.len() - 1)].clone();
-                            (status, Json(reply))
-                        }
-                    },
-                ),
-            )
+            .route("/api/v1/chat/completions", answer.clone())
+            .route("/api/v1/audio/transcriptions", answer)
             .with_state(seen.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -928,6 +1049,51 @@ mod tests {
         );
         assert!(body.get("tools").is_none());
         assert_eq!(headers["authorization"], "Bearer sk-test");
+    }
+
+    fn recording() -> TranscriptionRequest {
+        TranscriptionRequest {
+            model: "some/stt".into(),
+            audio: b"RIFF....WAVE".to_vec(),
+            format: "wav".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transcription_carries_zdr_policy() {
+        let (base, seen) = fake_openrouter(
+            StatusCode::OK,
+            json!({"text": "Hello there.", "usage": {"seconds": 1.5, "cost": 0.0002}}),
+        )
+        .await;
+        let t = gateway(&base).transcribe(&recording()).await.unwrap();
+        assert_eq!(t.text, "Hello there.");
+        assert_eq!(t.usage.unwrap().cost, Some(0.0002));
+
+        let seen = seen.0.lock().unwrap();
+        let (headers, body) = &seen[0];
+        assert_eq!(
+            body,
+            &json!({
+                "model": "some/stt",
+                "input_audio": {"data": "UklGRi4uLi5XQVZF", "format": "wav"},
+                "provider": {"zdr": true, "data_collection": "deny"},
+            })
+        );
+        assert_eq!(headers["authorization"], "Bearer sk-test");
+    }
+
+    #[tokio::test]
+    async fn a_transcription_with_no_zdr_endpoint_fails_closed() {
+        let (base, seen) = fake_openrouter_seq(vec![no_zdr_endpoint()]).await;
+        let err = gateway(&base).transcribe(&recording()).await.unwrap_err();
+        assert!(matches!(err, GatewayError::Upstream { status: 404, .. }));
+        let seen = seen.0.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        assert!(
+            seen.iter()
+                .all(|(_, b)| b["provider"] == json!({"zdr": true, "data_collection": "deny"}))
+        );
     }
 
     #[tokio::test]

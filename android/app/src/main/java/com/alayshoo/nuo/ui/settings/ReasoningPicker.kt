@@ -32,6 +32,7 @@ fun ReasoningPicker(session: Session, use: ModelUse, levels: ReasoningLevels?, o
         ModelUse.Title -> session.settings?.titleReasoning
         ModelUse.Search -> session.settings?.searchReasoning
         ModelUse.Reading -> session.settings?.readingReasoning
+        ModelUse.Transcription -> null
     }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = if (picked != null && session.busy) picked?.ifEmpty { null } else current
@@ -50,6 +51,7 @@ fun ReasoningPicker(session: Session, use: ModelUse, levels: ReasoningLevels?, o
                     ModelUse.Search -> "How much the search model thinks before summing up what it found. Off or low is plenty, and quicker."
                     ModelUse.Reading -> "How much the reading model thinks before writing out a picture. Off or low is plenty, and quicker."
                     ModelUse.Chat -> "How much the chat model thinks before answering. Higher is slower and costs more, since thinking is billed as output."
+                    ModelUse.Transcription -> ""
                 },
             )
         }
