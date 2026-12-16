@@ -1346,7 +1346,8 @@ struct SearchQuery {
 }
 
 /// Past conversations matching `q` (see `search`), matched words between
-/// `**`; with only `since`/`until` (YYYY-MM-DD), those active then.
+/// U+E000 and U+E001 (private-use characters, which text doesn't hold,
+/// unlike Markdown's `**`); with only `since`/`until` (YYYY-MM-DD), those active then.
 async fn search_conversations(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
@@ -1359,10 +1360,16 @@ async fn search_conversations(
         })
         .transpose()
     };
+    let (since, until) = (day("since", q.since)?, day("until", q.until)?);
+    if let (Some(s), Some(u)) = (since, until)
+        && s > u
+    {
+        return Err(ApiError::InvalidSearch("since is after until".into()));
+    }
     let filter = search::Filter {
         exclude: None,
-        since: day("since", q.since)?,
-        until: day("until", q.until)?,
+        since,
+        until,
         limit: q.limit.unwrap_or(search::MAX_CONVERSATIONS),
     };
     if q.q.len() > 500 {
@@ -1370,7 +1377,7 @@ async fn search_conversations(
     }
     Ok(Json(
         chat_db(&state, move |c| {
-            search::search(c, &q.q, &filter, ("**", "**"))
+            search::search(c, &q.q, &filter, ("\u{E000}", "\u{E001}"))
         })
         .await?,
     ))

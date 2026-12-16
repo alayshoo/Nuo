@@ -2700,7 +2700,7 @@ async fn past_conversations_are_searched_and_read_by_the_model_and_the_app() {
         list[0]["hits"][0]["snippet"]
             .as_str()
             .unwrap()
-            .contains("**trip**"),
+            .contains("\u{E000}trip\u{E001}"),
         "{list}"
     );
     let (status, list) = h
@@ -2710,6 +2710,15 @@ async fn past_conversations_are_searched_and_read_by_the_model_and_the_app() {
     assert_eq!(list[0]["conversation_id"], 2);
     let (status, body) = h
         .authed("GET", "/v1/conversations/search?since=yesterday", None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], "invalid_search");
+    let (status, body) = h
+        .authed(
+            "GET",
+            "/v1/conversations/search?since=2026-03-02&until=2026-03-01",
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], "invalid_search");

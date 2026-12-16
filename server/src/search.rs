@@ -7,7 +7,7 @@
 //! and `secure-delete` removes its words from the index's pages too, as
 //! the vault's `secure_delete` does for its tables.
 //!
-//! Words match without regard to case or accents ("amanha" finds
+//! Words match without regard to case or (Latin-script) accents ("amanha" finds
 //! "amanhã"), and words of 3 or more letters find longer ones they start
 //! ("viag" finds "viagem"). No stemming: the user may write in any of
 //! several languages. Languages written without spaces (Chinese, Japanese)
@@ -359,12 +359,19 @@ pub fn read(
     // Ids are positions in `all`: a tool message's id still lands where it was.
     let first_from = |id: i64| all.iter().position(|m| m.0 >= id).unwrap_or(all.len());
     let first_after = |id: i64| all.iter().position(|m| m.0 > id).unwrap_or(all.len());
-    let (start, end) = match page {
+    let (mut start, mut end) = match page {
         Page::Start => fill(&all, 0, true),
         Page::Around(id) => fill(&all, first_from(id).saturating_sub(BEFORE), true),
         Page::After(id) => fill(&all, first_after(id), true),
         Page::Before(id) => fill(&all, first_from(id), false),
     };
+    // Past either end: the page at that end, so there is an id to go on from.
+    if start == end && !all.is_empty() {
+        (start, end) = match page {
+            Page::Before(_) => fill(&all, 0, true),
+            _ => fill(&all, all.len(), false),
+        };
+    }
     Ok(Read::Found(Excerpt {
         conversation_id,
         title,
@@ -825,11 +832,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(read_message(&c, a, tool, 0).unwrap(), Read::NoMessage);
+        // Past either end: the page at that end.
         assert_eq!(
-            found(read(&c, a, Page::After(tool)).unwrap())
-                .messages
-                .len(),
-            0
+            texts(&found(read(&c, a, Page::After(tool)).unwrap())),
+            ["one"]
+        );
+        assert_eq!(
+            texts(&found(read(&c, b, Page::Before(in_b)).unwrap())),
+            ["two"]
         );
     }
 
