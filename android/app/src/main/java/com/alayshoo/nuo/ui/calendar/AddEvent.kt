@@ -172,7 +172,9 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
         },
         allDay = allDay, tint = tint, place = if (task) null else place.trim().ifEmpty { null }, source = source,
         zone = if (task || allDay || canonical(zone.id) == canonical(home.id)) null else zone,
-        repeat = repeat, rule = if (repeat == Repeat.Custom) rule else null,
+        repeat = repeat,
+        // An end date left behind by a later start moves up to it.
+        rule = if (repeat == Repeat.Custom) rule?.let { r -> r.copy(until = r.until?.let { maxOf(it, start.toLocalDate()) }) } else null,
         reminders = reminders, notes = notes.trim().ifEmpty { null }, task = task,
     )
 
@@ -358,6 +360,7 @@ private fun Choices(f: EventForm, c: Choosing, home: ZoneId, pick: (PickRequest)
                 f.rule ?: RepeatRule(days = setOf(f.start.dayOfWeek)), f.start.toLocalDate(), pick,
                 onDone = { f.rule = it; f.repeat = Repeat.Custom; close() },
                 onBack = { f.choosing = Choosing.Repeat },
+                active = f.choosing == now,
             )
             Choosing.Calendar -> {
                 val mine = listOf(CalendarSource.Personal, CalendarSource.Work)
@@ -373,6 +376,7 @@ private fun Choices(f: EventForm, c: Choosing, home: ZoneId, pick: (PickRequest)
             Choosing.CustomReminder -> CustomReminder(
                 onAdd = { if (it !in f.reminders) f.reminders = (f.reminders + it).sorted(); close() },
                 onBack = { f.choosing = Choosing.Reminder },
+                active = f.choosing == now,
             )
             Choosing.None -> Box(Modifier.height(1.dp))
         } }
@@ -494,8 +498,9 @@ private fun Options(title: String, options: List<Option>, selected: Int, onPick:
 
 /** A stacked sheet's title; with [onBack], an arrow back to the list it came from. */
 @Composable
-private fun SheetTitle(title: String, onBack: (() -> Unit)? = null) {
-    if (onBack != null) BackHandler(onBack = onBack)
+private fun SheetTitle(title: String, onBack: (() -> Unit)? = null, active: Boolean = true) {
+    // Off while the page slides away, so Back then closes what is under it.
+    if (onBack != null) BackHandler(enabled = active, onBack = onBack)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = if (onBack != null) 8.dp else 24.dp, end = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) { NuoIconButton(R.drawable.ic_back, "Back", onBack); Spacer(Modifier.width(4.dp)) }
         Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
@@ -516,13 +521,13 @@ private enum class ReminderUnit(val label: String, val minutes: Int, val max: In
  * makes before it's added.
  */
 @Composable
-private fun CustomReminder(onAdd: (Int) -> Unit, onBack: () -> Unit) {
+private fun CustomReminder(onAdd: (Int) -> Unit, onBack: () -> Unit, active: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     var count by rememberSaveable { mutableStateOf(3) }
     var unit by rememberSaveable { mutableStateOf(ReminderUnit.Hours) }
     val minutes = count * unit.minutes
     Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).testTag("custom-reminder"), horizontalAlignment = Alignment.CenterHorizontally) {
-        SheetTitle("Custom notification", onBack)
+        SheetTitle("Custom notification", onBack, active)
         Spacer(Modifier.height(20.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Stepper(R.drawable.ic_minus, "Fewer", enabled = count > 1) { count -= 1 }
@@ -563,16 +568,16 @@ private fun CustomReminder(onAdd: (Int) -> Unit, onBack: () -> Unit) {
  * it all, before it's set.
  */
 @Composable
-private fun CustomRepeat(initial: RepeatRule, start: LocalDate, pick: (PickRequest) -> Unit, onDone: (RepeatRule) -> Unit, onBack: () -> Unit) {
+private fun CustomRepeat(initial: RepeatRule, start: LocalDate, pick: (PickRequest) -> Unit, onDone: (RepeatRule) -> Unit, onBack: () -> Unit, active: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     var rule by remember { mutableStateOf(initial) }
     // How it ends: for ever, on a date or after so many times.
     var ends by remember { mutableIntStateOf(when { initial.until != null -> 1; initial.times != null -> 2; else -> 0 }) }
-    var until by remember { mutableStateOf(initial.until ?: start.plusMonths(3)) }
+    var until by remember { mutableStateOf(maxOf(initial.until ?: start.plusMonths(3), start)) }
     var times by remember { mutableIntStateOf(initial.times ?: 10) }
     val made = rule.copy(until = until.takeIf { ends == 1 }, times = times.takeIf { ends == 2 }, days = if (rule.unit == RepeatUnit.Week) rule.days.ifEmpty { setOf(start.dayOfWeek) } else emptySet())
     Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).testTag("custom-repeat")) {
-        SheetTitle("Custom repeat", onBack)
+        SheetTitle("Custom repeat", onBack, active)
         Text("Every", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             Stepper(R.drawable.ic_minus, "Less often", enabled = rule.every > 1, small = true) { rule = rule.copy(every = rule.every - 1) }

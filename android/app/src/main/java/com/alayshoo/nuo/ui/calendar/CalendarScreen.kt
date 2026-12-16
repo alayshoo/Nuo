@@ -18,6 +18,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
@@ -315,7 +317,8 @@ internal fun BottomSheet(
     // The nested-scroll hook below outlives this call, so it reads the latest dismiss.
     val dismiss by rememberUpdatedState(onDismiss)
     fun settle(velocity: Float) {
-        if (drag > height * 0.28f || velocity > 1800f) dismiss()
+        // Flicked back up, it stays whatever the pull.
+        if (velocity > 1800f || (drag > height * 0.28f && velocity > -600f)) dismiss()
         else scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
     }
     val pull = remember {
@@ -403,7 +406,8 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
     val colors = MaterialTheme.colorScheme
     BottomSheet(event != null, onDismiss, "event") {
         val e = last ?: return@BottomSheet
-        Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 20.dp)) {
+        // Scrolls when long notes or a phone on its side leave too little room.
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 if (e.task) TaskMark(e.done, e.tint.color, 22.dp, Modifier.padding(top = 4.dp), onClick = { onToggle(e) })
                 else Box(Modifier.padding(top = 7.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(e.tint.color))
