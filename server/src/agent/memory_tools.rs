@@ -11,6 +11,7 @@ use serde_json::json;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::{
     memory::{self, Author, By, Edit, MemoryError},
+    notes::{self, Seen},
     vault::{Domain, VaultError, Vaults},
 };
 
@@ -104,6 +105,11 @@ impl Tool for ReadMemory {
                 memory::get_live(c, id)?.ok_or(MemoryError::NotFound)
             })
             .await?;
+            ctx.memories_seen.push(Seen::Read {
+                id: m.id,
+                summary: m.summary.clone(),
+                text: notes::digest(&m.text),
+            });
             Ok(json!({"id": m.id, "summary": m.summary, "pinned": m.pinned, "text": m.text}))
         })
     }
@@ -164,6 +170,7 @@ impl Tool for WriteMemory {
                 return Err(ToolError::InvalidArguments("nothing to change".into()));
             }
             let by = by(ctx);
+            let sent_text = a.text.is_some();
             let (m, version) = with_chat(ctx.vaults.clone(), move |c| {
                 memory::write(
                     c,
@@ -179,6 +186,11 @@ impl Tool for WriteMemory {
             })
             .await?;
             ctx.memory_versions.push(version);
+            ctx.memories_seen.push(Seen::Wrote {
+                id: m.id,
+                summary: m.summary.clone(),
+                text: sent_text.then(|| notes::digest(&m.text)),
+            });
             Ok(json!({"saved": m.id, "summary": m.summary, "pinned": m.pinned}))
         })
     }
@@ -215,6 +227,7 @@ impl Tool for DeleteMemory {
             })
             .await?;
             ctx.memory_versions.push(version);
+            ctx.memories_seen.push(Seen::Deleted { id });
             Ok(json!({"deleted": id}))
         })
     }

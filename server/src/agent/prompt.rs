@@ -1,6 +1,8 @@
 //! The system prompt (doc 04, "System prompt principles"). The text lives in
-//! `prompts/systemPrompt.md`, compiled into the binary; it is filled in per
-//! turn with today's date and the tools actually available.
+//! `prompts/systemPrompt.md`, compiled into the binary; it is filled in on a
+//! conversation's first turn with the date, the tools actually available and
+//! the memories, then kept with the conversation and replayed as it was:
+//! later changes reach the model as notes (see `notes`).
 //!
 //! The template knows these markers, the blocks and `{{skills}}` each on a
 //! line of its own:
@@ -23,9 +25,28 @@ const SYSTEM_PROMPT: &str = include_str!("prompts/systemPrompt.md");
 
 /// `tools`: the tools available from the start; `skills`: those the model
 /// can load.
-pub fn system_prompt(tools: &[&str], skills: &[&Skill], memories: &[Memory]) -> String {
-    let today = chrono::Local::now().format("%A %Y-%m-%d").to_string();
-    render(SYSTEM_PROMPT, &today, tools, skills, memories)
+pub fn system_prompt(
+    today: &str,
+    tools: &[&str],
+    skills: &[&Skill],
+    memories: &[Memory],
+) -> String {
+    render(SYSTEM_PROMPT, today, tools, skills, memories)
+}
+
+/// Today, as the system prompt and Nuo's notes write it: `Saturday 2026-12-05`.
+pub fn today() -> String {
+    chrono::Local::now().format("%A %Y-%m-%d").to_string()
+}
+
+/// The day of a time in Unix milliseconds, written as [`today`] writes it.
+pub fn day_of(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%A %Y-%m-%d").to_string())
+        .unwrap_or_else(today)
 }
 
 fn render(
@@ -135,15 +156,23 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_written_as_today_is() {
+        let now = chrono::Utc::now().timestamp_millis();
+        assert_eq!(day_of(now), today());
+        // 2026-12-05 12:00 UTC: a Saturday wherever the server is.
+        assert_eq!(day_of(1_796_472_000_000), "Saturday 2026-12-05");
+    }
+
+    #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&[], &[], &[]);
+        let p = system_prompt(&today(), &[], &[], &[]);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
     #[test]
     fn keeps_only_the_blocks_for_the_tools_there_are() {
         let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[], &[]);
-        assert!(none.contains("Today is Saturday 2026-12-05.\n"));
+        assert!(none.contains("This conversation started on Saturday 2026-12-05.\n"));
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
         assert!(!none.contains("{{"), "{none}");
@@ -211,6 +240,52 @@ mod tests {
         assert_eq!(
             render(template, "x", &[], &[], &[]),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
+        );
+    }
+
+    /// The prompt a conversation gets with every tool and skill and a pinned
+    /// and a listed memory, committed in `tests/fixtures/system_prompt.txt`
+    /// so that a change to it shows up in review as the text the model
+    /// reads. After changing the prompt or how it is rendered, regenerate
+    /// it with `UPDATE_PROMPT_SNAPSHOT=1 cargo test system_prompt_snapshot`.
+    #[test]
+    fn system_prompt_snapshot() {
+        let skills: Vec<&Skill> = super::super::skills::catalog().iter().collect();
+        let rendered = system_prompt(
+            "Monday 2026-12-14",
+            &[
+                "run_python",
+                "read_file",
+                "read_memory",
+                "write_memory",
+                "delete_memory",
+                "load_skill",
+            ],
+            &skills,
+            &[
+                Memory {
+                    text: "Ana, 34, lives in Lisbon. Paid on the 25th.".into(),
+                    summary: "Who the user is".into(),
+                    ..memory(1, true)
+                },
+                Memory {
+                    summary: "How their payslip PDF is laid out".into(),
+                    ..memory(2, false)
+                },
+            ],
+        );
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/system_prompt.txt"
+        );
+        if std::env::var_os("UPDATE_PROMPT_SNAPSHOT").is_some() {
+            std::fs::write(path, &rendered).unwrap();
+        }
+        let committed = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            committed == rendered,
+            "the system prompt changed: regenerate tests/fixtures/system_prompt.txt with \
+             UPDATE_PROMPT_SNAPSHOT=1 cargo test system_prompt_snapshot, and review its diff"
         );
     }
 

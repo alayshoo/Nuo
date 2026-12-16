@@ -1143,28 +1143,39 @@ async fn start_turn(
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
         let _busy = busy;
-        let (mut history, mut ctx, mut taken) = match body.conversation_id {
-            None => (Vec::new(), TurnContext::default(), Default::default()),
-            Some(id) => chat_db(&state, move |c| {
-                if !chat::exists(c, id)? {
-                    return Ok(None);
-                }
-                let (files, left_out) =
-                    chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
-                Ok(Some((
-                    chat::history(c, id)?,
-                    TurnContext {
-                        workspace: Workspace::seeded(files, left_out),
-                        skills: chat::loaded_skills(c, id)?,
-                        file_texts: chat::file_texts(c, id)?,
-                        ..TurnContext::default()
-                    },
-                    chat::file_names(c, id)?,
-                )))
-            })
-            .await?
-            .ok_or(ApiError::ConversationNotFound)?,
-        };
+        let (mut history, mut ctx, mut taken, frozen, proposals, started) =
+            match body.conversation_id {
+                None => (
+                    Vec::new(),
+                    TurnContext::default(),
+                    Default::default(),
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+                Some(id) => chat_db(&state, move |c| {
+                    if !chat::exists(c, id)? {
+                        return Ok(None);
+                    }
+                    let (files, left_out) =
+                        chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
+                    Ok(Some((
+                        chat::history(c, id)?,
+                        TurnContext {
+                            workspace: Workspace::seeded(files, left_out),
+                            skills: chat::loaded_skills(c, id)?,
+                            file_texts: chat::file_texts(c, id)?,
+                            ..TurnContext::default()
+                        },
+                        chat::file_names(c, id)?,
+                        chat::frozen(c, id)?,
+                        crate::proposals::of_conversation(c, id)?,
+                        Some(chat::created_at(c, id)?),
+                    )))
+                })
+                .await?
+                .ok_or(ApiError::ConversationNotFound)?,
+            };
         // Each sent file under a name no other file in the conversation has.
         let uploads: Vec<crate::python::File> = sent
             .into_iter()
@@ -1180,12 +1191,39 @@ async fn start_turn(
             .collect();
         ctx.vaults = Some(state.vaults.clone());
         ctx.conversation_id = body.conversation_id;
-        ctx.memories = chat_db(&state, crate::memory::list).await?;
-        history.push(Message::user(if listed.is_empty() {
-            message.clone()
-        } else {
-            chat::with_uploads(&message, &listed)
-        }));
+        let memories = chat_db(&state, crate::memory::list).await?;
+        // The system prompt its first turn rendered, and a note for what
+        // changed since; a conversation without one is frozen here.
+        let today = crate::agent::prompt::today();
+        let frozen = match frozen {
+            Some((system_prompt, known)) => {
+                let (note, known) = known.note(&today, &memories, &proposals);
+                chat::Frozen {
+                    system_prompt,
+                    known,
+                    note,
+                }
+            }
+            // A conversation from before prompts were frozen says when it
+            // started, and is told today's date in a note.
+            None => {
+                let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                let (note, known) = crate::notes::Known::at_start(&start, &memories, &proposals)
+                    .note(&today, &memories, &proposals);
+                chat::Frozen {
+                    system_prompt: agent.system_prompt(&start, &memories),
+                    known,
+                    note,
+                }
+            }
+        };
+        ctx.system_prompt = Some(frozen.system_prompt.clone());
+        ctx.memories = memories;
+        history.push(Message::user(chat::user_content(
+            frozen.note.as_deref(),
+            &message,
+            &listed,
+        )));
 
         let started_at = chrono::Utc::now().timestamp_millis();
         // A new conversation is named by a model, in parallel with its first turn.
@@ -1235,6 +1273,7 @@ async fn start_turn(
                     &model,
                     started_at,
                     &turn,
+                    &frozen,
                 )
             })
             .await?

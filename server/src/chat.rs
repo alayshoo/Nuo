@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::{
     agent::Turn,
     gateway::{Message, ToolCall},
+    notes::Known,
     python::File,
 };
 
@@ -44,6 +45,14 @@ pub const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL,
         PRIMARY KEY (conversation_id, digest)
     )",
+    // A conversation's system prompt is rendered once and replayed as it was
+    // (see `notes`): with it, what the model knows, and the note sent before
+    // each user message. Cache reads and writes are counted per turn.
+    "ALTER TABLE conversations ADD COLUMN system_prompt TEXT;
+     ALTER TABLE conversations ADD COLUMN known TEXT;
+     ALTER TABLE messages ADD COLUMN note TEXT;
+     ALTER TABLE turns ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
 ];
 
 const CONVERSATIONS: &str = "
@@ -243,6 +252,15 @@ fn title_from(message: &str) -> String {
     }
 }
 
+/// When a conversation started, in Unix milliseconds.
+pub fn created_at(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT created_at FROM conversations WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+}
+
 pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM conversations WHERE id = ?1",
@@ -267,9 +285,10 @@ fn tool_calls_column(
         })
 }
 
-/// The history to give the agent: every stored message, in order. The
-/// result of each `propose_changes` call is the proposal's status as it is
-/// now, so the model knows whether the user approved it.
+/// The history to give the agent: every stored message, in order, as it
+/// was sent (see `notes`). The result of a `propose_changes` call made
+/// before the conversation was frozen is the proposal's status then; later
+/// decisions reach the model in notes.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     // The files sent with each message, so the model knows they are there.
     let mut sent: std::collections::HashMap<i64, Vec<(String, usize)>> = Default::default();
@@ -289,19 +308,38 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         let (turn, name, size) = row?;
         sent.entry(turn).or_default().push((name, size as usize));
     }
-    // Keyed by turn too: some providers reuse call ids across turns.
+    // Proposals made before the conversation was frozen show the status
+    // they had then; until it is frozen (its next turn does it), the status
+    // they have now, which is what freezing keeps. Later ones show the
+    // result their call returned, as stored: what changed since reaches the
+    // model in notes. Keyed by turn too: some providers reuse call ids.
+    let known = frozen(conn, id)?.map(|(_, k)| k);
     let proposals: std::collections::HashMap<(i64, String), String> =
         crate::proposals::of_conversation(conn, id)?
-            .iter()
-            .map(|p| {
-                (
+            .into_iter()
+            .filter_map(|mut p| {
+                let shown = match &known {
+                    Some(k) => k.proposal_results.get(&p.id)?.clone(),
+                    None => p.status.clone(),
+                };
+                if shown != p.status {
+                    // Pending when frozen: what came with the decision since
+                    // isn't shown. Applied then (and reverted since): its
+                    // note and record were sent with it, and still are.
+                    if matches!(shown.as_str(), "pending" | "applying") {
+                        p.note = None;
+                        p.record_id = None;
+                    }
+                    p.status = shown;
+                }
+                Some((
                     (p.turn_id, p.call_id.clone()),
-                    crate::proposals::status_for_model(p),
-                )
+                    crate::proposals::status_for_model(&p),
+                ))
             })
             .collect();
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, turn_id FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, turn_id, note FROM messages
          WHERE conversation_id = ?1 ORDER BY id",
     )?;
     stmt.query_map([id], |r| {
@@ -309,16 +347,18 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         let tool_call_id: Option<String> = r.get(3)?;
         let content: Option<String> = r.get(1)?;
         let turn_id: i64 = r.get(4)?;
+        let note: Option<String> = r.get(5)?;
         let role: String = r.get(0)?;
         let content = match tool_call_id
             .as_ref()
             .and_then(|c| proposals.get(&(turn_id, c.clone())))
         {
             Some(status) => Some(status.clone()),
-            None if role == "user" => match sent.get(&turn_id) {
-                Some(files) => Some(with_uploads(content.as_deref().unwrap_or(""), files)),
-                None => content,
-            },
+            None if role == "user" => Some(user_content(
+                note.as_deref(),
+                content.as_deref().unwrap_or(""),
+                sent.get(&turn_id).map_or(&[], Vec::as_slice),
+            )),
             None => content,
         };
         Ok(Message {
@@ -336,9 +376,24 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     .collect()
 }
 
-/// A user message as the model sees it: what was typed, then the files sent
-/// with it (`(name, bytes)`), so it knows to open them.
-pub fn with_uploads(message: &str, files: &[(String, usize)]) -> String {
+/// A user message as the model sees it: Nuo's note, if one went with it,
+/// then what was typed and the files sent with it (`(name, bytes)`). The
+/// same bytes when a turn sends it and when later turns replay it.
+pub fn user_content(note: Option<&str>, typed: &str, files: &[(String, usize)]) -> String {
+    let message = if files.is_empty() {
+        typed.to_string()
+    } else {
+        with_uploads(typed, files)
+    };
+    match note {
+        Some(n) if message.is_empty() => n.to_string(),
+        Some(n) => format!("{n}\n\n{message}"),
+        None => message,
+    }
+}
+
+/// What was typed, then the files sent with it, so the model knows to open them.
+fn with_uploads(message: &str, files: &[(String, usize)]) -> String {
     let list = files
         .iter()
         .map(|(name, size)| format!("{name} ({})", human_size(*size)))
@@ -371,6 +426,40 @@ pub fn file_texts(
     conn.prepare("SELECT digest, how, text FROM file_texts WHERE conversation_id = ?1")?
         .query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect()
+}
+
+/// A conversation's system prompt, as rendered on its first turn, and what
+/// the model knows (see `notes`). None for a conversation from before
+/// prompts were kept: its next turn freezes it.
+pub fn frozen(conn: &Connection, id: i64) -> rusqlite::Result<Option<(String, Known)>> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT system_prompt, known FROM conversations WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(prompt), Some(known))) => {
+            // Unreadable (it never should be): the model is told everything
+            // again rather than the conversation failing every turn.
+            let known = serde_json::from_str(&known).unwrap_or_else(|e| {
+                tracing::error!(conversation = id, error = %e, "unreadable known state");
+                Known::default()
+            });
+            Some((prompt, known))
+        }
+        _ => None,
+    })
+}
+
+/// The system prompt a turn runs with, what the model knew as it started
+/// (the note included), and the note sent before the user's message.
+#[derive(Debug, Clone)]
+pub struct Frozen {
+    pub system_prompt: String,
+    pub known: Known,
+    pub note: Option<String>,
 }
 
 /// The skills a conversation has loaded.
@@ -434,7 +523,10 @@ pub struct SavedTurn {
 
 /// Save a finished turn and the user message that started it, creating the
 /// conversation when `conversation_id` is None, named `title` or, without
-/// one, the message's first line. One transaction.
+/// one, the message's first line. With it, the conversation's system prompt
+/// (kept from its first turn) and what the model knows now: what it knew
+/// as the turn started, its own reads and writes, the proposals it made.
+/// One transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn save_turn(
     conn: &Connection,
@@ -445,6 +537,7 @@ pub fn save_turn(
     model: &str,
     started_at: i64,
     turn: &Turn,
+    frozen: &Frozen,
 ) -> rusqlite::Result<SavedTurn> {
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
@@ -473,14 +566,20 @@ pub fn save_turn(
             tx.last_insert_rowid()
         }
     };
+    // Kept from the first turn; one from before prompts were kept is frozen now.
+    tx.execute(
+        "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NULL",
+        params![conversation_id, frozen.system_prompt],
+    )?;
     let stop = serde_json::to_value(turn.stop)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
     tx.execute(
         "INSERT INTO turns (conversation_id, model, stop, started_at, finished_at, model_calls,
-                            prompt_tokens, completion_tokens, cost_usd, trace)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                            prompt_tokens, completion_tokens, cost_usd, trace,
+                            cached_tokens, cache_write_tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             conversation_id,
             model,
@@ -492,13 +591,15 @@ pub fn save_turn(
             turn.usage.completion_tokens as i64,
             turn.usage.cost_usd,
             serde_json::to_string(&turn.trace).unwrap_or_else(|_| "[]".into()),
+            turn.usage.cached_tokens as i64,
+            turn.usage.cache_write_tokens as i64,
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
 
     let mut insert = tx.prepare(
-        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     insert.execute(params![
         conversation_id,
@@ -508,7 +609,8 @@ pub fn save_turn(
         None::<String>,
         None::<String>,
         started_at,
-        None::<String>
+        None::<String>,
+        frozen.note
     ])?;
     for m in &turn.messages {
         let tool_calls = m
@@ -523,7 +625,8 @@ pub fn save_turn(
             tool_calls,
             m.tool_call_id,
             now,
-            m.reasoning
+            m.reasoning,
+            None::<String>
         ])?;
     }
     drop(insert);
@@ -537,6 +640,18 @@ pub fn save_turn(
     }
 
     let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
+    let mut known = frozen.known.clone();
+    known.learn(&turn.memories_seen);
+    for p in &proposals {
+        known.proposals.insert(p.id, p.status.clone());
+    }
+    tx.execute(
+        "UPDATE conversations SET known = ?2 WHERE id = ?1",
+        params![
+            conversation_id,
+            serde_json::to_string(&known).expect("plain data")
+        ],
+    )?;
     crate::memory::attach_to_turn(&tx, &turn.memory_versions, conversation_id, turn_id)?;
     let memory_changes = crate::memory::changes_in_turn(&tx, turn_id)?;
 
@@ -644,6 +759,9 @@ pub struct StoredTurn {
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub cost_usd: f64,
+    /// Prompt tokens read from the provider's cache, and written to it.
+    pub cached_tokens: i64,
+    pub cache_write_tokens: i64,
     pub trace: serde_json::Value,
 }
 
@@ -714,7 +832,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
     let turns = conn
         .prepare(
             "SELECT id, model, stop, started_at, finished_at, model_calls, prompt_tokens,
-                    completion_tokens, cost_usd, trace
+                    completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -729,6 +847,8 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 prompt_tokens: r.get(6)?,
                 completion_tokens: r.get(7)?,
                 cost_usd: r.get(8)?,
+                cached_tokens: r.get(10)?,
+                cache_write_tokens: r.get(11)?,
                 trace: serde_json::from_str(&trace).unwrap_or_default(),
             })
         })?
@@ -826,9 +946,19 @@ mod tests {
     #[test]
     fn unreadable_tool_calls_are_an_error_not_a_silent_gap() {
         let c = db();
-        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &turn("hello", vec![]))
-            .unwrap()
-            .conversation_id;
+        let id = save_turn(
+            &c,
+            None,
+            "hi",
+            &[],
+            None,
+            "m",
+            0,
+            &turn("hello", vec![]),
+            &plain(),
+        )
+        .unwrap()
+        .conversation_id;
         c.execute(
             "UPDATE messages SET tool_calls = 'not json' WHERE role = 'assistant'",
             [],
@@ -838,6 +968,15 @@ mod tests {
             history(&c, id),
             Err(rusqlite::Error::FromSqlConversionFailure(2, ..))
         ));
+    }
+
+    /// A turn's frozen state, for tests that don't look at it.
+    fn plain() -> Frozen {
+        Frozen {
+            system_prompt: "prompt".into(),
+            known: Known::default(),
+            note: None,
+        }
     }
 
     fn turn(reply: &str, files: Vec<File>) -> Turn {
@@ -888,11 +1027,13 @@ mod tests {
                 prompt_tokens: 100,
                 completion_tokens: 10,
                 cost_usd: 0.01,
+                ..TurnUsage::default()
             },
             files,
             skills_loaded: vec![],
             proposals: vec![],
             memory_versions: vec![],
+            memories_seen: vec![],
             file_texts: vec![],
         }
     }
@@ -909,14 +1050,24 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.skills_loaded = vec!["finance".into()];
-        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &t)
+        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &t, &plain())
             .unwrap()
             .conversation_id;
         // Loading it again later changes nothing.
-        save_turn(&c, Some(id), "again", &[], None, "m", 1, &t).unwrap();
-        let other = save_turn(&c, None, "x", &[], None, "m", 0, &turn("ok", vec![]))
-            .unwrap()
-            .conversation_id;
+        save_turn(&c, Some(id), "again", &[], None, "m", 1, &t, &plain()).unwrap();
+        let other = save_turn(
+            &c,
+            None,
+            "x",
+            &[],
+            None,
+            "m",
+            0,
+            &turn("ok", vec![]),
+            &plain(),
+        )
+        .unwrap()
+        .conversation_id;
         assert_eq!(
             loaded_skills(&c, id).unwrap(),
             ["finance".to_string()].into()
@@ -936,11 +1087,29 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t)
+        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t, &plain())
             .unwrap()
             .conversation_id;
         // The next turn's call reuses the id "c1", for another tool.
-        save_turn(&c, Some(id), "b", &[], None, "m", 1, &turn("ok", vec![])).unwrap();
+        save_turn(
+            &c,
+            Some(id),
+            "b",
+            &[],
+            None,
+            "m",
+            1,
+            &turn("ok", vec![]),
+            &plain(),
+        )
+        .unwrap();
+        // As a conversation from before prompts were frozen: its proposals
+        // show their status as it is.
+        c.execute(
+            "UPDATE conversations SET system_prompt = NULL, known = NULL",
+            [],
+        )
+        .unwrap();
         let h = history(&c, id).unwrap();
         let results: Vec<_> = h
             .iter()
@@ -955,6 +1124,145 @@ mod tests {
         assert_eq!(results[1], "{\"stdout\":\"42\"}");
     }
 
+    /// A frozen conversation replays what was sent: its notes before the
+    /// user's messages, and its calls' results as they were, however the
+    /// user decides on a proposal since (a note tells the model that).
+    #[test]
+    fn a_frozen_conversation_replays_what_was_sent() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.proposals = vec![crate::proposals::Proposed {
+            call_id: "c1".into(),
+            summary: "s".into(),
+            changes: vec![],
+            view: serde_json::json!({}),
+        }];
+        t.memories_seen = vec![crate::notes::Seen::Wrote {
+            id: 3,
+            summary: "Rent".into(),
+            text: Some(crate::notes::digest("800")),
+        }];
+        let first = Frozen {
+            system_prompt: "The prompt.".into(),
+            known: Known::at_start("Monday 2026-12-14", &[], &[]),
+            note: None,
+        };
+        let saved = save_turn(&c, None, "a", &[], None, "m", 0, &t, &first).unwrap();
+        let id = saved.conversation_id;
+        let pid = saved.proposals[0].id;
+        let (prompt, known) = frozen(&c, id).unwrap().unwrap();
+        assert_eq!(prompt, "The prompt.");
+        assert_eq!(known.proposals[&pid], "pending");
+        assert_eq!(known.memories[&3].summary, "Rent");
+
+        c.execute("UPDATE proposals SET status = 'applied'", [])
+            .unwrap();
+        let second = Frozen {
+            system_prompt: "Another prompt, never stored.".into(),
+            note: Some("[System: Today is now Tuesday 2026-12-15.]".into()),
+            ..first
+        };
+        save_turn(
+            &c,
+            Some(id),
+            "b",
+            &[],
+            None,
+            "m",
+            1,
+            &turn("ok", vec![]),
+            &second,
+        )
+        .unwrap();
+        assert_eq!(frozen(&c, id).unwrap().unwrap().0, "The prompt.");
+
+        let h = history(&c, id).unwrap();
+        let users: Vec<_> = h
+            .iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.content.clone().unwrap())
+            .collect();
+        assert_eq!(
+            users,
+            ["a", "[System: Today is now Tuesday 2026-12-15.]\n\nb"]
+        );
+        let first_result = h.iter().find(|m| m.role == "tool").unwrap();
+        assert_eq!(first_result.content.as_deref(), Some("{\"stdout\":\"42\"}"));
+        // The app shows what the user typed, not the note.
+        let shown = get(&c, id).unwrap().unwrap();
+        assert!(
+            serde_json::to_string(&shown)
+                .unwrap()
+                .contains("\"content\":\"b\"")
+        );
+        assert!(!serde_json::to_string(&shown).unwrap().contains("System:"));
+    }
+
+    /// A conversation from before prompts were frozen keeps showing its
+    /// proposals as they stood when it was frozen.
+    #[test]
+    fn an_older_conversation_is_frozen_as_it_stands() {
+        let c = db();
+        let mut t = turn("ok", vec![]);
+        t.proposals = vec![crate::proposals::Proposed {
+            call_id: "c1".into(),
+            summary: "s".into(),
+            changes: vec![],
+            view: serde_json::json!({}),
+        }];
+        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t, &plain())
+            .unwrap()
+            .conversation_id;
+        c.execute_batch(
+            "UPDATE conversations SET system_prompt = NULL, known = NULL;
+             UPDATE proposals SET status = 'applied', record_id = 7;",
+        )
+        .unwrap();
+        let before = history(&c, id).unwrap();
+        assert!(
+            before[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"record\":7")
+        );
+        let proposals = crate::proposals::of_conversation(&c, id).unwrap();
+        let freeze = Frozen {
+            system_prompt: "p".into(),
+            known: Known::at_start("Monday 2026-12-14", &[], &proposals),
+            note: None,
+        };
+        save_turn(
+            &c,
+            Some(id),
+            "b",
+            &[],
+            None,
+            "m",
+            1,
+            &turn("ok", vec![]),
+            &freeze,
+        )
+        .unwrap();
+        c.execute("UPDATE proposals SET status = 'reverted'", [])
+            .unwrap();
+        let after = history(&c, id).unwrap();
+        // The same bytes for what was there before, reverted or not.
+        assert_eq!(
+            serde_json::to_string(&before[..before.len()]).unwrap(),
+            serde_json::to_string(&after[..before.len()]).unwrap()
+        );
+        assert!(
+            after[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"status\":\"applied\""),
+            "{:?}",
+            after[2].content
+        );
+    }
+
     #[test]
     fn turns_round_trip_into_history() {
         let c = db();
@@ -967,6 +1275,7 @@ mod tests {
             "m",
             1,
             &turn("42", vec![]),
+            &plain(),
         )
         .unwrap();
         let id = first.conversation_id;
@@ -979,6 +1288,7 @@ mod tests {
             "m",
             2,
             &turn("84", vec![]),
+            &plain(),
         )
         .unwrap();
         assert_eq!(second.conversation_id, id);
@@ -1019,6 +1329,7 @@ mod tests {
             "m",
             1,
             &turn("ok", vec![file("a.csv", b"1"), file("c.png", b"png")]),
+            &plain(),
         )
         .unwrap();
         let id = s1.conversation_id;
@@ -1031,6 +1342,7 @@ mod tests {
             "m",
             2,
             &turn("ok", vec![file("a.csv", b"2")]),
+            &plain(),
         )
         .unwrap();
         let (latest, left_out) = earlier_files(&c, id, usize::MAX).unwrap();
@@ -1045,6 +1357,7 @@ mod tests {
             "m",
             3,
             &turn("ok", vec![file("c.png", b"png2")]),
+            &plain(),
         )
         .unwrap();
         let names: Vec<_> = earlier_files(&c, id, usize::MAX)
@@ -1080,6 +1393,7 @@ mod tests {
             "m",
             1,
             &turn("ok", vec![file("a.csv", b"1")]),
+            &plain(),
         )
         .unwrap();
         assert!(rename(&c, s.conversation_id, "Budget").unwrap());
@@ -1132,7 +1446,7 @@ mod tests {
             how: "vision".into(),
             text: "Total 27.15".into(),
         }];
-        let saved = save_turn(&c, None, "", &uploads, None, "m", 0, &t).unwrap();
+        let saved = save_turn(&c, None, "", &uploads, None, "m", 0, &t, &plain()).unwrap();
         assert_eq!(saved.uploads.len(), 1);
         assert!(saved.uploads[0].uploaded);
         // Named from its file when nothing was typed and no title came.
