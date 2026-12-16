@@ -199,7 +199,7 @@ impl Known {
             lines.push("Changed since you last saw it:".into());
             lines.extend(changes);
         }
-        let note = (!lines.is_empty()).then(|| format!("[Nuo: {}]", lines.join("\n")));
+        let note = (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")));
         (note, next)
     }
 
@@ -287,7 +287,7 @@ mod tests {
         let (note, next) = k.note("Tuesday 2026-12-15", &[], &[]);
         assert_eq!(
             note.as_deref(),
-            Some("[Nuo: Today is now Tuesday 2026-12-15.]")
+            Some("[System: Today is now Tuesday 2026-12-15.]")
         );
         assert_eq!(next.date, "Tuesday 2026-12-15");
         // Told once.
@@ -320,7 +320,7 @@ mod tests {
         let (note, next) = k.note(DAY, &after, &[]);
         assert_eq!(
             note.unwrap(),
-            "[Nuo: Changed since you last saw it:\n\
+            "[System: Changed since you last saw it:\n\
              - Pinned memory 2 now reads:\n  Ana, 34\n\
              - Memory 3 changed since you read it: read it again before relying on it.\n\
              - Memory 4 is now: Gym days\n\
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             format!(
-                "[Nuo: Changed since you last saw it:\n- Your proposal \"Add rent\": {} Their note: wrong month]",
+                "[System: Changed since you last saw it:\n- Your proposal \"Add rent\": {} Their note: wrong month]",
                 crate::proposals::meaning("rejected")
             )
         );

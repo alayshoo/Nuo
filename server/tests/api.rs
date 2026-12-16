@@ -899,7 +899,7 @@ async fn earlier_turns_are_resent_as_they_were_and_changes_come_as_notes() {
     let last = |i: usize| seen[i].messages.last().unwrap().content.clone().unwrap();
     assert_eq!(
         last(1),
-        "[Nuo: Changed since you last saw it:\n- New memory 1: Diet]\n\nagain"
+        "[System: Changed since you last saw it:\n- New memory 1: Diet]\n\nagain"
     );
     assert_eq!(last(2), "and again");
 
@@ -907,7 +907,7 @@ async fn earlier_turns_are_resent_as_they_were_and_changes_come_as_notes() {
     let (_, conv) = h
         .authed("GET", &format!("/v1/conversations/{id}"), None)
         .await;
-    assert!(!conv.to_string().contains("Nuo:"), "{conv}");
+    assert!(!conv.to_string().contains("System:"), "{conv}");
 }
 
 #[tokio::test]
@@ -1895,7 +1895,7 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
     assert_eq!(result["status"], "pending");
     let last = sent.last().unwrap().content.clone().unwrap();
     assert!(
-        last.starts_with("[Nuo: Changed since you last saw it:\n- Your proposal "),
+        last.starts_with("[System: Changed since you last saw it:\n- Your proposal "),
         "{last}"
     );
     assert!(

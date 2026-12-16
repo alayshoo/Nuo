@@ -1159,7 +1159,7 @@ mod tests {
             .unwrap();
         let second = Frozen {
             system_prompt: "Another prompt, never stored.".into(),
-            note: Some("[Nuo: Today is now Tuesday 2026-12-15.]".into()),
+            note: Some("[System: Today is now Tuesday 2026-12-15.]".into()),
             ..first
         };
         save_turn(
@@ -1182,7 +1182,7 @@ mod tests {
             .filter(|m| m.role == "user")
             .map(|m| m.content.clone().unwrap())
             .collect();
-        assert_eq!(users, ["a", "[Nuo: Today is now Tuesday 2026-12-15.]\n\nb"]);
+        assert_eq!(users, ["a", "[System: Today is now Tuesday 2026-12-15.]\n\nb"]);
         let first_result = h.iter().find(|m| m.role == "tool").unwrap();
         assert_eq!(first_result.content.as_deref(), Some("{\"stdout\":\"42\"}"));
         // The app shows what the user typed, not the note.
@@ -1192,7 +1192,7 @@ mod tests {
                 .unwrap()
                 .contains("\"content\":\"b\"")
         );
-        assert!(!serde_json::to_string(&shown).unwrap().contains("Nuo:"));
+        assert!(!serde_json::to_string(&shown).unwrap().contains("System:"));
     }
 
     /// A conversation from before prompts were frozen keeps showing its
