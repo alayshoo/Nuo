@@ -109,7 +109,8 @@ internal fun <T> bouncy() = spring<T>(dampingRatio = 0.55f, stiffness = Spring.S
 internal fun PickerHost(request: PickRequest?, today: LocalDate, onDone: () -> Unit) {
     var last by remember { mutableStateOf(request) }
     if (request != null) last = request
-    BackHandler(enabled = request != null, onBack = onDone)
+    // Added only while open, so it is the newest handler and Back closes the picker before the sheets under it.
+    if (request != null) BackHandler(onBack = onDone)
     Box(Modifier.fillMaxSize()) {
         Scrim(request != null, onDone)
         AnimatedVisibility(

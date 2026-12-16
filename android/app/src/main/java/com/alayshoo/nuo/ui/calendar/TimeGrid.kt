@@ -343,7 +343,7 @@ private fun DayColumn(
     val colors = MaterialTheme.colorScheme
     val placed = remember(day, events) { columns(events.filter { !it.allDay && !it.multiDay && it.firstDay == day }) }
     BoxWithConstraints(
-        modifier.pointerInput(day) {
+        modifier.pointerInput(day, hour) {
             detectTapGestures { at ->
                 // On the half hour the tap fell in.
                 val minutes = (at.y / hour.toPx() * 60).toInt().coerceIn(0, 23 * 60 + 30) / 30 * 30

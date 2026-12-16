@@ -104,19 +104,23 @@ internal fun AddEventSheet(
     editing: CalEvent? = null,
 ) {
     var last by remember { mutableStateOf(draft) }
+    // Counts openings, so each one starts from a fresh form rather than what was left last time.
+    var opens by rememberSaveable { mutableIntStateOf(0) }
+    var wasOpen by rememberSaveable { mutableStateOf(false) }
+    if ((draft != null) != wasOpen) { wasOpen = draft != null; if (wasOpen) opens++ }
     if (draft != null) last = draft
     var lastEditing by remember { mutableStateOf(editing) }
     if (draft != null) lastEditing = editing
     // A date or time being picked: Nuo's picker opens over the whole page, the sheets included.
     var picking by remember { mutableStateOf<PickRequest?>(null) }
     // A fresh form for each new draft, kept through a rotation.
-    val form = rememberSaveable(last, lastEditing?.id, saver = EventForm.Saver) {
+    val form = rememberSaveable(opens, last, lastEditing?.id, saver = EventForm.Saver) {
         lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home)
     }
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {
-        Form(form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done) } ?: e) }, onDismiss)
+        Form(form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done && e.task) } ?: e) }, onDismiss)
     }
     // What the stacked sheet shows, kept while it slides away.
     var shown by remember { mutableStateOf(Choosing.None) }
@@ -153,10 +157,16 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
 
     fun event(home: ZoneId) = CalEvent(
         id = System.nanoTime(), title = title.trim(),
-        start = if (allDay) start.toLocalDate().atStartOfDay() else start,
+        start = when {
+            allDay -> start.toLocalDate().atStartOfDay()
+            // A task keeps no zone of its own: the same moment, on the home clock.
+            task -> start.atZone(zone).withZoneSameInstant(home).toLocalDateTime()
+            else -> start
+        },
         end = when {
             task && allDay -> start.toLocalDate().atStartOfDay()
-            task -> start.plusMinutes(30)
+            // Half an hour on the grid, but never past midnight into the next day.
+            task -> start.atZone(zone).withZoneSameInstant(home).toLocalDateTime().let { s -> minOf(s.plusMinutes(30), s.toLocalDate().atTime(23, 59)) }
             allDay -> end.toLocalDate().atStartOfDay()
             else -> end
         },
@@ -336,7 +346,8 @@ private fun Choices(f: EventForm, c: Choosing, home: ZoneId, pick: (PickRequest)
         },
         label = "choices",
     ) { now ->
-        when (now) {
+        // Short lists scroll too, for a phone on its side; the zone list scrolls on its own.
+        Column(if (now == Choosing.Zone) Modifier else Modifier.verticalScroll(rememberScrollState())) { when (now) {
             Choosing.Zone -> ZoneList(f.zone, f.start, onPick = { f.zone = it; close() })
             Choosing.Repeat -> Options(
                 "Repeat", Repeat.entries.map { if (it == Repeat.Custom) Option("Custom", icon = R.drawable.ic_tune) else Option(it.label) },
@@ -364,7 +375,7 @@ private fun Choices(f: EventForm, c: Choosing, home: ZoneId, pick: (PickRequest)
                 onBack = { f.choosing = Choosing.Reminder },
             )
             Choosing.None -> Box(Modifier.height(1.dp))
-        }
+        } }
     }
 }
 
@@ -599,7 +610,7 @@ private fun CustomRepeat(initial: RepeatRule, start: LocalDate, pick: (PickReque
         EndChoice("Never", ends == 0) { ends = 0 }
         EndChoice("On ${dayLabel(until, start)}", ends == 1) {
             ends = 1
-            pick(PickRequest.Date(until) { until = it })
+            pick(PickRequest.Date(maxOf(until, start), from = start) { until = maxOf(it, start) })
         }
         EndChoice("After $times time${if (times == 1) "" else "s"}", ends == 2) { ends = 2 }
         AnimatedVisibility(ends == 2, enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()) {

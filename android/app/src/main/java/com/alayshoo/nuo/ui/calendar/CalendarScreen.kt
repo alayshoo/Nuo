@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
@@ -165,7 +166,7 @@ fun CalendarTab(
     var jumps by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
     // The event or task the form is changing, when it isn't a new one.
-    var editing by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editing by rememberSaveable { mutableStateOf<CalEvent?>(null) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     // A view picked from the menu opens on the day the last one was showing.
     var shownView by rememberSaveable { mutableStateOf(view) }
@@ -218,12 +219,12 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e.id; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
             onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
             onDismiss = { draft = null; editing = null },
-            editing = editing?.let { id -> events.firstOrNull { it.id == id } },
+            editing = editing,
         )
     }
 }
@@ -311,8 +312,10 @@ internal fun BottomSheet(
     var drag by remember { mutableFloatStateOf(0f) }
     var height by remember { mutableIntStateOf(1) }
     LaunchedEffect(visible) { if (visible) drag = 0f }
+    // The nested-scroll hook below outlives this call, so it reads the latest dismiss.
+    val dismiss by rememberUpdatedState(onDismiss)
     fun settle(velocity: Float) {
-        if (drag > height * 0.28f || velocity > 1800f) onDismiss()
+        if (drag > height * 0.28f || velocity > 1800f) dismiss()
         else scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
     }
     val pull = remember {
