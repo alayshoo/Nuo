@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An event: the dock's calendar page drawn in outline, its two rings and one day marked. Tinted at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2"
+        android:strokeLineJoin="round"
+        android:pathData="M7,5H17A4,4 0,0 1 21,9V18A4,4 0,0 1 17,22H7A4,4 0,0 1 3,18V9A4,4 0,0 1 7,5Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M8,2.6V6.6M16,2.6V6.6M3.6,10H20.4" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M14.4,13.6H16A1.2,1.2 0,0 1 17.2,14.8V16.4A1.2,1.2 0,0 1 16,17.6H14.4A1.2,1.2 0,0 1 13.2,16.4V14.8A1.2,1.2 0,0 1 14.4,13.6Z" />
+</vector>

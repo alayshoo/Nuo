@@ -426,8 +426,10 @@ private fun Shell(
                             view = calendarView,
                             onView = { calendarView = it },
                             events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
-                            onAdd = { calendarEvents += it },
+                            // A new one joins the list; an edited one takes the old one's place.
+                            onAdd = { e -> calendarEvents.indexOfFirst { it.id == e.id }.let { i -> if (i >= 0) calendarEvents[i] = e else calendarEvents += e } },
                             onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
+                            onToggle = { t -> calendarEvents.indexOfFirst { it.id == t.id }.takeIf { it >= 0 }?.let { i -> calendarEvents[i] = calendarEvents[i].copy(done = !calendarEvents[i].done) } },
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),

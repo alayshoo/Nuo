@@ -21,6 +21,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,12 +63,18 @@ internal fun MonthView(
     events: List<CalEvent>,
     today: LocalDate,
     anchor: LocalDate,
+    /** Bumped by the Today button: the months glide back to this one. */
+    jumps: Int,
     onFocus: (LocalDate) -> Unit,
     onPick: (LocalDate) -> Unit,
 ) {
     val base = YearMonth.from(anchor)
     val pager = rememberPagerState(initialPage = Middle) { Pages }
     fun month(page: Int) = base.plusMonths((page - Middle).toLong())
+    val seen = remember { jumps }
+    LaunchedEffect(jumps) {
+        if (jumps != seen) pager.animateScrollToPage(Middle + ChronoUnit.MONTHS.between(base, YearMonth.from(today)).toInt(), animationSpec = spring(stiffness = Spring.StiffnessLow))
+    }
     LaunchedEffect(pager.currentPage) {
         val m = month(pager.currentPage)
         onFocus(if (pager.currentPage == Middle) anchor else if (YearMonth.from(today) == m) today else m.atDay(1))
@@ -135,18 +146,19 @@ private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, 
             val shown = if (events.size > fit) (fit - 1).coerceAtLeast(0) else events.size
             Column(verticalArrangement = Arrangement.spacedBy(ChipGap)) {
                 events.take(shown).forEach { e ->
-                    Box(
+                    Row(
                         Modifier
                             .fillMaxWidth()
                             .height(Chip)
-                            .graphicsLayer { alpha = if (inMonth) 1f else 0.45f }
+                            .graphicsLayer { alpha = (if (inMonth) 1f else 0.45f) * (if (e.done) 0.5f else 1f) }
                             .clip(RoundedCornerShape(5.dp))
                             .background(e.tint.fill())
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .padding(horizontal = if (e.task) 2.dp else 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (e.task) { TaskMark(e.done, e.tint.onFill(), 9.dp); Spacer(Modifier.width(2.dp)) }
                         Text(
-                            e.title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                            e.title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp, textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
                             color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
                         )
                     }
