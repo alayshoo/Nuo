@@ -17,9 +17,12 @@
 //!   aren't pinned; `{{memories}}`: one line each, `- id: summary`.
 //! - `{{#if pinned}}` … `{{/if}}`: kept when there are pinned memories;
 //!   `{{pinned}}`: each in full, after its summary and id.
+//! - `{{#if user_skills}}` … `{{/if}}`: kept when the user has skills and
+//!   `write_skill` is there (so `load_skill` loads them);
+//!   `{{user_skills}}`: one line each, `- name: description`.
 
 use super::skills::Skill;
-use crate::memory::Memory;
+use crate::{memory::Memory, user_skills::UserSkill};
 
 const SYSTEM_PROMPT: &str = include_str!("prompts/systemPrompt.md");
 
@@ -30,8 +33,9 @@ pub fn system_prompt(
     tools: &[&str],
     skills: &[&Skill],
     memories: &[Memory],
+    user_skills: &[UserSkill],
 ) -> String {
-    render(SYSTEM_PROMPT, today, tools, skills, memories)
+    render(SYSTEM_PROMPT, today, tools, skills, memories, user_skills)
 }
 
 /// Today, as the system prompt and Nuo's notes write it: `Saturday 2026-12-05`.
@@ -55,6 +59,7 @@ fn render(
     tools: &[&str],
     skills: &[&Skill],
     memories: &[Memory],
+    user_skills: &[UserSkill],
 ) -> String {
     let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
     let mut out = String::with_capacity(template.len());
@@ -72,6 +77,8 @@ fn render(
                 "skills" => !skills.is_empty(),
                 "memories" => !listed.is_empty(),
                 "pinned" => !pinned.is_empty(),
+                // Listed only where they can be loaded.
+                "user_skills" => !user_skills.is_empty() && tools.contains(&"write_skill"),
                 c => match c.strip_prefix("tool:") {
                     Some(name) => tools.contains(&name.trim()),
                     None => panic!("systemPrompt.md: unknown condition {c:?}"),
@@ -88,6 +95,12 @@ fn render(
         }
         if marker == "{{skills}}" {
             for s in skills {
+                out.push_str(&format!("- {}: {}\n", s.name, s.description));
+            }
+            continue;
+        }
+        if marker == "{{user_skills}}" {
+            for s in user_skills {
                 out.push_str(&format!("- {}: {}\n", s.name, s.description));
             }
             continue;
@@ -155,6 +168,18 @@ mod tests {
         }
     }
 
+    fn user_skill() -> UserSkill {
+        UserSkill {
+            id: 1,
+            name: "monthly_review".into(),
+            description: "Use when reviewing the month.".into(),
+            instructions: "Steps.".into(),
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+        }
+    }
+
     #[test]
     fn a_day_is_written_as_today_is() {
         let now = chrono::Utc::now().timestamp_millis();
@@ -165,13 +190,13 @@ mod tests {
 
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&today(), &[], &[], &[]);
+        let p = system_prompt(&today(), &[], &[], &[], &[]);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
     #[test]
     fn keeps_only_the_blocks_for_the_tools_there_are() {
-        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[], &[]);
+        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[], &[], &[]);
         assert!(none.contains("This conversation started on Saturday 2026-12-05.\n"));
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
@@ -181,9 +206,14 @@ mod tests {
         let with = render(
             SYSTEM_PROMPT,
             "Saturday 2026-12-05",
-            &["run_python", "load_skill"],
+            &["run_python", "load_skill", "write_skill"],
             &[&s],
             &[memory(4, false), memory(5, true)],
+            &[user_skill()],
+        );
+        assert!(
+            with.contains("- monthly_review: Use when reviewing the month.\n"),
+            "{with}"
         );
         assert!(with.contains("- 4: Summary 4\n"), "{with}");
         assert!(with.contains("Memory 5 (Summary 5):\nText 5\n"), "{with}");
@@ -199,15 +229,15 @@ mod tests {
     fn leaves_no_runs_of_blank_lines() {
         let template = "Today is {{today}}.\n\n{{#if skills}}\nSkills:\n{{skills}}\n{{/if}}\n\n{{#if memories}}\nM\n{{/if}}\n";
         assert_eq!(
-            render(template, "Monday", &[], &[], &[]),
+            render(template, "Monday", &[], &[], &[], &[]),
             "Today is Monday.\n"
         );
         assert_eq!(
-            render(template, "Monday", &[], &[&skill()], &[]),
+            render(template, "Monday", &[], &[&skill()], &[], &[]),
             "Today is Monday.\n\nSkills:\n- finance: Money.\n"
         );
         // The real prompt, with nothing to add.
-        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[]);
+        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[], &[]);
         assert!(
             !text.contains("\n\n\n") && !text.ends_with("\n\n"),
             "{text}"
@@ -234,11 +264,18 @@ mod tests {
                         Bye.\n";
         let s = skill();
         assert_eq!(
-            render(template, "Saturday 2026-12-05", &["run_python"], &[&s], &[]),
+            render(
+                template,
+                "Saturday 2026-12-05",
+                &["run_python"],
+                &[&s],
+                &[],
+                &[]
+            ),
             "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nSkills:\n- finance: Money.\nBye.\n"
         );
         assert_eq!(
-            render(template, "x", &[], &[], &[]),
+            render(template, "x", &[], &[], &[], &[]),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
@@ -259,6 +296,8 @@ mod tests {
                 "read_memory",
                 "write_memory",
                 "delete_memory",
+                "write_skill",
+                "delete_skill",
                 "load_skill",
             ],
             &skills,
@@ -273,6 +312,7 @@ mod tests {
                     ..memory(2, false)
                 },
             ],
+            &[user_skill()],
         );
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -301,6 +341,7 @@ mod tests {
             &[],
             &[],
             &[memory(1, true), memory(2, false)],
+            &[user_skill()],
         );
     }
 }

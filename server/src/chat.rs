@@ -53,6 +53,8 @@ pub const MIGRATIONS: &[&str] = &[
      ALTER TABLE messages ADD COLUMN note TEXT;
      ALTER TABLE turns ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
+    // The user's skills: procedures the model writes down (see `user_skills`).
+    crate::user_skills::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -519,6 +521,8 @@ pub struct SavedTurn {
     pub proposals: Vec<crate::proposals::Proposal>,
     /// The changes it made to memories.
     pub memory_changes: Vec<crate::memory::Change>,
+    /// The changes it made to the user's skills.
+    pub skill_changes: Vec<crate::user_skills::Change>,
 }
 
 /// Save a finished turn and the user message that started it, creating the
@@ -641,7 +645,7 @@ pub fn save_turn(
 
     let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
     let mut known = frozen.known.clone();
-    known.learn(&turn.memories_seen);
+    known.learn(&turn.seen);
     for p in &proposals {
         known.proposals.insert(p.id, p.status.clone());
     }
@@ -654,6 +658,8 @@ pub fn save_turn(
     )?;
     crate::memory::attach_to_turn(&tx, &turn.memory_versions, conversation_id, turn_id)?;
     let memory_changes = crate::memory::changes_in_turn(&tx, turn_id)?;
+    crate::user_skills::attach_to_turn(&tx, &turn.skill_versions, conversation_id, turn_id)?;
+    let skill_changes = crate::user_skills::changes_in_turn(&tx, turn_id)?;
 
     // Sent files first: a file a turn wrote under the same name is newer.
     let insert_file = |f: &File, uploaded: bool| -> rusqlite::Result<i64> {
@@ -705,6 +711,7 @@ pub fn save_turn(
         uploads,
         proposals,
         memory_changes,
+        skill_changes,
     })
 }
 
@@ -790,6 +797,8 @@ pub struct Conversation {
     pub proposals: Vec<crate::proposals::Proposal>,
     /// Changes the model made to memories in this conversation, each with its turn.
     pub memory_changes: Vec<crate::memory::Change>,
+    /// Changes the model made to the user's skills in this conversation, each with its turn.
+    pub skill_changes: Vec<crate::user_skills::Change>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -881,6 +890,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         files,
         proposals: crate::proposals::of_conversation(conn, id)?,
         memory_changes: crate::memory::changes_in_conversation(conn, id)?,
+        skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
     }))
 }
 
@@ -1033,7 +1043,8 @@ mod tests {
             skills_loaded: vec![],
             proposals: vec![],
             memory_versions: vec![],
-            memories_seen: vec![],
+            skill_versions: vec![],
+            seen: vec![],
             file_texts: vec![],
         }
     }
@@ -1137,14 +1148,14 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        t.memories_seen = vec![crate::notes::Seen::Wrote {
+        t.seen = vec![crate::notes::Seen::Wrote {
             id: 3,
             summary: "Rent".into(),
             text: Some(crate::notes::digest("800")),
         }];
         let first = Frozen {
             system_prompt: "The prompt.".into(),
-            known: Known::at_start("Monday 2026-12-14", &[], &[]),
+            known: Known::at_start("Monday 2026-12-14", &[], &[], &[]),
             note: None,
         };
         let saved = save_turn(&c, None, "a", &[], None, "m", 0, &t, &first).unwrap();
@@ -1229,7 +1240,7 @@ mod tests {
         let proposals = crate::proposals::of_conversation(&c, id).unwrap();
         let freeze = Frozen {
             system_prompt: "p".into(),
-            known: Known::at_start("Monday 2026-12-14", &[], &proposals),
+            known: Known::at_start("Monday 2026-12-14", &[], &[], &proposals),
             note: None,
         };
         save_turn(

@@ -79,6 +79,113 @@ class DemoAgent(private val now: Long) {
         )
     }
 
+    // Skills.
+
+    private val skillVersions = mutableListOf<SkillVersion>()
+
+    private fun skill(id: Long, name: String, description: String, instructions: String, at: Long, author: String = "agent", conversation: Long? = null, turn: Long? = null, deleted: Boolean = false) {
+        skillVersions += SkillVersion(nextVersion++, id, name, description, instructions, deleted, author, conversation, turn, at)
+    }
+
+    init {
+        skill(
+            1, "revolut_import", "Adding spending from a Revolut CSV export to the ledger",
+            """
+            1. Read the export with pandas. Dates are in the Started Date column; use the Amount column, in EUR.
+            2. Card payments go on the Revolut card account. Skip transfers to and from the savings vault.
+            3. Match each payment to a category the way earlier ones were: Pingo Doce and Continente are groceries, cafés and restaurants are eating out.
+            4. Propose all of it as one change, with a short list of anything unusual.
+            """.trimIndent(),
+            ago(1, 3), conversation = 20, turn = 20,
+        )
+        skill(
+            1, "revolut_import", "Adding spending from a Revolut CSV export to the ledger",
+            """
+            1. Read the export with pandas. Dates are in the Started Date column; use the Amount column, in EUR.
+            2. Card payments go on the Revolut card account. Skip transfers to and from the savings vault.
+            3. Match each payment to a category the way earlier ones were: Pingo Doce and Continente are groceries, cafés and restaurants are eating out.
+            4. Check every row against the ledger first: the same date, amount and shop means it is already there.
+            5. Propose all of it as one change, with a short list of anything unusual, duplicates first.
+            """.trimIndent(),
+            ago(0, 2), conversation = 20, turn = 21,
+        )
+        skill(
+            2, "monthly_review", "The monthly spending review, when asked how a month went",
+            """
+            Start with one line: spent, earned, and what's left against the budgets.
+            Then a table by top category, this month next to last month, biggest change first.
+            Call out groceries against the €400 budget. Leave out categories under €20.
+            Keep it short: no advice unless asked.
+            """.trimIndent(),
+            ago(0, 30), conversation = 1, turn = 1,
+        )
+        skill(
+            3, "rent_split", "Splitting shared bills with Marta",
+            "Rent, electricity and internet are split 60/40: the user pays 60%. Show what each owes and round to the cent. Groceries are not split.",
+            ago(20), conversation = 8, turn = 106,
+        )
+        skill(
+            3, "shared_bills", "Splitting shared bills with Marta: rent, electricity and internet",
+            "Rent, electricity and internet are split 60/40: the user pays 60%. Show what each owes and round to the cent. Groceries are not split.",
+            ago(6), author = "user",
+        )
+        skill(4, "weekly_digest", "A short Sunday summary of the week's spending", "List the five biggest payments of the week and the total by category.", ago(25), conversation = 7, turn = 105)
+        skill(4, "weekly_digest", "A short Sunday summary of the week's spending", "List the five biggest payments of the week and the total by category.", ago(3), author = "user", deleted = true)
+    }
+
+    private fun userSkill(id: Long): UserSkill? {
+        val vs = skillVersions.filter { it.skillId == id }.ifEmpty { return null }
+        val last = vs.last()
+        val live = vs.lastOrNull { !it.deleted } ?: last
+        return UserSkill(id, live.name, live.description, live.instructions, vs.first().at, last.at, if (last.deleted) last.at else null)
+    }
+
+    fun skills(deleted: Boolean): List<UserSkill> =
+        skillVersions.map { it.skillId }.distinct().mapNotNull(::userSkill).filter { (it.deletedAt != null) == deleted }.sortedBy { it.createdAt }
+
+    fun skillHistory(id: Long): SkillHistory = SkillHistory(userSkill(id) ?: throw ServerError(404, "skill_not_found", null), skillVersions.filter { it.skillId == id })
+
+    private fun checkName(name: String, id: Long?) {
+        if (!Regex("[a-z0-9_]{1,40}").matches(name)) throw ServerError(422, "invalid_skill", "name must be 1 to 40 lowercase letters, digits or _")
+        if (name in setOf("finance", "web")) throw ServerError(422, "invalid_skill", "\"$name\" is one of Nuo's own skills: choose another name")
+        if (skills(false).any { it.name == name && it.id != id }) throw ServerError(422, "invalid_skill", "there is already a skill called \"$name\"")
+    }
+
+    fun createSkill(name: String, description: String, instructions: String): UserSkill {
+        checkName(name, null)
+        val id = (skillVersions.maxOfOrNull { it.skillId } ?: 0) + 1
+        skill(id, name, description, instructions, System.currentTimeMillis(), author = "user")
+        return userSkill(id)!!
+    }
+
+    fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill {
+        if (userSkill(id)?.deletedAt != null || userSkill(id) == null) throw ServerError(404, "skill_not_found", null)
+        checkName(name, id)
+        skill(id, name, description, instructions, System.currentTimeMillis(), author = "user")
+        return userSkill(id)!!
+    }
+
+    fun deleteSkill(id: Long) {
+        val s = userSkill(id)?.takeIf { it.deletedAt == null } ?: throw ServerError(404, "skill_not_found", null)
+        skill(id, s.name, s.description, s.instructions, System.currentTimeMillis(), author = "user", deleted = true)
+    }
+
+    fun restoreSkill(id: Long, versionId: Long): UserSkill {
+        val v = skillVersions.firstOrNull { it.id == versionId && it.skillId == id } ?: throw ServerError(404, "skill_not_found", null)
+        if (v.deleted) { if (userSkill(id)?.deletedAt == null) deleteSkill(id) } else skill(id, v.name, v.description, v.instructions, System.currentTimeMillis(), author = "user")
+        return userSkill(id)!!
+    }
+
+    /** What a turn did to skills, as the server reports it. */
+    fun skillChanges(turn: Long): List<SkillChange> = skillVersions.filter { it.turnId == turn && it.byNuo }.map { v ->
+        val earlier = skillVersions.any { it.skillId == v.skillId && it.id < v.id }
+        SkillChange(
+            v.skillId, v.id,
+            when { v.deleted -> MemoryChange.Action.Deleted; earlier -> MemoryChange.Action.Updated; else -> MemoryChange.Action.Created },
+            v.name, v.description, v.author, v.conversationId, v.turnId, v.at,
+        )
+    }
+
     // Proposals.
 
     private fun s(v: String?): JsonElement = v?.let(::JsonPrimitive) ?: JsonNull

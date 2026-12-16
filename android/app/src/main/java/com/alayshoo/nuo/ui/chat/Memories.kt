@@ -559,7 +559,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
 // Pieces.
 
 @Composable
-private fun TextBlock(label: String, text: AnnotatedString, muted: Boolean = false) {
+internal fun TextBlock(label: String, text: AnnotatedString, muted: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(if (muted) colors.surfaceContainer else colors.surfaceContainerHigh).padding(16.dp),
@@ -580,7 +580,7 @@ internal fun Banner(text: String) {
 }
 
 @Composable
-private fun FieldLabel(text: String) {
+internal fun FieldLabel(text: String) {
     Text(
         text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer,
         modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 8.dp),
@@ -589,9 +589,22 @@ private fun FieldLabel(text: String) {
 
 /** A text box on the field colour: one line for a summary, growing with the text for the memory itself. */
 @Composable
-private fun MemoryField(value: String, onValue: (String) -> Unit, hint: String, singleLine: Boolean, enabled: Boolean = true) {
+internal fun MemoryField(
+    value: String,
+    onValue: (String) -> Unit,
+    hint: String,
+    singleLine: Boolean,
+    enabled: Boolean = true,
+    tag: String = if (singleLine) "memory-summary" else "memory-text",
+    minHeight: androidx.compose.ui.unit.Dp = if (singleLine) 56.dp else 120.dp,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
+    mono: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+    val style = MaterialTheme.typography.bodyLarge.copy(
+        color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+        fontFamily = if (mono) androidx.compose.ui.text.font.FontFamily.Monospace else MaterialTheme.typography.bodyLarge.fontFamily,
+    )
     BasicTextField(
         value = value,
         onValueChange = onValue,
@@ -599,11 +612,11 @@ private fun MemoryField(value: String, onValue: (String) -> Unit, hint: String, 
         enabled = enabled,
         textStyle = style,
         cursorBrush = SolidColor(colors.onSurface),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        modifier = Modifier.fillMaxWidth().testTag(if (singleLine) "memory-summary" else "memory-text"),
+        keyboardOptions = KeyboardOptions(capitalization = capitalization, autoCorrectEnabled = !mono),
+        modifier = Modifier.fillMaxWidth().testTag(tag),
         decorationBox = { field ->
             Box(
-                Modifier.fillMaxWidth().heightIn(min = if (singleLine) 56.dp else 120.dp)
+                Modifier.fillMaxWidth().heightIn(min = minHeight)
                     .clip(if (singleLine) CircleShape else RoundedCornerShape(24.dp))
                     .background(colors.surfaceContainerHigh)
                     .padding(horizontal = 20.dp, vertical = if (singleLine) 16.dp else 16.dp),

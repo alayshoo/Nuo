@@ -203,6 +203,7 @@ private fun Shell(
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var memoriesOpen by rememberSaveable { mutableStateOf(false) }
+    var skillsOpen by rememberSaveable { mutableStateOf(false) }
     // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
     var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
     // Whether the review is meant to be open: only setReview changes it, so a drag or back gesture in progress keeps it.
@@ -279,7 +280,7 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -549,6 +550,14 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.MemoriesScreen(session.chats, onBack = { memoriesOpen = false })
                 }
+                // And the user's skills.
+                androidx.compose.animation.AnimatedVisibility(
+                    skillsOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.chat.SkillsScreen(session.chats, onBack = { skillsOpen = false })
+                }
                 if (reviewing != null && (reviewOpen || review.value > 0f)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.
                     Box(
@@ -636,6 +645,8 @@ private fun Shell(
                         onDelete = chats::delete,
                         onMemories = { memoriesOpen = true; setMenu(false) },
                         memoryCount = (chats.memories as? com.alayshoo.nuo.server.MemoriesState.Loaded)?.live?.size,
+                        onSkills = { skillsOpen = true; setMenu(false) },
+                        skillCount = (chats.skills as? com.alayshoo.nuo.server.SkillsState.Loaded)?.live?.size,
                         notice = chats.notice,
                         modifier = drawerModifier,
                     )

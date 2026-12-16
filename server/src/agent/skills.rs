@@ -19,6 +19,9 @@
 //! Loading is per conversation and stays: the skills a conversation loaded
 //! are stored with it (`chat::loaded_skills`), and their tools are sent with
 //! every later model call.
+//!
+//! `load_skill` also loads the user's own skills (`user_skills`), which
+//! the model writes: instructions only, read from the chat vault.
 
 use std::sync::LazyLock;
 
@@ -106,6 +109,8 @@ fn parse(src: &'static str) -> Result<Skill, String> {
 pub struct LoadSkill {
     skills: Vec<&'static Skill>,
     currency: String,
+    /// Whether the user's skills can be loaded too.
+    user_skills: bool,
 }
 
 impl LoadSkill {
@@ -115,7 +120,14 @@ impl LoadSkill {
         Self {
             skills,
             currency: crate::settings::DEFAULT_CURRENCY.into(),
+            user_skills: false,
         }
+    }
+
+    /// Load the user's skills too, from the chat vault.
+    pub fn with_user_skills(mut self, on: bool) -> Self {
+        self.user_skills = on;
+        self
     }
 
     /// The main currency the instructions name.
@@ -138,19 +150,27 @@ impl Tool for LoadSkill {
     }
 
     fn description(&self) -> String {
-        "Load one of the skills listed in the system prompt: returns its instructions, \
-         and its tools are available from your next step for the rest of the conversation. \
-         Load a skill before working in its area; a skill stays loaded for the rest of the conversation."
-            .into()
+        if self.user_skills {
+            "Load a skill listed in the system prompt or in a [System: ...] note: returns its \
+             instructions. A skill of Nuo's also makes its tools available from your next step, \
+             for the rest of the conversation. Load a skill before working in its area or on its task."
+                .into()
+        } else {
+            "Load one of the skills listed in the system prompt: returns its instructions, \
+             and its tools are available from your next step for the rest of the conversation. \
+             Load a skill before working in its area; a skill stays loaded for the rest of the conversation."
+                .into()
+        }
     }
 
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
+                // No enum: the user's skills change during a conversation,
+                // and the tools sent must stay the same for the cache.
                 "name": {
                     "type": "string",
-                    "enum": self.skills.iter().map(|s| s.name).collect::<Vec<_>>(),
                     "description": "The skill's name."
                 }
             },
@@ -167,20 +187,38 @@ impl Tool for LoadSkill {
         Box::pin(async move {
             let Args { name } = parse_args(args)?;
             let name = name.trim();
-            let skill = self
+            let ours = self.skills.iter().map(|s| s.name.to_string());
+            let Some(skill) = self
                 .skills
                 .iter()
                 .find(|s| s.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| {
-                    ToolError::InvalidArguments(format!(
+            else {
+                if !self.user_skills {
+                    return Err(ToolError::InvalidArguments(format!(
                         "no skill {name:?}; there are: {}",
-                        self.skills
-                            .iter()
-                            .map(|s| s.name)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                })?;
+                        ours.collect::<Vec<_>>().join(", ")
+                    )));
+                }
+                let (found, theirs) =
+                    super::skill_tools::find(ctx.vaults.clone(), name.to_lowercase()).await?;
+                let Some(s) = found else {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "no skill {name:?}; there are: {}",
+                        ours.chain(theirs).collect::<Vec<_>>().join(", ")
+                    )));
+                };
+                ctx.seen.push(crate::notes::Seen::SkillLoaded {
+                    id: s.id,
+                    name: s.name.clone(),
+                    description: s.description.clone(),
+                    instructions: crate::notes::digest(&s.instructions),
+                });
+                return Ok(format!(
+                    "The user's skill {}, which you wrote with them:\n\n{}",
+                    s.name, s.instructions
+                )
+                .into());
+            };
             // Loading again returns the instructions again: the earlier
             // copy may no longer be in what the model sees.
             if ctx.skills.insert(skill.name.to_owned()) {

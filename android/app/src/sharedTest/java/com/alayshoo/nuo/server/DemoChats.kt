@@ -116,6 +116,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
                     tools = listOf(
                         ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# November rows from the export\n...")) }, "5 rows", true, null, 810),
                         ToolUse("write_memory", buildJsonObject { put("summary", JsonPrimitive("Revolut is the everyday card")) }, "saved", true, null, 40),
+                        ToolUse("write_skill", buildJsonObject { put("name", JsonPrimitive("revolut_import")) }, "updated", true, null, 30),
                         ToolUse("propose_changes", buildJsonObject { put("summary", JsonPrimitive("November from your Revolut export")) }, "proposed", true, null, 140),
                     ),
                     reply = """
@@ -249,7 +250,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     override suspend fun conversations() = summaries.sortedByDescending { it.updatedAt }
 
     override suspend fun conversation(id: Long) = (conversations[id] ?: throw ServerError(404, "conversation_not_found", null)).let { c ->
-        c.copy(exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), proposals = agent.proposals(it.turnId)) })
+        c.copy(exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
     }
 
     override suspend fun memories(deleted: Boolean) = agent.memories(deleted)
@@ -258,6 +259,12 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = agent.edit(id, text, summary, pinned)
     override suspend fun deleteMemory(id: Long) = agent.delete(id)
     override suspend fun restoreMemory(id: Long, versionId: Long) = agent.restore(id, versionId)
+    override suspend fun skills(deleted: Boolean) = agent.skills(deleted)
+    override suspend fun skill(id: Long) = agent.skillHistory(id)
+    override suspend fun createSkill(name: String, description: String, instructions: String) = agent.createSkill(name, description, instructions)
+    override suspend fun editSkill(id: Long, name: String, description: String, instructions: String) = agent.editSkill(id, name, description, instructions)
+    override suspend fun deleteSkill(id: Long) = agent.deleteSkill(id)
+    override suspend fun restoreSkill(id: Long, versionId: Long) = agent.restoreSkill(id, versionId)
     override suspend fun proposal(id: Long) = agent.proposal(id)
     override suspend fun approve(id: Long) = agent.approve(id)
     override suspend fun reject(id: Long, note: String?) = agent.reject(id, note)

@@ -97,6 +97,7 @@ fun ChatScreen(
     onReview: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
+    var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
@@ -205,6 +206,7 @@ fun ChatScreen(
                             ballSeed = ballSeed,
                             files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
                             onMemory = { memoryShown = it },
+                            onSkill = { skillShown = it },
                             onProposal = onReview,
                         )
                         is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -267,6 +269,10 @@ fun ChatScreen(
         // A memory change, opened from its line in an answer.
         SheetLayer(memoryShown, onDismiss = { memoryShown = null }) { change ->
             MemoryChangeDetails(change, chats, onDone = { memoryShown = null })
+        }
+        // A skill change, the same way.
+        SheetLayer(skillShown, onDismiss = { skillShown = null }) { change ->
+            SkillChangeDetails(change, chats, onDone = { skillShown = null })
         }
     }
 }
@@ -409,6 +415,7 @@ private fun NuoMessage(
     ballSeed: Long?,
     files: suspend (ChatFile) -> ByteArray?,
     onMemory: (com.alayshoo.nuo.server.MemoryChange) -> Unit = {},
+    onSkill: (com.alayshoo.nuo.server.SkillChange) -> Unit = {},
     onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
 ) {
     val motion = MaterialTheme.motionScheme
@@ -420,9 +427,10 @@ private fun NuoMessage(
             Spacer(Modifier.height(8.dp))
         }
         // What the answer did along the way: memories it kept, changes already decided.
-        if (turn.memoryChanges.isNotEmpty() || turn.decided.isNotEmpty()) {
+        if (turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty() || turn.decided.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 turn.memoryChanges.forEach { c -> MemoryChip(c, onClick = { onMemory(c) }) }
+                turn.skillChanges.forEach { c -> SkillChip(c, onClick = { onSkill(c) }) }
                 turn.decided.forEach { p -> ProposalChip(p, onClick = { onProposal(p) }) }
             }
             Spacer(Modifier.height(12.dp))

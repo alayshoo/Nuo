@@ -16,6 +16,7 @@ use nuo_server::{
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
+        skill_tools,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
@@ -2385,4 +2386,237 @@ async fn health_rows_are_backed_up_and_listed_by_day() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn skills_the_model_writes_are_loaded_in_later_conversations_and_the_user_can_undo_them() {
+    let model = scripted(vec![
+        tool_call(
+            "c1",
+            "write_skill",
+            json!({
+                "name": "monthly_review",
+                "description": "Use when reviewing the month.",
+                "instructions": "Totals by category, then compare with the budget."
+            }),
+        ),
+        answer("Saved."),
+        tool_call("c2", "load_skill", json!({"name": "monthly_review"})),
+        answer("Here's your month."),
+        answer("Again."),
+    ]);
+    let mut tools = Registry::new();
+    memory_tools::register(&mut tools);
+    skill_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("Review my month like this")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["conversation_id"].as_i64().unwrap();
+    let change = &body["skill_changes"][0];
+    assert_eq!(change["action"], "created");
+    assert_eq!(change["name"], "monthly_review");
+    assert_eq!(change["conversation_id"], first);
+    assert_eq!(change["turn_id"], body["turn_id"]);
+
+    // A new conversation lists it by name and loads it: load_skill is there
+    // even with none of Nuo's own skills.
+    let (status, body) = h
+        .authed("POST", "/v1/chat", Some(say("How was my month?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = body["conversation_id"].as_i64().unwrap();
+    {
+        let seen = model.seen.lock().unwrap();
+        let system = seen[2].messages[0].content.clone().unwrap();
+        assert!(
+            system.contains("- monthly_review: Use when reviewing the month.\n"),
+            "{system}"
+        );
+        assert!(!system.contains("Totals by category"));
+        assert!(
+            seen[2]
+                .tools
+                .iter()
+                .any(|t| t.function.as_ref().is_some_and(|f| f.name == "load_skill"))
+        );
+        let loaded = seen[3]
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+            .and_then(|m| m.content.clone())
+            .unwrap();
+        assert_eq!(
+            loaded,
+            "The user's skill monthly_review, which you wrote with them:\n\nTotals by category, then compare with the budget."
+        );
+    }
+
+    // The user edits it in the app: the conversation that loaded it is told.
+    let (status, s) = h
+        .authed(
+            "PATCH",
+            "/v1/skills/1",
+            Some(json!({"instructions": "Totals only."})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": second, "message": "and now?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    {
+        let seen = model.seen.lock().unwrap();
+        let last = seen[4].messages.last().unwrap().content.clone().unwrap();
+        assert_eq!(
+            last,
+            "[System: Changed since you last saw it:\n- Skill monthly_review changed since you loaded it: load it again before following it.]\n\nand now?"
+        );
+    }
+
+    // The user sees it, its history, and can put it back or delete it.
+    let (_, list) = h.authed("GET", "/v1/skills", None).await;
+    assert_eq!(list[0]["instructions"], "Totals only.");
+    let (_, s) = h.authed("GET", "/v1/skills/1", None).await;
+    let versions = s["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["author"], "agent");
+    assert_eq!(versions[1]["author"], "user");
+    let v1 = versions[0]["id"].as_i64().unwrap();
+    let (status, s) = h
+        .authed(
+            "POST",
+            "/v1/skills/1/restore",
+            Some(json!({"version_id": v1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(
+        s["instructions"],
+        "Totals by category, then compare with the budget."
+    );
+    let (status, _) = h.authed("DELETE", "/v1/skills/1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/skills", None).await;
+    assert!(list.as_array().unwrap().is_empty());
+    let (_, list) = h.authed("GET", "/v1/skills?deleted=true", None).await;
+    assert_eq!(list[0]["name"], "monthly_review");
+
+    // Nuo's own skill names are taken.
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/skills",
+            Some(json!({"name": "finance", "description": "d", "instructions": "i"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "invalid_skill");
+}
+
+#[tokio::test]
+async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_them() {
+    let model = scripted(vec![
+        tool_call(
+            "c1",
+            "write_skill",
+            json!({"name": "review", "description": "Use when reviewing.", "instructions": "Steps."}),
+        ),
+        answer("Saved."),
+        tool_call(
+            "c2",
+            "write_skill",
+            json!({"name": "nope", "new_name": "x"}),
+        ),
+        tool_call(
+            "c3",
+            "write_skill",
+            json!({"name": "review", "new_name": "month_review", "description": "", "instructions": ""}),
+        ),
+        tool_call("c4", "delete_skill", json!({"name": "month_review"})),
+        answer("Done."),
+        answer("ok"),
+    ]);
+    let mut tools = Registry::new();
+    skill_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (_, body) = h
+        .authed("POST", "/v1/chat", Some(say("Remember how")))
+        .await;
+    let first = body["conversation_id"].as_i64().unwrap();
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("Tidy up"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let actions: Vec<_> = body["skill_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["action"].as_str().unwrap(), c["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        actions,
+        [("updated", "month_review"), ("deleted", "month_review")]
+    );
+    {
+        let seen = model.seen.lock().unwrap();
+        let result = |id: &str| {
+            seen[5]
+                .messages
+                .iter()
+                .find(|m| m.tool_call_id.as_deref() == Some(id))
+                .and_then(|m| m.content.clone())
+                .unwrap()
+        };
+        assert!(result("c2").contains("to rename"), "{}", result("c2"));
+        assert!(
+            result("c3").contains("\"saved\":\"month_review\""),
+            "{}",
+            result("c3")
+        );
+        assert!(
+            result("c4").contains("\"deleted\":\"month_review\""),
+            "{}",
+            result("c4")
+        );
+    }
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": first, "message": "and?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let last = model.seen.lock().unwrap()[6]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        last,
+        "[System: Changed since you last saw it:\n- Skill review was deleted.]\n\nand?"
+    );
+
+    // A deleted skill can't be edited; an unknown one is 404.
+    let (status, _) = h
+        .authed("PATCH", "/v1/skills/1", Some(json!({"description": "x"})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h.authed("DELETE", "/v1/skills/9", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h.authed("DELETE", "/v1/skills/1?forever=true", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/skills?deleted=true", None).await;
+    assert!(list.as_array().unwrap().is_empty());
 }

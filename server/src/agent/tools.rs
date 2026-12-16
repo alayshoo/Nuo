@@ -76,10 +76,14 @@ pub struct TurnContext {
     pub system_prompt: Option<String>,
     /// Memories as the turn started, for a system prompt rendered now.
     pub memories: Vec<crate::memory::Memory>,
-    /// What the model read and wrote of its memories during this turn.
-    pub memories_seen: Vec<crate::notes::Seen>,
+    /// The user's skills as the turn started, for a system prompt rendered now.
+    pub user_skills: Vec<crate::user_skills::UserSkill>,
+    /// What the model read and wrote of its memories and skills during this turn.
+    pub seen: Vec<crate::notes::Seen>,
     /// Versions of memories written during this turn, tied to it when saved.
     pub memory_versions: Vec<i64>,
+    /// Versions of the user's skills written during this turn, tied to it when saved.
+    pub skill_versions: Vec<i64>,
     /// Model calls tools made themselves (a web search), counted with the
     /// turn's usage and budget.
     pub model_calls: Vec<crate::gateway::Usage>,

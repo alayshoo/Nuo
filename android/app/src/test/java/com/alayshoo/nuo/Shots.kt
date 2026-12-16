@@ -103,6 +103,8 @@ class Shots {
         "holdings_edit_snapshot", "holdings_new_snapshot", "holdings_edit_product", "holdings_edit_institution", "holdings_new_product",
         "memories_list", "memories_page", "memories_history", "memories_new",
         "chat_memory_updated", "memory_change_updated", "memory_change_created", "memory_change_edit",
+        "skills_menu", "skills_list", "skills_list_dark", "skill_page", "skill_history", "skill_deleted", "skill_new",
+        "chat_skill_created", "skill_change_created", "skill_change_edit", "chat_skill_updated", "skill_change_updated", "skill_change_dark",
         "proposal_card", "proposal_chips", "proposal_review", "proposal_review_changes", "proposal_review_end",
         "proposal_review_dark", "proposal_reject", "proposal_approved", "proposal_chat_after",
         "txn_sheet", "txn_sheet_end", "txn_saved", "txn_transfer", "txn_new", "txn_added", "txn_widget_list", "txn_widget_sheet", "txn_widget_saved",
@@ -1162,6 +1164,91 @@ class Shots {
         advance(2_000)
         save("proposal_chat_after")
         compose.onAllNodesWithTag("proposal-card").assertCountEquals(0)
+    }
+
+    /**
+     * The user's skills: the menu's two pills, the skills page and one skill
+     * with its history, a deleted one, a new one; the lines an answer leaves
+     * when it writes or changes a skill, and their details.
+     */
+    @Test
+    fun skills() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("skills_menu")
+        compose.onNodeWithText("Skills").performClick()
+        advance(2_000)
+        save("skills_list")
+        dark = true
+        advance(1_500)
+        save("skills_list_dark")
+        dark = false
+        advance(1_500)
+        compose.onNodeWithText("Revolut import").performClick()
+        advance(2_000)
+        save("skill_page")
+        compose.onNodeWithTag("skill").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(1_500)
+        save("skill_history")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Weekly digest").performClick()
+        advance(2_000)
+        save("skill_deleted")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("New skill").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("skill-name").performTextReplacement("Fuel log")
+        advance(300)
+        compose.onNodeWithTag("skill-description").performTextReplacement("Logging a fuel receipt for the car")
+        advance(300)
+        compose.onNodeWithTag("skill-instructions").performTextReplacement("Read the litres, price per litre and total from the receipt. Add it as a transport expense on the Millennium card, with the litres in the note.")
+        advance(800)
+        save("skill_new")
+        compose.onNodeWithText("Add skill").performClick()
+        advance(2_000)
+        compose.onNodeWithText("Fuel log").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+
+        // A skill Nuo wrote, in the answer that wrote it, and its details.
+        openConversation()
+        findUp("skill-change")
+        save("chat_skill_created")
+        compose.onAllNodesWithTag("skill-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("skill-change")[it].performClick() }
+        advance(2_000)
+        save("skill_change_created")
+        compose.onNodeWithText("Edit skill").performClick()
+        advance(1_500)
+        save("skill_change_edit")
+        compose.onNodeWithTag("sheet").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
+        advance(1_500)
+        compose.onNodeWithText("Cancel").performClick()
+        advance(800)
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+
+        // One it changed after a correction.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Revolut spending")[0].performClick()
+        advance(3_000)
+        findUp("skill-change")
+        save("chat_skill_updated")
+        compose.onAllNodesWithTag("skill-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("skill-change")[it].performClick() }
+        advance(2_000)
+        save("skill_change_updated")
+        dark = true
+        advance(1_500)
+        save("skill_change_dark")
     }
 
     /** Categories on the Setup page: each one opens its form, and a sub-category is added, then deleted. */

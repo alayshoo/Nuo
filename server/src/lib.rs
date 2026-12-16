@@ -17,4 +17,5 @@ pub mod proposals;
 pub mod python;
 pub mod readonly;
 pub mod settings;
+pub mod user_skills;
 pub mod vault;

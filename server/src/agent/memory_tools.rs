@@ -105,7 +105,7 @@ impl Tool for ReadMemory {
                 memory::get_live(c, id)?.ok_or(MemoryError::NotFound)
             })
             .await?;
-            ctx.memories_seen.push(Seen::Read {
+            ctx.seen.push(Seen::Read {
                 id: m.id,
                 summary: m.summary.clone(),
                 text: notes::digest(&m.text),
@@ -186,7 +186,7 @@ impl Tool for WriteMemory {
             })
             .await?;
             ctx.memory_versions.push(version);
-            ctx.memories_seen.push(Seen::Wrote {
+            ctx.seen.push(Seen::Wrote {
                 id: m.id,
                 summary: m.summary.clone(),
                 text: sent_text.then(|| notes::digest(&m.text)),
@@ -227,7 +227,7 @@ impl Tool for DeleteMemory {
             })
             .await?;
             ctx.memory_versions.push(version);
-            ctx.memories_seen.push(Seen::Deleted { id });
+            ctx.seen.push(Seen::Deleted { id });
             Ok(json!({"deleted": id}))
         })
     }

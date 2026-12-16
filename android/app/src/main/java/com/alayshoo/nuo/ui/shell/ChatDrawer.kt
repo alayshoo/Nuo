@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -114,6 +115,10 @@ fun ChatDrawer(
     onMemories: () -> Unit = {},
     /** How many memories there are, once known. */
     memoryCount: Int? = null,
+    /** Opens the user's skills. */
+    onSkills: () -> Unit = {},
+    /** How many skills there are, once known. */
+    skillCount: Int? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
@@ -130,7 +135,13 @@ fun ChatDrawer(
             .imePadding(),
     ) {
         TopRow(query, { query = it }, onSettings, onNewChat)
-        MemoriesRow(memoryCount, onMemories)
+        Row(
+            Modifier.padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KeptRow(R.drawable.ic_brain, "Memories", memoryCount, onMemories, Modifier.weight(1f))
+            KeptRow(R.drawable.ic_skill, "Skills", skillCount, onSkills, Modifier.weight(1f))
+        }
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -189,27 +200,25 @@ fun ChatDrawer(
     }
 }
 
-/** What Nuo remembers, above the chats: one row, with how many there are. */
+/** What Nuo keeps between chats, above them: memories or skills, each a pill with how many there are. */
 @Composable
-private fun MemoriesRow(count: Int?, onClick: () -> Unit) {
+private fun KeptRow(icon: Int, label: String, count: Int?, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier
-            .padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp)
-            .fillMaxWidth()
+        modifier
             .height(52.dp)
             .clip(CircleShape)
             .background(colors.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 18.dp),
+            .padding(start = 14.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_brain), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(14.dp))
+        Icon(painterResource(icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
-            "Memories",
-            style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
-            color = colors.onSurface, modifier = Modifier.weight(1f),
+            label,
+            style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
+            color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false,
         )
         if (count != null) Text("$count", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
     }

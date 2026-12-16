@@ -47,6 +47,7 @@ use crate::{
     memory::{self, Memory, MemoryError},
     proposals::{self, Proposal},
     settings::{self, Settings, SettingsChange, SettingsError, SettingsView},
+    user_skills::{self, SkillError, UserSkill},
     vault::{Domain, KEY_LEN, Secret, VaultError, VaultState, Vaults},
 };
 
@@ -214,6 +215,12 @@ pub fn router(state: AppState) -> Router {
             get(get_memory).patch(edit_memory).delete(delete_memory),
         )
         .route("/v1/memories/{id}/restore", post(restore_memory))
+        .route("/v1/skills", get(list_skills).post(create_skill))
+        .route(
+            "/v1/skills/{id}",
+            get(get_skill).patch(edit_skill).delete(delete_skill),
+        )
+        .route("/v1/skills/{id}/restore", post(restore_skill))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -592,6 +599,8 @@ struct ChatResponse {
     proposals: Vec<Proposal>,
     /// Changes the turn made to memories.
     memory_changes: Vec<memory::Change>,
+    /// Changes the turn made to the user's skills.
+    skill_changes: Vec<user_skills::Change>,
     /// The files sent with the message, as stored (no bytes: the phone has them).
     uploads: Vec<chat::StoredFile>,
 }
@@ -1191,13 +1200,16 @@ async fn start_turn(
             .collect();
         ctx.vaults = Some(state.vaults.clone());
         ctx.conversation_id = body.conversation_id;
-        let memories = chat_db(&state, crate::memory::list).await?;
+        let (memories, user_skills) = chat_db(&state, |c| {
+            Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
+        })
+        .await?;
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here.
         let today = crate::agent::prompt::today();
         let frozen = match frozen {
             Some((system_prompt, known)) => {
-                let (note, known) = known.note(&today, &memories, &proposals);
+                let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
                     system_prompt,
                     known,
@@ -1208,10 +1220,11 @@ async fn start_turn(
             // started, and is told today's date in a note.
             None => {
                 let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
-                let (note, known) = crate::notes::Known::at_start(&start, &memories, &proposals)
-                    .note(&today, &memories, &proposals);
+                let (note, known) =
+                    crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
+                        .note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
-                    system_prompt: agent.system_prompt(&start, &memories),
+                    system_prompt: agent.system_prompt(&start, &memories, &user_skills),
                     known,
                     note,
                 }
@@ -1219,6 +1232,7 @@ async fn start_turn(
         };
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;
+        ctx.user_skills = user_skills;
         history.push(Message::user(chat::user_content(
             frozen.note.as_deref(),
             &message,
@@ -1308,6 +1322,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
             .collect(),
         proposals: saved.proposals,
         memory_changes: saved.memory_changes,
+        skill_changes: saved.skill_changes,
         uploads: saved.uploads,
     })
 }
@@ -1833,6 +1848,8 @@ pub enum ApiError {
     RevertConflict(String),
     MemoryNotFound,
     InvalidMemory(String),
+    SkillNotFound,
+    InvalidSkill(String),
     InvalidGoal(String),
     HoldingNotFound,
     InvalidHolding(String),
@@ -1939,6 +1956,11 @@ impl ApiError {
             }
             ApiError::RecordNotFound => (StatusCode::NOT_FOUND, "record_not_found"),
             ApiError::MemoryNotFound => (StatusCode::NOT_FOUND, "memory_not_found"),
+            ApiError::SkillNotFound => (StatusCode::NOT_FOUND, "skill_not_found"),
+            ApiError::InvalidSkill(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_skill")
+            }
             ApiError::InvalidMemory(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_memory")
@@ -2014,4 +2036,189 @@ impl IntoResponse for ApiError {
         };
         (status, Json(body)).into_response()
     }
+}
+
+// The user's skills (`user_skills`): the model writes them; the user can see,
+// edit, revert and delete every one, as with memories.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillListQuery {
+    #[serde(default)]
+    deleted: bool,
+}
+
+/// Live skills, oldest first; with `?deleted=true`, the deleted ones.
+async fn list_skills(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<SkillListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<UserSkill>>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidSkill(e.body_text()))?;
+    Ok(Json(
+        chat_db(&state, move |c| {
+            if q.deleted {
+                user_skills::deleted(c)
+            } else {
+                user_skills::list(c)
+            }
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
+}
+
+fn skill_body(body: Result<Json<SkillBody>, JsonRejection>) -> Result<user_skills::Edit, ApiError> {
+    let Json(b) = body.map_err(|e| ApiError::InvalidSkill(e.body_text()))?;
+    Ok(user_skills::Edit {
+        name: b.name,
+        description: b.description,
+        instructions: b.instructions,
+    })
+}
+
+fn skill_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::SkillNotFound)
+}
+
+impl From<SkillError> for ApiError {
+    fn from(e: SkillError) -> Self {
+        match e {
+            SkillError::Invalid(why) => ApiError::InvalidSkill(why),
+            SkillError::NotFound => ApiError::SkillNotFound,
+            SkillError::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn skill_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, SkillError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Chat, move |c| Ok(f(c)?)).await
+}
+
+async fn create_skill(
+    State(state): State<AppState>,
+    body: Result<Json<SkillBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<UserSkill>), ApiError> {
+    let edit = skill_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (s, _) = skill_db(&state, move |c| {
+        user_skills::write(
+            c,
+            None,
+            edit,
+            &crate::agent::skill_tools::reserved(),
+            memory::By::user(),
+            now,
+        )
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(s)))
+}
+
+#[derive(Serialize)]
+struct SkillWithVersions {
+    #[serde(flatten)]
+    skill: UserSkill,
+    /// Every state it has been in, oldest first, with who made each change.
+    versions: Vec<user_skills::Version>,
+}
+
+/// A skill (deleted or not) and its versions.
+async fn get_skill(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<SkillWithVersions>, ApiError> {
+    let id = skill_id(id)?;
+    skill_db(&state, move |c| {
+        let skill = user_skills::get(c, id)?.ok_or(SkillError::NotFound)?;
+        Ok(SkillWithVersions {
+            skill,
+            versions: user_skills::versions(c, id)?,
+        })
+    })
+    .await
+    .map(Json)
+}
+
+async fn edit_skill(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<SkillBody>, JsonRejection>,
+) -> Result<Json<UserSkill>, ApiError> {
+    let id = skill_id(id)?;
+    let edit = skill_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (s, _) = skill_db(&state, move |c| {
+        user_skills::write(
+            c,
+            Some(id),
+            edit,
+            &crate::agent::skill_tools::reserved(),
+            memory::By::user(),
+            now,
+        )
+    })
+    .await?;
+    Ok(Json(s))
+}
+
+/// Delete a skill (restorable), or with `?forever=true` remove it and its
+/// versions for good. 204.
+async fn delete_skill(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    q: Result<axum::extract::Query<DeleteMemoryQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = skill_id(id)?;
+    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidSkill(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    skill_db(&state, move |c| {
+        if q.forever {
+            if user_skills::purge(c, id)? {
+                Ok(())
+            } else {
+                Err(SkillError::NotFound)
+            }
+        } else {
+            user_skills::delete(c, id, memory::By::user(), now).map(|_| ())
+        }
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Put a skill back as one of its versions left it.
+async fn restore_skill(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<RestoreBody>, JsonRejection>,
+) -> Result<Json<UserSkill>, ApiError> {
+    let id = skill_id(id)?;
+    let RestoreBody { version_id } = body
+        .map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidSkill(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    skill_db(&state, move |c| {
+        user_skills::restore(
+            c,
+            id,
+            version_id,
+            &crate::agent::skill_tools::reserved(),
+            now,
+        )
+    })
+    .await
+    .map(Json)
 }
