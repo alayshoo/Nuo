@@ -4,7 +4,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nuo_server::{
     agent::{
-        Agent, AgentConfig, ChatModel,
+        Agent, AgentConfig, ChatModel, SpeechModel,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
@@ -215,7 +215,9 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 return None;
             }
         };
-        let gateway: Arc<dyn ChatModel> = Arc::new(gateway);
+        let gateway = Arc::new(gateway);
+        let speech: Arc<dyn SpeechModel> = gateway.clone();
+        let gateway: Arc<dyn ChatModel> = gateway;
         let mut tools = tools.clone();
         tools.register(Arc::new(WebSearch::new(
             gateway.clone(),
@@ -233,7 +235,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 reasoning: settings.reading_reasoning.clone(),
             },
         )));
-        Some(Arc::new(Agent::new(
+        let agent = Agent::new(
             gateway,
             model,
             tools,
@@ -245,7 +247,11 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 currency: settings.currency().to_string(),
                 ..agent_config.clone()
             },
-        )))
+        );
+        Some(Arc::new(match settings.transcription_model.clone() {
+            Some(m) => agent.with_speech(speech, m),
+            None => agent,
+        }))
     })
 }
 

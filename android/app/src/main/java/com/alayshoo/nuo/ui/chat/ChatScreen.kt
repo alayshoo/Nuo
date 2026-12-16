@@ -13,6 +13,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,6 +98,10 @@ fun ChatScreen(
     modelName: (String) -> String = ::shortModelName,
     /** Opens a proposal's review beside the chat. */
     onReview: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
+    /** False when the server has no dictation model: the microphone says where to pick one. Null while unknown. */
+    dictation: Boolean? = null,
+    /** The microphone; the phone's own unless one is given (screenshots). */
+    voiceInput: VoiceInput? = null,
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
@@ -173,6 +180,41 @@ fun ChatScreen(
             attachProblem = problems.firstOrNull()
         }
     }
+    // The microphone: asked for once, on the first tap; what it hears stays in memory until it is sent.
+    val voice = voiceInput ?: remember(scope) { MicRecorder(scope) }
+    androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.cancel() } }
+    // Leaving the app lets go of the microphone and of what it heard: Android stops
+    // a background app from hearing anything, so the rest would be silence.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, voice) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) voice.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun micProblem(): String? = when {
+        dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+        !chats.canSend -> "One message at a time: you can talk to Nuo once it has answered."
+        else -> null
+    }
+    fun listen() {
+        // Checked again: a message may have gone out while the permission was asked for.
+        attachProblem = micProblem() ?: if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
+    }
+    val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
+    }
+    fun mic() {
+        attachProblem = micProblem()
+        if (attachProblem != null) return
+        val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (allowed) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+
     val photos = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(com.alayshoo.nuo.server.Chats.MaxAttachments),
     ) { take(it) }
@@ -199,7 +241,7 @@ fun ChatScreen(
             ) {
                 items(turns, key = { it.key }) { turn ->
                     when (turn) {
-                        is Turn.User -> UserMessage(turn.text, turn.files) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
+                        is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
                         is Turn.Nuo -> NuoMessage(
                             turn = turn,
                             isLatest = turn === lastTurn,
@@ -263,6 +305,22 @@ fun ChatScreen(
                     photos.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
+                voice = voice,
+                onMic = ::mic,
+                onCancelVoice = { voice.cancel() },
+                onSendVoice = send@{
+                    // Kept recording until it can go, so a busy moment doesn't throw it away.
+                    if (!chats.canSend) {
+                        attachProblem = "One message at a time: you can send this once Nuo is ready."
+                        return@send
+                    }
+                    val audio = voice.stop()
+                    attachProblem = when {
+                        audio == null -> "Nothing was recorded."
+                        !chats.sendVoice(audio) -> "One message at a time: you can talk to Nuo once it has answered."
+                        else -> null
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
             )
         }
@@ -354,7 +412,7 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
                 turn.waiting -> Pill("Check again", primary = true, onClick = onRetry)
                 else -> Pill("Try again", primary = true, onClick = onRetry)
             }
-            if (!turn.waiting) Pill("Edit message", primary = false, onClick = onEdit)
+            if (!turn.waiting) Pill(if (turn.unwritten) "Discard" else "Edit message", primary = false, onClick = onEdit)
         }
     }
 }
@@ -392,10 +450,17 @@ private val SettleFast = androidx.compose.animation.core.spring<androidx.compose
 private val ComposerMargin = 12.dp
 
 @Composable
-private fun UserMessage(text: String, files: List<ChatFile>, bytes: suspend (ChatFile) -> ByteArray?) {
+private fun UserMessage(
+    text: String,
+    files: List<ChatFile>,
+    dictated: Boolean = false,
+    transcribing: Boolean = false,
+    bytes: suspend (ChatFile) -> ByteArray?,
+) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (files.isNotEmpty()) SentFiles(files, bytes)
-        if (text.isNotEmpty()) Text(
+        if (dictated) VoiceBubble(text, transcribing)
+        else if (text.isNotEmpty()) Text(
             text = text,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
@@ -405,6 +470,101 @@ private fun UserMessage(text: String, files: List<ChatFile>, bytes: suspend (Cha
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         )
+    }
+}
+
+/**
+ * A spoken message. While its words are on their way the box says so, with
+ * a quiet waveform breathing in it; when they arrive the box grows to fit
+ * and they write themselves in, left to right, line by line. Words that were
+ * already there when the message came on screen show at once. Either way a
+ * small microphone in the corner says it was dictated, not typed.
+ */
+@Composable
+private fun VoiceBubble(text: String, transcribing: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyLarge
+    // Words that arrive while this box is on screen write themselves in; words already here don't.
+    val reveal = remember { androidx.compose.animation.core.Animatable(if (transcribing || text.isEmpty()) 0f else 1f) }
+    LaunchedEffect(text.isNotEmpty() && !transcribing) {
+        if (text.isNotEmpty() && !transcribing && reveal.value < 1f) {
+            reveal.animateTo(1f, tween((text.length * 14).coerceIn(450, 1400), easing = androidx.compose.animation.core.LinearEasing))
+        }
+    }
+    Row(
+        Modifier
+            .widthIn(max = 300.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surfaceContainer)
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
+            .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+            .testTag("voice-message"),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_mic), "Dictated",
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp).size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        when {
+            transcribing -> Transcribing()
+            text.isEmpty() -> Text("Voice message", style = style, color = colors.onSurfaceVariant)
+            else -> {
+                // Laid out in full from the start, so the box is as wide as it will be at once; it grows downwards
+                // a line at a time as the words reach each line, and the words fill in left to right.
+                val shown = (text.length * reveal.value).toInt()
+                var lines by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                val ink = androidx.compose.ui.text.buildAnnotatedString {
+                    append(text)
+                    if (shown < text.length) {
+                        // A short soft edge ahead of the written part, then nothing.
+                        val edge = minOf(text.length, shown + 6)
+                        addStyle(androidx.compose.ui.text.SpanStyle(color = colors.onSurface.copy(alpha = 0.35f)), shown, edge)
+                        addStyle(androidx.compose.ui.text.SpanStyle(color = androidx.compose.ui.graphics.Color.Transparent), edge, text.length)
+                    }
+                }
+                Text(
+                    ink, style = style, color = colors.onSurface,
+                    onTextLayout = { lines = it },
+                    modifier = Modifier
+                        .layout { m, c ->
+                            val p = m.measure(c)
+                            val l = lines
+                            val h = if (l == null || shown >= text.length) p.height
+                            else l.getLineBottom(l.getLineForOffset(shown.coerceIn(0, text.length - 1))).toInt().coerceAtMost(p.height)
+                            layout(p.width, h) { p.place(0, 0) }
+                        }
+                        .clipToBounds(),
+                )
+            }
+        }
+    }
+}
+
+/** "Transcribing", with three bars rising and falling in turn. */
+@Composable
+private fun Transcribing() {
+    val colors = MaterialTheme.colorScheme
+    val wave = rememberInfiniteTransition(label = "transcribing")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Transcribing", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        repeat(4) { i ->
+            val h by wave.animateFloat(
+                0.25f, 1f,
+                infiniteRepeatable(tween(420, delayMillis = 0), RepeatMode.Reverse, initialStartOffset = androidx.compose.animation.core.StartOffset(i * 120)),
+                label = "bar$i",
+            )
+            Box(
+                Modifier
+                    .padding(horizontal = 1.5.dp)
+                    .width(3.dp)
+                    .height(16.dp * h)
+                    .clip(CircleShape)
+                    .background(colors.onSurfaceVariant),
+            )
+        }
     }
 }
 

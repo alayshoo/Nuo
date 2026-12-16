@@ -189,6 +189,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/chat/stream",
             post(chat_stream).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )
+        .route(
+            "/v1/transcribe",
+            post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
+        )
         .route("/v1/conversations", get(list_conversations))
         .route("/v1/conversations/search", get(search_conversations))
         .route(
@@ -531,6 +535,9 @@ struct ChatBody {
     /// Files sent with the message (photos, PDFs, CSVs).
     #[serde(default)]
     attachments: Vec<UploadBody>,
+    /// The person spoke the message, and `/v1/transcribe` wrote it out.
+    #[serde(default)]
+    dictated: bool,
 }
 
 #[derive(Deserialize)]
@@ -1004,6 +1011,81 @@ async fn delete_snapshot(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A dictated recording: about ten minutes of 16 kHz mono WAV.
+const MAX_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+
+/// The format OpenRouter is told, from the recording's media type.
+fn audio_format(media_type: &str) -> Option<&'static str> {
+    let t = media_type.split(';').next()?.trim().to_ascii_lowercase();
+    Some(match t.as_str() {
+        "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/vnd.wave" => "wav",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/webm" => "webm",
+        "audio/flac" | "audio/x-flac" => "flac",
+        _ => return None,
+    })
+}
+
+#[derive(Serialize)]
+struct TranscriptResponse {
+    /// What was said; empty when nothing was heard.
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_usd: Option<f64>,
+}
+
+/// Write out a dictated message: the body is the recording itself, its
+/// media type in Content-Type. It goes to the transcription model under the
+/// same ZDR policy as chat, and is kept nowhere: not on disk, not in a
+/// vault, not in logs. The phone sends the text on as a chat message.
+async fn transcribe(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    audio: bytes::Bytes,
+) -> Result<Json<TranscriptResponse>, ApiError> {
+    if !state.vaults.is_initialized() {
+        return Err(ApiError::Vault(VaultError::NotInitialized));
+    }
+    // As for chat: the vaults' state and the agent are read together.
+    let agent = {
+        let _settled = state.agents.changing.lock().await;
+        if state.vaults.state(Domain::Settings) != VaultState::Unlocked {
+            return Err(ApiError::Vault(VaultError::Locked));
+        }
+        state.agent()
+    }
+    .ok_or(ApiError::AgentUnavailable)?;
+    if agent.transcription_model_id().is_none() {
+        return Err(ApiError::TranscriptionUnavailable);
+    }
+    let media_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let format = audio_format(media_type).ok_or_else(|| {
+        ApiError::InvalidAudio("send wav, mp3, m4a, aac, ogg, webm or flac".into())
+    })?;
+    if audio.is_empty() {
+        return Err(ApiError::InvalidAudio("the recording is empty".into()));
+    }
+    let transcript = agent
+        .transcribe(audio.to_vec(), format)
+        .await
+        .ok_or(ApiError::TranscriptionUnavailable)?
+        .map_err(ApiError::Transcription)?;
+    let usage = transcript.usage.unwrap_or_default();
+    Ok(Json(TranscriptResponse {
+        text: transcript.text.trim().to_string(),
+        seconds: usage.seconds,
+        cost_usd: usage.cost,
+    }))
+}
+
 /// Marks a conversation as having a turn in flight; one at a time each.
 struct Busy {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -1238,6 +1320,7 @@ async fn start_turn(
         history.push(Message::user(chat::user_content(
             frozen.note.as_deref(),
             &message,
+            body.dictated,
             &listed,
         )));
 
@@ -1284,6 +1367,7 @@ async fn start_turn(
                     c,
                     body.conversation_id,
                     &message,
+                    body.dictated,
                     &uploads,
                     title.as_deref(),
                     &model,
@@ -1912,6 +1996,12 @@ pub enum ApiError {
     InvalidSearch(String),
     /// A file sent with a chat message that can't be taken: why.
     InvalidAttachment(String),
+    /// No transcription model is chosen, so dictation is off.
+    TranscriptionUnavailable,
+    /// A recording that can't be taken: why.
+    InvalidAudio(String),
+    /// The transcription model failed.
+    Transcription(GatewayError),
     /// The server doesn't fetch exchange rates (turned off in its config).
     FxUnavailable,
     /// Fetching exchange rates failed: why.
@@ -2028,6 +2118,21 @@ impl ApiError {
             ApiError::InvalidAttachment(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_attachment")
+            }
+            ApiError::TranscriptionUnavailable => {
+                (StatusCode::CONFLICT, "transcription_unavailable")
+            }
+            ApiError::InvalidAudio(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_audio")
+            }
+            ApiError::Transcription(e) => {
+                tracing::warn!(error = %e, "transcription failed");
+                detail = Some(match e {
+                    GatewayError::Upstream { status, message } => format!("{status}: {message}"),
+                    other => other.to_string(),
+                });
+                (StatusCode::BAD_GATEWAY, "transcription_error")
             }
             ApiError::AlreadyReverted => (StatusCode::CONFLICT, "already_reverted"),
             ApiError::NotRevertable => (StatusCode::UNPROCESSABLE_ENTITY, "not_revertable"),

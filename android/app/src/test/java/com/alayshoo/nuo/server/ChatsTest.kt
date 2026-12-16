@@ -23,6 +23,19 @@ class ChatsTest {
         var onChat: suspend (ChatReply) -> ChatReply = { it }
         var store = true
         var gate: CompletableDeferred<Unit>? = null
+        /** Whether each chat call was dictated, in order. */
+        val dictated = mutableListOf<Boolean>()
+        /** What each recording says; a failure to throw instead, while set. */
+        var heard = "How did I sleep?"
+        var deaf: Exception? = null
+        var ears: CompletableDeferred<Unit>? = null
+        val recordings = mutableListOf<ByteArray>()
+        override suspend fun transcribe(audio: ByteArray, mediaType: String): String {
+            recordings += audio
+            ears?.await()
+            deaf?.let { throw it }
+            return heard
+        }
 
         fun add(id: Long, createdAt: Long, vararg messages: String) {
             convos[id] = Conversation(id, "Chat $id", messages.map { ex(nextTurn++, it) })
@@ -35,8 +48,9 @@ class ChatsTest {
         override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
         /** The files sent with each message, in order. */
         val sent = mutableListOf<List<Attachment>>()
-        override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>): ChatReply {
+        override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
             chats++
+            this.dictated += dictated
             gate?.await()
             val id = conversationId ?: ((convos.keys.maxOrNull() ?: 0) + 1)
             val e = ex(nextTurn++, message)
@@ -49,10 +63,10 @@ class ChatsTest {
         }
         /** Told to the app before the reply, as the server streams them. */
         var stream: List<TurnEvent> = emptyList()
-        override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, onEvent: (TurnEvent) -> Unit): ChatReply {
+        override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
             sent += attachments
             stream.forEach(onEvent)
-            return chat(conversationId, message, attachments)
+            return chat(conversationId, message, attachments, dictated)
         }
         override suspend fun rename(id: Long, title: String) {}
         override suspend fun delete(id: Long) { convos.remove(id) }
@@ -93,6 +107,69 @@ class ChatsTest {
         assertEquals(listOf("Where did my money go?"), chats.exchanges.map { it.message })
         assertEquals(1L, chats.openId)
         assertEquals(1, fake.chats)
+    }
+
+    @Test
+    fun aRecordingIsWrittenOutThenSentAsADictatedMessage() = test { fake, chats ->
+        val audio = byteArrayOf(82, 73, 70, 70)
+        fake.ears = CompletableDeferred()
+        assertTrue(chats.sendVoice(audio))
+        settle()
+        // While it is written out: no words yet, the recording held, Nuo not asked.
+        val p = chats.pendingHere!!
+        assertTrue(p.transcribing)
+        assertTrue(p.dictated)
+        assertEquals("", p.message)
+        assertEquals(0, fake.chats)
+        // One message at a time, spoken or typed.
+        assertFalse(chats.sendVoice(audio))
+        assertFalse(chats.send("Also this"))
+        fake.ears!!.complete(Unit)
+        settle()
+        assertNull(chats.pending)
+        assertEquals(listOf("How did I sleep?"), chats.exchanges.map { it.message })
+        assertEquals(listOf(true), fake.dictated)
+        assertEquals(1, fake.recordings.size)
+        // A typed message after it isn't.
+        chats.send("Thanks"); settle()
+        assertEquals(listOf(true, false), fake.dictated)
+    }
+
+    @Test
+    fun aRecordingThatCouldntBeWrittenOutIsTriedAgainWithoutSayingItTwice() = test { fake, chats ->
+        fake.deaf = ServerError(502, "transcription_error", "503: provider down")
+        chats.sendVoice(byteArrayOf(1, 2, 3)); settle()
+        val p = chats.pendingHere!!
+        assertFalse(p.transcribing)
+        assertTrue(p.error!!.startsWith("The dictation model couldn't write that out"))
+        assertEquals(0, fake.chats)
+        fake.deaf = null
+        chats.retry(); settle()
+        assertNull(chats.pending)
+        assertEquals(2, fake.recordings.size)
+        assertTrue(fake.recordings[1].contentEquals(byteArrayOf(1, 2, 3)))
+        assertEquals(listOf(true), fake.dictated)
+    }
+
+    @Test
+    fun aSilentRecordingAsksNothing() = test { fake, chats ->
+        fake.heard = "  "
+        chats.sendVoice(byteArrayOf(1)); settle()
+        assertEquals("Nuo didn't catch any words in that recording.", chats.pendingHere!!.error)
+        assertEquals(0, fake.chats)
+        // Dropped, it leaves nothing behind in the typing box.
+        chats.discard()
+        assertNull(chats.pending)
+        assertEquals("", chats.draft)
+    }
+
+    @Test
+    fun withoutADictationModelTheWayOutIsSettings() = test { fake, chats ->
+        fake.deaf = ServerError(409, "transcription_unavailable", null)
+        chats.sendVoice(byteArrayOf(1)); settle()
+        val p = chats.pendingHere!!
+        assertTrue(p.needsSetup)
+        assertEquals("Dictation isn't set up yet. Pick a dictation model in Settings.", p.error)
     }
 
     @Test

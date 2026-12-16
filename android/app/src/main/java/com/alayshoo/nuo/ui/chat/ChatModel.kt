@@ -39,8 +39,17 @@ data class Source(val title: String, val url: String) {
 sealed interface Turn {
     val key: String
 
-    /** The person's message, and the files they sent with it. */
-    data class User(override val key: String, val text: String, val files: List<ChatFile> = emptyList()) : Turn
+    /**
+     * The person's message, and the files they sent with it. A [dictated]
+     * one was spoken; while [transcribing] its words aren't back yet.
+     */
+    data class User(
+        override val key: String,
+        val text: String,
+        val files: List<ChatFile> = emptyList(),
+        val dictated: Boolean = false,
+        val transcribing: Boolean = false,
+    ) : Turn
 
     data class Nuo(
         override val key: String,
@@ -68,7 +77,14 @@ sealed interface Turn {
 
     /** A message that didn't go through. */
     /** A message that didn't go through; [waiting] while it may still be answered, when it can only be checked on. */
-    data class Failed(override val key: String, val message: String, val needsSetup: Boolean, val waiting: Boolean = false) : Turn
+    data class Failed(
+        override val key: String,
+        val message: String,
+        val needsSetup: Boolean,
+        val waiting: Boolean = false,
+        /** A recording whose words never came back: nothing to edit, only to drop. */
+        val unwritten: Boolean = false,
+    ) : Turn
 }
 
 /**
@@ -88,7 +104,7 @@ fun turns(
         total += e.costUsd
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
-        add(Turn.User("u$key", e.message, e.uploads))
+        add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
         add(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
@@ -99,9 +115,16 @@ fun turns(
 
     if (pending != null) {
         // Not yet stored, so not yet numbered: each shown from the bytes on the phone, with an id of its own below zero.
-        add(Turn.User("up${pending.id}", pending.message, pending.attachments.mapIndexed { i, a -> a.asFile(-1L - i) }))
-        if (pending.error == null) add(working(live, "np${pending.id}"))
-        else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost))
+        add(
+            Turn.User(
+                "up${pending.id}", pending.message, pending.attachments.mapIndexed { i, a -> a.asFile(-1L - i) },
+                dictated = pending.dictated, transcribing = pending.transcribing,
+            ),
+        )
+        // While the recording is written out, Nuo hasn't been asked anything yet.
+        if (pending.transcribing) Unit
+        else if (pending.error == null) add(working(live, "np${pending.id}"))
+        else add(Turn.Failed("fp${pending.id}", pending.error, pending.needsSetup, pending.lost, unwritten = pending.audio != null))
     }
     // Waiting proposals sit at the very end, under everything, until they are decided.
     val waiting = exchanges.flatMap { it.proposals }.filter { it.open }

@@ -56,7 +56,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning }
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning, DictationModel }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -71,6 +71,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
         session.clearError()
         session.loadSettings()
         session.loadModels()
+        session.loadSpeechModels()
     }
     val back = {
         session.clearError()
@@ -95,6 +96,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                 SettingsRoute.TitleModel -> ModelPicker(session, ModelUse.Title, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.SearchModel -> ModelPicker(session, ModelUse.Search, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ReadingModel -> ModelPicker(session, ModelUse.Reading, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.DictationModel -> ModelPicker(session, ModelUse.Transcription, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ChatReasoning ->
                     ReasoningPicker(session, ModelUse.Chat, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleReasoning ->
@@ -112,6 +114,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                     SettingsRoute.TitleModel -> "Title model"
                     SettingsRoute.SearchModel -> "Search model"
                     SettingsRoute.ReadingModel -> "Reading model"
+                    SettingsRoute.DictationModel -> "Dictation model"
                     SettingsRoute.ChatReasoning -> "Chat reasoning"
                     SettingsRoute.TitleReasoning -> "Title reasoning"
                     SettingsRoute.SearchReasoning -> "Search reasoning"
@@ -192,6 +195,17 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                         onClick = { onOpen(SettingsRoute.ReadingModel) },
                     )
                     ReasoningLine("Reading reasoning", session.levelsOf(settings.readingModelUsed), settings.readingReasoning) { onOpen(SettingsRoute.ReadingReasoning) }
+                }
+                // A server from before dictation has nothing to set here.
+                if (settings?.transcriptionSupported == true) {
+                    val speech = settings.transcriptionModel
+                    val speechModels = (session.speechModels as? ModelsState.Loaded)?.models.orEmpty()
+                    Line(
+                        "Dictation model",
+                        speech?.let { id -> speechModels.firstOrNull { it.id == id }?.name ?: id } ?: "Off",
+                        leading = { ProviderBadge(speech?.let { Provider.of(it) }) },
+                        onClick = { onOpen(SettingsRoute.DictationModel) },
+                    )
                 }
             }
         }

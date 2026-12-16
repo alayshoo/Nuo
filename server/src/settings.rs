@@ -22,6 +22,7 @@ const SEARCH_MODEL: &str = "search_model";
 const SEARCH_REASONING: &str = "search_reasoning";
 const READING_MODEL: &str = "reading_model";
 const READING_REASONING: &str = "reading_reasoning";
+const TRANSCRIPTION_MODEL: &str = "transcription_model";
 const CURRENCY: &str = "currency";
 
 /// The main currency when none is set.
@@ -47,6 +48,9 @@ pub struct Settings {
     /// The model that reads the files the person sends (photos, scanned
     /// PDFs) for the agent; the chat model if unset. It must take images.
     pub reading_model: Option<String>,
+    /// The speech-to-text model that writes out what the person dictates.
+    /// No fallback: chat models don't take audio. Dictation is off until set.
+    pub transcription_model: Option<String>,
     /// Reasoning effort for each model (one of [`REASONING_EFFORTS`]); the
     /// model's own default if unset.
     pub chat_reasoning: Option<String>,
@@ -85,6 +89,7 @@ pub struct SettingsView {
     pub title_model: Option<String>,
     pub search_model: Option<String>,
     pub reading_model: Option<String>,
+    pub transcription_model: Option<String>,
     pub chat_reasoning: Option<String>,
     pub title_reasoning: Option<String>,
     pub search_reasoning: Option<String>,
@@ -101,6 +106,7 @@ impl Settings {
             title_model: self.title_model.clone(),
             search_model: self.search_model.clone(),
             reading_model: self.reading_model.clone(),
+            transcription_model: self.transcription_model.clone(),
             chat_reasoning: self.chat_reasoning.clone(),
             title_reasoning: self.title_reasoning.clone(),
             search_reasoning: self.search_reasoning.clone(),
@@ -138,6 +144,8 @@ pub struct SettingsChange {
     pub reading_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub reading_reasoning: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub transcription_model: Option<Option<String>>,
     /// Three letters; `null` goes back to EUR.
     #[serde(default, deserialize_with = "present")]
     pub currency: Option<Option<String>>,
@@ -170,6 +178,7 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         search_reasoning: get(conn, SEARCH_REASONING)?,
         reading_model: get(conn, READING_MODEL)?,
         reading_reasoning: get(conn, READING_REASONING)?,
+        transcription_model: get(conn, TRANSCRIPTION_MODEL)?,
         currency: get(conn, CURRENCY)?,
     })
 }
@@ -253,6 +262,11 @@ pub fn apply(
             READING_MODEL,
             change.reading_model,
             "reading_model must be an OpenRouter model id",
+        ),
+        (
+            TRANSCRIPTION_MODEL,
+            change.transcription_model,
+            "transcription_model must be an OpenRouter model id",
         ),
     ] {
         if let Some(v) = value {
@@ -394,6 +408,7 @@ mod tests {
                 title_model: None,
                 search_model: None,
                 reading_model: None,
+                transcription_model: None,
                 chat_reasoning: None,
                 title_reasoning: None,
                 search_reasoning: None,
@@ -472,6 +487,44 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_transcription_model_has_no_fallback() {
+        let c = db();
+        let s = apply(&c, change(serde_json::json!({"chat_model": "a/big"})), 1).unwrap();
+        assert_eq!(s.transcription_model, None);
+        let s = apply(
+            &c,
+            change(serde_json::json!({"transcription_model": " openai/whisper-large-v3-turbo "})),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            s.view().transcription_model.as_deref(),
+            Some("openai/whisper-large-v3-turbo")
+        );
+        // Changing the chat model leaves it.
+        let s = apply(&c, change(serde_json::json!({"chat_model": "b/other"})), 3).unwrap();
+        assert_eq!(
+            s.transcription_model.as_deref(),
+            Some("openai/whisper-large-v3-turbo")
+        );
+        assert!(
+            apply(
+                &c,
+                change(serde_json::json!({"transcription_model": "no spaces please"})),
+                4
+            )
+            .is_err()
+        );
+        let s = apply(
+            &c,
+            change(serde_json::json!({"transcription_model": null})),
+            5,
+        )
+        .unwrap();
+        assert_eq!(s.transcription_model, None);
     }
 
     #[test]

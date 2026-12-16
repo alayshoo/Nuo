@@ -55,6 +55,9 @@ pub const MIGRATIONS: &[&str] = &[
      ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
     // The user's skills: procedures the model writes down (see `user_skills`).
     crate::user_skills::MIGRATION,
+    // A user message the person spoke: transcribed on the way in, the
+    // recording itself never kept.
+    "ALTER TABLE messages ADD COLUMN dictated INTEGER NOT NULL DEFAULT 0",
     // Full-text search over what was said in past conversations (see `search`).
     crate::search::MIGRATION,
 ];
@@ -343,7 +346,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             })
             .collect();
     let mut stmt = conn.prepare(
-        "SELECT role, content, tool_calls, tool_call_id, turn_id, note FROM messages
+        "SELECT role, content, tool_calls, tool_call_id, turn_id, note, dictated FROM messages
          WHERE conversation_id = ?1 ORDER BY id",
     )?;
     stmt.query_map([id], |r| {
@@ -352,6 +355,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         let content: Option<String> = r.get(1)?;
         let turn_id: i64 = r.get(4)?;
         let note: Option<String> = r.get(5)?;
+        let dictated: bool = r.get(6)?;
         let role: String = r.get(0)?;
         let content = match tool_call_id
             .as_ref()
@@ -361,6 +365,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
             None if role == "user" => Some(user_content(
                 note.as_deref(),
                 content.as_deref().unwrap_or(""),
+                dictated,
                 sent.get(&turn_id).map_or(&[], Vec::as_slice),
             )),
             None => content,
@@ -380,14 +385,29 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     .collect()
 }
 
+/// Told to the model before a dictated message.
+pub const DICTATED: &str =
+    "[Dictated: spoken and transcribed, so a word may be misheard. Read it for what was meant.]";
+
 /// A user message as the model sees it: Nuo's note, if one went with it,
-/// then what was typed and the files sent with it (`(name, bytes)`). The
-/// same bytes when a turn sends it and when later turns replay it.
-pub fn user_content(note: Option<&str>, typed: &str, files: &[(String, usize)]) -> String {
-    let message = if files.is_empty() {
-        typed.to_string()
+/// then what was typed (or dictated, which it is told) and the files sent
+/// with it (`(name, bytes)`). The same bytes when a turn sends it and when
+/// later turns replay it.
+pub fn user_content(
+    note: Option<&str>,
+    typed: &str,
+    dictated: bool,
+    files: &[(String, usize)],
+) -> String {
+    let typed = if dictated && !typed.trim().is_empty() {
+        format!("{DICTATED}\n{typed}")
     } else {
-        with_uploads(typed, files)
+        typed.to_string()
+    };
+    let message = if files.is_empty() {
+        typed
+    } else {
+        with_uploads(&typed, files)
     };
     match note {
         Some(n) if message.is_empty() => n.to_string(),
@@ -538,6 +558,7 @@ pub fn save_turn(
     conn: &Connection,
     conversation_id: Option<i64>,
     user_message: &str,
+    dictated: bool,
     uploads: &[File],
     title: Option<&str>,
     model: &str,
@@ -604,8 +625,8 @@ pub fn save_turn(
     let turn_id = tx.last_insert_rowid();
 
     let mut insert = tx.prepare(
-        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning, note, dictated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     insert.execute(params![
         conversation_id,
@@ -616,7 +637,8 @@ pub fn save_turn(
         None::<String>,
         started_at,
         None::<String>,
-        frozen.note
+        frozen.note,
+        dictated
     ])?;
     for m in &turn.messages {
         let tool_calls = m
@@ -632,7 +654,8 @@ pub fn save_turn(
             m.tool_call_id,
             now,
             m.reasoning,
-            None::<String>
+            None::<String>,
+            false
         ])?;
     }
     drop(insert);
@@ -755,6 +778,9 @@ pub struct StoredMessage {
     #[serde(flatten)]
     pub message: Message,
     pub created_at: i64,
+    /// A user message the person spoke rather than typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dictated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -817,7 +843,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let messages = conn
         .prepare(
-            "SELECT id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning
+            "SELECT id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning, dictated
              FROM messages WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -836,6 +862,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                     reasoning: r.get(7)?,
                 },
                 created_at: r.get(6)?,
+                dictated: r.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -962,6 +989,7 @@ mod tests {
             &c,
             None,
             "hi",
+            false,
             &[],
             None,
             "m",
@@ -1063,15 +1091,28 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.skills_loaded = vec!["finance".into()];
-        let id = save_turn(&c, None, "hi", &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "hi", false, &[], None, "m", 0, &t, &plain())
             .unwrap()
             .conversation_id;
         // Loading it again later changes nothing.
-        save_turn(&c, Some(id), "again", &[], None, "m", 1, &t, &plain()).unwrap();
+        save_turn(
+            &c,
+            Some(id),
+            "again",
+            false,
+            &[],
+            None,
+            "m",
+            1,
+            &t,
+            &plain(),
+        )
+        .unwrap();
         let other = save_turn(
             &c,
             None,
             "x",
+            false,
             &[],
             None,
             "m",
@@ -1100,7 +1141,7 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
             .unwrap()
             .conversation_id;
         // The next turn's call reuses the id "c1", for another tool.
@@ -1108,6 +1149,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            false,
             &[],
             None,
             "m",
@@ -1160,7 +1202,7 @@ mod tests {
             known: Known::at_start("Monday 2026-12-14", &[], &[], &[]),
             note: None,
         };
-        let saved = save_turn(&c, None, "a", &[], None, "m", 0, &t, &first).unwrap();
+        let saved = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &first).unwrap();
         let id = saved.conversation_id;
         let pid = saved.proposals[0].id;
         let (prompt, known) = frozen(&c, id).unwrap().unwrap();
@@ -1179,6 +1221,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            false,
             &[],
             None,
             "m",
@@ -1223,7 +1266,7 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
             .unwrap()
             .conversation_id;
         c.execute_batch(
@@ -1249,6 +1292,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            false,
             &[],
             None,
             "m",
@@ -1283,6 +1327,7 @@ mod tests {
             &c,
             None,
             "What is 6 × 7?\nThanks",
+            false,
             &[],
             None,
             "m",
@@ -1296,6 +1341,7 @@ mod tests {
             &c,
             Some(id),
             "And doubled?",
+            false,
             &[],
             None,
             "m",
@@ -1337,6 +1383,7 @@ mod tests {
             &c,
             None,
             "a",
+            false,
             &[],
             None,
             "m",
@@ -1350,6 +1397,7 @@ mod tests {
             &c,
             Some(id),
             "b",
+            false,
             &[],
             None,
             "m",
@@ -1365,6 +1413,7 @@ mod tests {
             &c,
             Some(id),
             "c",
+            false,
             &[],
             None,
             "m",
@@ -1401,6 +1450,7 @@ mod tests {
             &c,
             None,
             "a",
+            false,
             &[],
             None,
             "m",
@@ -1459,7 +1509,7 @@ mod tests {
             how: "vision".into(),
             text: "Total 27.15".into(),
         }];
-        let saved = save_turn(&c, None, "", &uploads, None, "m", 0, &t, &plain()).unwrap();
+        let saved = save_turn(&c, None, "", false, &uploads, None, "m", 0, &t, &plain()).unwrap();
         assert_eq!(saved.uploads.len(), 1);
         assert!(saved.uploads[0].uploaded);
         // Named from its file when nothing was typed and no title came.
