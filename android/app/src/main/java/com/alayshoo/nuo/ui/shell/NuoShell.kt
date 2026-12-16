@@ -428,6 +428,7 @@ private fun Shell(
                             events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
                             onAdd = { calendarEvents += it },
                             onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
+                            onToggle = { t -> calendarEvents.indexOfFirst { it.id == t.id }.takeIf { it >= 0 }?.let { i -> calendarEvents[i] = calendarEvents[i].copy(done = !calendarEvents[i].done) } },
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),

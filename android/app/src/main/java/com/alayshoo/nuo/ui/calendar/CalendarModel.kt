@@ -48,7 +48,40 @@ enum class Repeat(val label: String) {
     Weekly("Every week"),
     Monthly("Every month"),
     Yearly("Every year"),
+    Custom("Custom"),
 }
+
+/** The steps a custom repeat counts in. */
+enum class RepeatUnit(val one: String, val many: String) {
+    Day("day", "days"), Week("week", "weeks"), Month("month", "months"), Year("year", "years"),
+}
+
+/** A custom repeat: every [every] [unit]s, on [days] when weekly, until a date, for a number of times, or for ever. */
+data class RepeatRule(
+    val every: Int = 1,
+    val unit: RepeatUnit = RepeatUnit.Week,
+    val days: Set<DayOfWeek> = emptySet(),
+    val until: LocalDate? = null,
+    val times: Int? = null,
+) : java.io.Serializable {
+    /** "Every 2 weeks on Mon and Thu, until 3 Mar 2027", "Every day, 10 times". */
+    fun label(): String {
+        val step = if (every == 1) "Every ${unit.one}" else "Every $every ${unit.many}"
+        val on = if (unit == RepeatUnit.Week && days.isNotEmpty())
+            " on " + days.sorted().map { weekdayShort(LocalDate.of(2024, 1, 1).plusDays(it.ordinal.toLong())) }.let {
+                if (it.size == 1) it[0] else it.dropLast(1).joinToString(", ") + " and " + it.last()
+            } else ""
+        val end = when {
+            until != null -> ", until ${until.dayOfMonth} ${monthShort(until)} ${until.year}"
+            times != null -> ", $times time${if (times == 1) "" else "s"}"
+            else -> ""
+        }
+        return step + on + end
+    }
+}
+
+/** What a repeat reads as on a form or an event: its rule's words when it's custom. */
+fun repeatLabel(repeat: Repeat, rule: RepeatRule?): String = if (repeat == Repeat.Custom && rule != null) rule.label() else repeat.label
 
 /** The notifications on offer, in minutes before the start. */
 val ReminderChoices = listOf(0, 10, 30, 60, 120, 8 * 60, 24 * 60)
@@ -88,6 +121,11 @@ data class CalEvent(
     /** Notifications, as minutes before it starts. */
     val reminders: List<Int> = emptyList(),
     val notes: String? = null,
+    /** A task rather than an event: due at [start], and ticked off when [done]. */
+    val task: Boolean = false,
+    val done: Boolean = false,
+    /** How it repeats when [repeat] is [Repeat.Custom]. */
+    val rule: RepeatRule? = null,
 ) : java.io.Serializable {
     val firstDay: LocalDate get() = start.toLocalDate()
 
@@ -138,6 +176,8 @@ fun dayLabel(d: LocalDate, today: LocalDate): String =
 
 /** When an event happens, in words: "10:00 – 11:00", "All day", "Day 2 of 3". */
 fun CalEvent.whenOn(day: LocalDate): String = when {
+    task && done -> "Done"
+    task -> if (allDay) "All day" else "Due ${hm(start.toLocalTime())}"
     multiDay -> {
         val n = java.time.temporal.ChronoUnit.DAYS.between(firstDay, lastDay) + 1
         val i = java.time.temporal.ChronoUnit.DAYS.between(firstDay, day) + 1
@@ -178,7 +218,15 @@ object DemoCalendar {
             CalEvent(++id, title, at(day, from.first, from.second), at(day, to.first, to.second), tint = tint, place = place, source = source)
         fun allDay(title: String, from: Long, to: Long, tint: EventTint, place: String? = null, source: CalendarSource = CalendarSource.Personal) =
             CalEvent(++id, title, at(from, 0), at(to, 0), allDay = true, tint = tint, place = place, source = source)
+        fun task(title: String, day: Long, h: Int?, tint: EventTint, done: Boolean = false) =
+            if (h == null) CalEvent(++id, title, at(day, 0), at(day, 0), allDay = true, tint = tint, task = true, done = done)
+            else CalEvent(++id, title, at(day, h), at(day, h, 30), tint = tint, task = true, done = done)
         return listOf(
+            task("Book flights to Porto", -1, 18, EventTint.Sky, done = true),
+            task("Send invoice to Joana", 0, 11, EventTint.Amber),
+            task("Water the plants", 0, null, EventTint.Sage, done = true),
+            task("Buy flowers for Mum", 1, null, EventTint.Pink),
+            task("Pack for Porto", 2, 20, EventTint.Sky),
             timed("Book club", -6, 19 to 0, 20 to 30, EventTint.Lavender, "Livraria Ferin"),
             allDay("Pay rent", -2, -2, EventTint.Amber),
             timed("Haircut", -1, 16 to 0, 16 to 45, EventTint.Stone, "Rua da Rosa"),
