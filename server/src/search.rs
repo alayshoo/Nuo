@@ -340,10 +340,10 @@ pub fn read(
     let Some((title, created_at, updated_at)) = header(conn, conversation_id)? else {
         return Ok(Read::NoConversation);
     };
-    if let Page::Around(id) | Page::After(id) | Page::Before(id) = page {
-        if !is_message_of(conn, conversation_id, id)? {
-            return Ok(Read::NoMessage);
-        }
+    if let Page::Around(id) | Page::After(id) | Page::Before(id) = page
+        && !is_message_of(conn, conversation_id, id)?
+    {
+        return Ok(Read::NoMessage);
     }
     let all: Vec<Row> = conn
         .prepare(
