@@ -237,6 +237,16 @@ class CalendarShots {
         button("Save").performClick()
         advance(1_500)
         save("light_11d_edited")
+        // An all-day event given times again starts at 9.
+        compose.onNodeWithText("Electricity bill due").performClick()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Edit").performClick()
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.isToggleable() and hasAnyAncestor(hasTestTag("add-event"))).performClick()
+        advance(1_500)
+        save("light_11e_all_day_off")
+        compose.onNodeWithContentDescription("Close").performClick()
+        advance(1_500)
         // A task: the switch at the top, a title, and it's due at one time.
         compose.onNodeWithContentDescription("New event").performClick()
         advance(1_500)
