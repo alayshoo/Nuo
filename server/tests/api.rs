@@ -2449,7 +2449,10 @@ async fn skills_the_model_writes_are_loaded_in_later_conversations_and_the_user_
             .find(|m| m.tool_call_id.as_deref() == Some("c2"))
             .and_then(|m| m.content.clone())
             .unwrap();
-        assert_eq!(loaded, "Totals by category, then compare with the budget.");
+        assert_eq!(
+            loaded,
+            "The user's skill monthly_review, which you wrote with them:\n\nTotals by category, then compare with the budget."
+        );
     }
 
     // The user edits it in the app: the conversation that loaded it is told.
@@ -2516,4 +2519,104 @@ async fn skills_the_model_writes_are_loaded_in_later_conversations_and_the_user_
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"], "invalid_skill");
+}
+
+#[tokio::test]
+async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_them() {
+    let model = scripted(vec![
+        tool_call(
+            "c1",
+            "write_skill",
+            json!({"name": "review", "description": "Use when reviewing.", "instructions": "Steps."}),
+        ),
+        answer("Saved."),
+        tool_call(
+            "c2",
+            "write_skill",
+            json!({"name": "nope", "new_name": "x"}),
+        ),
+        tool_call(
+            "c3",
+            "write_skill",
+            json!({"name": "review", "new_name": "month_review", "description": "", "instructions": ""}),
+        ),
+        tool_call("c4", "delete_skill", json!({"name": "month_review"})),
+        answer("Done."),
+        answer("ok"),
+    ]);
+    let mut tools = Registry::new();
+    skill_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+
+    let (_, body) = h
+        .authed("POST", "/v1/chat", Some(say("Remember how")))
+        .await;
+    let first = body["conversation_id"].as_i64().unwrap();
+    let (status, body) = h.authed("POST", "/v1/chat", Some(say("Tidy up"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let actions: Vec<_> = body["skill_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["action"].as_str().unwrap(), c["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        actions,
+        [("updated", "month_review"), ("deleted", "month_review")]
+    );
+    {
+        let seen = model.seen.lock().unwrap();
+        let result = |id: &str| {
+            seen[5]
+                .messages
+                .iter()
+                .find(|m| m.tool_call_id.as_deref() == Some(id))
+                .and_then(|m| m.content.clone())
+                .unwrap()
+        };
+        assert!(result("c2").contains("to rename"), "{}", result("c2"));
+        assert!(
+            result("c3").contains("\"saved\":\"month_review\""),
+            "{}",
+            result("c3")
+        );
+        assert!(
+            result("c4").contains("\"deleted\":\"month_review\""),
+            "{}",
+            result("c4")
+        );
+    }
+
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": first, "message": "and?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let last = model.seen.lock().unwrap()[6]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(
+        last,
+        "[Nuo: Changed since you last saw it:\n- Skill review was deleted.]\n\nand?"
+    );
+
+    // A deleted skill can't be edited; an unknown one is 404.
+    let (status, _) = h
+        .authed("PATCH", "/v1/skills/1", Some(json!({"description": "x"})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h.authed("DELETE", "/v1/skills/9", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h.authed("DELETE", "/v1/skills/1?forever=true", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/skills?deleted=true", None).await;
+    assert!(list.as_array().unwrap().is_empty());
 }

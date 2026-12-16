@@ -17,7 +17,8 @@
 //!   aren't pinned; `{{memories}}`: one line each, `- id: summary`.
 //! - `{{#if pinned}}` … `{{/if}}`: kept when there are pinned memories;
 //!   `{{pinned}}`: each in full, after its summary and id.
-//! - `{{#if user_skills}}` … `{{/if}}`: kept when the user has skills;
+//! - `{{#if user_skills}}` … `{{/if}}`: kept when the user has skills and
+//!   `write_skill` is there (so `load_skill` loads them);
 //!   `{{user_skills}}`: one line each, `- name: description`.
 
 use super::skills::Skill;
@@ -76,7 +77,8 @@ fn render(
                 "skills" => !skills.is_empty(),
                 "memories" => !listed.is_empty(),
                 "pinned" => !pinned.is_empty(),
-                "user_skills" => !user_skills.is_empty(),
+                // Listed only where they can be loaded.
+                "user_skills" => !user_skills.is_empty() && tools.contains(&"write_skill"),
                 c => match c.strip_prefix("tool:") {
                     Some(name) => tools.contains(&name.trim()),
                     None => panic!("systemPrompt.md: unknown condition {c:?}"),
@@ -204,7 +206,7 @@ mod tests {
         let with = render(
             SYSTEM_PROMPT,
             "Saturday 2026-12-05",
-            &["run_python", "load_skill"],
+            &["run_python", "load_skill", "write_skill"],
             &[&s],
             &[memory(4, false), memory(5, true)],
             &[user_skill()],

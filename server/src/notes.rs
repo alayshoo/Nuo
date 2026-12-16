@@ -222,6 +222,18 @@ impl Known {
             let k = next.memories.remove(&id).unwrap_or_default();
             changes.push(format!("- Memory {id} ({}) was deleted.", k.summary));
         }
+        // Deletions first: a skill deleted and made again under its name
+        // is told as gone, then new.
+        let gone: Vec<i64> = next
+            .skills
+            .keys()
+            .filter(|id| !skills.iter().any(|s| s.id == **id))
+            .copied()
+            .collect();
+        for id in gone {
+            let k = next.skills.remove(&id).unwrap_or_default();
+            changes.push(format!("- Skill {} was deleted.", k.name));
+        }
         for s in skills {
             match next.skills.get_mut(&s.id) {
                 None => {
@@ -258,16 +270,6 @@ impl Known {
                     }
                 }
             }
-        }
-        let gone: Vec<i64> = next
-            .skills
-            .keys()
-            .filter(|id| !skills.iter().any(|s| s.id == **id))
-            .copied()
-            .collect();
-        for id in gone {
-            let k = next.skills.remove(&id).unwrap_or_default();
-            changes.push(format!("- Skill {} was deleted.", k.name));
         }
         for p in proposals {
             let told = next.proposals.insert(p.id, p.status.clone());
@@ -586,10 +588,10 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             "[Nuo: Changed since you last saw it:\n\
+             - Skill old was deleted.\n\
              - Skill payslip changed since you loaded it: load it again before following it.\n\
              - Skill trips is now holidays: Use when planning a trip.\n\
-             - New skill gym: Use when logging a workout.\n\
-             - Skill old was deleted.]"
+             - New skill gym: Use when logging a workout.]"
         );
         assert_eq!(next.note(DAY, &[], &after, &[]).0, None);
     }
@@ -626,5 +628,22 @@ mod tests {
         let (note, k) = k.note(DAY, &[], &now, &[]);
         assert!(note.unwrap().contains("New skill review"));
         assert_eq!(k.note(DAY, &[], &now, &[]).0, None);
+    }
+
+    #[test]
+    fn a_skill_made_again_under_its_name_is_told_last_as_new() {
+        let k = Known::at_start(
+            DAY,
+            &[],
+            &[skill(1, "review", "Use when reviewing.", "A")],
+            &[],
+        );
+        let now = [skill(2, "review", "Use when reviewing.", "B")];
+        assert_eq!(
+            k.note(DAY, &[], &now, &[]).0.unwrap(),
+            "[Nuo: Changed since you last saw it:\n\
+             - Skill review was deleted.\n\
+             - New skill review: Use when reviewing.]"
+        );
     }
 }

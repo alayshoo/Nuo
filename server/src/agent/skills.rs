@@ -213,7 +213,11 @@ impl Tool for LoadSkill {
                     description: s.description.clone(),
                     instructions: crate::notes::digest(&s.instructions),
                 });
-                return Ok(s.instructions.into());
+                return Ok(format!(
+                    "The user's skill {}, which you wrote with them:\n\n{}",
+                    s.name, s.instructions
+                )
+                .into());
             };
             // Loading again returns the instructions again: the earlier
             // copy may no longer be in what the model sees.

@@ -142,7 +142,13 @@ impl Tool for WriteSkill {
         args: serde_json::Value,
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
-            let a: WriteArgs = parse_args(args)?;
+            let mut a: WriteArgs = parse_args(args)?;
+            // Models send "" for "unchanged".
+            for f in [&mut a.new_name, &mut a.description, &mut a.instructions] {
+                if f.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                    *f = None;
+                }
+            }
             let name = a.name.trim().to_string();
             let by = by(ctx);
             let sent = a.instructions.is_some();
@@ -156,14 +162,18 @@ impl Tool for WriteSkill {
                     return Err(SkillError::Invalid("nothing to change".into()));
                 }
                 if current.is_none() && a.new_name.is_some() {
-                    return Err(SkillError::NotFound);
+                    return Err(SkillError::Invalid(format!(
+                        "there is no skill {name:?} to rename: leave out new_name to create it"
+                    )));
                 }
                 let created = current.is_none();
                 let (s, v) = user_skills::write(
                     c,
                     current.map(|s| s.id),
                     Edit {
-                        name: Some(a.new_name.unwrap_or(name)),
+                        // The name only when it changes: one a newer Nuo
+                        // took for its own skill can still be updated.
+                        name: if created { Some(name) } else { a.new_name },
                         description: a.description,
                         instructions: a.instructions,
                     },

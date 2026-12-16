@@ -254,6 +254,8 @@ pub fn write(
         None => None,
     };
     let name = match (&edit.name, &current) {
+        // Unchanged: a name Nuo has since taken for its own skill stays.
+        (Some(n), Some(s)) if n.trim() == s.name => s.name.clone(),
         (Some(n), _) => check_name(n, reserved)?,
         (None, Some(s)) => s.name.clone(),
         (None, None) => return Err(SkillError::Invalid("name is required".into())),
@@ -343,7 +345,11 @@ pub fn restore(
             "there are already {MAX_SKILLS} skills"
         )));
     }
-    let name = check_name(&v.name, reserved)?;
+    let name = if v.name == current.name {
+        v.name
+    } else {
+        check_name(&v.name, reserved)?
+    };
     if by_name(conn, &name)?.is_some_and(|other| other.id != id) {
         return Err(SkillError::Invalid(format!(
             "there is already a skill named {name:?}: rename or delete it first"
@@ -538,6 +544,32 @@ mod tests {
         let v = versions(&c, s.id).unwrap()[0].id;
         assert!(matches!(
             restore(&c, s.id, v, RESERVED, 5),
+            Err(SkillError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_name_nuo_takes_later_can_still_be_edited_and_restored() {
+        let c = db();
+        let (s, v1) = write(&c, None, new("trips"), RESERVED, agent(), 1).unwrap();
+        let later = &["finance", "web", "trips"];
+        let edit = Edit {
+            name: Some("trips".into()),
+            instructions: Some("New.".into()),
+            ..Edit::default()
+        };
+        write(&c, Some(s.id), edit, later, agent(), 2).unwrap();
+        assert_eq!(
+            restore(&c, s.id, v1, later, 3).unwrap().instructions,
+            s.instructions
+        );
+        // Restoring a deleted version deletes it; once more does nothing.
+        let deleted = delete(&c, s.id, agent(), 4).unwrap();
+        let again = restore(&c, s.id, deleted, later, 5).unwrap();
+        assert!(again.deleted_at.is_some());
+        // But no new skill takes the name.
+        assert!(matches!(
+            write(&c, None, new("trips"), later, agent(), 6),
             Err(SkillError::Invalid(_))
         ));
     }
