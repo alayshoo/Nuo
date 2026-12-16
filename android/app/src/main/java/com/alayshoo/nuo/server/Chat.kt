@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -91,6 +92,8 @@ data class Exchange(
     val proposals: List<Proposal> = emptyList(),
     /** Files the person sent with [message]. */
     val uploads: List<ChatFile> = emptyList(),
+    /** The person spoke [message], and it was transcribed. */
+    val dictated: Boolean = false,
 )
 
 /** A whole conversation, as stored on the server. */
@@ -148,12 +151,13 @@ object ChatJson {
             ).copy(
                 memoryChanges = memories[turnId].orEmpty(), skillChanges = skills[turnId].orEmpty(), proposals = proposals[turnId].orEmpty(),
                 uploads = files[turnId].orEmpty().map(::file).filter { it.uploaded },
+                dictated = ms.firstOrNull { it.strOrNull("role") == "user" }?.let { (it["dictated"] as? JsonPrimitive)?.booleanOrNull } == true,
             )
         }
         return Conversation(o.long("id"), o.str("title"), exchanges)
     }
 
-    fun reply(json: JsonElement, message: String): ChatReply {
+    fun reply(json: JsonElement, message: String, dictated: Boolean = false): ChatReply {
         val o = json.jsonObject
         val usage = o["usage"] as? JsonObject
         return ChatReply(
@@ -171,6 +175,7 @@ object ChatJson {
             ).copy(
                 memoryChanges = AgentJson.memoryChanges(o["memory_changes"]), skillChanges = AgentJson.skillChanges(o["skill_changes"]), proposals = AgentJson.proposals(o["proposals"]),
                 uploads = (o["uploads"]?.jsonArray.orEmpty() + o["files"]?.jsonArray.orEmpty()).map { file(it.jsonObject) }.filter { it.uploaded },
+                dictated = dictated,
             ),
         )
     }

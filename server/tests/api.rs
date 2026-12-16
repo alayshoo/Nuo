@@ -11,7 +11,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use nuo_server::{
     agent::{
-        Agent, AgentConfig, ChatModel,
+        Agent, AgentConfig, ChatModel, SpeechModel,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
@@ -22,7 +22,7 @@ use nuo_server::{
     },
     api::{AgentBuilder, AppState, router},
     auth::DeviceAuth,
-    gateway::{ChatRequest, ChatResponse, GatewayError},
+    gateway::{ChatRequest, ChatResponse, GatewayError, Transcript, TranscriptionRequest},
     keys::KdfParams,
     python::{PythonConfig, Sandbox},
     settings::Settings,
@@ -1476,7 +1476,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
-               "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "currency": "EUR"})
+               "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR"})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1495,7 +1495,7 @@ async fn the_phone_sets_the_key_and_models() {
         b,
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
-               "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "currency": "GBP"})
+               "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP"})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
@@ -2619,4 +2619,157 @@ async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_t
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, list) = h.authed("GET", "/v1/skills?deleted=true", None).await;
     assert!(list.as_array().unwrap().is_empty());
+}
+
+/// Writes out every recording as the same words, and keeps what it was sent.
+#[derive(Default)]
+struct Ears {
+    heard: std::sync::Mutex<Vec<TranscriptionRequest>>,
+}
+
+impl SpeechModel for Ears {
+    fn transcribe<'a>(
+        &'a self,
+        req: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<Transcript, GatewayError>> {
+        self.heard.lock().unwrap().push(req.clone());
+        Box::pin(async {
+            Ok(serde_json::from_value(
+                json!({"text": " How did I sleep? ", "usage": {"seconds": 2.0, "cost": 0.0001}}),
+            )
+            .unwrap())
+        })
+    }
+}
+
+impl Harness {
+    async fn send_audio(&self, media_type: &str, audio: &[u8]) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/transcribe")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(header::CONTENT_TYPE, media_type)
+            .body(Body::from(audio.to_vec()))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}
+
+/// A recording goes to the chosen model and comes back as text; it is
+/// kept nowhere. Without a transcription model, dictation is off.
+#[tokio::test]
+async fn a_recording_is_written_out_by_the_transcription_model() {
+    let h = harness_with(
+        true,
+        Some(agent_with(scripted(vec![answer("hi")]), Registry::new())),
+    );
+    h.unlock().await;
+    let (status, body) = h.send_audio("audio/wav", b"RIFF").await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::CONFLICT, Some("transcription_unavailable"))
+    );
+
+    let ears = Arc::new(Ears::default());
+    let h = harness_with(
+        true,
+        Some(
+            agent_with(scripted(vec![answer("hi")]), Registry::new())
+                .with_speech(ears.clone(), "some/stt".into()),
+        ),
+    );
+    let (status, _) = h.send_audio("audio/wav", b"RIFF").await;
+    assert_eq!(status, StatusCode::LOCKED);
+    h.unlock().await;
+    let (status, body) = h.send_audio("audio/wav", b"RIFF").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"text": "How did I sleep?", "seconds": 2.0, "cost_usd": 0.0001})
+    );
+    {
+        let heard = ears.heard.lock().unwrap();
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            (
+                heard[0].model.as_str(),
+                heard[0].format.as_str(),
+                heard[0].audio.as_slice()
+            ),
+            ("some/stt", "wav", b"RIFF".as_slice())
+        );
+    }
+    let (status, _) = h.send_audio("audio/mp4", b"....ftyp").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ears.heard.lock().unwrap()[1].format, "m4a");
+
+    let (status, body) = h.send_audio("video/mp4", b"x").await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_audio"))
+    );
+    let (status, _) = h.send_audio("audio/wav", b"").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(ears.heard.lock().unwrap().len(), 2);
+}
+
+/// A dictated message is marked as such for the app, and the model is told
+/// it was spoken, the same way on every later turn.
+#[tokio::test]
+async fn a_dictated_message_is_marked_and_the_model_told() {
+    let model = scripted(vec![answer("Seven hours."), answer("Sure.")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"message": "How did I sleep?", "dictated": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["conversation_id"].as_i64().unwrap();
+    let (_, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"message": "thanks", "conversation_id": id})),
+        )
+        .await;
+    assert_eq!(body["reply"], "Sure.");
+
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    let users: Vec<&Value> = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .collect();
+    assert_eq!(users[0]["content"], "How did I sleep?");
+    assert_eq!(users[0]["dictated"], true);
+    assert!(users[1].get("dictated").is_none());
+
+    let seen = model.seen.lock().unwrap();
+    let first = |r: &ChatRequest| {
+        r.messages
+            .iter()
+            .find(|m| m.role == "user")
+            .and_then(|m| m.content.clone())
+            .unwrap()
+    };
+    let sent = first(&seen[0]);
+    assert!(
+        sent.ends_with(&format!("{}\nHow did I sleep?", nuo_server::chat::DICTATED)),
+        "{sent}"
+    );
+    // Replayed with the same bytes.
+    assert_eq!(first(&seen[1]), sent);
 }
