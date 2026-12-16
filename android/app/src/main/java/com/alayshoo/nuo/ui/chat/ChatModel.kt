@@ -72,6 +72,15 @@ sealed interface Turn {
         val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
     ) : Turn
 
+    /**
+     * Where the start of the conversation was last summarized: Nuo reads the
+     * summary in place of the messages above, which stay here.
+     */
+    data class Summary(override val key: String, val compaction: com.alayshoo.nuo.server.Compaction) : Turn
+
+    /** The start of the conversation is being summarized right now. */
+    data class Summarizing(override val key: String) : Turn
+
     /** Proposals waiting for the person, at the end of the conversation. */
     data class Proposals(override val key: String, val proposals: List<com.alayshoo.nuo.server.Proposal>) : Turn
 
@@ -98,10 +107,18 @@ fun turns(
     /** Turn id to the pending message it answered: such a turn keeps that message's keys. */
     landed: Map<Long, Long> = emptyMap(),
     modelName: (String) -> String = ::shortModelName,
+    /** The times the start was summarized, oldest first: only the latest is shown, but each counts in the cost. */
+    compactions: List<com.alayshoo.nuo.server.Compaction> = emptyList(),
+    /** The start is being summarized now. */
+    summarizing: Boolean = false,
 ): List<Turn> = buildList {
     var total = 0.0
+    val latest = compactions.lastOrNull()
+    // A summary made after the turns before it: its cost counts from the next answer on.
+    var summaryCost = 0.0
     exchanges.forEach { e ->
-        total += e.costUsd
+        total += e.costUsd + summaryCost
+        summaryCost = 0.0
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
         add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
@@ -111,7 +128,12 @@ fun turns(
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
             ),
         )
+        compactions.filter { it.afterTurnId == e.turnId }.forEach { c ->
+            summaryCost += c.costUsd
+            if (c === latest) add(Turn.Summary("s${c.id}", c))
+        }
     }
+    if (summarizing && exchanges.isNotEmpty()) add(Turn.Summarizing("summarizing"))
 
     if (pending != null) {
         // Not yet stored, so not yet numbered: each shown from the bytes on the phone, with an id of its own below zero.
@@ -163,6 +185,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     }
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
+        live?.compacting == true -> "Waiting for the summary of earlier messages"
         running?.tool == WEB_SEARCH -> "Searching the web"
         running?.tool == READ_FILE -> fileArg(running.arguments)?.let { "Reading $it" } ?: "Reading a file"
         running != null -> "Running ${toolName(running.tool)}"

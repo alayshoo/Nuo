@@ -8,6 +8,7 @@
 //!
 //! Logs carry tool names, timings and counts, never arguments or results.
 
+pub mod compaction;
 pub mod finance_tools;
 pub mod lenient;
 pub mod memory_tools;
@@ -146,6 +147,16 @@ pub struct AgentConfig {
     /// chat model). Set from the phone.
     #[serde(skip)]
     pub search_model: Option<String>,
+    /// Model that summarizes long conversations; the title model if None
+    /// (then the chat model). Set from the phone, like its level.
+    #[serde(skip)]
+    pub compaction_model: Option<String>,
+    #[serde(skip)]
+    pub compaction_reasoning: Option<String>,
+    /// Conversations longer than this many tokens are compacted; 0 never.
+    /// Set from the phone.
+    #[serde(skip, default = "default_compaction_tokens")]
+    pub compaction_tokens: u64,
     /// The user's main currency, for the finance skill. Set from the phone.
     #[serde(skip, default = "default_currency")]
     pub currency: String,
@@ -169,6 +180,10 @@ pub struct AgentConfig {
     pub max_tool_result_chars: usize,
 }
 
+fn default_compaction_tokens() -> u64 {
+    crate::settings::DEFAULT_COMPACTION_TOKENS
+}
+
 fn default_currency() -> String {
     crate::settings::DEFAULT_CURRENCY.into()
 }
@@ -180,6 +195,9 @@ impl Default for AgentConfig {
             chat_reasoning: None,
             title_reasoning: None,
             search_model: None,
+            compaction_model: None,
+            compaction_reasoning: None,
+            compaction_tokens: default_compaction_tokens(),
             currency: default_currency(),
             search_engine: "exa".into(),
             search_max_results: 5,
@@ -218,6 +236,10 @@ pub struct TurnUsage {
     /// written to it.
     pub cached_tokens: u64,
     pub cache_write_tokens: u64,
+    /// How long the conversation was on the turn's last chat call: its
+    /// prompt plus its answer, which the next turn sends again. What
+    /// compaction is measured against.
+    pub context_tokens: u64,
 }
 
 impl TurnUsage {
@@ -411,6 +433,19 @@ impl Agent {
             .unwrap_or_else(|| self.title_model_id())
     }
 
+    /// The model that summarizes long conversations.
+    pub fn compaction_model_id(&self) -> &str {
+        self.cfg
+            .compaction_model
+            .as_deref()
+            .unwrap_or_else(|| self.title_model_id())
+    }
+
+    /// Conversations at least this long (in tokens) are compacted; 0 never.
+    pub fn compaction_tokens(&self) -> u64 {
+        self.cfg.compaction_tokens
+    }
+
     pub fn tool_names(&self) -> Vec<&'static str> {
         self.tools.names()
     }
@@ -522,6 +557,9 @@ impl Agent {
                     Err(_) => break StopReason::Timeout,
                 };
             usage.add(response.usage.as_ref());
+            if let Some(u) = &response.usage {
+                usage.context_tokens = u.prompt_tokens + u.completion_tokens;
+            }
             let Some(choice) = response.choices.into_iter().next() else {
                 return Err(failed(GatewayError::Empty, &usage));
             };

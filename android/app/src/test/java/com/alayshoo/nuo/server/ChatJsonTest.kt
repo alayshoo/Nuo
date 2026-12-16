@@ -44,6 +44,37 @@ class ChatJsonTest {
         assertNull(second.files.single().data)
     }
 
+    @Test fun readsWhereTheConversationWasSummarized() {
+        val json = conversation.removeSuffix("}") +
+            """, "compactions": [{"id": 7, "through_message_id": 4, "summary": "## What the user wants\n- Food totals", "model": "google/gemini-3-flash", "cost_usd": 0.0021, "created_at": 5}]}"""
+        val c = ChatJson.conversation(ChatJson.parse(json))
+        val summary = c.compactions.single()
+        assertEquals(4L, summary.throughMessageId)
+        // The last message it covers is the first turn's answer: the line goes under that turn.
+        assertEquals(10L, summary.afterTurnId)
+        assertEquals("google/gemini-3-flash", summary.model)
+        assertEquals(0.0021, summary.costUsd, 1e-9)
+        assertTrue(summary.summary.startsWith("## What the user wants"))
+
+        assertTrue(!c.compacting)
+        assertTrue(ChatJson.conversation(ChatJson.parse(json.removeSuffix("}") + """, "compacting": true}""")).compacting)
+
+        val turns = com.alayshoo.nuo.ui.chat.turns(c.exchanges, null, compactions = c.compactions, summarizing = true)
+        assertEquals(listOf("ut10", "nt10", "s7", "ut11", "nt11", "summarizing"), turns.map { it.key })
+    }
+
+    @Test fun aReplySaysWhenItsConversationIsBeingSummarized() {
+        fun reply(extra: String) = ChatJson.reply(ChatJson.parse("""
+            {"conversation_id": 4, "turn_id": 12, "reply": "Done.", "stop": "done", "messages": [], "trace": [],
+             "usage": {"cost_usd": 0.01}$extra}
+        """.trimIndent()), "Hi")
+        assertTrue(reply(""", "compacting": true""").compacting)
+        assertTrue(!reply(""", "compacting": false""").compacting)
+        // A server from before compaction doesn't say.
+        assertTrue(!reply("").compacting)
+        assertEquals(ChatJson.Line.Event(TurnEvent.Compacting), ChatJson.line("""{"type":"compacting"}"""))
+    }
+
     @Test fun readsAChatReplyWithItsFile() {
         val reply = ChatJson.reply(ChatJson.parse("""
             {"conversation_id": 4, "turn_id": 12, "reply": "Done.", "stop": "done",

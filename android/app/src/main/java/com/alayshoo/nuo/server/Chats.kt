@@ -106,10 +106,16 @@ data class Pending(
 }
 
 /** What Nuo has done so far on the message being answered, as the server streams it. */
-data class Live(val pendingId: Long, val rounds: List<LiveRound> = emptyList()) {
+data class Live(
+    val pendingId: Long,
+    val rounds: List<LiveRound> = emptyList(),
+    /** The message waits while the start of its conversation is summarized. */
+    val compacting: Boolean = false,
+) {
     /** This, with [e] taken in. */
     fun with(e: TurnEvent): Live = when (e) {
-        is TurnEvent.Round -> round(e.round) { it }
+        TurnEvent.Compacting -> copy(compacting = true)
+        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false)
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
         is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
@@ -162,6 +168,17 @@ class Chats(
         private set
     var exchanges: List<Exchange> by mutableStateOf(emptyList())
         private set
+
+    /** The times the start of the conversation on screen was summarized, oldest first. */
+    var compactions: List<Compaction> by mutableStateOf(emptyList())
+        private set
+
+    /** Conversations whose start the server is summarizing now, as far as the app knows. */
+    var compacting: Set<Long> by mutableStateOf(emptySet())
+        private set
+
+    /** Whether the conversation on screen is being summarized. */
+    val compactingHere: Boolean get() = openId?.let { it in compacting } == true
 
     /** Opening a conversation: its exchanges are on their way. */
     var opening by mutableStateOf(false)
@@ -289,6 +306,7 @@ class Chats(
         openId = id
         title = (list as? ChatListState.Loaded)?.chats?.firstOrNull { it.id == id }?.title
         exchanges = emptyList()
+        compactions = emptyList()
         openError = null
         opening = true
         openJob = launch({ e -> if (openId == id) { openError = describe(e); opening = false } }) {
@@ -297,6 +315,7 @@ class Chats(
             title = c.title
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
+            compactions = c.compactions
             opening = false
             opened++
             // The answer may already be stored while its reply is still on the way: show it once.
@@ -313,6 +332,7 @@ class Chats(
         openId = null
         title = null
         exchanges = emptyList()
+        compactions = emptyList()
         openError = null
         opening = false
     }
@@ -655,6 +675,8 @@ class Chats(
         openId = null
         title = null
         exchanges = emptyList()
+        compactions = emptyList()
+        compacting = emptySet()
         opening = false
         openError = null
         pending = null
@@ -718,9 +740,48 @@ class Chats(
             openId = id
             title = c.title
             exchanges = merge(c.exchanges, exchanges)
+            compactions = c.compactions
         }
         fetchList()
         return true
+    }
+
+    /**
+     * The server is summarizing the start of conversation [id]: says so until
+     * the server says it is done, checking every few seconds for as long as
+     * one can take, and shows the summary it stored, if any (one that fails
+     * leaves the conversation as it was). A check that doesn't get through is
+     * tried again at the next. One already being watched goes on being watched.
+     */
+    private fun summarizing(id: Long) {
+        if (id in compacting) return
+        compacting = compacting + id
+        launch {
+            try {
+                repeat(SummaryTries) {
+                    delay(SummaryEveryMs)
+                    val c = try {
+                        backend.conversation(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Session.SignedOut) {
+                        throw e
+                    } catch (e: ServerError) {
+                        // The conversation is gone: nothing more to watch.
+                        if (e.code == "conversation_not_found") return@launch
+                        null
+                    } catch (e: Exception) {
+                        null
+                    } ?: return@repeat
+                    if (!c.compacting) {
+                        if (openId == id && !opening) compactions = c.compactions
+                        return@launch
+                    }
+                }
+            } finally {
+                compacting = compacting - id
+            }
+        }
     }
 
     /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
@@ -739,6 +800,7 @@ class Chats(
             openId = reply.conversationId
             exchanges = exchanges + reply.exchange
         }
+        if (reply.compacting) summarizing(reply.conversationId)
         // The reply doesn't say which model answered; the stored turn does.
         if (reply.exchange.model == null) {
             launch {
@@ -781,6 +843,10 @@ class Chats(
         /** About six minutes: longer than the server lets a turn run. */
         private const val WatchTries = 72
         private const val ClockSlackMs = 10 * 60_000L
+
+        /** How often, and how many times, a summary being written is checked on: as long as the server waits for one. */
+        const val SummaryEveryMs = 4_000L
+        const val SummaryTries = 75
 
         /** Fetched exchanges, then any held here that are newer: an answer that landed after the fetch left. */
         internal fun merge(fetched: List<Exchange>, local: List<Exchange>): List<Exchange> {

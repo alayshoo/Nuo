@@ -4,6 +4,7 @@ pub mod agent;
 pub mod api;
 pub mod auth;
 pub mod chat;
+pub mod compaction;
 pub mod config;
 pub mod finance;
 pub mod fsutil;

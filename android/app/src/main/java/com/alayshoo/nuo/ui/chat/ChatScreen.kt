@@ -105,17 +105,22 @@ fun ChatScreen(
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
+    var summaryShown by remember { mutableStateOf<com.alayshoo.nuo.server.Compaction?>(null) }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
     val pendingHere = chats.pendingHere
     val liveHere = chats.liveHere
     val landed = chats.landed
-    val turns = remember(exchanges, pendingHere, liveHere, landed) { turns(exchanges, pendingHere, liveHere, landed, modelName) }
+    val compactions = chats.compactions
+    val summarizing = chats.compactingHere
+    val turns = remember(exchanges, pendingHere, liveHere, landed, compactions, summarizing) {
+        turns(exchanges, pendingHere, liveHere, landed, modelName, compactions, summarizing)
+    }
 
     val list = rememberLazyListState()
     // Nuo lives under the latest answer, not under the proposals that may follow it.
-    val lastTurn = turns.lastOrNull { it !is Turn.Proposals }
+    val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
     // As the typing box grows or shrinks, keep the end of the conversation just above it.
     LaunchedEffect(composerHeight) {
         if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
@@ -251,6 +256,8 @@ fun ChatScreen(
                             onSkill = { skillShown = it },
                             onProposal = onReview,
                         )
+                        is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
+                        is Turn.Summarizing -> SummarizingDivider()
                         is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
                         }
@@ -328,6 +335,8 @@ fun ChatScreen(
         SheetLayer(memoryShown, onDismiss = { memoryShown = null }) { change ->
             MemoryChangeDetails(change, chats, onDone = { memoryShown = null })
         }
+        // The summary of the start of the conversation, from its line.
+        SheetLayer(summaryShown, onDismiss = { summaryShown = null }) { c -> SummaryDetails(c, modelName) }
         // A skill change, the same way.
         SheetLayer(skillShown, onDismiss = { skillShown = null }) { change ->
             SkillChangeDetails(change, chats, onDone = { skillShown = null })

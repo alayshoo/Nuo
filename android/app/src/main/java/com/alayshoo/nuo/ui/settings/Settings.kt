@@ -56,7 +56,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning, DictationModel }
+enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning, DictationModel, Compaction, CompactionModel, CompactionReasoning }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -97,6 +97,10 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                 SettingsRoute.SearchModel -> ModelPicker(session, ModelUse.Search, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ReadingModel -> ModelPicker(session, ModelUse.Reading, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.DictationModel -> ModelPicker(session, ModelUse.Transcription, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.Compaction -> CompactionPicker(session, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.CompactionModel -> ModelPicker(session, ModelUse.Compaction, onDone = { route = SettingsRoute.Root })
+                SettingsRoute.CompactionReasoning ->
+                    ReasoningPicker(session, ModelUse.Compaction, levels = session.levelsOf(session.settings?.compactionModelUsed), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.ChatReasoning ->
                     ReasoningPicker(session, ModelUse.Chat, levels = session.levelsOf(session.settings?.chatModel), onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleReasoning ->
@@ -119,6 +123,9 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                     SettingsRoute.TitleReasoning -> "Title reasoning"
                     SettingsRoute.SearchReasoning -> "Search reasoning"
                     SettingsRoute.ReadingReasoning -> "Reading reasoning"
+                    SettingsRoute.Compaction -> "Long conversations"
+                    SettingsRoute.CompactionModel -> "Summary model"
+                    SettingsRoute.CompactionReasoning -> "Summary reasoning"
                 },
                 onOpenMenu = back, icon = R.drawable.ic_back, iconDescription = "Back",
             )
@@ -239,6 +246,41 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     session.error?.let {
                         Spacer(Modifier.height(10.dp))
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                    }
+                }
+            }
+        }
+
+        // A server from before compaction has nothing to set here.
+        if (settings?.compactionSupported == true) {
+            item { Section("Long conversations") }
+            item {
+                Card {
+                    val tokens = settings.compactionTokens
+                    Line(
+                        "Summarize after",
+                        when {
+                            tokens <= 0 -> "Never: every turn sends the whole conversation"
+                            tokens == com.alayshoo.nuo.server.ServerSettings.DefaultCompactionTokens -> "${tokensLabel(tokens)}, the default"
+                            else -> tokensLabel(tokens)
+                        },
+                        leading = { IconBadge(R.drawable.ic_summary) },
+                        onClick = { onOpen(SettingsRoute.Compaction) },
+                    )
+                    if (tokens > 0) {
+                        val summary = settings.compactionModel
+                        val title = settings.titleModel
+                        Line(
+                            "Summary model",
+                            when {
+                                summary != null -> nameOf(summary)
+                                title != null -> "Same as the title model"
+                                else -> "Same as the chat model"
+                            },
+                            leading = { ProviderBadge(settings.compactionModelUsed?.let { Provider.of(it) }) },
+                            onClick = { onOpen(SettingsRoute.CompactionModel) },
+                        )
+                        ReasoningLine("Summary reasoning", session.levelsOf(settings.compactionModelUsed), settings.compactionReasoning) { onOpen(SettingsRoute.CompactionReasoning) }
                     }
                 }
             }
