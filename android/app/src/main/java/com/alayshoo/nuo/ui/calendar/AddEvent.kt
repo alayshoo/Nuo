@@ -239,10 +239,13 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
                         f.allDay = it
                         // A late start an hour long ends tomorrow; as a whole day it shouldn't become two.
                         if (it && f.end.toLocalDate() > f.start.toLocalDate() && Duration.between(f.start, f.end) < Duration.ofDays(1)) f.end = f.start.toLocalDate().atTime(f.end.toLocalTime())
-                        // A whole day given times again starts at 9, an hour long on its last day.
-                        if (!it && f.start.toLocalTime() == LocalTime.MIDNIGHT && f.end.toLocalTime() == LocalTime.MIDNIGHT) {
-                            f.start = f.start.toLocalDate().atTime(9, 0)
-                            f.end = f.end.toLocalDate().atTime(10, 0)
+                        // A whole day given times again starts at 9, an hour long on its last day; never ending before it starts.
+                        if (!it) {
+                            if (f.start.toLocalTime() == LocalTime.MIDNIGHT) f.start = f.start.toLocalDate().atTime(9, 0)
+                            if (f.end <= f.start || f.end.toLocalTime() == LocalTime.MIDNIGHT) {
+                                val e = f.end.toLocalDate().atTime(f.start.toLocalTime()).plusHours(1)
+                                f.end = if (e > f.start) e else f.start.plusHours(1)
+                            }
                         }
                     },
                     colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary),

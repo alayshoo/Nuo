@@ -321,6 +321,7 @@ internal fun BottomSheet(
     val springBack = remember { mutableStateOf<Job?>(null) }
     fun grab() { springBack.value?.cancel(); springBack.value = null }
     fun settle(velocity: Float) {
+        grab()
         // Flicked back up, it stays whatever the pull.
         if (velocity > 1800f || (drag > height * 0.28f && velocity > -600f)) dismiss()
         else springBack.value = scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
