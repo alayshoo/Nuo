@@ -30,6 +30,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -316,16 +317,21 @@ internal fun BottomSheet(
     LaunchedEffect(visible) { if (visible) drag = 0f }
     // The nested-scroll hook below outlives this call, so it reads the latest dismiss.
     val dismiss by rememberUpdatedState(onDismiss)
+    // The spring back after a short pull; a new pull stops it rather than fight it.
+    val springBack = remember { mutableStateOf<Job?>(null) }
+    fun grab() { springBack.value?.cancel(); springBack.value = null }
     fun settle(velocity: Float) {
+        grab()
         // Flicked back up, it stays whatever the pull.
         if (velocity > 1800f || (drag > height * 0.28f && velocity > -600f)) dismiss()
-        else scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
+        else springBack.value = scope.launch { animate(drag, 0f, initialVelocity = velocity, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> drag = v } }
     }
     val pull = remember {
         object : NestedScrollConnection {
             // Pushing back up takes the sheet up first, then scrolls.
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.y < 0f && drag > 0f) {
+                    if (source == NestedScrollSource.UserInput) grab()
                     val take = maxOf(available.y, -drag)
                     drag += take
                     return Offset(0f, take)
@@ -335,6 +341,7 @@ internal fun BottomSheet(
             // Pulling down past the top of the content pulls the sheet.
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                    grab()
                     drag += available.y
                     return Offset(0f, available.y)
                 }
@@ -379,6 +386,7 @@ internal fun BottomSheet(
                     .draggable(
                         rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) },
                         Orientation.Vertical,
+                        onDragStarted = { grab() },
                         onDragStopped = { v -> settle(v) },
                     )
                     .testTag(tag),

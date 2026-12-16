@@ -83,6 +83,7 @@ import com.alayshoo.nuo.ui.components.NuoIconButton
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 
 /**
  * A new event or task, rising over the calendar: a title, when it starts and
@@ -213,7 +214,17 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             NuoIconButton(R.drawable.ic_close, "Close", onDismiss)
             Spacer(Modifier.weight(1f))
-            KindSwitch(f.task) { f.task = it }
+            KindSwitch(f.task) {
+                f.task = it
+                // A task has no zone of its own: show its time on the home clock, the same moment.
+                if (it && f.zone != home) {
+                    if (!f.allDay) {
+                        f.start = f.start.atZone(f.zone).withZoneSameInstant(home).toLocalDateTime()
+                        f.end = f.end.atZone(f.zone).withZoneSameInstant(home).toLocalDateTime()
+                    }
+                    f.zone = home
+                }
+            }
             Spacer(Modifier.weight(1f))
             SheetPill("Save", primary = true, enabled = f.title.isNotBlank()) { onSave(f.event(home)) }
         }
@@ -228,6 +239,14 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
                         f.allDay = it
                         // A late start an hour long ends tomorrow; as a whole day it shouldn't become two.
                         if (it && f.end.toLocalDate() > f.start.toLocalDate() && Duration.between(f.start, f.end) < Duration.ofDays(1)) f.end = f.start.toLocalDate().atTime(f.end.toLocalTime())
+                        // A whole day given times again starts at 9, an hour long on its last day; never ending before it starts.
+                        if (!it) {
+                            if (f.start.toLocalTime() == LocalTime.MIDNIGHT) f.start = f.start.toLocalDate().atTime(9, 0)
+                            if (f.end <= f.start || f.end.toLocalTime() == LocalTime.MIDNIGHT) {
+                                val e = f.end.toLocalDate().atTime(f.start.toLocalTime()).plusHours(1)
+                                f.end = if (e > f.start) e else f.start.plusHours(1)
+                            }
+                        }
                     },
                     colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary),
                 )
