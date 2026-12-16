@@ -58,6 +58,8 @@ pub const MIGRATIONS: &[&str] = &[
     // A user message the person spoke: transcribed on the way in, the
     // recording itself never kept.
     "ALTER TABLE messages ADD COLUMN dictated INTEGER NOT NULL DEFAULT 0",
+    // Full-text search over what was said in past conversations (see `search`).
+    crate::search::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

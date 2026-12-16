@@ -14,6 +14,7 @@ pub mod memory_tools;
 pub mod prompt;
 pub mod python_tool;
 pub mod read_file;
+pub mod search_tools;
 pub mod skill_tools;
 pub mod skills;
 pub mod title;

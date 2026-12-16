@@ -296,6 +296,8 @@ mod tests {
                 "read_memory",
                 "write_memory",
                 "delete_memory",
+                "search_conversations",
+                "read_conversation",
                 "write_skill",
                 "delete_skill",
                 "load_skill",
