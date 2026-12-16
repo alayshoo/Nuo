@@ -183,8 +183,24 @@ fun ChatScreen(
     // The microphone: asked for once, on the first tap; what it hears stays in memory until it is sent.
     val voice = voiceInput ?: remember(scope) { MicRecorder(scope) }
     androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.cancel() } }
+    // Leaving the app lets go of the microphone and of what it heard: Android stops
+    // a background app from hearing anything, so the rest would be silence.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, voice) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) voice.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun micProblem(): String? = when {
+        dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+        !chats.canSend -> "One message at a time: you can talk to Nuo once it has answered."
+        else -> null
+    }
     fun listen() {
-        attachProblem = if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
+        // Checked again: a message may have gone out while the permission was asked for.
+        attachProblem = micProblem() ?: if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
     }
     val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -192,11 +208,7 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
-        attachProblem = when {
-            dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
-            !chats.canSend -> "One message at a time: you can talk to Nuo once it has answered."
-            else -> null
-        }
+        attachProblem = micProblem()
         if (attachProblem != null) return
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED

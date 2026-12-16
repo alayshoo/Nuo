@@ -17,6 +17,7 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,7 +53,9 @@ interface VoiceInput {
 /**
  * Listens through [AudioRecord]: 16 kHz mono, 16-bit, which every
  * speech-to-text model takes as WAV and which is small enough (about 2 MB a
- * minute) to send whole. Stops by itself at [MaxMs].
+ * minute) to send whole. At [MaxMs], or if the microphone stops giving sound,
+ * it lets go of the microphone but keeps what it heard, still [recording] as
+ * far as the typing box goes, so it can be sent or cancelled.
  */
 class MicRecorder(private val scope: CoroutineScope) : VoiceInput {
     override var recording by mutableStateOf(false)
@@ -64,7 +67,9 @@ class MicRecorder(private val scope: CoroutineScope) : VoiceInput {
 
     private var record: AudioRecord? = null
     private var job: Job? = null
-    private val pcm = ByteArrayOutputStream()
+
+    /** This recording's sound. Each recording gets its own, so a late read can't leak into the next. */
+    private var pcm = ByteArrayOutputStream()
 
     @SuppressLint("MissingPermission") // The screen asks for RECORD_AUDIO before starting.
     override fun start(): Boolean {
@@ -80,31 +85,44 @@ class MicRecorder(private val scope: CoroutineScope) : VoiceInput {
             r.release()
             return false
         }
-        synchronized(pcm) { pcm.reset() }
-        levels = emptyList()
-        elapsedMs = 0
         try {
             r.startRecording()
         } catch (e: Exception) {
             r.release()
             return false
         }
+        val heard = ByteArrayOutputStream()
+        pcm = heard
+        levels = emptyList()
+        elapsedMs = 0
         record = r
         recording = true
         job = scope.launch(Dispatchers.IO) {
-            val chunk = ByteArray(ChunkBytes)
-            var bytes = 0L
-            while (isActive && bytes < MaxMs * Rate / 1000 * 2) {
-                val n = r.read(chunk, 0, chunk.size)
-                if (n <= 0) break
-                synchronized(pcm) { pcm.write(chunk, 0, n) }
-                bytes += n
-                val level = loudness(chunk, n)
-                val ms = bytes * 1000 / (Rate * 2)
-                withContext(Dispatchers.Main) {
-                    levels = (levels + level).takeLast(VoiceInput.MaxLevels)
-                    elapsedMs = ms
+            // This thread reads, so this thread lets go: stop() from the main
+            // thread unblocks the read, and the release waits for it to return.
+            try {
+                val chunk = ByteArray(ChunkBytes)
+                var bytes = 0L
+                while (isActive && bytes < MaxMs * Rate / 1000 * 2) {
+                    val n = r.read(chunk, 0, chunk.size)
+                    if (n <= 0 || !isActive) break
+                    synchronized(heard) { heard.write(chunk, 0, n) }
+                    bytes += n
+                    val level = loudness(chunk, n)
+                    val ms = bytes * 1000 / (Rate * 2)
+                    withContext(Dispatchers.Main) {
+                        if (record === r) {
+                            levels = (levels + level).takeLast(VoiceInput.MaxLevels)
+                            elapsedMs = ms
+                        }
+                    }
                 }
+            } finally {
+                runCatching { r.stop() }
+                r.release()
+                // Done by itself (time up, or the microphone went quiet): the
+                // microphone is free, and what was heard waits to be sent.
+                withContext(NonCancellable + Dispatchers.Main) { if (record === r) record = null }
             }
         }
         return true
@@ -112,25 +130,25 @@ class MicRecorder(private val scope: CoroutineScope) : VoiceInput {
 
     override fun stop(): ByteArray? {
         if (!recording) return null
+        val heard = pcm
         end()
-        val data = synchronized(pcm) { pcm.toByteArray().also { pcm.reset() } }
+        val data = synchronized(heard) { heard.toByteArray().also { heard.reset() } }
         return if (data.isEmpty()) null else wav(data, Rate)
     }
 
     override fun cancel() {
         if (!recording) return
+        val heard = pcm
         end()
-        synchronized(pcm) { pcm.reset() }
+        synchronized(heard) { heard.reset() }
     }
 
     private fun end() {
+        record?.let { runCatching { it.stop() } }
+        record = null
         job?.cancel()
         job = null
-        record?.let { r ->
-            runCatching { r.stop() }
-            r.release()
-        }
-        record = null
+        pcm = ByteArrayOutputStream()
         recording = false
         levels = emptyList()
     }

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -150,7 +151,7 @@ object ChatJson {
             ).copy(
                 memoryChanges = memories[turnId].orEmpty(), skillChanges = skills[turnId].orEmpty(), proposals = proposals[turnId].orEmpty(),
                 uploads = files[turnId].orEmpty().map(::file).filter { it.uploaded },
-                dictated = ms.firstOrNull { it.strOrNull("role") == "user" }?.strOrNull("dictated") == "true",
+                dictated = ms.firstOrNull { it.strOrNull("role") == "user" }?.let { (it["dictated"] as? JsonPrimitive)?.booleanOrNull } == true,
             )
         }
         return Conversation(o.long("id"), o.str("title"), exchanges)
