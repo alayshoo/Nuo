@@ -84,6 +84,10 @@ private const val MaxInstructions = 6000
 internal fun skillTitle(name: String): String =
     name.replace('_', ' ').trim().replaceFirstChar { it.uppercase() }.ifEmpty { name }
 
+/** The first [n] characters as the server counts them (code points), never half an emoji. */
+private fun String.upTo(n: Int): String =
+    if (codePointCount(0, length) <= n) this else substring(0, offsetByCodePoints(0, n))
+
 /** What can go in a name as it is typed: lowercase, with spaces and dashes turned into `_`. */
 private fun nameInput(s: String): String =
     s.lowercase().map { if (it == ' ' || it == '-') '_' else it }.filter { it.isLetterOrDigit() && it.code < 128 || it == '_' }.joinToString("").take(MaxName)
@@ -201,16 +205,16 @@ private fun SkillFields(
     Hint("What Nuo loads it by: lowercase letters, digits and _")
     FieldLabel("When Nuo uses it")
     MemoryField(
-        description, { onDescription(it.replace('\n', ' ').take(MaxDescription)) }, "One line Nuo sees in every chat",
+        description, { onDescription(it.map { c -> if (c.isISOControl()) ' ' else c }.joinToString("").upTo(MaxDescription)) }, "One line Nuo sees in every chat",
         singleLine = false, enabled = enabled, tag = "skill-description", minHeight = 56.dp,
     )
     FieldLabel("Instructions")
     MemoryField(
-        instructions, { onInstructions(it.take(MaxInstructions)) }, "How the task should go, step by step",
+        instructions, { onInstructions(it.upTo(MaxInstructions)) }, "How the task should go, step by step",
         singleLine = false, enabled = enabled, tag = "skill-instructions", minHeight = 220.dp,
     )
     Text(
-        "%,d of %,d characters".format(instructions.length, MaxInstructions),
+        "%,d of %,d characters".format(instructions.codePointCount(0, instructions.length), MaxInstructions),
         style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
         textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp),
     )
@@ -304,7 +308,8 @@ private fun SkillPage(chats: Chats, id: Long?, onDone: () -> Unit) {
             Card {
                 versions.asReversed().forEachIndexed { i, v ->
                     val before = versions.getOrNull(versions.size - 2 - i)
-                    SkillVersionRow(v, before, current = i == 0, busy = busy, onRestore = { act({ chats.restoreSkill(id!!, v.id) }) })
+                    // Not over unsaved edits: restoring refills the form.
+                    SkillVersionRow(v, before, current = i == 0, busy = busy || (dirty && id != null), onRestore = { act({ chats.restoreSkill(id!!, v.id) }) })
                 }
             }
         }

@@ -149,7 +149,9 @@ impl Tool for WriteSkill {
                     *f = None;
                 }
             }
-            let name = a.name.trim().to_string();
+            // Names are lowercase: a skill asked for as "Monthly_Review" is monthly_review.
+            let name = a.name.trim().to_lowercase();
+            a.new_name = a.new_name.map(|n| n.trim().to_lowercase());
             let by = by(ctx);
             let sent = a.instructions.is_some();
             let ((s, created), version) = with_chat(ctx.vaults.clone(), move |c| {
@@ -230,7 +232,7 @@ impl Tool for DeleteSkill {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
             let NameArgs { name } = parse_args(args)?;
-            let name = name.trim().to_string();
+            let name = name.trim().to_lowercase();
             let by = by(ctx);
             let deleted = name.clone();
             let (id, version) = with_chat(ctx.vaults.clone(), move |c| {

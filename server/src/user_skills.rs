@@ -270,6 +270,14 @@ pub fn write(
         (None, Some(s)) => s.instructions.clone(),
         (None, None) => return Err(SkillError::Invalid("instructions are required".into())),
     };
+    // A change that changes nothing would only add a version to the history.
+    if current.as_ref().is_some_and(|s| {
+        s.name == name && s.description == description && s.instructions == instructions
+    }) {
+        return Err(SkillError::Invalid(
+            "nothing to change: the skill already says this".into(),
+        ));
+    }
     if by_name(conn, &name)?.is_some_and(|other| Some(other.id) != id) {
         return Err(SkillError::Invalid(format!(
             "there is already a skill named {name:?}"
