@@ -295,35 +295,4 @@ class CalendarShots {
         advance(1_500)
         save("light_13_tap_to_add")
     }
-
-    /** Each way tasks could stand apart from events, in every view. */
-    @Test
-    fun taskLooks() {
-        var dark by mutableStateOf(false)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            NuoTheme(dark = dark) {
-                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
-            }
-        }
-        try {
-            for (look in com.alayshoo.nuo.ui.calendar.TaskLook.entries) {
-                com.alayshoo.nuo.ui.calendar.taskLook = look
-                val n = look.name.lowercase()
-                for ((label, file) in listOf("Agenda" to "agenda", "3 days" to "three_days", "Week" to "week", "Month" to "month")) {
-                    view(label)
-                    save("look_${n}_$file")
-                }
-                dark = true
-                view("Agenda")
-                save("look_${n}_agenda_dark")
-                view("3 days")
-                save("look_${n}_three_days_dark")
-                dark = false
-                advance(500)
-            }
-        } finally {
-            com.alayshoo.nuo.ui.calendar.taskLook = com.alayshoo.nuo.ui.calendar.TaskLook.Solid
-        }
-    }
 }

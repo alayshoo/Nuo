@@ -356,10 +356,9 @@ private fun AllDayStrip(span: List<LocalDate>, events: List<CalEvent>, height: D
                     .height(AllDayRow - 3.dp)
                     .calCard(e, 6.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = if (e.task) 4.dp else 8.dp, end = 4.dp),
+                    .padding(start = 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (e.task) { TaskMark(e.done, e.tick(), 14.dp); Spacer(Modifier.width(4.dp)) }
                 Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -390,12 +389,11 @@ private fun DayStrip(day: LocalDate, events: List<CalEvent>, height: Dp, rows: M
                         else Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = if (starts) r else 0.dp, bottomStart = if (starts) r else 0.dp, topEnd = if (ends) r else 0.dp, bottomEnd = if (ends) r else 0.dp)).background(e.tint.fill()),
                     )
                     .clickable { onOpen(e) }
-                    .padding(start = if (e.task) 4.dp else 8.dp, end = 4.dp),
+                    .padding(start = 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (starts || day == leftmost) {
-                    if (e.task) { TaskMark(e.done, e.tick(), 14.dp); Spacer(Modifier.width(4.dp)) }
-                    Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -453,7 +451,7 @@ private fun DayColumn(
             val top = hour * (e.start.hour + e.start.minute / 60f)
             val minutes = ChronoUnit.MINUTES.between(e.start, e.end).coerceAtLeast(20)
             // As capsules, tasks are a moment, not a span: one line tall whatever the hours' height.
-            val height = if (e.task && capsuleTasks) 22.dp else hour * (minutes / 60f) - 2.dp
+            val height = if (e.task) 22.dp else hour * (minutes / 60f) - 2.dp
             val w = width / cols
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.
@@ -469,16 +467,11 @@ private fun DayColumn(
                     .height(height)
                     .eventCard(e, if (compact) 6.dp else 8.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task && capsuleTasks) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
+                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
             ) {
                 val style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
                     .copy(fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph, textDecoration = if (e.done) TextDecoration.LineThrough else null)
                 Row(verticalAlignment = Alignment.Top) {
-                    // A task's tick, when there's room beside the title; it's ticked from the sheet, the card being too small a target.
-                    if (e.task && !narrow) {
-                        TaskMark(e.done, e.tick(), 14.dp, Modifier.padding(top = 1.dp))
-                        Spacer(Modifier.width(4.dp))
-                    }
                     Text(
                         e.title, style = style, color = e.ink(), maxLines = lines,
                         softWrap = !narrow, overflow = if (narrow) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -486,9 +479,9 @@ private fun DayColumn(
                 }
                 if (showTime) Text(
                     "${hm(e.start.toLocalTime())} – ${hm(e.end.toLocalTime())}",
-                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.inkQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
                 )
-                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.inkQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (day == today) {

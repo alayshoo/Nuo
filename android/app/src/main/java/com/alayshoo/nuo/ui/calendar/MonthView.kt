@@ -152,10 +152,9 @@ private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, 
                             .height(Chip)
                             .graphicsLayer { alpha = (if (inMonth) 1f else 0.45f) * (if (e.done) 0.5f else 1f) }
                             .calCard(e, 5.dp)
-                            .padding(horizontal = if (e.task) 2.dp else 4.dp),
+                            .padding(horizontal = if (e.task) 5.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (e.task) { TaskMark(e.done, e.tick(), 9.dp); Spacer(Modifier.width(2.dp)) }
                         Text(
                             e.title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp, textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
                             color = e.ink(), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,

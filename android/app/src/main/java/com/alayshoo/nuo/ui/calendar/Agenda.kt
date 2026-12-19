@@ -32,6 +32,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -187,30 +190,36 @@ private fun NowLine() {
 
 @Composable
 private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
+    // A task's tick sits at the centre of its capsule's rounded end.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var tall by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(56.dp) }
     Row(
         Modifier
             .fillMaxWidth()
-            .eventCard(e, 14.dp)
+            .eventCard(e, 14.dp, filled = true)
+            .onSizeChanged { tall = with(density) { it.height.toDp() } }
             .clickable { onOpen(e) }
-            .padding(start = if (e.task) 10.dp else 14.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
+            .padding(start = if (e.task) (tall / 2 - TickSize / 2).coerceAtLeast(10.dp) else 14.dp, end = if (e.task) 20.dp else 12.dp, top = 9.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // A task wears its tick at the front, and can be ticked off from the list.
         if (e.task) {
-            TaskMark(e.done, e.tick(), 22.dp, onClick = { onToggle(e) })
-            Spacer(Modifier.width(10.dp))
+            TaskMark(e.done, e.ink(filled = true), TickSize, onClick = { onToggle(e) })
+            Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(
                 e.title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, textDecoration = if (e.done) TextDecoration.LineThrough else null),
-                color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
-                color = e.inkQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
+
+private val TickSize = 22.dp

@@ -104,50 +104,32 @@ internal fun EventTint.onFill(): Color = Color(0xFF141414)
 @Composable
 internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
 
-/** A card for an event: its colour, rounded; a task that's done fades back. */
+/**
+ * A card for an event or task; a task that's done fades back. Events are
+ * filled rounded boxes. Tasks are capsules: filled in the agenda, where they
+ * wear their tick; elsewhere only outlined, so they read apart from events
+ * at any size.
+ */
 @Composable
-internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
+internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
     val fade by animateFloatAsState(if (e.done) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "done")
-    return graphicsLayer { alpha = fade }.calCard(e, corner)
+    return graphicsLayer { alpha = fade }.calCard(e, corner, filled)
 }
 
-/** Concepts for telling tasks from events at a glance; one stays once picked. */
-internal enum class TaskLook { Solid, Outline, Bar, Capsule, OutlineCapsule }
-internal var taskLook by mutableStateOf(TaskLook.Solid)
-
-private fun CalEvent.looks(l: TaskLook) = task && (taskLook == l ||
-    (taskLook == TaskLook.OutlineCapsule && (l == TaskLook.Outline || l == TaskLook.Capsule)))
-
-/** Whether tasks are drawn as one-line capsules at their time. */
-internal val capsuleTasks get() = taskLook == TaskLook.Capsule || taskLook == TaskLook.OutlineCapsule
-
-/** The card under an event or task, in the look tasks have. */
+/** The card under an event or task, as [eventCard] describes. */
 @Composable
-internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
-    val surface = MaterialTheme.colorScheme.surface
+internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
     val tint = e.tint.color
     return when {
-        e.looks(TaskLook.Outline) && e.looks(TaskLook.Capsule) -> CircleShape.let { clip(it).background(surface).border(1.5.dp, tint, it) }
-        e.looks(TaskLook.Outline) -> RoundedCornerShape(corner).let { clip(it).background(surface).border(1.5.dp, tint, it) }
-        e.looks(TaskLook.Bar) -> clip(RoundedCornerShape(corner))
-            .background(tint.copy(alpha = 0.26f).compositeOver(surface))
-            .drawBehind { drawRect(tint, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height)) }
-        e.looks(TaskLook.Capsule) -> clip(CircleShape).background(tint)
-        else -> eventBox(tint, corner)
+        !e.task -> eventBox(tint, corner)
+        filled -> clip(CircleShape).background(tint)
+        else -> CircleShape.let { clip(it).background(MaterialTheme.colorScheme.surface).border(1.5.dp, tint, it) }
     }
 }
 
-/** Text on the card. */
+/** Text on the card: dark on a filled one, the page's own ink on an outlined task. */
 @Composable
-internal fun CalEvent.ink(): Color = if (looks(TaskLook.Outline) || looks(TaskLook.Bar)) MaterialTheme.colorScheme.onSurface else tint.onFill()
-
-/** The quieter line on the card. */
-@Composable
-internal fun CalEvent.inkQuiet(): Color = if (looks(TaskLook.Outline) || looks(TaskLook.Bar)) MaterialTheme.colorScheme.onSurfaceVariant else tint.onFillQuiet()
-
-/** The tick's colour on the card. */
-@Composable
-internal fun CalEvent.tick(): Color = if (looks(TaskLook.Outline)) tint.color else ink()
+internal fun CalEvent.ink(filled: Boolean = false): Color = if (task && !filled) MaterialTheme.colorScheme.onSurface else tint.onFill()
 
 /**
  * A task's tick: a ring while it's to do; done, the ring fills and a check
