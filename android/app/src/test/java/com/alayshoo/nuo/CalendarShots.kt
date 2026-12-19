@@ -25,6 +25,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -93,6 +95,8 @@ class CalendarShots {
                 advance(1_500)
                 save("light_1b_agenda_later")
                 compose.onNodeWithContentDescription("Go to today").performClick()
+                advance(180)
+                save("light_1c0_agenda_gliding_to_today")
                 advance(2_000)
                 save("light_1c_agenda_back_to_today")
                 // Ticking a task off right in the list.
@@ -109,6 +113,18 @@ class CalendarShots {
             save("${theme}_3_day")
             view("3 days")
             save("${theme}_4_three_days")
+            if (theme == "light") {
+                // Slid a day on, slowly: it settles on the next day rather than three on.
+                compose.onNodeWithTag("grid").performTouchInput {
+                    down(center)
+                    repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(-width / 3f / 12f, 0f), delayMillis = 60) }
+                    up()
+                }
+                advance(1_500)
+                save("light_4b_three_days_one_on")
+                compose.onNodeWithContentDescription("Go to today").performClick()
+                advance(2_000)
+            }
             view("Week")
             save("${theme}_5_week")
             if (theme == "light") {
@@ -245,6 +261,10 @@ class CalendarShots {
         compose.onNode(androidx.compose.ui.test.isToggleable() and hasAnyAncestor(hasTestTag("add-event"))).performClick()
         advance(1_500)
         save("light_11e_all_day_off")
+        // Deleting lives at the foot of the form, and asks once more.
+        inForm("Delete event").performClick()
+        advance(1_000)
+        save("light_11f_delete_asks")
         compose.onNodeWithContentDescription("Close").performClick()
         advance(1_500)
         // A task: the switch at the top, a title, and it's due at one time.
@@ -260,10 +280,50 @@ class CalendarShots {
         save("light_15_task_added")
         view("3 days")
         save("light_12_added_three_days")
+        // A task on the grid opens its sheet, where it's ticked.
+        compose.onAllNodesWithText("Call the plumber")[0].performClick()
+        advance(1_500)
+        save("light_15b_task_sheet")
+        button("Mark as done").performClick()
+        advance(1_000)
+        save("light_15c_task_sheet_done")
+        compose.onNodeWithContentDescription("Drag down to close").performTouchInput { swipeDown() }
+        advance(1_500)
 
         // A tap on an empty hour starts an event there.
         compose.onNodeWithTag("grid").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.5f, height * 0.75f)) }
         advance(1_500)
         save("light_13_tap_to_add")
+    }
+
+    /** Each way tasks could stand apart from events, in every view. */
+    @Test
+    fun taskLooks() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        try {
+            for (look in com.alayshoo.nuo.ui.calendar.TaskLook.entries) {
+                com.alayshoo.nuo.ui.calendar.taskLook = look
+                val n = look.name.lowercase()
+                for ((label, file) in listOf("Agenda" to "agenda", "3 days" to "three_days", "Week" to "week", "Month" to "month")) {
+                    view(label)
+                    save("look_${n}_$file")
+                }
+                dark = true
+                view("Agenda")
+                save("look_${n}_agenda_dark")
+                view("3 days")
+                save("look_${n}_three_days_dark")
+                dark = false
+                advance(500)
+            }
+        } finally {
+            com.alayshoo.nuo.ui.calendar.taskLook = com.alayshoo.nuo.ui.calendar.TaskLook.Solid
+        }
     }
 }

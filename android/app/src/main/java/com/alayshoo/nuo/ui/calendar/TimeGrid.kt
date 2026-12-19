@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.ui.calendar
 
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.calculateTargetValue
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -77,8 +80,9 @@ private val AllDayRow = 24.dp
 private val HeaderNumber = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 20.sp)
 
 /**
- * Day, three days or a week of hours, side by side. Swiping moves a whole
- * span at a time; the hours on the left stay where they are, and only the
+ * Day, three days or a week of hours, side by side. Swiping moves a day or
+ * a week at a time; three days slide freely and settle on any day, a flick
+ * carrying them several days on; the hours on the left stay where they are, and only the
  * days and their events move. Pinching stretches or squeezes the hours.
  * Events that overlap share their column; all-day and multi-day ones run
  * across the top. A tap on an empty hour starts a new event there.
@@ -95,24 +99,27 @@ internal fun TimeGridView(
     onFocus: (LocalDate) -> Unit,
     onOpen: (CalEvent) -> Unit,
     onCreate: (LocalDateTime) -> Unit,
-    onToggle: (CalEvent) -> Unit,
 ) {
     val density = LocalDensity.current
     // The height of an hour, kept across views and pinches while the calendar is open.
     var hour by rememberSaveable(days, stateSaver = DpSaver) { mutableStateOf(when (days) { 1 -> 64.dp; 3 -> 58.dp; else -> 52.dp }) }
     // A week starts on Monday; a day or three start where they were asked to.
     val base = if (days == 7) anchor.weekStart() else anchor
+    // A week is a page; otherwise each day is its own page, three to a screen in the three-day view.
+    val perPage = if (days == 7) 7 else 1
     val pager = rememberPagerState(initialPage = Middle) { Pages }
-    fun start(page: Int) = base.plusDays((page - Middle).toLong() * days)
-    fun pageOf(d: LocalDate) = Middle + Math.floorDiv(ChronoUnit.DAYS.between(base, d), days.toLong()).toInt()
+    fun start(page: Int) = base.plusDays((page - Middle).toLong() * perPage)
+    fun pageOf(d: LocalDate) = Middle + Math.floorDiv(ChronoUnit.DAYS.between(base, d), perPage.toLong()).toInt()
     // Every page and the hours share the scroll, so the hours stay level while swiping; opens just before seven.
     val scroll = rememberScrollState(with(density) { (hour * 6.8f).roundToPx() })
     val scope = rememberCoroutineScope()
-    LaunchedEffect(pager.currentPage) {
-        val s = start(pager.currentPage)
+    // The three-day view counts its page from the left edge, so the first day shown is the one it settles on.
+    val first by remember { androidx.compose.runtime.derivedStateOf { if (days == 3) pager.firstVisiblePage() else pager.currentPage } }
+    LaunchedEffect(first) {
+        val s = start(first)
         fun inside(d: LocalDate) = d >= s && d < s.plusDays(days.toLong())
         // On the page it opened on, the day it was asked for stays the focus, so going back to another view returns there.
-        onFocus(if (pager.currentPage == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
+        onFocus(if (first == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
     }
     val seen = remember { jumps }
     LaunchedEffect(jumps) {
@@ -122,9 +129,14 @@ internal fun TimeGridView(
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
     }
+    // Three days share one stack of all-day bars across the days in and around view, so a bar keeps its row from day to day.
+    val shared = remember(first, events, base, days) {
+        if (days != 3) null else allDayBars((-3 until 6).map { start(first).plusDays(it.toLong()) }, events).associate { it.first.id to it.third }
+    }
     // The all-day strip is as tall on every page near this one, so the hours line up while swiping.
-    val stripRows = remember(pager.currentPage, events, base) {
-        (pager.currentPage - 1..pager.currentPage + 1).maxOf { p -> allDayBars((0 until days).map { start(p).plusDays(it.toLong()) }, events).maxOfOrNull { it.third + 1 } ?: 0 }
+    val stripRows = remember(first, events, base, shared) {
+        if (shared != null) (shared.values.maxOrNull() ?: -1) + 1
+        else (first - 1..first + 1).maxOf { p -> allDayBars((0 until days).map { start(p).plusDays(it.toLong()) }, events).maxOfOrNull { it.third + 1 } ?: 0 }
     }
     val strip by animateDpAsState(if (stripRows == 0) 0.dp else AllDayRow * stripRows + 6.dp, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "strip")
     val colors = MaterialTheme.colorScheme
@@ -145,10 +157,16 @@ internal fun TimeGridView(
                 headHeight = { with(density) { (HeadHeight + strip).toPx() } },
             ),
     ) {
-        HorizontalPager(pager, Modifier.fillMaxSize().padding(start = Gutter).testTag("grid"), beyondViewportPageCount = 1) { page ->
+        HorizontalPager(
+            pager,
+            Modifier.fillMaxSize().padding(start = Gutter).testTag("grid"),
+            pageSize = if (days == 3) ThirdOfWidth else PageSize.Fill,
+            beyondViewportPageCount = if (days == 3) 3 else 1,
+            flingBehavior = if (days == 3) rememberDaySnap(pager) else PagerDefaults.flingBehavior(pager),
+        ) { page ->
             val from = start(page)
-            val span = remember(from, days) { (0 until days).map { from.plusDays(it.toLong()) } }
-            GridPage(span, hour, strip, events, today, now, scroll, onOpen, onCreate, onToggle)
+            val span = remember(from, perPage) { (0 until perPage).map { from.plusDays(it.toLong()) } }
+            GridPage(span, days, hour, strip, events, today, now, scroll, onOpen, onCreate, shared, leftmost = start(first))
         }
         // The hours, still while the days move past them.
         Column(Modifier.width(Gutter).fillMaxHeight().background(surface)) {
@@ -169,6 +187,44 @@ internal fun TimeGridView(
         }
     }
 }
+
+/**
+ * Three days slide like a list: let go, they glide on as far as the flick
+ * carries them and settle with a day's edge on the hours, whichever day
+ * that is. Let go slowly, they settle on the nearest day.
+ */
+@Composable
+private fun rememberDaySnap(pager: androidx.compose.foundation.pager.PagerState): androidx.compose.foundation.gestures.TargetedFlingBehavior {
+    val decay = androidx.compose.animation.rememberSplineBasedDecay<Float>()
+    return remember(pager, decay) {
+        object : androidx.compose.foundation.gestures.TargetedFlingBehavior {
+            override suspend fun androidx.compose.foundation.gestures.ScrollScope.performFling(initialVelocity: Float, onRemainingDistanceUpdated: (Float) -> Unit): Float {
+                val page = pager.layoutInfo.pageSize + pager.layoutInfo.pageSpacing
+                if (page <= 0) return initialVelocity
+                val at = pager.currentPage + pager.currentPageOffsetFraction
+                val glide = decay.calculateTargetValue(0f, initialVelocity) / page
+                val target = kotlin.math.round(at + glide).coerceIn(0f, (pager.pageCount - 1).toFloat())
+                val distance = (target - at) * page
+                var last = 0f
+                androidx.compose.animation.core.animate(0f, distance, initialVelocity, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)) { v, _ ->
+                    last += scrollBy(v - last)
+                    onRemainingDistanceUpdated(distance - last)
+                }
+                onRemainingDistanceUpdated(0f)
+                return 0f
+            }
+        }
+    }
+}
+
+/** Three pages to a screen. */
+private val ThirdOfWidth = object : PageSize {
+    override fun androidx.compose.ui.unit.Density.calculateMainAxisPageSize(availableSpace: Int, pageSpacing: Int) = availableSpace / 3
+}
+
+/** The page whose left edge is nearest the screen's left edge. */
+private fun androidx.compose.foundation.pager.PagerState.firstVisiblePage(): Int =
+    layoutInfo.visiblePagesInfo.minByOrNull { kotlin.math.abs(it.offset) }?.index ?: currentPage
 
 private val MinHour = 28.dp
 private val MaxHour = 160.dp
@@ -202,6 +258,8 @@ private fun Modifier.pinchHours(onZoom: (zoom: Float, focusY: Float) -> Unit, he
 @Composable
 private fun GridPage(
     span: List<LocalDate>,
+    /** How many days the view shows at once. */
+    days: Int,
     hour: Dp,
     strip: Dp,
     events: List<CalEvent>,
@@ -210,7 +268,10 @@ private fun GridPage(
     scroll: ScrollState,
     onOpen: (CalEvent) -> Unit,
     onCreate: (LocalDateTime) -> Unit,
-    onToggle: (CalEvent) -> Unit,
+    /** All-day rows shared across pages, for a page of one day in the three-day view. */
+    shared: Map<Long, Int>?,
+    /** The first day in view. */
+    leftmost: LocalDate,
 ) {
     val colors = MaterialTheme.colorScheme
     val line = colors.onSurface.copy(alpha = 0.08f)
@@ -219,9 +280,10 @@ private fun GridPage(
         // The heads sit on the page colour over the bar's fade, so the bar and they read as one.
         Column(Modifier.fillMaxWidth().background(surface)) {
             Row(Modifier.fillMaxWidth().height(HeadHeight).padding(top = 2.dp, bottom = 6.dp)) {
-                span.forEach { d -> DayHead(d, today, single = span.size == 1, Modifier.weight(1f)) }
+                span.forEach { d -> DayHead(d, today, single = days == 1, Modifier.weight(1f)) }
             }
-            AllDayStrip(span, events, strip, onOpen)
+            if (shared != null) DayStrip(span.single(), events, strip, shared, leftmost, onOpen)
+            else AllDayStrip(span, events, strip, onOpen)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(
@@ -237,7 +299,7 @@ private fun GridPage(
                     },
             ) {
                 span.forEach { d ->
-                    DayColumn(d, hour, events, today, now, compact = span.size == 7, roomy = span.size == 1, onOpen, onCreate, onToggle, Modifier.weight(1f).fillMaxHeight())
+                    DayColumn(d, hour, events, today, now, compact = days == 7, roomy = days == 1, onOpen, onCreate, Modifier.weight(1f).fillMaxHeight())
                 }
             }
             // A short fade under the heads, so the hours slide under them softly.
@@ -292,13 +354,49 @@ private fun AllDayStrip(span: List<LocalDate>, events: List<CalEvent>, height: D
                     .offset(x = w * a + 1.dp, y = AllDayRow * row)
                     .width(w * (b - a + 1) - 3.dp)
                     .height(AllDayRow - 3.dp)
-                    .eventBox(e.tint.fill(), 6.dp)
+                    .calCard(e, 6.dp)
                     .clickable { onOpen(e) }
                     .padding(start = if (e.task) 4.dp else 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (e.task) { TaskMark(e.done, e.tint.onFill(), 14.dp); Spacer(Modifier.width(4.dp)) }
-                Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (e.task) { TaskMark(e.done, e.tick(), 14.dp); Spacer(Modifier.width(4.dp)) }
+                Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * One day's share of the all-day bars, in the three-day view: each bar in
+ * its shared row, joined to the next day's where it carries on, its title
+ * where it starts or on the first day in view.
+ */
+@Composable
+private fun DayStrip(day: LocalDate, events: List<CalEvent>, height: Dp, rows: Map<Long, Int>, leftmost: LocalDate, onOpen: (CalEvent) -> Unit) {
+    val bars = remember(day, events) { events.filter { (it.allDay || it.multiDay) && it.firstDay <= day && it.lastDay >= day } }
+    Box(Modifier.fillMaxWidth().height(height).clipToBounds()) {
+        bars.forEach { e ->
+            val starts = e.firstDay == day
+            val ends = e.lastDay == day
+            val r = 6.dp
+            Row(
+                Modifier
+                    .offset(y = AllDayRow * (rows[e.id] ?: 0))
+                    .padding(start = if (starts) 1.dp else 0.dp, end = if (ends) 2.dp else 0.dp)
+                    .fillMaxWidth()
+                    .height(AllDayRow - 3.dp)
+                    .then(
+                        if (starts && ends) Modifier.calCard(e, r)
+                        else Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = if (starts) r else 0.dp, bottomStart = if (starts) r else 0.dp, topEnd = if (ends) r else 0.dp, bottomEnd = if (ends) r else 0.dp)).background(e.tint.fill()),
+                    )
+                    .clickable { onOpen(e) }
+                    .padding(start = if (e.task) 4.dp else 8.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (starts || day == leftmost) {
+                    if (e.task) { TaskMark(e.done, e.tick(), 14.dp); Spacer(Modifier.width(4.dp)) }
+                    Text(e.title, style = MaterialTheme.typography.labelMedium.copy(textDecoration = if (e.done) TextDecoration.LineThrough else null), color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -337,7 +435,6 @@ private fun DayColumn(
     roomy: Boolean,
     onOpen: (CalEvent) -> Unit,
     onCreate: (LocalDateTime) -> Unit,
-    onToggle: (CalEvent) -> Unit,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -355,7 +452,8 @@ private fun DayColumn(
         placed.forEach { (e, col, cols) ->
             val top = hour * (e.start.hour + e.start.minute / 60f)
             val minutes = ChronoUnit.MINUTES.between(e.start, e.end).coerceAtLeast(20)
-            val height = hour * (minutes / 60f) - 2.dp
+            // As capsules, tasks are a moment, not a span: one line tall whatever the hours' height.
+            val height = if (e.task && taskLook == TaskLook.Capsule) 22.dp else hour * (minutes / 60f) - 2.dp
             val w = width / cols
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.
@@ -371,26 +469,26 @@ private fun DayColumn(
                     .height(height)
                     .eventCard(e, if (compact) 6.dp else 8.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = if (compact) 4.dp else 7.dp, end = 3.dp, top = 3.dp),
+                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task && taskLook == TaskLook.Capsule) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
             ) {
                 val style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
                     .copy(fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph, textDecoration = if (e.done) TextDecoration.LineThrough else null)
                 Row(verticalAlignment = Alignment.Top) {
-                    // A task's tick, which can be ticked right here, when there's room beside the title.
+                    // A task's tick, when there's room beside the title; it's ticked from the sheet, the card being too small a target.
                     if (e.task && !narrow) {
-                        TaskMark(e.done, e.tint.onFill(), 14.dp, Modifier.padding(top = 1.dp), onClick = { onToggle(e) })
+                        TaskMark(e.done, e.tick(), 14.dp, Modifier.padding(top = 1.dp))
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(
-                        e.title, style = style, color = e.tint.onFill(), maxLines = lines,
+                        e.title, style = style, color = e.ink(), maxLines = lines,
                         softWrap = !narrow, overflow = if (narrow) TextOverflow.Clip else TextOverflow.Ellipsis,
                     )
                 }
                 if (showTime) Text(
                     "${hm(e.start.toLocalTime())} – ${hm(e.end.toLocalTime())}",
-                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.inkQuiet(), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
                 )
-                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showPlace) Text(e.place!!, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp), color = e.inkQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (day == today) {

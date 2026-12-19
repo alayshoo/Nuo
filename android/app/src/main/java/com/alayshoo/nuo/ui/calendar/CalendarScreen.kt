@@ -71,6 +71,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -106,8 +108,41 @@ internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
 @Composable
 internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
     val fade by animateFloatAsState(if (e.done) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "done")
-    return graphicsLayer { alpha = fade }.eventBox(e.tint.fill(), corner)
+    return graphicsLayer { alpha = fade }.calCard(e, corner)
 }
+
+/** Concepts for telling tasks from events at a glance; one stays once picked. */
+internal enum class TaskLook { Solid, Outline, Bar, Capsule }
+internal var taskLook by mutableStateOf(TaskLook.Solid)
+
+private fun CalEvent.looks(l: TaskLook) = task && taskLook == l
+
+/** The card under an event or task, in the look tasks have. */
+@Composable
+internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
+    val surface = MaterialTheme.colorScheme.surface
+    val tint = e.tint.color
+    return when {
+        e.looks(TaskLook.Outline) -> RoundedCornerShape(corner).let { clip(it).background(surface).border(1.5.dp, tint, it) }
+        e.looks(TaskLook.Bar) -> clip(RoundedCornerShape(corner))
+            .background(tint.copy(alpha = 0.26f).compositeOver(surface))
+            .drawBehind { drawRect(tint, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height)) }
+        e.looks(TaskLook.Capsule) -> clip(CircleShape).background(tint)
+        else -> eventBox(tint, corner)
+    }
+}
+
+/** Text on the card. */
+@Composable
+internal fun CalEvent.ink(): Color = if (looks(TaskLook.Outline) || looks(TaskLook.Bar)) MaterialTheme.colorScheme.onSurface else tint.onFill()
+
+/** The quieter line on the card. */
+@Composable
+internal fun CalEvent.inkQuiet(): Color = if (looks(TaskLook.Outline) || looks(TaskLook.Bar)) MaterialTheme.colorScheme.onSurfaceVariant else tint.onFillQuiet()
+
+/** The tick's colour on the card. */
+@Composable
+internal fun CalEvent.tick(): Color = if (looks(TaskLook.Outline)) tint.color else ink()
 
 /**
  * A task's tick: a ring while it's to do; done, the ring fills and a check
@@ -209,7 +244,7 @@ fun CalendarTab(
                 CalendarView.Month -> MonthView(events, today, at, jumps, onFocus, onPick = { switchTo(CalendarView.Day, it) })
                 else -> TimeGridView(
                     v.days, events, today, now, at, jumps, onFocus, onOpen,
-                    onCreate = { draft = it }, onToggle = onToggle,
+                    onCreate = { draft = it },
                 )
             }
         }
@@ -228,6 +263,7 @@ fun CalendarTab(
             onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
             onDismiss = { draft = null; editing = null },
             editing = editing,
+            onDelete = { onDelete(it); draft = null; editing = null },
         )
     }
 }
@@ -308,6 +344,8 @@ internal fun BottomSheet(
     tag: String,
     fraction: Float? = null,
     behind: Boolean = false,
+    /** The sheet's colour, when it isn't the page's. */
+    color: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -378,7 +416,7 @@ internal fun BottomSheet(
                         translationY -= 18.dp.toPx() * back
                     }
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(color ?: MaterialTheme.colorScheme.surface)
                     // Dimmed while another sheet is in front.
                     .drawWithContent { drawContent(); if (back > 0.01f) drawRect(Color.Black.copy(alpha = 0.16f * back)) }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {}
@@ -396,7 +434,7 @@ internal fun BottomSheet(
                         Modifier
                             .size(36.dp, 4.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+                            .background(if (color != null) Color.Black.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
                     )
                 }
                 content()
@@ -405,28 +443,37 @@ internal fun BottomSheet(
     }
 }
 
-/** An event, opened: what, when, where and which calendar. */
+/**
+ * An event or task, opened: what, when, where and which calendar, on the
+ * card's own colour, so it reads as the card grown into a sheet. An event
+ * is changed or deleted through the pencil; a task is also ticked here, and
+ * deleted from here, since the small views can't tick it in place.
+ */
 @Composable
 private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
-    val colors = MaterialTheme.colorScheme
-    BottomSheet(event != null, onDismiss, "event") {
+    val ink = EventTint.Pink.onFill()
+    val quiet = ink.copy(alpha = 0.7f)
+    // The soft buttons on the card: a veil of white over its colour.
+    val veil = Color.White.copy(alpha = 0.5f)
+    BottomSheet(event != null, onDismiss, "event", color = last?.tint?.fill()) {
         val e = last ?: return@BottomSheet
         // Scrolls when long notes or a phone on its side leave too little room.
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                if (e.task) TaskMark(e.done, e.tint.color, 22.dp, Modifier.padding(top = 4.dp), onClick = { onToggle(e) })
-                else Box(Modifier.padding(top = 7.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(e.tint.color))
-                Spacer(Modifier.width(16.dp))
+                if (e.task) {
+                    TaskMark(e.done, ink, 24.dp, Modifier.padding(top = 3.dp), onClick = { onToggle(e) })
+                    Spacer(Modifier.width(14.dp))
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         e.title, style = CalTitle.copy(fontSize = 22.sp, lineHeight = 28.sp, textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                        color = if (e.done) colors.onSurfaceVariant else colors.onSurface,
+                        color = if (e.done) quiet else ink,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = quiet)
                 }
                 Spacer(Modifier.width(8.dp))
                 // Edit, in a soft round button beside the title.
@@ -434,35 +481,47 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(colors.surfaceContainer)
+                        .background(veil)
                         .clickable(role = Role.Button) { onEdit(e) }
                         .semantics { contentDescription = "Edit" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(painterResource(R.drawable.ic_edit), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_edit), null, tint = ink, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.height(18.dp))
-            e.place?.let { DetailRow(R.drawable.ic_pin, it) }
+            e.place?.let { DetailRow(R.drawable.ic_pin, it, ink, quiet) }
             e.zone?.let { z ->
                 // The times above are the phone's; here they are as the event's own zone reads them.
                 val s = e.inOwnZone(e.start, home)
                 val there = if (e.allDay || z.rules == home.rules) "" else
                     (if (s.toLocalDate() != e.start.toLocalDate()) "${weekdayShort(s.toLocalDate())} " else "") +
                         "${hm(s.toLocalTime())} – ${hm(e.inOwnZone(e.end, home).toLocalTime())}  ·  "
-                DetailRow(R.drawable.ic_globe, "$there${city(z)} time  ·  ${gmt(z, s)}")
+                DetailRow(R.drawable.ic_globe, "$there${city(z)} time  ·  ${gmt(z, s)}", ink, quiet)
             }
-            if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule))
-            e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it)) }
-            DetailRow(R.drawable.ic_cal_month, e.source.label)
-            e.notes?.let { DetailRow(R.drawable.ic_notes, it) }
-            Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SheetPill("Delete", primary = false, modifier = Modifier.weight(1f)) { onDelete(e) }
-                if (e.task) SheetPill(if (e.done) "Not done yet" else "Mark as done", primary = true, modifier = Modifier.weight(1f)) { onToggle(e) }
-                else SheetPill("Done", primary = true, modifier = Modifier.weight(1f), onClick = onDismiss)
-            }
+            if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule), ink, quiet)
+            e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it), ink, quiet) }
+            DetailRow(R.drawable.ic_cal_month, e.source.label, ink, quiet)
+            e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
+            if (e.task) {
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CardPill("Delete", Modifier.weight(1f), fill = veil, text = ink) { onDelete(e) }
+                    CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.weight(1f), fill = ink, text = Color.White) { onToggle(e) }
+                }
+            } else Spacer(Modifier.height(6.dp))
         }
+    }
+}
+
+/** A button on a card-coloured sheet. */
+@Composable
+private fun CardPill(label: String, modifier: Modifier, fill: Color, text: Color, onClick: () -> Unit) {
+    Box(
+        modifier.height(48.dp).clip(CircleShape).background(fill).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = text)
     }
 }
 
@@ -480,12 +539,11 @@ private fun whenLong(e: CalEvent, today: LocalDate): String {
 }
 
 @Composable
-private fun DetailRow(icon: Int, text: String) {
-    val colors = MaterialTheme.colorScheme
+private fun DetailRow(icon: Int, text: String, ink: Color, quiet: Color) {
     Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
-        Icon(painterResource(icon), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp).size(18.dp))
+        Icon(painterResource(icon), null, tint = quiet, modifier = Modifier.padding(top = 3.dp).size(18.dp))
         Spacer(Modifier.width(14.dp))
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
     }
 }
 

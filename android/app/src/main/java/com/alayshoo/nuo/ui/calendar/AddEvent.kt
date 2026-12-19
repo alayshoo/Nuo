@@ -103,6 +103,8 @@ internal fun AddEventSheet(
     onDismiss: () -> Unit,
     /** An event or task being changed rather than a new one: the form opens filled in, and saving keeps its place. */
     editing: CalEvent? = null,
+    /** Deletes the event or task being changed. */
+    onDelete: (CalEvent) -> Unit = {},
 ) {
     var last by remember { mutableStateOf(draft) }
     // Counts openings, so each one starts from a fresh form rather than what was left last time.
@@ -121,7 +123,11 @@ internal fun AddEventSheet(
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {
-        Form(form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done && e.task) } ?: e) }, onDismiss)
+        Form(
+            form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done && e.task) } ?: e) }, onDismiss,
+            onDelete = lastEditing?.let { was -> { onDelete(was) } },
+            key = opens,
+        )
     }
     // What the stacked sheet shows, kept while it slides away.
     var shown by remember { mutableStateOf(Choosing.None) }
@@ -205,7 +211,7 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
 private val TextStart = 72.dp
 
 @Composable
-private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickRequest) -> Unit, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickRequest) -> Unit, onSave: (CalEvent) -> Unit, onDismiss: () -> Unit, onDelete: (() -> Unit)?, key: Int) {
     val colors = MaterialTheme.colorScheme
     fun pickDate(of: LocalDateTime, from: LocalDate? = null, onPick: (LocalDateTime) -> Unit) = pick(PickRequest.Date(of.toLocalDate(), from) { onPick(it.atTime(of.toLocalTime())) })
     fun pickTime(of: LocalDateTime, onPick: (LocalDateTime) -> Unit) = pick(PickRequest.Time(of.toLocalTime()) { onPick(of.toLocalDate().atTime(it)) })
@@ -309,8 +315,34 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
             Line(R.drawable.ic_notes, top = true) {
                 Field(f.notes, { f.notes = it }, "Add a description", MaterialTheme.typography.bodyLarge, Modifier.weight(1f).testTag("event-notes"), single = false)
             }
+            // Changing one that's already there: it can go from here, asking once more first.
+            if (onDelete != null) {
+                Spacer(Modifier.height(28.dp))
+                DeleteLine(if (f.task) "Delete task" else "Delete event", key, onDelete)
+            }
         }
     }
+}
+
+/** Asks once more before deleting: the first tap turns it into the question. */
+@Composable
+private fun DeleteLine(label: String, opens: Int, onDelete: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var armed by rememberSaveable(opens) { mutableStateOf(false) }
+    Text(
+        if (armed) "Tap again to delete" else label,
+        style = MaterialTheme.typography.labelLarge,
+        color = colors.error,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier
+            .padding(horizontal = 20.dp)
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(if (armed) colors.errorContainer else colors.surfaceContainer)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button) { if (armed) onDelete() else armed = true }
+            .padding(vertical = 15.dp, horizontal = 16.dp)
+            .testTag("delete"),
+    )
 }
 
 /**

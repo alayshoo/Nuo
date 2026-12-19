@@ -1,6 +1,10 @@
 package com.alayshoo.nuo.ui.calendar
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,10 +108,22 @@ internal fun AgendaView(
         val i = rows.indexOfFirst { it is AgendaRow.Day && it.date == today }
         if (i < 0) { onReanchor(today); return@LaunchedEffect }
         val at = if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
-        // A long way off, it starts close by, so the glide is short rather than a blur.
-        val far = 30
-        if (kotlin.math.abs(list.firstVisibleItemIndex - at) > far) list.scrollToItem(if (list.firstVisibleItemIndex > at) at + far else maxOf(0, at - far))
-        list.animateScrollToItem(at)
+        val info = list.layoutInfo
+        val seenNow = info.visibleItemsInfo.firstOrNull { it.index == at }
+        if (seenNow != null) {
+            // In view: one glide straight there.
+            list.animateScrollBy(seenNow.offset.toFloat(), spring(stiffness = Spring.StiffnessMediumLow))
+        } else {
+            // Off screen, the rows between aren't measured, so a glide to it would hop from guess to guess.
+            // It starts a screen short of today instead, on the side it's coming from, and glides that known distance in one go.
+            val run = (info.viewportEndOffset - info.viewportStartOffset) * 0.8f
+            val fromBelow = list.firstVisibleItemIndex > at
+            list.scrollToItem(at, if (fromBelow) run.toInt() else 0)
+            if (!fromBelow) list.scrollBy(-run)
+            val start = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }
+            val left = start?.let { it.offset.toFloat() } ?: if (fromBelow) -run else run
+            list.animateScrollBy(left, spring(stiffness = Spring.StiffnessMediumLow))
+        }
     }
     LazyColumn(
         state = list,
@@ -181,19 +197,19 @@ private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit,
     ) {
         // A task wears its tick at the front, and can be ticked off from the list.
         if (e.task) {
-            TaskMark(e.done, e.tint.onFill(), 22.dp, onClick = { onToggle(e) })
+            TaskMark(e.done, e.tick(), 22.dp, onClick = { onToggle(e) })
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(
                 e.title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, textDecoration = if (e.done) TextDecoration.LineThrough else null),
-                color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
-                color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = e.inkQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
