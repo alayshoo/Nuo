@@ -112,10 +112,14 @@ internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp
 }
 
 /** Concepts for telling tasks from events at a glance; one stays once picked. */
-internal enum class TaskLook { Solid, Outline, Bar, Capsule }
+internal enum class TaskLook { Solid, Outline, Bar, Capsule, OutlineCapsule }
 internal var taskLook by mutableStateOf(TaskLook.Solid)
 
-private fun CalEvent.looks(l: TaskLook) = task && taskLook == l
+private fun CalEvent.looks(l: TaskLook) = task && (taskLook == l ||
+    (taskLook == TaskLook.OutlineCapsule && (l == TaskLook.Outline || l == TaskLook.Capsule)))
+
+/** Whether tasks are drawn as one-line capsules at their time. */
+internal val capsuleTasks get() = taskLook == TaskLook.Capsule || taskLook == TaskLook.OutlineCapsule
 
 /** The card under an event or task, in the look tasks have. */
 @Composable
@@ -123,6 +127,7 @@ internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp):
     val surface = MaterialTheme.colorScheme.surface
     val tint = e.tint.color
     return when {
+        e.looks(TaskLook.Outline) && e.looks(TaskLook.Capsule) -> CircleShape.let { clip(it).background(surface).border(1.5.dp, tint, it) }
         e.looks(TaskLook.Outline) -> RoundedCornerShape(corner).let { clip(it).background(surface).border(1.5.dp, tint, it) }
         e.looks(TaskLook.Bar) -> clip(RoundedCornerShape(corner))
             .background(tint.copy(alpha = 0.26f).compositeOver(surface))

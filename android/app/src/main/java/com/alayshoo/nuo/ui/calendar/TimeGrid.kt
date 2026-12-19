@@ -453,7 +453,7 @@ private fun DayColumn(
             val top = hour * (e.start.hour + e.start.minute / 60f)
             val minutes = ChronoUnit.MINUTES.between(e.start, e.end).coerceAtLeast(20)
             // As capsules, tasks are a moment, not a span: one line tall whatever the hours' height.
-            val height = if (e.task && taskLook == TaskLook.Capsule) 22.dp else hour * (minutes / 60f) - 2.dp
+            val height = if (e.task && capsuleTasks) 22.dp else hour * (minutes / 60f) - 2.dp
             val w = width / cols
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.
@@ -469,7 +469,7 @@ private fun DayColumn(
                     .height(height)
                     .eventCard(e, if (compact) 6.dp else 8.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task && taskLook == TaskLook.Capsule) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
+                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task && capsuleTasks) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
             ) {
                 val style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
                     .copy(fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph, textDecoration = if (e.done) TextDecoration.LineThrough else null)
