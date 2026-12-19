@@ -32,9 +32,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -191,13 +188,13 @@ private fun NowLine() {
 @Composable
 private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
     // A task's tick sits at the centre of its capsule's rounded end.
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    var tall by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(56.dp) }
+    // The card's height, from its two one-line texts and padding, known before it's drawn so nothing shifts.
+    val type = MaterialTheme.typography
+    val tall = with(androidx.compose.ui.platform.LocalDensity.current) { type.bodyLarge.lineHeight.toDp() + type.labelMedium.lineHeight.toDp() } + 19.dp
     Row(
         Modifier
             .fillMaxWidth()
             .eventCard(e, 14.dp, filled = true)
-            .onSizeChanged { tall = with(density) { it.height.toDp() } }
             .clickable { onOpen(e) }
             .padding(start = if (e.task) (tall / 2 - TickSize / 2).coerceAtLeast(10.dp) else 14.dp, end = if (e.task) 20.dp else 12.dp, top = 9.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

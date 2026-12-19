@@ -436,7 +436,17 @@ private fun DayColumn(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val placed = remember(day, events) { columns(events.filter { !it.allDay && !it.multiDay && it.firstDay == day }) }
+    val density = LocalDensity.current
+    // A task's capsule is one line tall, a little more with a large font.
+    val capsule = with(density) { 16.sp.toDp() } + 6.dp
+    // Tasks take as much of the day as their capsule covers, so a card just after one shares the column rather than hide under it.
+    val placed = remember(day, events, hour, capsule) {
+        val capsuleMinutes = (capsule / hour * 60).toLong() + 1
+        columns(
+            events.filter { !it.allDay && !it.multiDay && it.firstDay == day }
+                .map { if (it.task) it.copy(end = it.start.plusMinutes(maxOf(capsuleMinutes, ChronoUnit.MINUTES.between(it.start, it.end)))) else it },
+        )
+    }
     BoxWithConstraints(
         modifier.pointerInput(day, hour) {
             detectTapGestures { at ->
@@ -451,7 +461,7 @@ private fun DayColumn(
             val top = hour * (e.start.hour + e.start.minute / 60f)
             val minutes = ChronoUnit.MINUTES.between(e.start, e.end).coerceAtLeast(20)
             // As capsules, tasks are a moment, not a span: one line tall whatever the hours' height.
-            val height = if (e.task) 22.dp else hour * (minutes / 60f) - 2.dp
+            val height = if (e.task) maxOf(22.dp, capsule) else hour * (minutes / 60f) - 2.dp
             val w = width / cols
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.

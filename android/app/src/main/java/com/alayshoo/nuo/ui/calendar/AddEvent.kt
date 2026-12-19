@@ -329,6 +329,8 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
 private fun DeleteLine(label: String, opens: Int, onDelete: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var armed by rememberSaveable(opens) { mutableStateOf(false) }
+    // Gone once deleted, so a quick extra tap as the sheet slides away doesn't delete it twice.
+    var spent by remember(opens) { mutableStateOf(false) }
     Text(
         if (armed) "Tap again to delete" else label,
         style = MaterialTheme.typography.labelLarge,
@@ -339,7 +341,7 @@ private fun DeleteLine(label: String, opens: Int, onDelete: () -> Unit) {
             .fillMaxWidth()
             .clip(CircleShape)
             .background(if (armed) colors.errorContainer else colors.surfaceContainer)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button) { if (armed) onDelete() else armed = true }
+            .clickable(role = androidx.compose.ui.semantics.Role.Button) { if (spent) Unit else if (armed) { spent = true; onDelete() } else armed = true }
             .padding(vertical = 15.dp, horizontal = 16.dp)
             .testTag("delete"),
     )
