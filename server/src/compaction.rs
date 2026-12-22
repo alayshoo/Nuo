@@ -9,14 +9,17 @@
 //!
 //! What the model sees after a compaction, in order:
 //!
-//! 1. The conversation's frozen system prompt, unchanged, so the provider's
-//!    cache of it still holds.
+//! 1. The system prompt, rendered again: a conversation's is otherwise
+//!    frozen at its first turn, and the main chat never ends, so this is
+//!    how instructions changed since, today's date and the current lists of
+//!    memories and skills reach it. A compaction resets most of what is
+//!    sent anyway, so this costs the cache little; the new prompt is then
+//!    frozen until the next compaction.
 //! 2. The checkpoint, before the first message kept:
 //!    - a summary under fixed headings, written by a model ([`plan`] gives
 //!      it the messages to fold in, and the previous summary to update);
 //!    - the conversation's files, from the database;
-//!    - what is true now that the system prompt says otherwise: the date,
-//!      the memories, the user's skills and the proposals' status;
+//!    - the status of the proposals made in it;
 //!    - the skills loaded, Nuo's own word for word, and the memories read
 //!      and the user's skills loaded, word for word as they read now, most
 //!      recently used first while they fit in a budget; the rest by name,
@@ -26,8 +29,9 @@
 //!    they fit in a quarter. The cut is always before a user message, so a
 //!    tool call is never parted from its result.
 //!
-//! What the model knows (`notes::Known`) becomes what the checkpoint told
-//! it, so the notes of later turns say what changed since.
+//! What the model knows (`notes::Known`) becomes what the new prompt and
+//! the checkpoint told it, so the notes of later turns say what changed
+//! since.
 
 use std::collections::HashMap;
 
@@ -306,8 +310,12 @@ pub struct Summary {
     pub cost_usd: f64,
 }
 
+/// Renders a system prompt from these memories and user's skills, for the
+/// main chat (true) or a side chat.
+pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], bool) -> String + 'a;
+
 /// What [`finish`] needs besides the summary.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Context<'a> {
     /// Today, as the system prompt writes it.
     pub today: &'a str,
@@ -316,6 +324,10 @@ pub struct Context<'a> {
     pub skills: &'a [(String, String)],
     /// Characters of memories and the user's skills kept word for word.
     pub keep_chars: usize,
+    /// The system prompt rendered now, from today's memories and user's
+    /// skills, for the main chat (true) or a side chat: it replaces the
+    /// conversation's, so the instructions and lists in it are current.
+    pub render: &'a Render<'a>,
 }
 
 /// Store the compaction `plan` was for, with its `summary`, and what the
@@ -383,7 +395,7 @@ pub fn finish(
         "[System: The start of this conversation was summarized to keep it short. This \
          summary replaces those messages for you; the user still sees them all. To read them \
          word for word, use read_conversation with conversation_id {id} (they end at message \
-         {}).]\n\n{}",
+         {}). Notes in the messages after this one are older than this summary.]\n\n{}",
         plan.through_message_id,
         summary.text.trim()
     );
@@ -397,7 +409,7 @@ pub fn finish(
             text.push_str(&format!("- {f}\n"));
         }
     }
-    text.push_str(&now_section(cx.today, &memories, &user_skills, &proposals));
+    text.push_str(&proposals_section(&proposals));
     let system: Vec<&(String, String)> = cx
         .skills
         .iter()
@@ -455,8 +467,13 @@ pub fn finish(
     }
     let checkpoint = format!("{}\n\n[End of summary]", text.trim_end());
 
-    // What it knows now is what the checkpoint says, plus what it read in
-    // the turns kept: notes from here on say what changed since.
+    // The system prompt, rendered again: the instructions, the date and
+    // the lists of memories and skills in it are current from here on.
+    let system_prompt = (cx.render)(&memories, &user_skills, crate::chat::is_main(&tx, id)?);
+
+    // What it knows now is what the new prompt and the checkpoint say,
+    // plus what it read in the turns kept: notes from here on say what
+    // changed since.
     let mut next = known.clone();
     next.date = cx.today.to_string();
     next.memories = memories
@@ -519,8 +536,12 @@ pub fn finish(
         ],
     )?;
     tx.execute(
-        "UPDATE conversations SET known = ?2 WHERE id = ?1",
-        params![id, serde_json::to_string(&next).expect("plain data")],
+        "UPDATE conversations SET known = ?2, system_prompt = ?3 WHERE id = ?1",
+        params![
+            id,
+            serde_json::to_string(&next).expect("plain data"),
+            system_prompt
+        ],
     )?;
     tx.commit()?;
     Ok(true)
@@ -589,43 +610,12 @@ fn files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
     .collect()
 }
 
-/// What is true now that the system prompt may say otherwise.
-fn now_section(
-    today: &str,
-    memories: &[Memory],
-    skills: &[UserSkill],
-    proposals: &[crate::proposals::Proposal],
-) -> String {
-    let mut out = format!(
-        "\n\n## Now\nToday is {today}. What follows is current as of this summary and replaces \
-         what the system prompt lists; notes in the messages below are older."
-    );
-    let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
-    if !pinned.is_empty() {
-        out.push_str("\n\nPinned memories:");
-        for m in pinned {
-            out.push_str(&format!(
-                "\nMemory {} ({}):\n{}\n",
-                m.id,
-                m.summary,
-                m.text.trim()
-            ));
-        }
-    }
-    if !listed.is_empty() {
-        out.push_str("\n\nOther memories (id: summary). Read one in full with read_memory when it's relevant:");
-        for m in listed {
-            out.push_str(&format!("\n- {}: {}", m.id, m.summary));
-        }
-    }
-    if !skills.is_empty() {
-        out.push_str("\n\nThe user's skills (name: when to use it):");
-        for s in skills {
-            out.push_str(&format!("\n- {}: {}", s.name, s.description));
-        }
-    }
+/// The status of the proposals made in the conversation, which the
+/// system prompt doesn't list.
+fn proposals_section(proposals: &[crate::proposals::Proposal]) -> String {
+    let mut out = String::new();
     if !proposals.is_empty() {
-        out.push_str("\n\nYour proposals in this conversation:");
+        out.push_str("\n\n## Your proposals in this conversation, as they stand now");
         for p in proposals {
             out.push_str(&format!(
                 "\n- \"{}\": {}",
@@ -871,11 +861,19 @@ mod tests {
         (id, payslip, skill)
     }
 
+    /// A stand-in for the agent's system prompt: what it was rendered from.
+    fn render(memories: &[Memory], skills: &[UserSkill], main: bool) -> String {
+        let memories: Vec<i64> = memories.iter().map(|m| m.id).collect();
+        let skills: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+        format!("prompt: main {main}, memories {memories:?}, skills {skills:?}")
+    }
+
     fn cx<'a>(skills: &'a [(String, String)], keep_chars: usize) -> Context<'a> {
         Context {
             today: "Tuesday 2026-12-15",
             skills,
             keep_chars,
+            render: &render,
         }
     }
 
@@ -925,18 +923,15 @@ mod tests {
         );
         assert!(first.contains(&format!("read_conversation with conversation_id {id}")));
         assert!(first.contains("## What the user wants\n- A trip."));
-        assert!(first.contains("Today is Tuesday 2026-12-15."));
-        assert!(
-            first.contains(
-                "Pinned memories:\nMemory 1 (Who the user is):\nAna, 34, lives in Lisbon."
-            )
+        // The system prompt is rendered again, from what is current: the
+        // deleted memory is gone. The checkpoint doesn't list them again.
+        let (prompt, _) = crate::chat::frozen(&c, id).unwrap().unwrap();
+        assert_eq!(
+            prompt,
+            "prompt: main false, memories [1, 2], skills [\"budget_review\"]"
         );
-        assert!(first.contains("- 2: Payslip layout"));
-        assert!(
-            !first.contains("Travel"),
-            "a deleted memory isn't listed: {first}"
-        );
-        assert!(first.contains("- budget_review: The monthly budget review"));
+        assert!(!first.contains("Pinned memories"), "{first}");
+        assert!(!first.contains("Travel"), "{first}");
         assert!(first.contains("### finance\nFinance instructions."));
         assert!(first.contains("### budget_review (the user's skill, which you wrote with them)\nStart with the biggest category."));
         assert!(first.contains("### Memory 2 (Payslip layout)\nGross on line 3, net on line 9."));
@@ -1118,7 +1113,6 @@ mod tests {
         let first = history(&c, id).unwrap()[0].content.clone().unwrap();
         assert!(!first.contains("line 9"), "{first}");
         assert!(!first.contains("### Memory 2"), "{first}");
-        assert!(first.contains("- 2: Payslip layout"), "{first}");
     }
 
     #[test]
