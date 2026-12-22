@@ -244,7 +244,7 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
             onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
@@ -432,12 +432,12 @@ internal fun BottomSheet(
 
 /**
  * An event or task, opened: what, when, where and which calendar, on the
- * card's own colour, so it reads as the card grown into a sheet. An event
- * is changed or deleted through the pencil; a task is also ticked here, and
- * deleted from here, since the small views can't tick it in place.
+ * card's own colour, so it reads as the card grown into a sheet. Both are
+ * changed or deleted through the pencil; a task is also ticked here, since
+ * the small views can't tick it in place.
  */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
@@ -492,10 +492,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
             e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
             if (e.task) {
                 Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CardPill("Delete", Modifier.weight(1f), fill = veil, text = ink) { onDelete(e) }
-                    CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.weight(1f), fill = ink, text = Color.White) { onToggle(e) }
-                }
+                CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.fillMaxWidth(), fill = ink, text = Color.White) { onToggle(e) }
             } else Spacer(Modifier.height(6.dp))
         }
     }
