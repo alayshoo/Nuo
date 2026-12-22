@@ -295,4 +295,85 @@ class CalendarShots {
         advance(1_500)
         save("light_13_tap_to_add")
     }
+
+    /** The calendars page and its ways to add one, on stand-ins that answer at once. */
+    @Test
+    fun calendars() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val now = clock.millis()
+        val list = androidx.compose.runtime.mutableStateListOf(*com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now).toTypedArray())
+        val ics = (1..12).joinToString("\n") { "BEGIN:VEVENT\nSUMMARY:Match $it\nEND:VEVENT" }
+        val actions = com.alayshoo.nuo.ui.calendar.PhoneCalendars(list, { now }) { it(com.alayshoo.nuo.ui.calendar.PickedIcs("Climbing_club_2027.ics", ics)) }
+        var open by mutableStateOf(true)
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                if (open) com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, now, onBack = { open = false })
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_20_calendars")
+        }
+        dark = false
+        compose.onNodeWithText("New calendar").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("calendar-name").performTextInput("Family")
+        advance(500)
+        save("light_21_new_calendar")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Add a calendar link").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("calendar-url").performTextInput("webcal://p109-caldav.icloud.com/published/2/MTk2NjQ")
+        advance(500)
+        save("light_22_add_link")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Import an .ics file").performClick()
+        advance(1_000)
+        save("light_23_import_empty")
+        compose.onNodeWithText("Choose a file").performClick()
+        advance(1_000)
+        save("light_24_import_picked")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Benfica fixtures").performClick()
+        advance(1_000)
+        save("light_25_link_calendar")
+        compose.onNodeWithText("Remove calendar").performScrollTo().performClick()
+        advance(800)
+        save("light_25b_remove_asks")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Personal").performClick()
+        advance(1_000)
+        save("light_26_own_calendar")
+    }
+
+    /** A link's event opens without the pencil, and the menu lists every calendar with a way to manage them. */
+    @Test
+    fun readOnly() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("light_27_menu_calendars")
+        compose.onNodeWithText("Manage calendars").performClick()
+        advance(1_500)
+        save("light_27b_manage_from_menu")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 400f, durationMillis = 600) }
+        advance(1_500)
+        compose.onAllNodesWithText("Train to Porto")[0].performClick()
+        advance(1_500)
+        save("light_28_link_event")
+    }
 }

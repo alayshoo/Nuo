@@ -173,6 +173,8 @@ fun CalendarTab(
     view: CalendarView,
     onView: (CalendarView) -> Unit,
     events: List<CalEvent>,
+    /** The calendars events are in, to name them and choose one. */
+    calendars: List<Cal>,
     onAdd: (CalEvent) -> Unit,
     onDelete: (CalEvent) -> Unit,
     /** A task ticked or unticked. */
@@ -183,7 +185,7 @@ fun CalendarTab(
     /** The phone's time zone: new events start in it. */
     home: java.time.ZoneId,
     modifier: Modifier = Modifier,
-) {
+) = androidx.compose.runtime.CompositionLocalProvider(LocalCalendars provides calendars) {
     // Where a view opens; the views report back what they show, so switching keeps the place.
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     var focus by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
@@ -462,10 +464,10 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                     Spacer(Modifier.height(4.dp))
                     Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = quiet)
                 }
-                Spacer(Modifier.width(8.dp))
-                // Edit, in a soft round button beside the title.
-                Box(
+                // Edit, in a soft round button beside the title; a link's events are only read, so they have none.
+                if (!LocalCalendars.current.of(e.calendar).readOnly) Box(
                     Modifier
+                        .padding(start = 8.dp)
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(veil)
@@ -488,7 +490,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
             }
             if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule), ink, quiet)
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it), ink, quiet) }
-            DetailRow(R.drawable.ic_cal_month, e.source.label, ink, quiet)
+            DetailRow(R.drawable.ic_cal_month, LocalCalendars.current.of(e.calendar).let { if (it.readOnly) "${it.name}  ·  from a link, read only" else it.name }, ink, quiet)
             e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
             if (e.task) {
                 Spacer(Modifier.height(20.dp))

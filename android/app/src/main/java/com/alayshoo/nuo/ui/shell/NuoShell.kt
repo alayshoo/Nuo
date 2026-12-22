@@ -94,7 +94,6 @@ import com.alayshoo.nuo.health.HealthModel
 import com.alayshoo.nuo.health.HealthSource
 import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
 import com.alayshoo.nuo.ui.health.HealthDrawer
-import com.alayshoo.nuo.ui.calendar.CalendarSource
 import com.alayshoo.nuo.ui.calendar.CalendarTab
 import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.ui.calendar.CalEvent
@@ -203,7 +202,33 @@ private fun Shell(
             restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
         ),
     ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
-    var hiddenCalendars by rememberSaveable { mutableStateOf(emptySet<CalendarSource>()) }
+    val calendarList = rememberSaveable(
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { ArrayList<com.alayshoo.nuo.ui.calendar.Cal>(it) },
+            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
+        ),
+    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.calendars(clock.millis()).toTypedArray()) }
+    var calendarsOpen by rememberSaveable { mutableStateOf(false) }
+    // The file picker for an .ics import: what it hands back is read here and given to whoever asked.
+    val pickContext = LocalContext.current
+    var onPicked by remember { mutableStateOf<((com.alayshoo.nuo.ui.calendar.PickedIcs?) -> Unit)?>(null) }
+    val icsPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val picked = uri?.let { u ->
+            runCatching {
+                val name = pickContext.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "calendar.ics"
+                val text = pickContext.contentResolver.openInputStream(u)?.use { it.readBytes().decodeToString() }.orEmpty()
+                com.alayshoo.nuo.ui.calendar.PickedIcs(name, text)
+            }.getOrNull()
+        }
+        onPicked?.invoke(picked); onPicked = null
+    }
+    val calendars = remember(calendarList) {
+        com.alayshoo.nuo.ui.calendar.PhoneCalendars(calendarList, clock::millis) { done ->
+            onPicked = done
+            icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
+        }
+    }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -434,7 +459,8 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
+                            events = calendarEvents.filter { e -> calendarList.none { it.id == e.calendar && it.hidden } && calendarList.any { it.id == e.calendar } }.map { it.local(clock.zone) },
+                            calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
                             onAdd = { e -> calendarEvents.indexOfFirst { it.id == e.id }.let { i -> if (i >= 0) calendarEvents[i] = e else calendarEvents += e } },
                             onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
@@ -566,6 +592,14 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.SkillsScreen(session.chats, onBack = { skillsOpen = false })
                 }
+                // And the calendars, from the Calendar menu.
+                androidx.compose.animation.AnimatedVisibility(
+                    calendarsOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false })
+                }
                 if (reviewing != null && (reviewOpen || review.value > 0f)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.
                     Box(
@@ -629,8 +663,9 @@ private fun Shell(
                     CalendarDrawer(
                         view = calendarView,
                         onView = { calendarView = it; setMenu(false) },
-                        hidden = hiddenCalendars,
-                        onToggle = { s -> hiddenCalendars = if (s in hiddenCalendars) hiddenCalendars - s else hiddenCalendars + s },
+                        calendars = calendarList,
+                        onToggle = calendars::toggle,
+                        onManage = { calendarsOpen = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

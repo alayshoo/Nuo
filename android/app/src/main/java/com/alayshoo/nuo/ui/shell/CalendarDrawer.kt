@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -31,7 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
-import com.alayshoo.nuo.ui.calendar.CalendarSource
+import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.ui.theme.Poppins
 
@@ -58,8 +59,10 @@ private val CalendarView.icon: Int
 fun CalendarDrawer(
     view: CalendarView,
     onView: (CalendarView) -> Unit,
-    hidden: Set<CalendarSource>,
-    onToggle: (CalendarSource) -> Unit,
+    calendars: List<Cal>,
+    onToggle: (Cal) -> Unit,
+    /** Opens the calendars page, to add, change or remove one. */
+    onManage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -91,8 +94,8 @@ fun CalendarDrawer(
             "Calendars", style = LabelStyle, color = colors.primary,
             modifier = Modifier.padding(start = 14.dp, top = 22.dp, bottom = 6.dp),
         )
-        CalendarSource.entries.forEach { s ->
-            val on = s !in hidden
+        calendars.forEach { s ->
+            val on = !s.hidden
             val tint = s.tint.color
             Row(
                 Modifier
@@ -115,10 +118,27 @@ fun CalendarDrawer(
                 }
                 Spacer(Modifier.width(14.dp))
                 Text(
-                    s.label, style = MaterialTheme.typography.bodyLarge,
+                    s.name, style = MaterialTheme.typography.bodyLarge,
                     color = if (on) colors.onSurface else colors.onSurfaceVariant,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                if (s.readOnly) Icon(painterResource(R.drawable.ic_link), "From a link", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
+        }
+        Row(
+            Modifier
+                .padding(top = 8.dp)
+                .fillMaxWidth()
+                .height(RowHeight)
+                .clip(CircleShape)
+                .background(colors.surfaceContainer)
+                .clickable(role = Role.Button, onClick = onManage)
+                .padding(start = 16.dp, end = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_settings), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+            Text("Manage calendars", style = TileTitle, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
         }
     }
 }
