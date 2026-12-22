@@ -8,6 +8,7 @@
 //!
 //! Logs carry tool names, timings and counts, never arguments or results.
 
+pub mod check_tools;
 pub mod compaction;
 pub mod finance_tools;
 pub mod lenient;

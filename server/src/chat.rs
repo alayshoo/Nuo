@@ -66,6 +66,8 @@ pub const MIGRATIONS: &[&str] = &[
     // Nuo acts on its own; the rest are side chats. At most one.
     "ALTER TABLE conversations ADD COLUMN main INTEGER NOT NULL DEFAULT 0;
      CREATE UNIQUE INDEX conversations_main ON conversations(main) WHERE main = 1",
+    // Checks Nuo schedules for itself in the main chat (see `checks`).
+    crate::checks::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -618,6 +620,7 @@ pub struct SavedTurn {
 /// one, the message's first line. With it, the conversation's system prompt
 /// (kept from its first turn) and what the model knows now: what it knew
 /// as the turn started, its own reads and writes, the proposals it made.
+/// With `check_id`, the turn was that scheduled check's run (`checks::ran`).
 /// One transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn save_turn(
@@ -631,6 +634,7 @@ pub fn save_turn(
     started_at: i64,
     turn: &Turn,
     frozen: &Frozen,
+    check_id: Option<i64>,
 ) -> rusqlite::Result<SavedTurn> {
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
@@ -689,6 +693,9 @@ pub fn save_turn(
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
+    if let Some(check) = check_id {
+        crate::checks::ran(&tx, check, turn_id, now)?;
+    }
 
     let mut insert = tx.prepare(
         "INSERT INTO messages (conversation_id, turn_id, role, content, tool_calls, tool_call_id, created_at, reasoning, note, dictated)
@@ -816,6 +823,8 @@ pub struct ConversationSummary {
     pub cost_usd: f64,
     /// The user's main chat (see [`main_id`]); the rest are side chats.
     pub main: bool,
+    /// Turns that scheduled checks ran since the user last read it.
+    pub unread: i64,
 }
 
 /// Every conversation, most recently active first.
@@ -824,7 +833,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
         "SELECT c.id, c.title, c.created_at, c.updated_at,
                 COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
                   + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
-                c.main
+                c.main, c.unread
          FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
          GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
     )?;
@@ -837,6 +846,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
             turns: r.get(4)?,
             cost_usd: r.get(5)?,
             main: r.get(6)?,
+            unread: r.get(7)?,
         })
     })?
     .collect()
@@ -869,6 +879,10 @@ pub struct StoredTurn {
     pub cached_tokens: i64,
     pub cache_write_tokens: i64,
     pub trace: serde_json::Value,
+    /// The scheduled check this turn ran (see `checks`): it started with the
+    /// check's note, not a message from the user, whose message is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -888,6 +902,8 @@ pub struct Conversation {
     pub title: String,
     /// The user's main chat (see [`main_id`]).
     pub main: bool,
+    /// Turns that scheduled checks ran since the user last read it.
+    pub unread: i64,
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: Vec<StoredMessage>,
@@ -906,11 +922,11 @@ pub struct Conversation {
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
-    let Some((title, created_at, updated_at, main)) = conn
+    let Some((title, created_at, updated_at, main, unread)) = conn
         .query_row(
-            "SELECT title, created_at, updated_at, main FROM conversations WHERE id = ?1",
+            "SELECT title, created_at, updated_at, main, unread FROM conversations WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?
     else {
@@ -946,7 +962,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
     let turns = conn
         .prepare(
             "SELECT id, model, stop, started_at, finished_at, model_calls, prompt_tokens,
-                    completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens
+                    completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -964,6 +980,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 cached_tokens: r.get(10)?,
                 cache_write_tokens: r.get(11)?,
                 trace: serde_json::from_str(&trace).unwrap_or_default(),
+                check_id: r.get(12)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -989,6 +1006,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         id,
         title,
         main,
+        unread,
         created_at,
         updated_at,
         messages,
@@ -1076,6 +1094,7 @@ mod tests {
             0,
             &turn("hello", vec![]),
             &plain(),
+            None,
         )
         .unwrap()
         .conversation_id;
@@ -1117,6 +1136,7 @@ mod tests {
             0,
             &turn("hello", vec![]),
             &plain(),
+            None,
         )
         .unwrap()
         .conversation_id;
@@ -1212,7 +1232,7 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.skills_loaded = vec!["finance".into()];
-        let id = save_turn(&c, None, "hi", false, &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "hi", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()
             .conversation_id;
         // Loading it again later changes nothing.
@@ -1227,6 +1247,7 @@ mod tests {
             1,
             &t,
             &plain(),
+            None,
         )
         .unwrap();
         let other = save_turn(
@@ -1240,6 +1261,7 @@ mod tests {
             0,
             &turn("ok", vec![]),
             &plain(),
+            None,
         )
         .unwrap()
         .conversation_id;
@@ -1262,7 +1284,7 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()
             .conversation_id;
         // The next turn's call reuses the id "c1", for another tool.
@@ -1277,6 +1299,7 @@ mod tests {
             1,
             &turn("ok", vec![]),
             &plain(),
+            None,
         )
         .unwrap();
         // As a conversation from before prompts were frozen: its proposals
@@ -1323,7 +1346,7 @@ mod tests {
             known: Known::at_start("Monday 2026-12-14", &[], &[], &[]),
             note: None,
         };
-        let saved = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &first).unwrap();
+        let saved = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &first, None).unwrap();
         let id = saved.conversation_id;
         let pid = saved.proposals[0].id;
         let (prompt, known) = frozen(&c, id).unwrap().unwrap();
@@ -1349,6 +1372,7 @@ mod tests {
             1,
             &turn("ok", vec![]),
             &second,
+            None,
         )
         .unwrap();
         assert_eq!(frozen(&c, id).unwrap().unwrap().0, "The prompt.");
@@ -1387,7 +1411,7 @@ mod tests {
             changes: vec![],
             view: serde_json::json!({}),
         }];
-        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
+        let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()
             .conversation_id;
         c.execute_batch(
@@ -1420,6 +1444,7 @@ mod tests {
             1,
             &turn("ok", vec![]),
             &freeze,
+            None,
         )
         .unwrap();
         c.execute("UPDATE proposals SET status = 'reverted'", [])
@@ -1455,6 +1480,7 @@ mod tests {
             1,
             &turn("42", vec![]),
             &plain(),
+            None,
         )
         .unwrap();
         let id = first.conversation_id;
@@ -1469,6 +1495,7 @@ mod tests {
             2,
             &turn("84", vec![]),
             &plain(),
+            None,
         )
         .unwrap();
         assert_eq!(second.conversation_id, id);
@@ -1511,6 +1538,7 @@ mod tests {
             1,
             &turn("ok", vec![file("a.csv", b"1"), file("c.png", b"png")]),
             &plain(),
+            None,
         )
         .unwrap();
         let id = s1.conversation_id;
@@ -1525,6 +1553,7 @@ mod tests {
             2,
             &turn("ok", vec![file("a.csv", b"2")]),
             &plain(),
+            None,
         )
         .unwrap();
         let (latest, left_out) = earlier_files(&c, id, usize::MAX).unwrap();
@@ -1541,6 +1570,7 @@ mod tests {
             3,
             &turn("ok", vec![file("c.png", b"png2")]),
             &plain(),
+            None,
         )
         .unwrap();
         let names: Vec<_> = earlier_files(&c, id, usize::MAX)
@@ -1578,6 +1608,7 @@ mod tests {
             1,
             &turn("ok", vec![file("a.csv", b"1")]),
             &plain(),
+            None,
         )
         .unwrap();
         assert!(rename(&c, s.conversation_id, "Budget").unwrap());
@@ -1630,7 +1661,20 @@ mod tests {
             how: "vision".into(),
             text: "Total 27.15".into(),
         }];
-        let saved = save_turn(&c, None, "", false, &uploads, None, "m", 0, &t, &plain()).unwrap();
+        let saved = save_turn(
+            &c,
+            None,
+            "",
+            false,
+            &uploads,
+            None,
+            "m",
+            0,
+            &t,
+            &plain(),
+            None,
+        )
+        .unwrap();
         assert_eq!(saved.uploads.len(), 1);
         assert!(saved.uploads[0].uploaded);
         // Named from its file when nothing was typed and no title came.

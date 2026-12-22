@@ -206,6 +206,9 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_conversation),
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
+        .route("/v1/conversations/{id}/read", post(mark_read))
+        .route("/v1/checks", get(list_checks))
+        .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
         .route("/v1/proposals/{id}", get(get_proposal))
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
@@ -1365,6 +1368,18 @@ async fn start_turn(
     body: ChatBody,
     events: Option<EventSink>,
 ) -> Result<TurnTask, ApiError> {
+    start_turn_for(state, body, events, None).await
+}
+
+/// As [`start_turn`]; with `check`, the turn is that scheduled check's run:
+/// it starts with the check's note instead of a message from the user
+/// (`body.message` is empty), and stores that it ran.
+async fn start_turn_for(
+    state: AppState,
+    body: ChatBody,
+    events: Option<EventSink>,
+    check: Option<crate::checks::Check>,
+) -> Result<TurnTask, ApiError> {
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
@@ -1383,7 +1398,7 @@ async fn start_turn(
     }
     .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
-    if (message.is_empty() && body.attachments.is_empty())
+    if (message.is_empty() && body.attachments.is_empty() && check.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
     {
         return Err(ApiError::BadRequest);
@@ -1455,7 +1470,7 @@ async fn start_turn(
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here.
         let today = crate::agent::prompt::today();
-        let frozen = match frozen {
+        let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
@@ -1478,6 +1493,15 @@ async fn start_turn(
                 }
             }
         };
+        // A check's run starts with its note, after any note of what changed.
+        if let Some(check) = &check {
+            let due = crate::checks::note(check, chrono::Utc::now().timestamp_millis());
+            frozen.note = Some(match frozen.note.take() {
+                Some(n) => format!("{n}\n\n{due}"),
+                None => due,
+            });
+        }
+        let check_id = check.as_ref().map(|c| c.id);
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;
         ctx.user_skills = user_skills;
@@ -1538,6 +1562,7 @@ async fn start_turn(
                     started_at,
                     &turn,
                     &frozen,
+                    check_id,
                 )
             })
             .await?
@@ -1722,6 +1747,106 @@ async fn delete_conversation(
         (true, _) => Err(ApiError::MainConversation),
         (_, true) => Ok(StatusCode::NO_CONTENT),
         _ => Err(ApiError::ConversationNotFound),
+    }
+}
+
+/// How often due checks are looked for.
+const CHECK_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs scheduled checks as they fall due (see `checks`), for as long as
+/// the server runs. Nothing runs while the vaults are locked: checks due
+/// meanwhile run once they are open again.
+pub async fn run_checks(state: AppState) {
+    let mut tick = tokio::time::interval(CHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        run_due_checks(&state).await;
+    }
+}
+
+/// Run the checks due now, one at a time, each as a turn in its
+/// conversation (the main chat); returns how many ran. One whose
+/// conversation is busy (the user is chatting there) waits for the next
+/// look. One whose run fails is tried again later and stops after a few
+/// failures; a lock in the middle isn't a failure, the check just runs
+/// again once the vaults are open.
+pub async fn run_due_checks(state: &AppState) -> usize {
+    let open = state.vaults.is_initialized()
+        && Domain::ALL
+            .into_iter()
+            .all(|d| state.vaults.state(d) == VaultState::Unlocked);
+    if !open || state.agent().is_none() {
+        return 0;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let Ok(due) = chat_db(state, move |c| crate::checks::due(c, now)).await else {
+        return 0;
+    };
+    let mut ran = 0;
+    for check in due {
+        let id = check.id;
+        let body = ChatBody {
+            conversation_id: Some(check.conversation_id),
+            message: String::new(),
+            attachments: Vec::new(),
+            dictated: false,
+        };
+        let outcome = match start_turn_for(state.clone(), body, None, Some(check)).await {
+            Ok(task) => finished(task).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(()) => ran += 1,
+            Err(ApiError::ConversationBusy) => {}
+            Err(ApiError::Vault(_) | ApiError::AgentUnavailable) => break,
+            Err(e) => {
+                let (_, code, detail) = e.parts();
+                let now = chrono::Utc::now().timestamp_millis();
+                let stopped = chat_db(state, move |c| crate::checks::failed(c, id, now))
+                    .await
+                    .unwrap_or(false);
+                tracing::warn!(check = id, code, ?detail, stopped, "check run failed");
+            }
+        }
+    }
+    ran
+}
+
+/// The checks waiting, soonest first.
+async fn list_checks(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::checks::Check>>, ApiError> {
+    chat_db(&state, crate::checks::active).await.map(Json)
+}
+
+/// Cancel a waiting check.
+async fn cancel_check(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let cancelled = chat_db(&state, move |c| match crate::checks::cancel(c, id, now) {
+        Ok(()) => Ok(true),
+        Err(crate::checks::CheckError::Db(e)) => Err(e),
+        Err(_) => Ok(false),
+    })
+    .await?;
+    if cancelled {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::CheckNotFound)
+    }
+}
+
+/// The user has read the conversation: what checks ran in it is no longer unread.
+async fn mark_read(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    match chat_db(&state, move |c| crate::checks::mark_read(c, id)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
     }
 }
 
@@ -2208,6 +2333,7 @@ pub enum ApiError {
     /// The main chat can't be deleted.
     MainConversation,
     FileNotFound,
+    CheckNotFound,
     GoalNotFound,
     ProposalNotFound,
     /// The proposal was already decided: its status.
@@ -2325,6 +2451,7 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::MainConversation => (StatusCode::CONFLICT, "main_conversation"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
+            ApiError::CheckNotFound => (StatusCode::NOT_FOUND, "check_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
             ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),
             ApiError::ProposalDecided(status) => {

@@ -219,7 +219,11 @@ mod tests {
             false,
         );
         assert!(none.contains("These instructions were written on Saturday 2026-12-05.\n"));
-        assert!(!none.contains("main chat"), "a side chat: {none}");
+        assert!(
+            !none.contains("This is your main chat"),
+            "a side chat: {none}"
+        );
+        assert!(none.contains("ask in the main chat"), "a side chat: {none}");
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
         assert!(!none.contains("{{"), "{none}");
@@ -325,6 +329,9 @@ mod tests {
                 "write_skill",
                 "delete_skill",
                 "load_skill",
+                "schedule_check",
+                "list_checks",
+                "cancel_check",
             ],
             &skills,
             &[

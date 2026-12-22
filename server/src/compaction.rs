@@ -752,7 +752,7 @@ mod tests {
             known,
             note,
         };
-        save_turn(c, id, message, false, &[], None, "m", 0, &t, &frozen)
+        save_turn(c, id, message, false, &[], None, "m", 0, &t, &frozen, None)
             .unwrap()
             .conversation_id
     }
