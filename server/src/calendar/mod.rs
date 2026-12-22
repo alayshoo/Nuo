@@ -759,6 +759,11 @@ pub fn update(c: &Connection, id: i64, e: &Checked, now: i64) -> rusqlite::Resul
         )?;
         shift_overrides(c, id, &from, &e.start, all_day)?;
     }
+    // Its moved occurrences go where it goes.
+    c.execute(
+        "UPDATE events SET calendar_id = ?2 WHERE recurrence_of = ?1 AND calendar_id != ?2",
+        params![id, e.calendar],
+    )?;
     c.execute(
         "UPDATE events SET calendar_id = ?2, title = ?3, all_day = ?4, start = ?5, end = ?6, zone = ?7, task = ?8,
                 done = ?9, tint = ?10, place = ?11, notes = ?12, reminders = ?13, rule = ?14, updated_at = ?15
@@ -824,6 +829,13 @@ pub fn restore(c: &Connection, e: &Event) -> rusqlite::Result<()> {
          WHERE id = ?1",
         values,
     )?;
+    // A series put back takes its moved occurrences back to its calendar.
+    if changed > 0 && e.recurrence_of.is_none() {
+        c.execute(
+            "UPDATE events SET calendar_id = ?2 WHERE recurrence_of = ?1 AND calendar_id != ?2",
+            params![e.id, e.calendar],
+        )?;
+    }
     if changed == 0 {
         c.execute(
             "INSERT INTO events (id, calendar_id, uid, title, all_day, start, end, zone, task, done, tint, place,

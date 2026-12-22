@@ -286,6 +286,10 @@ pub fn apply(
                 });
             }
             Change::Update { id, set, seen } => {
+                // A moved occurrence gone with its series earlier in this batch has nothing to change.
+                if swept.contains(id) {
+                    continue;
+                }
                 let before = super::own_event(&tx, *id).map_err(|e| stale(n, e))?;
                 if seen.is_some_and(|s| s != *first_seen.get(id).unwrap_or(&before.updated_at)) {
                     return Err(ApplyError::Stale(format!(

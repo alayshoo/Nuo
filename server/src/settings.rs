@@ -49,7 +49,15 @@ pub fn server_zone() -> chrono_tz::Tz {
         .or_else(|| {
             let link = std::fs::read_link("/etc/localtime").ok()?;
             let s = link.to_string_lossy();
-            s.split("zoneinfo/").nth(1)?.parse().ok()
+            {
+                let name = s.split("zoneinfo/").nth(1)?;
+                // zoneinfo/posix/... and zoneinfo/right/... name the same zones.
+                let name = name
+                    .strip_prefix("posix/")
+                    .or_else(|| name.strip_prefix("right/"))
+                    .unwrap_or(name);
+                name.parse().ok()
+            }
         })
         .or_else(|| {
             std::fs::read_to_string("/etc/timezone")
