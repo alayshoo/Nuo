@@ -1,0 +1,722 @@
+//! Reading iCalendar (RFC 5545) files: the events and tasks in an .ics file
+//! or a calendar link, as calendar apps write them.
+//!
+//! Times are kept as written, in their own time zone (a `TZID`, mapped to
+//! IANA when it's a Windows name), or the user's when floating; times in
+//! UTC (`Z`) are put in the user's time zone. Repeats keep the part of
+//! RRULE that `recur` understands; a rule it can't follow keeps only the
+//! first occurrence.
+
+use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+
+use super::recur::{Freq, Rule};
+use super::{fmt_day, fmt_local};
+
+/// The most an .ics file or link may hold.
+pub const MAX_BYTES: usize = 10 * 1024 * 1024;
+/// The most events taken from one.
+pub const MAX_EVENTS: usize = 20_000;
+
+/// An event or task as read, before it's given a calendar.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Item {
+    pub uid: String,
+    pub title: String,
+    pub all_day: bool,
+    pub start: String,
+    pub end: String,
+    pub zone: Option<String>,
+    pub task: bool,
+    pub done: bool,
+    pub place: Option<String>,
+    pub notes: Option<String>,
+    pub reminders: Vec<i64>,
+    pub rule: Option<Rule>,
+    pub exdates: Vec<String>,
+    /// For an occurrence moved or changed: the start it had.
+    pub recurrence_id: Option<String>,
+    /// An occurrence cancelled: it's skipped, not shown.
+    pub cancelled: bool,
+}
+
+/// What a file holds.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parsed {
+    /// The calendar's own name (`X-WR-CALNAME`), if it gives one.
+    pub name: Option<String>,
+    pub items: Vec<Item>,
+    /// Events left out, and why, for the first few.
+    pub skipped: usize,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum IcsError {
+    #[error("this isn't an iCalendar file")]
+    NotIcs,
+    #[error("the file is over 10 MB")]
+    TooBig,
+    #[error("the file holds over {MAX_EVENTS} events")]
+    TooMany,
+}
+
+/// One content line: `NAME;PARAM=V:VALUE`.
+struct Line<'a> {
+    name: String,
+    params: Vec<(String, String)>,
+    value: &'a str,
+}
+
+impl Line<'_> {
+    fn param(&self, key: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Lines joined back where they were folded.
+fn unfold(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(rest) = raw.strip_prefix([' ', '\t'])
+            && let Some(last) = out.last_mut()
+        {
+            last.push_str(rest);
+            continue;
+        }
+        if !raw.is_empty() {
+            out.push(raw.to_string());
+        }
+    }
+    out
+}
+
+fn split_line(s: &str) -> Option<Line<'_>> {
+    // The value starts at the first colon outside quotes.
+    let mut quoted = false;
+    let mut colon = None;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            ':' if !quoted => {
+                colon = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let colon = colon?;
+    let (head, value) = (&s[..colon], &s[colon + 1..]);
+    let mut parts = head.split(';');
+    let name = parts.next()?.trim().to_ascii_uppercase();
+    let params = parts
+        .filter_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            Some((
+                k.trim().to_ascii_uppercase(),
+                v.trim().trim_matches('"').to_string(),
+            ))
+        })
+        .collect();
+    Some(Line {
+        name,
+        params,
+        value,
+    })
+}
+
+/// TEXT values: `\n` is a new line, `\,` `\;` `\\` themselves.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n' | 'N') => out.push('\n'),
+                Some(o) => out.push(o),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Windows names some calendars (Outlook, Exchange) use, for the zones most people are in.
+const WINDOWS_ZONES: &[(&str, &str)] = &[
+    ("GMT Standard Time", "Europe/London"),
+    ("Greenwich Standard Time", "Atlantic/Reykjavik"),
+    ("W. Europe Standard Time", "Europe/Berlin"),
+    ("Romance Standard Time", "Europe/Paris"),
+    ("Central Europe Standard Time", "Europe/Budapest"),
+    ("Central European Standard Time", "Europe/Warsaw"),
+    ("E. Europe Standard Time", "Europe/Chisinau"),
+    ("FLE Standard Time", "Europe/Kiev"),
+    ("GTB Standard Time", "Europe/Bucharest"),
+    ("Russian Standard Time", "Europe/Moscow"),
+    ("Turkey Standard Time", "Europe/Istanbul"),
+    ("Israel Standard Time", "Asia/Jerusalem"),
+    ("Arabian Standard Time", "Asia/Dubai"),
+    ("India Standard Time", "Asia/Kolkata"),
+    ("China Standard Time", "Asia/Shanghai"),
+    ("Singapore Standard Time", "Asia/Singapore"),
+    ("Tokyo Standard Time", "Asia/Tokyo"),
+    ("Korea Standard Time", "Asia/Seoul"),
+    ("AUS Eastern Standard Time", "Australia/Sydney"),
+    ("New Zealand Standard Time", "Pacific/Auckland"),
+    ("Eastern Standard Time", "America/New_York"),
+    ("Central Standard Time", "America/Chicago"),
+    ("Mountain Standard Time", "America/Denver"),
+    ("US Mountain Standard Time", "America/Phoenix"),
+    ("Pacific Standard Time", "America/Los_Angeles"),
+    ("Alaskan Standard Time", "America/Anchorage"),
+    ("Hawaiian Standard Time", "Pacific/Honolulu"),
+    ("Atlantic Standard Time", "America/Halifax"),
+    ("E. South America Standard Time", "America/Sao_Paulo"),
+    ("SA Eastern Standard Time", "America/Cayenne"),
+    ("Argentina Standard Time", "America/Buenos_Aires"),
+    ("Mexico Standard Time", "America/Mexico_City"),
+    ("Central Standard Time (Mexico)", "America/Mexico_City"),
+    ("South Africa Standard Time", "Africa/Johannesburg"),
+    ("Egypt Standard Time", "Africa/Cairo"),
+    ("UTC", "UTC"),
+    ("Coordinated Universal Time", "UTC"),
+];
+
+/// A TZID as an IANA name, if it can be read as one.
+pub fn zone_of(tzid: &str) -> Option<chrono_tz::Tz> {
+    let t = tzid.trim().trim_start_matches('/');
+    if let Ok(z) = t.parse() {
+        return Some(z);
+    }
+    if let Some((_, iana)) = WINDOWS_ZONES
+        .iter()
+        .find(|(w, _)| w.eq_ignore_ascii_case(t))
+    {
+        return iana.parse().ok();
+    }
+    // Some writers prefix a path: "/mozilla.org/20050126_1/Europe/Lisbon".
+    let parts: Vec<&str> = t.split('/').collect();
+    (1..parts.len())
+        .rev()
+        .find_map(|i| parts[parts.len() - i - 1..].join("/").parse().ok())
+}
+
+/// A DATE or DATE-TIME value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum When {
+    Day(NaiveDate),
+    /// A local time and the zone it's in; none: floating.
+    Local(NaiveDateTime, Option<chrono_tz::Tz>),
+}
+
+fn parse_when(
+    value: &str,
+    tzid: Option<&str>,
+    date_only: bool,
+    home: chrono_tz::Tz,
+) -> Option<When> {
+    let v = value.trim();
+    if date_only || v.len() == 8 {
+        return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d")
+            .ok()
+            .map(When::Day);
+    }
+    if let Some(utc) = v.strip_suffix('Z').or_else(|| v.strip_suffix('z')) {
+        let t = NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S").ok()?;
+        return Some(When::Local(
+            chrono::Utc
+                .from_utc_datetime(&t)
+                .with_timezone(&home)
+                .naive_local(),
+            Some(home),
+        ));
+    }
+    let t = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M"))
+        .ok()?;
+    Some(When::Local(t, tzid.and_then(zone_of)))
+}
+
+/// A DURATION: `PT1H30M`, `P1D`, `-PT15M`, `P1W`. Negative is before.
+fn parse_duration(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let s = s.strip_prefix('P')?;
+    let mut total = Duration::zero();
+    let mut num = String::new();
+    let mut in_time = false;
+    for ch in s.chars() {
+        match ch {
+            'T' => in_time = true,
+            '0'..='9' => num.push(ch),
+            _ => {
+                let n: i64 = num.parse().ok()?;
+                num.clear();
+                total += match (ch, in_time) {
+                    ('W', false) => Duration::weeks(n),
+                    ('D', false) => Duration::days(n),
+                    ('H', true) => Duration::hours(n),
+                    ('M', true) => Duration::minutes(n),
+                    ('S', true) => Duration::seconds(n),
+                    _ => return None,
+                };
+            }
+        }
+    }
+    if !num.is_empty() {
+        return None;
+    }
+    Some(if neg { -total } else { total })
+}
+
+/// RRULE, if `recur` can follow it. `zone` and `home`: for an UNTIL in UTC.
+fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>, home: chrono_tz::Tz) -> Option<Rule> {
+    let mut freq = None;
+    let mut rule = Rule {
+        freq: Freq::Daily,
+        interval: 1,
+        by_day: vec![],
+        by_month_day: vec![],
+        count: None,
+        until: None,
+    };
+    for part in value.split(';') {
+        let (k, v) = part.split_once('=')?;
+        match k.trim().to_ascii_uppercase().as_str() {
+            "FREQ" => {
+                freq = Some(match v.to_ascii_uppercase().as_str() {
+                    "DAILY" => Freq::Daily,
+                    "WEEKLY" => Freq::Weekly,
+                    "MONTHLY" => Freq::Monthly,
+                    "YEARLY" => Freq::Yearly,
+                    _ => return None,
+                })
+            }
+            "INTERVAL" => rule.interval = v.parse().ok()?,
+            "COUNT" => rule.count = Some(v.parse().ok()?),
+            "BYDAY" => {
+                rule.by_day = v
+                    .split(',')
+                    .map(|d| d.trim().to_ascii_uppercase())
+                    .collect()
+            }
+            "BYMONTHDAY" => {
+                rule.by_month_day = v
+                    .split(',')
+                    .map(|d| d.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .ok()?
+            }
+            "UNTIL" => {
+                rule.until = Some(match parse_when(v, None, false, home)? {
+                    When::Day(d) => fmt_day(d),
+                    When::Local(t, _) => {
+                        // UTC, read at home: put back in the event's own zone.
+                        let t = match zone {
+                            Some(z) if v.ends_with('Z') => home
+                                .from_local_datetime(&t)
+                                .earliest()?
+                                .with_timezone(&z)
+                                .naive_local(),
+                            _ => t,
+                        };
+                        fmt_local(t)
+                    }
+                })
+            }
+            // The week starts on Monday here too; other parts change which days
+            // a rule picks, so a rule with them isn't followed.
+            "WKST" => {}
+            "BYMONTH" => {
+                // A yearly rule on the start's own month is the same rule.
+                if freq != Some(Freq::Yearly) || !rule.by_day.is_empty() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    rule.freq = freq?;
+    // A yearly rule by weekday (the last Sunday of March) isn't followed.
+    if rule.freq == Freq::Yearly && (!rule.by_day.is_empty() || !rule.by_month_day.is_empty()) {
+        return None;
+    }
+    // A weekly rule's numbered days ("1MO") mean every such weekday.
+    if rule.freq != Freq::Monthly {
+        for d in &mut rule.by_day {
+            *d = d
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+                .to_string();
+        }
+    }
+    rule.check().ok()?;
+    Some(rule)
+}
+
+/// How a start looks stored, to match it against EXDATE and RECURRENCE-ID.
+fn stored(w: When, all_day: bool, zone: Option<chrono_tz::Tz>) -> String {
+    match w {
+        When::Day(d) => fmt_day(d),
+        When::Local(t, z) => {
+            // In the event's own zone, as its start is.
+            let t = match (z, zone) {
+                (Some(from), Some(to)) if from != to => from
+                    .from_local_datetime(&t)
+                    .earliest()
+                    .map_or(t, |d| d.with_timezone(&to).naive_local()),
+                _ => t,
+            };
+            if all_day {
+                fmt_day(t.date())
+            } else {
+                fmt_local(t)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Draft {
+    kind: &'static str,
+    uid: Option<String>,
+    title: Option<String>,
+    start: Option<When>,
+    end: Option<When>,
+    due: Option<When>,
+    duration: Option<Duration>,
+    place: Option<String>,
+    notes: Option<String>,
+    rrule: Option<String>,
+    exdates: Vec<(String, Option<String>, bool)>,
+    recurrence_id: Option<(String, Option<String>, bool)>,
+    status: Option<String>,
+    reminders: Vec<i64>,
+}
+
+/// Reads an .ics file. `home`: the user's time zone, for times in UTC.
+pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
+    if text.len() > MAX_BYTES {
+        return Err(IcsError::TooBig);
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !text
+        .trim_start()
+        .to_ascii_uppercase()
+        .starts_with("BEGIN:VCALENDAR")
+    {
+        return Err(IcsError::NotIcs);
+    }
+    let mut out = Parsed::default();
+    let mut stack: Vec<String> = Vec::new();
+    let mut draft: Option<Draft> = None;
+    for raw in unfold(text) {
+        let Some(line) = split_line(&raw) else {
+            continue;
+        };
+        match line.name.as_str() {
+            "BEGIN" => {
+                let what = line.value.trim().to_ascii_uppercase();
+                if stack.last().map(String::as_str) == Some("VCALENDAR")
+                    && (what == "VEVENT" || what == "VTODO")
+                {
+                    draft = Some(Draft {
+                        kind: if what == "VEVENT" { "event" } else { "task" },
+                        ..Default::default()
+                    });
+                }
+                stack.push(what);
+                continue;
+            }
+            "END" => {
+                let what = line.value.trim().to_ascii_uppercase();
+                if stack.last() == Some(&what) {
+                    stack.pop();
+                }
+                if (what == "VEVENT" || what == "VTODO")
+                    && stack.last().map(String::as_str) == Some("VCALENDAR")
+                    && let Some(d) = draft.take()
+                {
+                    match finish(d, home) {
+                        Some(item) => {
+                            out.items.push(item);
+                            if out.items.len() > MAX_EVENTS {
+                                return Err(IcsError::TooMany);
+                            }
+                        }
+                        None => out.skipped += 1,
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let depth = stack.last().map(String::as_str);
+        if depth == Some("VCALENDAR") && line.name == "X-WR-CALNAME" {
+            out.name = Some(unescape(line.value)).filter(|n| !n.is_empty());
+            continue;
+        }
+        let Some(d) = draft.as_mut() else { continue };
+        if depth == Some("VALARM") {
+            if line.name == "TRIGGER"
+                && line
+                    .param("RELATED")
+                    .is_none_or(|r| r.eq_ignore_ascii_case("START"))
+                && let Some(before) = parse_duration(line.value).filter(|t| *t <= Duration::zero())
+            {
+                d.reminders.push(-before.num_minutes());
+            }
+            continue;
+        }
+        if depth != Some("VEVENT") && depth != Some("VTODO") {
+            continue;
+        }
+        let date_only = line
+            .param("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
+        let tzid = line.param("TZID").map(str::to_string);
+        match line.name.as_str() {
+            "UID" => d.uid = Some(line.value.trim().to_string()),
+            "SUMMARY" => d.title = Some(unescape(line.value)),
+            "LOCATION" => d.place = Some(unescape(line.value)).filter(|s| !s.is_empty()),
+            "DESCRIPTION" => d.notes = Some(unescape(line.value)).filter(|s| !s.is_empty()),
+            "DTSTART" => d.start = parse_when(line.value, tzid.as_deref(), date_only, home),
+            "DTEND" => d.end = parse_when(line.value, tzid.as_deref(), date_only, home),
+            "DUE" => d.due = parse_when(line.value, tzid.as_deref(), date_only, home),
+            "DURATION" => d.duration = parse_duration(line.value),
+            "RRULE" => d.rrule = Some(line.value.trim().to_string()),
+            "EXDATE" => {
+                for v in line.value.split(',') {
+                    d.exdates
+                        .push((v.trim().to_string(), tzid.clone(), date_only));
+                }
+            }
+            "RECURRENCE-ID" => {
+                d.recurrence_id = Some((line.value.trim().to_string(), tzid, date_only))
+            }
+            "STATUS" => d.status = Some(line.value.trim().to_ascii_uppercase()),
+            _ => {}
+        }
+    }
+    if stack.first().map(String::as_str) != Some("VCALENDAR")
+        && out.items.is_empty()
+        && out.skipped == 0
+    {
+        return Err(IcsError::NotIcs);
+    }
+    Ok(out)
+}
+
+fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
+    let task = d.kind == "task";
+    // A task is due at DUE, or failing that its start.
+    let start = if task { d.due.or(d.start)? } else { d.start? };
+    let (all_day, zone) = match start {
+        When::Day(_) => (true, None),
+        When::Local(_, z) => (false, z),
+    };
+    let (start_s, end_s) = match start {
+        When::Day(s) => {
+            // DTEND is the day after the last.
+            let last = match (task, d.end, d.duration) {
+                (false, Some(When::Day(e)), _) if e > s => e - Duration::days(1),
+                (false, None, Some(len)) if len.num_days() > 1 => {
+                    s + Duration::days(len.num_days() - 1)
+                }
+                _ => s,
+            };
+            (fmt_day(s), fmt_day(last))
+        }
+        When::Local(s, z) => {
+            let end = match (task, d.end, d.duration) {
+                (true, _, _) => s,
+                (false, Some(When::Local(e, ez)), _) => match (ez, z) {
+                    (Some(a), Some(b)) if a != b => a
+                        .from_local_datetime(&e)
+                        .earliest()
+                        .map_or(e, |t| t.with_timezone(&b).naive_local()),
+                    _ => e,
+                },
+                (false, Some(When::Day(e)), _) => e.and_time(s.time()),
+                (false, None, Some(len)) => s + len,
+                (false, None, None) => s,
+            };
+            (fmt_local(s), fmt_local(end.max(s)))
+        }
+    };
+    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, zone, home));
+    let exdates = d
+        .exdates
+        .iter()
+        .filter_map(|(v, tz, date_only)| {
+            parse_when(v, tz.as_deref(), *date_only, home).map(|w| stored(w, all_day, zone))
+        })
+        .collect();
+    let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
+        parse_when(v, tz.as_deref(), *date_only, home).map(|w| stored(w, all_day, zone))
+    });
+    let mut reminders = d.reminders;
+    reminders.retain(|m| (0..=40 * 24 * 60).contains(m));
+    reminders.sort_unstable();
+    reminders.dedup();
+    reminders.truncate(super::MAX_REMINDERS);
+    let title: String = d
+        .title
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Busy".into())
+        .chars()
+        .take(super::MAX_TITLE_CHARS)
+        .collect();
+    Some(Item {
+        uid: d
+            .uid
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| format!("{start_s}-{title}")),
+        title,
+        all_day,
+        start: start_s,
+        end: end_s,
+        zone: zone.map(|z| z.name().to_string()),
+        task,
+        done: task && d.status.as_deref() == Some("COMPLETED"),
+        place: d
+            .place
+            .map(|p| p.chars().take(super::MAX_PLACE_CHARS).collect()),
+        notes: d
+            .notes
+            .map(|n| n.chars().take(super::MAX_NOTES_CHARS).collect()),
+        reminders,
+        rule,
+        exdates,
+        recurrence_id,
+        cancelled: d.status.as_deref() == Some("CANCELLED"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LISBON: chrono_tz::Tz = chrono_tz::Europe::Lisbon;
+
+    fn ics(body: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Proton\r\n{body}END:VCALENDAR\r\n")
+    }
+
+    #[test]
+    fn reads_events_with_zones_folds_and_escapes() {
+        let text = ics(concat!(
+            "BEGIN:VEVENT\r\nUID:a1\r\nSUMMARY:Lunch\\, with Marta\r\nDTSTART;TZID=Europe/Lisbon:20261215T130000\r\n",
+            "DTEND;TZID=Europe/Lisbon:20261215T140000\r\nLOCATION:Time Out\r\n  Market\r\n",
+            "DESCRIPTION:Table booked.\\nShe owes me a book.\r\n",
+            "BEGIN:VALARM\r\nTRIGGER:-PT30M\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:a2\r\nSUMMARY:Call\r\nDTSTART:20261216T080000Z\r\nDURATION:PT45M\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:a3\r\nSUMMARY:Porto\r\nDTSTART;VALUE=DATE:20261218\r\nDTEND;VALUE=DATE:20261221\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:a4\r\nSUMMARY:Review\r\nDTSTART;TZID=Tokyo Standard Time:20261217T170000\r\nDTEND;TZID=Tokyo Standard Time:20261217T180000\r\nEND:VEVENT\r\n",
+        ));
+        let p = parse(&text, LISBON).unwrap();
+        assert_eq!(p.name.as_deref(), Some("Proton"));
+        let [lunch, call, porto, review] = &p.items[..] else {
+            panic!("{:?}", p.items)
+        };
+        assert_eq!(lunch.title, "Lunch, with Marta");
+        assert_eq!(lunch.place.as_deref(), Some("Time Out Market"));
+        assert_eq!(
+            lunch.notes.as_deref(),
+            Some("Table booked.\nShe owes me a book.")
+        );
+        assert_eq!(
+            (
+                lunch.start.as_str(),
+                lunch.end.as_str(),
+                lunch.zone.as_deref()
+            ),
+            (
+                "2026-12-15T13:00",
+                "2026-12-15T14:00",
+                Some("Europe/Lisbon")
+            )
+        );
+        assert_eq!(lunch.reminders, [30]);
+        assert_eq!(
+            (call.start.as_str(), call.end.as_str()),
+            ("2026-12-16T08:00", "2026-12-16T08:45")
+        );
+        assert!(porto.all_day);
+        assert_eq!(
+            (porto.start.as_str(), porto.end.as_str()),
+            ("2026-12-18", "2026-12-20")
+        );
+        assert_eq!(review.zone.as_deref(), Some("Asia/Tokyo"));
+    }
+
+    #[test]
+    fn repeats_skips_and_moved_occurrences() {
+        let text = ics(concat!(
+            "BEGIN:VEVENT\r\nUID:gym\r\nSUMMARY:Gym\r\nDTSTART;TZID=Europe/Lisbon:20261201T073000\r\nDTEND;TZID=Europe/Lisbon:20261201T083000\r\n",
+            "RRULE:FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20270131T235959Z\r\nEXDATE;TZID=Europe/Lisbon:20261217T073000,20261224T073000\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID;TZID=Europe/Lisbon:20261222T073000\r\nSUMMARY:Gym\r\nDTSTART;TZID=Europe/Lisbon:20261222T190000\r\nDTEND;TZID=Europe/Lisbon:20261222T200000\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:odd\r\nSUMMARY:Odd\r\nDTSTART:20261201T100000\r\nRRULE:FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU\r\nEND:VEVENT\r\n",
+        ));
+        let p = parse(&text, LISBON).unwrap();
+        let gym = &p.items[0];
+        let rule = gym.rule.as_ref().unwrap();
+        assert_eq!(
+            (rule.freq, rule.by_day.clone(), rule.until.as_deref()),
+            (
+                Freq::Weekly,
+                vec!["TU".to_string(), "TH".into()],
+                Some("2027-01-31T23:59")
+            )
+        );
+        assert_eq!(gym.exdates, ["2026-12-17T07:30", "2026-12-24T07:30"]);
+        assert_eq!(
+            p.items[1].recurrence_id.as_deref(),
+            Some("2026-12-22T07:30")
+        );
+        // A rule it can't follow keeps the first occurrence.
+        assert!(p.items[2].rule.is_none());
+        assert!(p.items[2].zone.is_none());
+    }
+
+    #[test]
+    fn tasks_and_cancelled_events() {
+        let text = ics(concat!(
+            "BEGIN:VTODO\r\nUID:t1\r\nSUMMARY:Pay rent\r\nDUE;VALUE=DATE:20261201\r\nSTATUS:COMPLETED\r\nEND:VTODO\r\n",
+            "BEGIN:VEVENT\r\nUID:c1\r\nSUMMARY:Off\r\nDTSTART:20261201T100000\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:x\r\nSUMMARY:No start\r\nEND:VEVENT\r\n",
+        ));
+        let p = parse(&text, LISBON).unwrap();
+        assert!(p.items[0].task && p.items[0].done && p.items[0].all_day);
+        assert!(p.items[1].cancelled);
+        assert_eq!(p.skipped, 1);
+    }
+
+    #[test]
+    fn refuses_what_isnt_a_calendar() {
+        assert_eq!(parse("<html>nope</html>", LISBON), Err(IcsError::NotIcs));
+    }
+
+    #[test]
+    fn durations_and_zone_names() {
+        assert_eq!(parse_duration("-PT15M"), Some(-Duration::minutes(15)));
+        assert_eq!(parse_duration("P1DT2H"), Some(Duration::hours(26)));
+        assert_eq!(parse_duration("P1W"), Some(Duration::weeks(1)));
+        assert_eq!(parse_duration("PT"), Some(Duration::zero()));
+        assert_eq!(
+            zone_of("/mozilla.org/20050126_1/Europe/Lisbon"),
+            Some(chrono_tz::Europe::Lisbon)
+        );
+        assert_eq!(
+            zone_of("Pacific Standard Time"),
+            Some(chrono_tz::America::Los_Angeles)
+        );
+        assert_eq!(zone_of("Nowhere"), None);
+    }
+}

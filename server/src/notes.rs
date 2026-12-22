@@ -394,6 +394,7 @@ mod tests {
     fn proposal(id: i64, status: &str, note: Option<&str>) -> Proposal {
         Proposal {
             id,
+            domain: "finance".into(),
             conversation_id: 1,
             turn_id: 1,
             call_id: "c".into(),

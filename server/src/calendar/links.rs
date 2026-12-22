@@ -1,0 +1,587 @@
+//! Calendars from elsewhere: an .ics file copied into one of Nuo's own
+//! calendars once, and calendar links (an .ics address from Google, Apple,
+//! Outlook or Proton) fetched now and every hour while the vault is open.
+//!
+//! A link's events are matched to those already stored by their UID (and,
+//! for a moved occurrence, the start it replaces), so they keep their ids
+//! across refreshes.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+use super::ics::{self, Item};
+use super::{Calendar, CalendarError, Event};
+use crate::vault::{Domain, VaultError, Vaults};
+
+/// How often a link is fetched.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(3600);
+/// After a failed fetch, the wait before the next try.
+const RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
+/// How often the loop looks for links that are due.
+const TICK: Duration = Duration::from_secs(5 * 60);
+
+/// What an import or refresh did.
+#[derive(Debug, Default, Clone, Serialize, PartialEq)]
+pub struct Stored {
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
+    /// Events in the file that couldn't be read (no start, say).
+    pub skipped: usize,
+}
+
+/// The event an item becomes, with `id` 0 until it's given one.
+fn to_event(item: &Item, calendar: i64, now: i64) -> Event {
+    Event {
+        id: 0,
+        calendar,
+        uid: item.uid.clone(),
+        title: item.title.clone(),
+        all_day: item.all_day,
+        start: item.start.clone(),
+        end: item.end.clone(),
+        zone: item.zone.clone(),
+        task: item.task,
+        done: item.done,
+        tint: None,
+        place: item.place.clone(),
+        notes: item.notes.clone(),
+        reminders: item.reminders.clone(),
+        rule: item.rule.clone(),
+        exdates: item.exdates.clone(),
+        recurrence_of: None,
+        recurrence_id: item.recurrence_id.clone(),
+        updated_at: now,
+    }
+}
+
+/// The same event, apart from its id and when it last changed.
+fn same(a: &Event, b: &Event) -> bool {
+    Event {
+        id: 0,
+        updated_at: 0,
+        ..a.clone()
+    } == Event {
+        id: 0,
+        updated_at: 0,
+        ..b.clone()
+    }
+}
+
+/// Writes `items` into `calendar`. `replace`: the calendar is the link they
+/// come from, so events no longer in it go, and those still there keep
+/// their ids; otherwise they're added as new events.
+pub fn store(
+    c: &Connection,
+    calendar: i64,
+    parsed: &ics::Parsed,
+    replace: bool,
+    now: i64,
+) -> Result<Stored, CalendarError> {
+    let tx = c.unchecked_transaction()?;
+    let mut done = Stored {
+        skipped: parsed.skipped,
+        ..Default::default()
+    };
+    let existing: HashMap<(String, String), Event> = if replace {
+        super::events_of(&tx, calendar)?
+            .into_iter()
+            .map(|e| {
+                (
+                    (e.uid.clone(), e.recurrence_id.clone().unwrap_or_default()),
+                    e,
+                )
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut kept = std::collections::HashSet::new();
+    // The first of a repeating event, by UID, for its moved and cancelled occurrences.
+    let mut masters: HashMap<String, Event> = HashMap::new();
+    let mut put = |tx: &Connection, mut e: Event, done: &mut Stored| -> rusqlite::Result<Event> {
+        let key = (e.uid.clone(), e.recurrence_id.clone().unwrap_or_default());
+        match existing.get(&key) {
+            Some(old) => {
+                e.id = old.id;
+                // Nuo's own colour for it, if the user gave one, stays.
+                e.tint = old.tint.clone();
+                if !same(old, &e) {
+                    super::restore(tx, &e)?;
+                    done.changed += 1;
+                } else {
+                    e.updated_at = old.updated_at;
+                }
+            }
+            None => {
+                super::restore(tx, &Event { id: 0, ..e.clone() })?;
+                e.id = tx.last_insert_rowid();
+                done.added += 1;
+            }
+        }
+        kept.insert(e.id);
+        Ok(e)
+    };
+    // Masters first, then what changes their occurrences.
+    let (moves, firsts): (Vec<&Item>, Vec<&Item>) =
+        parsed.items.iter().partition(|i| i.recurrence_id.is_some());
+    for item in firsts {
+        if item.cancelled || masters.contains_key(&item.uid) {
+            continue;
+        }
+        let mut e = to_event(item, calendar, now);
+        // Cancelled occurrences are skipped days.
+        for m in moves.iter().filter(|m| m.uid == item.uid && m.cancelled) {
+            if let Some(rid) = &m.recurrence_id
+                && !e.exdates.contains(rid)
+            {
+                e.exdates.push(rid.clone());
+            }
+        }
+        let e = put(&tx, e, &mut done)?;
+        masters.insert(item.uid.clone(), e);
+    }
+    for item in moves {
+        if item.cancelled {
+            continue;
+        }
+        let Some(master) = masters.get(&item.uid) else {
+            // A moved occurrence of nothing: an event of its own.
+            put(
+                &tx,
+                Event {
+                    recurrence_id: None,
+                    ..to_event(item, calendar, now)
+                },
+                &mut done,
+            )?;
+            continue;
+        };
+        let e = Event {
+            recurrence_of: Some(master.id),
+            ..to_event(item, calendar, now)
+        };
+        put(&tx, e, &mut done)?;
+    }
+    if replace {
+        // Overrides first: they point at the events they override.
+        let mut gone: Vec<&Event> = existing
+            .values()
+            .filter(|e| !kept.contains(&e.id))
+            .collect();
+        gone.sort_by_key(|e| e.recurrence_of.is_none());
+        for e in gone {
+            tx.execute("DELETE FROM events WHERE id = ?1", [e.id])?;
+            done.removed += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(done)
+}
+
+/// An .ics file's events, into one of Nuo's own calendars.
+pub fn import(
+    c: &Connection,
+    calendar: i64,
+    text: &str,
+    home: chrono_tz::Tz,
+    now: i64,
+) -> Result<Stored, CalendarError> {
+    super::own_calendar(c, calendar)?;
+    let parsed = ics::parse(text, home).map_err(|e| CalendarError::Invalid(e.to_string()))?;
+    if parsed.items.is_empty() {
+        return Err(CalendarError::Invalid(
+            "there are no events in that file".into(),
+        ));
+    }
+    // UIDs made unique here: the same file imported twice is two copies, not one.
+    let tag = super::new_uid();
+    let parsed = ics::Parsed {
+        items: parsed
+            .items
+            .into_iter()
+            .map(|i| Item {
+                uid: format!("{}#{tag}", i.uid),
+                ..i
+            })
+            .collect(),
+        ..parsed
+    };
+    store(c, calendar, &parsed, false, now)
+}
+
+/// An address as fetched: `webcal://` is https.
+pub fn fetchable(url: &str) -> Result<String, CalendarError> {
+    let u = url.trim();
+    let lower = u.to_ascii_lowercase();
+    let fixed = if let Some(rest) = lower
+        .strip_prefix("webcals://")
+        .or_else(|| lower.strip_prefix("webcal://"))
+    {
+        format!("https://{}", &u[u.len() - rest.len()..])
+    } else if lower.starts_with("https://") || lower.starts_with("http://") {
+        u.to_string()
+    } else {
+        return Err(CalendarError::Invalid(
+            "the address starts with https://, http:// or webcal://".into(),
+        ));
+    };
+    if fixed.len() > 2_000 || fixed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(CalendarError::Invalid(
+            "that address can't be fetched".into(),
+        ));
+    }
+    Ok(fixed)
+}
+
+/// Fetches calendar links and keeps them current while the vault is open.
+pub struct Links {
+    http: reqwest::Client,
+    /// Failed fetches, by calendar: when, so they're tried again later rather than every tick.
+    failed: Mutex<HashMap<i64, tokio::time::Instant>>,
+    wake: tokio::sync::Notify,
+    /// One refresh of a calendar at a time.
+    running: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RefreshError {
+    #[error("the calendar vault is locked")]
+    Locked,
+    #[error(transparent)]
+    Calendar(#[from] CalendarError),
+    #[error("{0}")]
+    Vault(VaultError),
+}
+
+impl From<rusqlite::Error> for RefreshError {
+    fn from(e: rusqlite::Error) -> Self {
+        RefreshError::Calendar(CalendarError::Db(e))
+    }
+}
+
+impl From<VaultError> for RefreshError {
+    fn from(e: VaultError) -> Self {
+        match e {
+            VaultError::Locked | VaultError::NotFound | VaultError::NotInitialized => {
+                RefreshError::Locked
+            }
+            e => RefreshError::Vault(e),
+        }
+    }
+}
+
+impl Links {
+    pub fn new() -> Result<Arc<Links>, reqwest::Error> {
+        Ok(Arc::new(Links {
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .connect_timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::limited(5))
+                .user_agent("Nuo calendar")
+                .build()?,
+            failed: Mutex::default(),
+            wake: tokio::sync::Notify::new(),
+            running: tokio::sync::Mutex::new(()),
+        }))
+    }
+
+    /// Ask the loop to look now (after an unlock).
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Every few minutes, refresh the links that are due.
+    pub async fn run(self: Arc<Self>, vaults: Arc<Vaults>) {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(TICK) => {}
+                _ = self.wake.notified() => tokio::time::sleep(Duration::from_secs(20)).await,
+            }
+            let v = vaults.clone();
+            let due = tokio::task::spawn_blocking(move || {
+                v.with_conn_try(Domain::Calendar, |c| {
+                    Ok::<_, VaultError>(super::calendars(c)?)
+                })
+            })
+            .await;
+            let Ok(Ok(cals)) = due else { continue };
+            let now = chrono::Utc::now().timestamp_millis();
+            for cal in cals.into_iter().filter(|c| c.read_only) {
+                let fresh = cal
+                    .refreshed_at
+                    .is_some_and(|t| now - t < REFRESH_EVERY.as_millis() as i64);
+                let resting = self
+                    .failed
+                    .lock()
+                    .unwrap()
+                    .get(&cal.id)
+                    .is_some_and(|t| t.elapsed() < RETRY_AFTER);
+                if fresh || resting {
+                    continue;
+                }
+                match self.refresh(&vaults, cal.id).await {
+                    Ok(_) | Err(RefreshError::Calendar(_)) => {}
+                    Err(RefreshError::Locked) => break,
+                    Err(e) => tracing::warn!(error = %e, "calendar link not refreshed"),
+                }
+            }
+        }
+    }
+
+    /// Fetch one link and store what it holds. The link's own trouble (it
+    /// can't be reached, it isn't a calendar) is kept on the calendar, and
+    /// returned as `Calendar(Invalid)`. `rename`: take the calendar's own
+    /// name, for a link added without one.
+    pub async fn refresh(
+        &self,
+        vaults: &Arc<Vaults>,
+        id: i64,
+    ) -> Result<(Calendar, Stored), RefreshError> {
+        let _one = self.running.lock().await;
+        let v = vaults.clone();
+        let (cal, etag, home) = tokio::task::spawn_blocking(move || -> Result<_, RefreshError> {
+            let cal = v.with_conn_try(Domain::Calendar, |c| {
+                Ok::<_, RefreshError>(super::calendar(c, id)?)
+            })?;
+            let etag: Option<String> = v.with_conn_try(Domain::Calendar, |c| {
+                Ok::<_, RefreshError>(c.query_row(
+                    "SELECT etag FROM calendars WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )?)
+            })?;
+            let home = v
+                .with_conn_try(Domain::Settings, |c| {
+                    Ok::<_, VaultError>(crate::settings::load(c)?)
+                })
+                .map(|s| s.time_zone())
+                .unwrap_or_else(|_| crate::settings::server_zone());
+            Ok((cal, etag, home))
+        })
+        .await
+        .map_err(|_| RefreshError::Vault(VaultError::Locked))??;
+        let Some(url) = cal.url.clone() else {
+            return Err(CalendarError::Invalid("that calendar isn't a link's".into()).into());
+        };
+        let fetched = self.fetch(&url, etag.as_deref()).await;
+        let now = chrono::Utc::now().timestamp_millis();
+        let rename = cal.name == PLACEHOLDER;
+        let v = vaults.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            v.with_conn_try(Domain::Calendar, |c| -> Result<_, RefreshError> {
+                let outcome = match fetched {
+                    Ok(None) => Ok((Stored::default(), None, etag)),
+                    Ok(Some((text, etag))) => ics::parse(&text, home)
+                        .map_err(|e| e.to_string())
+                        .and_then(|p| store(c, id, &p, true, now).map(|s| (s, p.name, etag)).map_err(|e| e.to_string())),
+                    Err(why) => Err(why),
+                };
+                match outcome {
+                    Ok((stored, name, etag)) => {
+                        c.execute(
+                            "UPDATE calendars SET refreshed_at = ?2, error = NULL, etag = ?3, updated_at = ?2 WHERE id = ?1",
+                            params![id, now, etag],
+                        )?;
+                        if rename {
+                            let name: String = name.unwrap_or_else(|| "Calendar".into()).chars().take(super::MAX_NAME_CHARS).collect();
+                            c.execute("UPDATE calendars SET name = ?2 WHERE id = ?1", params![id, name])?;
+                        }
+                        Ok(Ok((super::calendar(c, id)?, stored)))
+                    }
+                    Err(why) => {
+                        c.execute("UPDATE calendars SET error = ?2, updated_at = ?3 WHERE id = ?1", params![id, why, now])?;
+                        Ok(Err(why))
+                    }
+                }
+            })
+        })
+        .await
+        .map_err(|_| RefreshError::Vault(VaultError::Locked))??;
+        match result {
+            Ok(done) => {
+                self.failed.lock().unwrap().remove(&id);
+                Ok(done)
+            }
+            Err(why) => {
+                self.failed
+                    .lock()
+                    .unwrap()
+                    .insert(id, tokio::time::Instant::now());
+                Err(CalendarError::Invalid(why).into())
+            }
+        }
+    }
+
+    /// The address's text and ETag; None if it hasn't changed since `etag`.
+    /// Errors are why, in words for the app.
+    async fn fetch(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let mut req = self
+            .http
+            .get(url)
+            .header("Accept", "text/calendar, */*;q=0.5");
+        if let Some(t) = etag {
+            req = req.header("If-None-Match", t);
+        }
+        let mut res = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "the address took too long to answer".to_string()
+            } else {
+                "the address couldn't be reached".to_string()
+            }
+        })?;
+        let status = res.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(match status.as_u16() {
+                401 | 403 => "the address refused: it may be private or no longer shared".into(),
+                404 | 410 => {
+                    "the address answered that there's nothing there: it may have changed".into()
+                }
+                n => format!("the address answered {n}"),
+            });
+        }
+        let etag = res
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut body = Vec::new();
+        while let Some(chunk) = res
+            .chunk()
+            .await
+            .map_err(|_| "the download was cut off".to_string())?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > ics::MAX_BYTES {
+                return Err("the calendar is over 10 MB".into());
+            }
+        }
+        Ok(Some((String::from_utf8_lossy(&body).into_owned(), etag)))
+    }
+}
+
+/// The name of a link added without one, until its first fetch names it.
+pub const PLACEHOLDER: &str = "\u{0}new link";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::tests::{db, own};
+
+    const LISBON: chrono_tz::Tz = chrono_tz::Europe::Lisbon;
+
+    fn file(events: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    fn ev(uid: &str, title: &str, start: &str) -> String {
+        format!("BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{title}\r\nDTSTART:{start}\r\nEND:VEVENT\r\n")
+    }
+
+    #[test]
+    fn a_refresh_keeps_ids_and_removes_what_went() {
+        let c = db();
+        let link =
+            super::super::create_link(&c, "Proton", "sky", "https://example.com/a.ics", 1).unwrap();
+        let first = ics::parse(
+            &file(&(ev("a", "Lunch", "20261215T130000") + &ev("b", "Dinner", "20261215T200000"))),
+            LISBON,
+        )
+        .unwrap();
+        assert_eq!(
+            store(&c, link.id, &first, true, 1).unwrap(),
+            Stored {
+                added: 2,
+                ..Default::default()
+            }
+        );
+        let lunch = super::super::events_of(&c, link.id)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.uid == "a")
+            .unwrap();
+        let second = ics::parse(
+            &file(
+                &(ev("a", "Lunch with Marta", "20261215T130000")
+                    + &ev("c", "Film", "20261216T210000")),
+            ),
+            LISBON,
+        )
+        .unwrap();
+        assert_eq!(
+            store(&c, link.id, &second, true, 2).unwrap(),
+            Stored {
+                added: 1,
+                changed: 1,
+                removed: 1,
+                skipped: 0
+            }
+        );
+        let after = super::super::events_of(&c, link.id).unwrap();
+        let again = after.iter().find(|e| e.uid == "a").unwrap();
+        assert_eq!(
+            (again.id, again.title.as_str()),
+            (lunch.id, "Lunch with Marta")
+        );
+        assert!(after.iter().all(|e| e.uid != "b"));
+        // Nothing new: nothing changes.
+        assert_eq!(
+            store(&c, link.id, &second, true, 3).unwrap(),
+            Stored::default()
+        );
+    }
+
+    #[test]
+    fn moved_and_cancelled_occurrences_attach_to_their_event() {
+        let c = db();
+        let cal = own(&c, "Imported");
+        let text = file(concat!(
+            "BEGIN:VEVENT\r\nUID:gym\r\nSUMMARY:Gym\r\nDTSTART:20261201T073000\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20261208T073000\r\nSUMMARY:Gym\r\nDTSTART:20261208T190000\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20261215T073000\r\nSTATUS:CANCELLED\r\nDTSTART:20261215T073000\r\nEND:VEVENT\r\n",
+        ));
+        let done = import(&c, cal, &text, LISBON, 1).unwrap();
+        assert_eq!(done.added, 2);
+        let got = super::super::occurrences(
+            &c,
+            super::super::parse_day("2026-12-01").unwrap(),
+            super::super::parse_day("2026-12-22").unwrap(),
+            LISBON,
+            &[],
+        )
+        .unwrap();
+        let starts: Vec<&str> = got.iter().map(|o| o.start.as_str()).collect();
+        assert_eq!(
+            starts,
+            ["2026-12-01T07:30", "2026-12-08T19:00", "2026-12-22T07:30"]
+        );
+        // Imported twice: two copies.
+        import(&c, cal, &text, LISBON, 2).unwrap();
+        assert_eq!(super::super::calendar(&c, cal).unwrap().count, 2);
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            fetchable("webcal://p01.icloud.com/x.ics").unwrap(),
+            "https://p01.icloud.com/x.ics"
+        );
+        assert_eq!(
+            fetchable(" https://a.b/c.ics ").unwrap(),
+            "https://a.b/c.ics"
+        );
+        assert!(fetchable("file:///etc/passwd").is_err());
+        assert!(fetchable("ftp://a.b").is_err());
+    }
+}

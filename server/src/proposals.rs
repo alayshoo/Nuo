@@ -1,7 +1,8 @@
 //! Proposals: changes to the user's data that the model asked for, waiting
 //! for the user to approve or reject them. Stored in the chat vault, with
-//! the turn that made them; applied to the finance vault on approval
-//! (`finance::changes`).
+//! the turn that made them; applied on approval to the finance vault
+//! (`finance::changes`) or the calendar vault (`calendar::changes`), as the
+//! proposal's domain says.
 //!
 //! The model learns the outcome in a note before the user's next message
 //! (`notes`); the result of its `propose_changes` call is replayed as it
@@ -40,18 +41,48 @@ CREATE INDEX proposals_conversation ON proposals(conversation_id);
 CREATE INDEX proposals_status ON proposals(status);
 ";
 
+/// Applied by the chat vault after [`MIGRATION`]: proposals for the calendar too.
+pub const DOMAIN_MIGRATION: &str =
+    "ALTER TABLE proposals ADD COLUMN domain TEXT NOT NULL DEFAULT 'finance'";
+
+/// What approving a proposal applies, and to which vault.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Batch {
+    Finance(Vec<Change>),
+    Calendar(Vec<crate::calendar::changes::Change>),
+}
+
+impl Batch {
+    pub fn domain(&self) -> &'static str {
+        match self {
+            Batch::Finance(_) => "finance",
+            Batch::Calendar(_) => "calendar",
+        }
+    }
+
+    fn to_json(&self) -> String {
+        match self {
+            Batch::Finance(c) => serde_json::to_string(c),
+            Batch::Calendar(c) => serde_json::to_string(c),
+        }
+        .expect("serializable")
+    }
+}
+
 /// A proposal made during a turn, stored with it.
 #[derive(Debug, Clone)]
 pub struct Proposed {
     pub call_id: String,
     pub summary: String,
-    pub changes: Vec<Change>,
+    pub changes: Batch,
     pub view: Value,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Proposal {
     pub id: i64,
+    /// `finance` or `calendar`: the data it changes.
+    pub domain: String,
     pub conversation_id: i64,
     pub turn_id: i64,
     pub call_id: String,
@@ -80,20 +111,22 @@ pub fn insert(
     let mut out = Vec::with_capacity(proposed.len());
     for p in proposed {
         conn.execute(
-            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at, domain)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
             params![
                 conversation_id,
                 turn_id,
                 p.call_id,
                 p.summary,
-                serde_json::to_string(&p.changes).expect("serializable"),
+                p.changes.to_json(),
                 p.view.to_string(),
-                now
+                now,
+                p.changes.domain()
             ],
         )?;
         out.push(Proposal {
             id: conn.last_insert_rowid(),
+            domain: p.changes.domain().into(),
             conversation_id,
             turn_id,
             call_id: p.call_id.clone(),
@@ -111,12 +144,13 @@ pub fn insert(
 
 const SELECT: &str =
     "SELECT id, conversation_id, turn_id, call_id, summary, status, note, record_id,
-                             created_at, decided_at, view FROM proposals";
+                             created_at, decided_at, view, domain FROM proposals";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
     let view: String = r.get(10)?;
     Ok(Proposal {
         id: r.get(0)?,
+        domain: r.get(11)?,
         conversation_id: r.get(1)?,
         turn_id: r.get(2)?,
         call_id: r.get(3)?,
@@ -136,16 +170,20 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Proposal>> {
 }
 
 /// The changes approval would apply.
-pub fn changes(conn: &Connection, id: i64) -> rusqlite::Result<Option<Vec<Change>>> {
-    let raw: Option<String> = conn
-        .query_row("SELECT changes FROM proposals WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+pub fn changes(conn: &Connection, id: i64) -> rusqlite::Result<Option<Batch>> {
+    let raw: Option<(String, String)> = conn
+        .query_row(
+            "SELECT changes, domain FROM proposals WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
-    raw.map(|j| {
-        serde_json::from_str(&j).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
-        })
+    let bad = |e: serde_json::Error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+    };
+    raw.map(|(j, domain)| match domain.as_str() {
+        "calendar" => serde_json::from_str(&j).map(Batch::Calendar).map_err(bad),
+        _ => serde_json::from_str(&j).map(Batch::Finance).map_err(bad),
     })
     .transpose()
 }
@@ -257,6 +295,7 @@ mod tests {
         ] {
             let p = Proposal {
                 id: 1,
+                domain: "finance".into(),
                 conversation_id: 1,
                 turn_id: 1,
                 call_id: "c".into(),
