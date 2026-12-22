@@ -2252,7 +2252,11 @@ async fn cal_event_delete(
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let id = event_id(id)?;
-    calendar_db(&state, move |c| Ok(crate::calendar::delete_event(c, id)?)).await?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::delete_event(c, id, now)?)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

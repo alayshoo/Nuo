@@ -124,6 +124,10 @@ internal fun AddEventSheet(
             mine.firstOrNull()?.let { calendar = it.id; tint = it.tint }
         }
     }
+    // Opened before the calendars came: it takes the first one once they do.
+    androidx.compose.runtime.LaunchedEffect(form, mine) {
+        if (form.calendar == 0L) mine.firstOrNull()?.let { form.calendar = it.id; form.tint = it.tint }
+    }
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {

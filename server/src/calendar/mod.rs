@@ -696,7 +696,7 @@ pub fn insert(
 }
 
 /// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`.
-fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
+pub(crate) fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
     if all_day {
         match (parse_day(s), parse_day(from), parse_day(to)) {
             (Some(s), Some(a), Some(b)) => fmt_day(s + (b - a)),
@@ -864,24 +864,42 @@ pub fn change_event(
     event(c, id)
 }
 
+/// A moved occurrence is going: its slot in the series becomes a skipped
+/// day, so the original doesn't come back. The series as it was and is now.
+pub(crate) fn skip_slot_of(
+    c: &Connection,
+    e: &Event,
+    now: i64,
+) -> rusqlite::Result<Option<(Event, Event)>> {
+    let (Some(of), Some(rid)) = (e.recurrence_of, &e.recurrence_id) else {
+        return Ok(None);
+    };
+    let Ok(master) = event(c, of) else {
+        return Ok(None);
+    };
+    if master.exdates.contains(rid) {
+        return Ok(None);
+    }
+    let mut after = master.clone();
+    after.exdates.push(rid.clone());
+    after.updated_at = now;
+    c.execute(
+        "UPDATE events SET exdates = ?2, updated_at = ?3 WHERE id = ?1",
+        params![
+            of,
+            serde_json::to_string(&after.exdates).expect("serializable"),
+            now
+        ],
+    )?;
+    Ok(Some((master, after)))
+}
+
 /// Removes an event, every occurrence of it. A moved occurrence removed
 /// stays gone: its slot in the series becomes a skipped day.
-pub fn delete_event(c: &Connection, id: i64) -> Result<(), CalendarError> {
+pub fn delete_event(c: &Connection, id: i64, now: i64) -> Result<(), CalendarError> {
     let e = own_event(c, id)?;
     let tx = c.unchecked_transaction()?;
-    if let (Some(of), Some(rid)) = (e.recurrence_of, &e.recurrence_id)
-        && let Ok(mut master) = event(&tx, of)
-        && !master.exdates.contains(rid)
-    {
-        master.exdates.push(rid.clone());
-        tx.execute(
-            "UPDATE events SET exdates = ?2 WHERE id = ?1",
-            params![
-                of,
-                serde_json::to_string(&master.exdates).expect("serializable")
-            ],
-        )?;
-    }
+    skip_slot_of(&tx, &e, now)?;
     tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
     tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
     tx.commit()?;
@@ -1329,7 +1347,7 @@ pub(crate) mod tests {
         .collect();
         assert_eq!(later, ["2026-12-15T08:00", "2026-12-22T19:00"]);
         // The moved Tuesday deleted stays gone: its slot doesn't come back.
-        delete_event(&c, moved.id).unwrap();
+        delete_event(&c, moved.id, 3).unwrap();
         let after: Vec<String> = occurrences(
             &c,
             day("2026-12-22"),

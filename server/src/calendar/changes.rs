@@ -313,12 +313,20 @@ pub fn apply(
                     .prepare(&format!("{} WHERE recurrence_of = ?1", super::EVENT_SELECT))?
                     .query_map([id], super::event_row)?
                     .collect::<Result<_, _>>()?;
+                // A moved occurrence going leaves its slot skipped, and the series says so.
+                let series = super::skip_slot_of(&tx, &before, now)?;
                 tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
                 tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
                 ops.push(Op {
                     before: Some(before),
                     after: None,
                 });
+                if let Some((was, is)) = series {
+                    ops.push(Op {
+                        before: Some(was),
+                        after: Some(is),
+                    });
+                }
                 ops.extend(moved.into_iter().map(|m| Op {
                     before: Some(m),
                     after: None,
@@ -434,6 +442,20 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                         &before.start,
                         before.all_day,
                     )?;
+                    // And those already waiting to come back, deleted by this same proposal.
+                    for r in restores
+                        .iter_mut()
+                        .filter(|r: &&mut Event| r.recurrence_of == Some(after.id))
+                    {
+                        if let Some(rid) = &r.recurrence_id {
+                            r.recurrence_id = Some(super::shifted(
+                                rid,
+                                &after.start,
+                                &before.start,
+                                before.all_day,
+                            ));
+                        }
+                    }
                 }
                 // Its calendar may have gone since.
                 if super::calendar(&tx, before.calendar).is_err() {
@@ -552,6 +574,57 @@ mod tests {
             Err(ApplyError::Stale(_))
         ));
         assert!(super::super::event(&c, e.id).is_ok());
+    }
+
+    #[test]
+    fn nuo_moving_a_series_and_deleting_a_moved_occurrence_is_undone_whole() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                rule: Some(serde_json::from_value(json!({"freq": "weekly"})).unwrap()),
+                ..input(cal, "Gym", "2026-12-01T07:30")
+            },
+            1,
+        )
+        .unwrap();
+        // Tuesday the 15th moved to the evening.
+        let moved =
+            super::super::create_event(&c, input(cal, "Gym", "2026-12-15T19:00"), 1).unwrap();
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-15T07:30' WHERE id = ?2",
+            params![gym.id, moved.id],
+        )
+        .unwrap();
+        let shown = |c: &Connection| -> Vec<String> {
+            crate::calendar::occurrences(
+                c,
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+                chrono_tz::Europe::Lisbon,
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|o| o.start)
+            .collect()
+        };
+        // The series an hour later, then the moved Tuesday deleted: nothing that Tuesday.
+        let (batch, _) = preview(
+            &c,
+            changes(json!([
+                {"op": "update", "id": gym.id, "set": {"start": "2026-12-01T08:30"}},
+                {"op": "delete", "id": moved.id},
+            ])),
+        )
+        .unwrap();
+        let record = apply(&c, 1, Some(1), "x", &batch, 2).unwrap();
+        assert!(shown(&c).is_empty(), "{:?}", shown(&c));
+        // Undone: the series at 7:30 again, and the moved Tuesday back in its place.
+        revert(&c, record, 3).unwrap();
+        assert_eq!(shown(&c), ["2026-12-15T19:00"]);
+        assert!(super::super::event(&c, gym.id).unwrap().exdates.is_empty());
     }
 
     #[test]
