@@ -70,6 +70,8 @@ pub struct AppState {
     chat_compacting: Arc<Mutex<HashSet<i64>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
+    /// Fetches calendar links; None where the client couldn't start (and in tests).
+    links: Option<Arc<crate::calendar::links::Links>>,
 }
 
 /// The agent of the moment. Built at unlock and after every settings
@@ -100,7 +102,14 @@ impl AppState {
             chat_busy: Arc::default(),
             chat_compacting: Arc::default(),
             fx: None,
+            links: None,
         }
+    }
+
+    /// Calendar links are fetched by `links`, woken at every unlock.
+    pub fn with_links(mut self, links: Arc<crate::calendar::links::Links>) -> Self {
+        self.links = Some(links);
+        self
     }
 
     /// Exchange rates are fetched by `fx`, woken at every unlock.
@@ -210,6 +219,29 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
         .route("/v1/proposals/{id}/reject", post(reject_proposal))
         .route("/v1/finance/records/{id}/revert", post(revert_record))
+        .route("/v1/calendar/calendars", get(cal_list).post(cal_create))
+        .route(
+            "/v1/calendar/calendars/{id}",
+            axum::routing::patch(cal_change).delete(cal_delete),
+        )
+        .route("/v1/calendar/calendars/{id}/refresh", post(cal_refresh))
+        .route("/v1/calendar/links", post(cal_subscribe))
+        .route(
+            "/v1/calendar/import",
+            post(cal_import).layer(DefaultBodyLimit::max(
+                // JSON escapes each line break (\r\n → 4 bytes) and more: room for twice the file.
+                crate::calendar::ics::MAX_BYTES * 2 + 64 * 1024,
+            )),
+        )
+        .route(
+            "/v1/calendar/events",
+            get(cal_events).post(cal_event_create),
+        )
+        .route(
+            "/v1/calendar/events/{id}",
+            axum::routing::patch(cal_event_change).delete(cal_event_delete),
+        )
+        .route("/v1/calendar/records/{id}/revert", post(cal_revert))
         .route(
             "/v1/health/upload",
             post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
@@ -483,6 +515,9 @@ async fn unlock(
     unlocked?;
     if let Some(fx) = &state.fx {
         fx.wake();
+    }
+    if let Some(links) = &state.links {
+        links.wake();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1780,18 +1815,36 @@ async fn approve_proposal(
     let now = chrono::Utc::now().timestamp_millis();
     let summary = proposal.summary.clone();
     let chat_id = proposal.conversation_id;
-    let applied = finance_db(&state, move |c| {
-        // Applied already, but the answer (or marking it) was lost.
-        if let Some(found) = changes::record_of_proposal(c, id, chat_id, &summary)? {
-            return Ok(Ok(found));
+    let applied = match batch {
+        proposals::Batch::Finance(batch) => {
+            finance_db(&state, move |c| {
+                // Applied already, but the answer (or marking it) was lost.
+                if let Some(found) = changes::record_of_proposal(c, id, chat_id, &summary)? {
+                    return Ok(Ok(found));
+                }
+                match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
+                    Ok(record) => Ok(Ok((record, false))),
+                    Err(ApplyError::Db(e)) => Err(e.into()),
+                    Err(e) => Ok(Err(e.to_string())),
+                }
+            })
+            .await?
         }
-        match changes::apply(c, id, Some(chat_id), &summary, &batch, now) {
-            Ok(record) => Ok(Ok((record, false))),
-            Err(ApplyError::Db(e)) => Err(e.into()),
-            Err(e) => Ok(Err(e.to_string())),
+        proposals::Batch::Calendar(batch) => {
+            use crate::calendar::changes as cal;
+            vault_db(&state, Domain::Calendar, move |c| {
+                if let Some(found) = cal::record_of_proposal(c, id, chat_id, &summary)? {
+                    return Ok(Ok(found));
+                }
+                match cal::apply(c, id, Some(chat_id), &summary, &batch, now) {
+                    Ok(record) => Ok(Ok((record, false))),
+                    Err(cal::ApplyError::Db(e)) => Err(e.into()),
+                    Err(e) => Ok(Err(e.to_string())),
+                }
+            })
+            .await?
         }
-    })
-    .await?;
+    };
     let (status, note, record) = match &applied {
         // Applied, then reverted from the ledger before this was marked.
         Ok((record, true)) => ("reverted", None, Some(*record)),
@@ -1881,6 +1934,356 @@ async fn revert_record(
     .await?;
     // The proposal it came from says so, for the app and the model; again
     // on a repeat, in case marking it was lost the first time.
+    if let Some((proposal, chat_id, summary)) = proposal {
+        chat_db(&state, move |c| {
+            proposals::mark_reverted(c, proposal, chat_id, &summary, id, now)
+        })
+        .await?;
+    }
+    reverted.map(|()| StatusCode::NO_CONTENT)
+}
+
+// --- Calendar ------------------------------------------------------------------
+
+impl From<crate::calendar::CalendarError> for ApiError {
+    fn from(e: crate::calendar::CalendarError) -> Self {
+        use crate::calendar::CalendarError as E;
+        match e {
+            E::Invalid(why) => ApiError::InvalidCalendar(why),
+            E::ReadOnly(why) => ApiError::CalendarReadOnly(why),
+            E::NotFound => ApiError::CalendarNotFound,
+            E::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn calendar_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Calendar, f).await
+}
+
+/// The user's time zone, which their days are in.
+async fn home_zone(state: &AppState) -> Result<chrono_tz::Tz, ApiError> {
+    Ok(
+        vault_db(state, Domain::Settings, |c| Ok(settings::load(c)?))
+            .await?
+            .time_zone(),
+    )
+}
+
+fn cal_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::CalendarNotFound)
+}
+
+fn cal_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidCalendar(e.body_text()))
+}
+
+/// Every calendar, Nuo's own first, then the links'.
+async fn cal_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::calendar::Calendar>>, ApiError> {
+    calendar_db(&state, |c| Ok(crate::calendar::calendars(c)?))
+        .await
+        .map(Json)
+}
+
+async fn cal_create(
+    State(state): State<AppState>,
+    body: Result<Json<crate::calendar::NewCalendar>, JsonRejection>,
+) -> Result<Json<crate::calendar::Calendar>, ApiError> {
+    let n = cal_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::create_calendar(c, n, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// A calendar's name, colour, or whether it's shown.
+async fn cal_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::calendar::CalendarPatch>, JsonRejection>,
+) -> Result<Json<crate::calendar::Calendar>, ApiError> {
+    let (id, p) = (cal_id(id)?, cal_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::change_calendar(c, id, p, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Removes a calendar and its events. 204 when done.
+async fn cal_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = cal_id(id)?;
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::delete_calendar(c, id)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A calendar and what fetching or importing into it did.
+#[derive(Serialize)]
+struct CalStored {
+    calendar: crate::calendar::Calendar,
+    stored: crate::calendar::links::Stored,
+}
+
+fn links(state: &AppState) -> Result<Arc<crate::calendar::links::Links>, ApiError> {
+    state
+        .links
+        .clone()
+        .ok_or_else(|| ApiError::InvalidCalendar("the server can't fetch calendar links".into()))
+}
+
+async fn refresh_link(state: &AppState, id: i64) -> Result<CalStored, ApiError> {
+    use crate::calendar::links::RefreshError;
+    match links(state)?.refresh(&state.vaults, id).await {
+        Ok((calendar, stored)) => Ok(CalStored { calendar, stored }),
+        Err(RefreshError::Locked) => Err(ApiError::Vault(VaultError::Locked)),
+        Err(RefreshError::Calendar(e)) => Err(e.into()),
+        Err(RefreshError::Vault(e)) => Err(e.into()),
+    }
+}
+
+/// Fetch a link's calendar now.
+async fn cal_refresh(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<CalStored>, ApiError> {
+    let id = cal_id(id)?;
+    let cal = calendar_db(&state, move |c| Ok(crate::calendar::calendar(c, id)?)).await?;
+    if !cal.read_only {
+        return Err(ApiError::InvalidCalendar(
+            "only a link's calendar is refreshed".into(),
+        ));
+    }
+    refresh_link(&state, id).await.map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscribeBody {
+    url: String,
+    /// Left out or empty: the calendar's own name.
+    #[serde(default)]
+    name: Option<String>,
+    tint: String,
+}
+
+/// Adds a calendar link and fetches it. If the first fetch fails, the
+/// calendar isn't kept, and the answer says why.
+async fn cal_subscribe(
+    State(state): State<AppState>,
+    body: Result<Json<SubscribeBody>, JsonRejection>,
+) -> Result<Json<CalStored>, ApiError> {
+    let b = cal_body(body)?;
+    links(&state)?;
+    let url = crate::calendar::links::fetchable(&b.url)?;
+    let name = b
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    let now = chrono::Utc::now().timestamp_millis();
+    let cal = calendar_db(&state, move |c| {
+        let n = name
+            .as_deref()
+            .unwrap_or(crate::calendar::links::PLACEHOLDER);
+        Ok(crate::calendar::create_link(c, n, &b.tint, &url, now)?)
+    })
+    .await?;
+    let id = cal.id;
+    match refresh_link(&state, id).await {
+        Ok(done) => Ok(Json(done)),
+        Err(e) => {
+            calendar_db(&state, move |c| {
+                Ok(crate::calendar::delete_calendar(c, id)?)
+            })
+            .await
+            .ok();
+            Err(e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportBody {
+    /// The .ics file's text.
+    text: String,
+    /// One of Nuo's own calendars to add the events to; left out, a new one.
+    #[serde(default)]
+    calendar: Option<i64>,
+    /// A new calendar's name and colour.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    tint: Option<String>,
+}
+
+/// An .ics file's events, copied into one of Nuo's own calendars, or a new one.
+async fn cal_import(
+    State(state): State<AppState>,
+    body: Result<Json<ImportBody>, JsonRejection>,
+) -> Result<Json<CalStored>, ApiError> {
+    let b = cal_body(body)?;
+    let home = home_zone(&state).await?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        let (id, made) = match b.calendar {
+            Some(id) => (id, false),
+            None => {
+                // Read first, so a file that isn't one leaves no empty calendar behind.
+                let parsed = crate::calendar::ics::parse(&b.text, home)
+                    .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
+                let name = b
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .or(parsed.name)
+                    .unwrap_or_else(|| "Imported".into());
+                let name: String = name.chars().take(crate::calendar::MAX_NAME_CHARS).collect();
+                let n = crate::calendar::NewCalendar {
+                    name,
+                    tint: b.tint.unwrap_or_else(|| "sky".into()),
+                };
+                (crate::calendar::create_calendar(c, n, now)?.id, true)
+            }
+        };
+        let stored = match crate::calendar::links::import(c, id, &b.text, home, now) {
+            Ok(s) => s,
+            Err(e) => {
+                if made {
+                    crate::calendar::delete_calendar(c, id).ok();
+                }
+                return Err(e.into());
+            }
+        };
+        let calendar = crate::calendar::calendar(c, id)?;
+        Ok(CalStored { calendar, stored })
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeQuery {
+    from: String,
+    to: String,
+    /// Calendar ids, comma-separated; left out, every one.
+    #[serde(default)]
+    calendars: Option<String>,
+}
+
+/// Every occurrence between two days (inclusive, in the user's time zone),
+/// repeats expanded, each in its own time zone.
+async fn cal_events(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<RangeQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidCalendar(e.body_text()))?;
+    let day = |s: &str| {
+        crate::calendar::parse_day(s)
+            .ok_or_else(|| ApiError::InvalidCalendar(format!("{s:?}: YYYY-MM-DD")))
+    };
+    let (from, to) = (day(&q.from)?, day(&q.to)?);
+    let only: Vec<i64> = match q.calendars.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => s
+            .split(',')
+            .map(|i| i.trim().parse())
+            .collect::<Result<_, _>>()
+            .map_err(|_| ApiError::InvalidCalendar("calendars: ids, comma-separated".into()))?,
+        None => vec![],
+    };
+    let home = home_zone(&state).await?;
+    let events = calendar_db(&state, move |c| {
+        Ok(crate::calendar::occurrences(c, from, to, home, &only)?)
+    })
+    .await?;
+    Ok(Json(json!({"time_zone": home.name(), "events": events})))
+}
+
+async fn cal_event_create(
+    State(state): State<AppState>,
+    body: Result<Json<crate::calendar::EventInput>, JsonRejection>,
+) -> Result<Json<crate::calendar::Event>, ApiError> {
+    let i = cal_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::create_event(c, i, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+fn event_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::CalendarNotFound)
+}
+
+/// Changes an event, every occurrence of it: a field left out stays as it is.
+async fn cal_event_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::calendar::EventPatch>, JsonRejection>,
+) -> Result<Json<crate::calendar::Event>, ApiError> {
+    let (id, p) = (event_id(id)?, cal_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::change_event(c, id, p, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+async fn cal_event_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = event_id(id)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::delete_event(c, id, now)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Undo what an approved calendar proposal did. 204 when done.
+async fn cal_revert(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    use crate::calendar::changes::{self as cal, RevertError};
+    let id = id
+        .map(|Path(id)| id)
+        .map_err(|_| ApiError::RecordNotFound)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (reverted, proposal) = calendar_db(&state, move |c| {
+        let reverted = cal::revert(c, id, now).map(|_| ()).map_err(|e| match e {
+            RevertError::NotFound => ApiError::RecordNotFound,
+            RevertError::AlreadyReverted => ApiError::AlreadyReverted,
+            RevertError::Conflict(why) => ApiError::RevertConflict(why),
+            RevertError::Db(e) => e.into(),
+        });
+        let proposal = match &reverted {
+            Ok(()) | Err(ApiError::AlreadyReverted) => cal::proposal_of_record(c, id)?,
+            Err(_) => None,
+        };
+        Ok((reverted, proposal))
+    })
+    .await?;
     if let Some((proposal, chat_id, summary)) = proposal {
         chat_db(&state, move |c| {
             proposals::mark_reverted(c, proposal, chat_id, &summary, id, now)
@@ -2209,6 +2612,12 @@ pub enum ApiError {
     FxFailed(String),
     /// Seconds until the next attempt.
     TooManyAttempts(u64),
+    /// No such calendar or event.
+    CalendarNotFound,
+    /// A calendar or event change that doesn't make sense: why.
+    InvalidCalendar(String),
+    /// A link's calendar, whose events change where they come from.
+    CalendarReadOnly(String),
     Internal,
 }
 
@@ -2311,6 +2720,15 @@ impl ApiError {
             ApiError::InvalidHealth(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
+            }
+            ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
+            ApiError::InvalidCalendar(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_calendar")
+            }
+            ApiError::CalendarReadOnly(why) => {
+                detail = Some(why.clone());
+                (StatusCode::CONFLICT, "calendar_read_only")
             }
             ApiError::InvalidSearch(why) => {
                 detail = Some(why.clone());

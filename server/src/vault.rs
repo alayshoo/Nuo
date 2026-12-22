@@ -31,14 +31,17 @@ pub enum Domain {
     Chat,
     /// What the phone sets: the OpenRouter API key, the models.
     Settings,
+    /// Calendars and their events, Nuo's own and those fetched from links.
+    Calendar,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 4] = [
+    pub const ALL: [Domain; 5] = [
         Domain::Finance,
         Domain::Health,
         Domain::Chat,
         Domain::Settings,
+        Domain::Calendar,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +50,7 @@ impl Domain {
             Domain::Health => "health",
             Domain::Chat => "chat",
             Domain::Settings => "settings",
+            Domain::Calendar => "calendar",
         }
     }
 
@@ -56,6 +60,7 @@ impl Domain {
             Domain::Health => HEALTH_MIGRATIONS,
             Domain::Chat => crate::chat::MIGRATIONS,
             Domain::Settings => crate::settings::MIGRATIONS,
+            Domain::Calendar => crate::calendar::MIGRATIONS,
         }
     }
 }

@@ -1,6 +1,9 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -294,5 +297,134 @@ class CalendarShots {
         compose.onNodeWithTag("grid").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.5f, height * 0.75f)) }
         advance(1_500)
         save("light_13_tap_to_add")
+    }
+
+    /** The calendars page and its ways to add one, on stand-ins that answer at once. */
+    @Test
+    fun calendars() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val now = clock.millis()
+        val list = androidx.compose.runtime.mutableStateListOf(*com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now).toTypedArray())
+        val ics = (1..12).joinToString("\n") { "BEGIN:VEVENT\nSUMMARY:Match $it\nEND:VEVENT" }
+        val actions = com.alayshoo.nuo.ui.calendar.PhoneCalendars(list, { now }) { it(com.alayshoo.nuo.ui.calendar.PickedIcs("Climbing_club_2027.ics", ics)) }
+        var open by mutableStateOf(true)
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                if (open) com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, now, onBack = { open = false })
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_20_calendars")
+        }
+        dark = false
+        compose.onNodeWithText("New calendar").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("calendar-name").performTextInput("Family")
+        advance(500)
+        save("light_21_new_calendar")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Add a calendar link").performClick()
+        advance(1_000)
+        compose.onNodeWithTag("calendar-url").performTextInput("webcal://p109-caldav.icloud.com/published/2/MTk2NjQ")
+        advance(500)
+        save("light_22_add_link")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Import an .ics file").performClick()
+        advance(1_000)
+        save("light_23_import_empty")
+        compose.onNodeWithText("Choose a file").performClick()
+        advance(1_000)
+        save("light_24_import_picked")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Benfica fixtures").performClick()
+        advance(1_000)
+        save("light_25_link_calendar")
+        compose.onNodeWithText("Remove calendar").performScrollTo().performClick()
+        advance(800)
+        save("light_25b_remove_asks")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Personal").performClick()
+        advance(1_000)
+        save("light_26_own_calendar")
+    }
+
+    /** A link's event opens without the pencil, and the menu lists every calendar with a way to manage them. */
+    @Test
+    fun readOnly() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("light_27_menu_calendars")
+        compose.onNodeWithText("Manage calendars").performClick()
+        advance(1_500)
+        save("light_27b_manage_from_menu")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 400f, durationMillis = 600) }
+        advance(1_500)
+        compose.onAllNodesWithText("Train to Porto")[0].performClick()
+        advance(1_500)
+        save("light_28_link_event")
+    }
+
+    /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
+    @Test
+    fun proposal() {
+        fun j(v: String?): kotlinx.serialization.json.JsonElement = v?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull
+        fun ev(title: String, start: String, end: String, calendar: String = "Personal", place: String? = null, repeat: String? = null, kind: String = "event", allDay: Boolean = false, reminders: String? = null) = mapOf(
+            "title" to j(title), "calendar" to j(calendar), "kind" to j(kind), "all_day" to kotlinx.serialization.json.JsonPrimitive(allDay),
+            "start" to j(start), "end" to j(end), "zone" to j(null), "place" to j(place), "notes" to j(null), "repeat" to j(repeat), "reminders" to j(reminders),
+        )
+        val op = com.alayshoo.nuo.server.ProposedChange.Op.entries
+        val p = com.alayshoo.nuo.server.Proposal(
+            7, 1, 1, "Your climbing sessions and the dentist moved", com.alayshoo.nuo.server.Proposal.Status.Pending, null, null, 0, null,
+            com.alayshoo.nuo.server.ProposalView(
+                2, 1, 1, emptyList(), emptyList(),
+                listOf(
+                    com.alayshoo.nuo.server.ProposedChange(op[0], "event", null, null, ev("Climbing", "2027-01-05T19:00", "2027-01-05T21:00", place = "Bloco", repeat = "every week on Tue, Thu", reminders = "1 hour before"), emptyList()),
+                    com.alayshoo.nuo.server.ProposedChange(op[0], "event", null, null, ev("Renew passport", "2027-01-08T10:00", "2027-01-08T10:00", kind = "task"), emptyList()),
+                    com.alayshoo.nuo.server.ProposedChange(
+                        com.alayshoo.nuo.server.ProposedChange.Op.Update, "event", 12,
+                        ev("Dentist", "2026-12-17T09:00", "2026-12-17T10:00", place = "Clínica Sousa"),
+                        ev("Dentist", "2026-12-18T15:30", "2026-12-18T16:30", place = "Clínica Sousa"),
+                        listOf("end", "start"),
+                    ),
+                    com.alayshoo.nuo.server.ProposedChange(com.alayshoo.nuo.server.ProposedChange.Op.Delete, "event", 14, ev("Book club", "2026-12-16", "2026-12-16", calendar = "Work", allDay = true), null, emptyList()),
+                ),
+            ),
+            domain = "calendar",
+        )
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                val chats = remember { com.alayshoo.nuo.server.Chats(com.alayshoo.nuo.server.DemoChats(), scope) }
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface)) {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) {
+                        com.alayshoo.nuo.ui.chat.ProposalCard(p) {}
+                    }
+                    com.alayshoo.nuo.ui.chat.ProposalReview(p, chats, null, onClose = {})
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_500)
+            save("${theme}_30_proposal")
+        }
     }
 }

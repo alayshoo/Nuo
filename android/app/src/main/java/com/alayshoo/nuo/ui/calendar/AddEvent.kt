@@ -112,13 +112,21 @@ internal fun AddEventSheet(
     var wasOpen by rememberSaveable { mutableStateOf(false) }
     if ((draft != null) != wasOpen) { wasOpen = draft != null; if (wasOpen) opens++ }
     if (draft != null) last = draft
+    val mine = LocalCalendars.current.filter { !it.readOnly }
     var lastEditing by remember { mutableStateOf(editing) }
     if (draft != null) lastEditing = editing
     // A date or time being picked: Nuo's picker opens over the whole page, the sheets included.
     var picking by remember { mutableStateOf<PickRequest?>(null) }
     // A fresh form for each new draft, kept through a rotation.
     val form = rememberSaveable(opens, last, lastEditing?.id, saver = EventForm.Saver) {
-        lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home)
+        lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home).apply {
+            // A new one goes in the first calendar that can take it, in its colour.
+            mine.firstOrNull()?.let { calendar = it.id; tint = it.tint }
+        }
+    }
+    // Opened before the calendars came: it takes the first one once they do.
+    androidx.compose.runtime.LaunchedEffect(form, mine) {
+        if (form.calendar == 0L) mine.firstOrNull()?.let { form.calendar = it.id; form.tint = it.tint }
     }
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
@@ -152,7 +160,8 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
     var repeat by mutableStateOf(Repeat.Never)
     var rule by mutableStateOf<RepeatRule?>(null)
     var tint by mutableStateOf(EventTint.Pink)
-    var source by mutableStateOf(CalendarSource.Personal)
+    /** 0 until one is picked: a new form takes the first calendar that can take it. */
+    var calendar by mutableStateOf(0L)
     var place by mutableStateOf("")
     var reminders by mutableStateOf(listOf(30))
     var notes by mutableStateOf("")
@@ -177,7 +186,7 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
             allDay -> end.toLocalDate().atStartOfDay()
             else -> end
         },
-        allDay = allDay, tint = tint, place = if (task) null else place.trim().ifEmpty { null }, source = source,
+        allDay = allDay, tint = tint, place = if (task) null else place.trim().ifEmpty { null }, calendar = calendar,
         zone = if (task || allDay || canonical(zone.id) == canonical(home.id)) null else zone,
         repeat = repeat,
         // An end date left behind by a later start moves up to it.
@@ -190,16 +199,16 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
         fun of(e: CalEvent, home: ZoneId) = EventForm(e.inOwnZone(e.start, home), e.zone ?: home).apply {
             task = e.task; title = e.title; allDay = e.allDay
             end = if (e.task) start.plusHours(1) else e.inOwnZone(e.end, home)
-            repeat = e.repeat; rule = e.rule; tint = e.tint; source = e.source
+            repeat = e.repeat; rule = e.rule; tint = e.tint; calendar = e.calendar
             place = e.place.orEmpty(); reminders = e.reminders; notes = e.notes.orEmpty()
         }
 
         val Saver = androidx.compose.runtime.saveable.listSaver<EventForm, Any?>(
-            save = { listOf(it.task, it.title, it.allDay, it.start, it.end, it.zone, it.repeat, it.rule, it.tint, it.source, it.place, ArrayList(it.reminders), it.notes, it.choosing) },
+            save = { listOf(it.task, it.title, it.allDay, it.start, it.end, it.zone, it.repeat, it.rule, it.tint, it.calendar, it.place, ArrayList(it.reminders), it.notes, it.choosing) },
             restore = { v ->
                 EventForm(v[3] as LocalDateTime, v[5] as ZoneId).apply {
                     task = v[0] as Boolean; title = v[1] as String; allDay = v[2] as Boolean; end = v[4] as LocalDateTime
-                    repeat = v[6] as Repeat; rule = v[7] as RepeatRule?; tint = v[8] as EventTint; source = v[9] as CalendarSource
+                    repeat = v[6] as Repeat; rule = v[7] as RepeatRule?; tint = v[8] as EventTint; calendar = v[9] as Long
                     place = v[10] as String; @Suppress("UNCHECKED_CAST") run { reminders = v[11] as List<Int> }; notes = v[12] as String; choosing = v[13] as Choosing
                 }
             },
@@ -232,7 +241,9 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
                 }
             }
             Spacer(Modifier.weight(1f))
-            SheetPill("Save", primary = true, enabled = f.title.isNotBlank()) { onSave(f.event(home)) }
+            // Only into a calendar of Nuo's own that's there: a link's can't take it.
+            val into = LocalCalendars.current.any { it.id == f.calendar && !it.readOnly }
+            SheetPill("Save", primary = true, enabled = f.title.isNotBlank() && into) { onSave(f.event(home)) }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Field(f.title, { f.title = it }, if (f.task) "What needs doing?" else "Add a title", CalTitle.copy(fontSize = 26.sp, lineHeight = 34.sp), Modifier.padding(start = TextStart, end = 20.dp, top = 6.dp, bottom = 14.dp).testTag("event-title"))
@@ -278,9 +289,14 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
             }
             Divider()
             Line(R.drawable.ic_cal_month, onClick = { f.choosing = Choosing.Calendar }) {
-                Dot(f.source.tint.color)
-                Spacer(Modifier.width(12.dp))
-                Text(f.source.label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                val cal = LocalCalendars.current.firstOrNull { it.id == f.calendar }
+                if (cal == null) {
+                    Text("No calendar to add it to yet: make one from the menu", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                } else {
+                    Dot(cal.tint.color)
+                    Spacer(Modifier.width(12.dp))
+                    Text(cal.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                }
             }
             Divider()
             // Every colour at once, in a row across the middle: one tap, no list to open.
@@ -416,8 +432,9 @@ private fun Choices(f: EventForm, c: Choosing, home: ZoneId, pick: (PickRequest)
                 active = f.choosing == now,
             )
             Choosing.Calendar -> {
-                val mine = listOf(CalendarSource.Personal, CalendarSource.Work)
-                Options("Calendar", mine.map { Option(it.label, it.tint.color) }, mine.indexOf(f.source), { f.source = mine[it]; f.tint = f.source.tint; close() })
+                // Only Nuo's own calendars take new events: a link's are only read.
+                val mine = LocalCalendars.current.filter { !it.readOnly }
+                Options("Calendar", mine.map { Option(it.name, it.tint.color) }, mine.indexOfFirst { it.id == f.calendar }, { f.calendar = mine[it].id; f.tint = mine[it].tint; close() })
             }
             Choosing.Reminder -> {
                 val left = ReminderChoices.filter { it !in f.reminders }
@@ -496,7 +513,7 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
 
 /** A colour to pick: a circle, ringed and a touch bigger when it's the one. */
 @Composable
-private fun Swatch(t: EventTint, on: Boolean, onClick: () -> Unit) {
+internal fun Swatch(t: EventTint, on: Boolean, onClick: () -> Unit) {
     val ring by androidx.compose.animation.animateColorAsState(if (on) MaterialTheme.colorScheme.onSurface else Color.Transparent, label = "ring")
     val grow by androidx.compose.animation.core.animateFloatAsState(
         if (on) 1f else 0.82f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "swatch",

@@ -45,6 +45,8 @@ interface ChatBackend {
     suspend fun approve(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
     suspend fun reject(id: Long, note: String?): Proposal = throw ServerError(404, "proposal_not_found", null)
     suspend fun revertRecord(id: Long): Unit = throw ServerError(404, "record_not_found", null)
+    /** Undoes what an approved calendar proposal did. */
+    suspend fun revertCalendarRecord(id: Long): Unit = throw ServerError(404, "record_not_found", null)
 }
 
 /** Nuo's memories, as the memories page lists them. */
@@ -157,7 +159,12 @@ class Chats(
     private val parent: CoroutineScope,
     /** An approved or reverted proposal changed the ledger: fetch it again. */
     private val onLedgerChanged: () -> Unit = {},
+    /** An approved or reverted proposal changed the calendar: read it again. */
+    private val onCalendarChanged: () -> Unit = {},
 ) {
+    /** The data [p] changes was changed: what shows it fetches it again. */
+    private fun changed(p: Proposal) = if (p.domain == "calendar") onCalendarChanged() else onLedgerChanged()
+
     var list: ChatListState by mutableStateOf(ChatListState.Loading)
         private set
 
@@ -596,7 +603,7 @@ class Chats(
         // All of it in this scope: the review closing midway still leaves the chat and the ledger right.
         return attempt {
             orRecheck(p.id) { if (approve) backend.approve(p.id) else backend.reject(p.id, note?.trim()?.ifEmpty { null }) }
-                .also { keepProposal(it); if (it.status == Proposal.Status.Applied) onLedgerChanged() }
+                .also { keepProposal(it); if (it.status == Proposal.Status.Applied) changed(it) }
         }
     }
 
@@ -606,12 +613,12 @@ class Chats(
         return attempt {
             orRecheck(p.id) {
                 try {
-                    backend.revertRecord(record)
+                    if (p.domain == "calendar") backend.revertCalendarRecord(record) else backend.revertRecord(record)
                 } catch (e: ServerError) {
                     if (e.code != "already_reverted") throw e
                 }
             }
-            onLedgerChanged()
+            changed(p)
             quietly { backend.proposal(p.id) }?.also(::keepProposal) ?: p.copy(status = Proposal.Status.Reverted).also(::keepProposal)
         }
     }
@@ -633,7 +640,7 @@ class Chats(
         if (gen != generation) return p
         val was = exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } }?.status
         keepProposal(p)
-        if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) onLedgerChanged()
+        if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) changed(p)
         return p
     }
 

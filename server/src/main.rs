@@ -147,6 +147,13 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
             Err(e) => tracing::warn!(error = %e, "exchange rates off: client could not start"),
         }
     }
+    match nuo_server::calendar::links::Links::new() {
+        Ok(links) => {
+            tokio::spawn(links.clone().run(vaults.clone()));
+            state = state.with_links(links);
+        }
+        Err(e) => tracing::warn!(error = %e, "calendar links off: client could not start"),
+    }
     let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)
@@ -174,6 +181,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     tools.register(Arc::new(FinanceQuery));
     tools.register(Arc::new(ProposeChanges));
     memory_tools::register(&mut tools);
+    nuo_server::agent::calendar_tools::register(&mut tools);
     search_tools::register(&mut tools);
     skill_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {

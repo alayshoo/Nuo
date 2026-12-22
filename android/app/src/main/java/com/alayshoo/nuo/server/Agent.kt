@@ -114,6 +114,8 @@ data class Proposal(
     val createdAt: Long,
     val decidedAt: Long?,
     val view: ProposalView,
+    /** "finance" or "calendar": the data it changes. */
+    val domain: String = "finance",
 ) {
     enum class Status { Pending, Applying, Applied, Rejected, Failed, Reverted;
         companion object {
@@ -240,6 +242,7 @@ object AgentJson {
             o.strOrNull("summary").orEmpty(), Proposal.Status.of(o.strOrNull("status")), o.strOrNull("note"),
             o.longOrNull("record_id"), o.longOrNull("created_at") ?: 0, o.longOrNull("decided_at"),
             view(o["view"] as? JsonObject ?: JsonObject(emptyMap())),
+            o.strOrNull("domain") ?: "finance",
         )
     }
 

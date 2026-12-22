@@ -284,7 +284,7 @@ impl Tool for ProposeChanges {
             ctx.proposals.push(Proposed {
                 call_id: ctx.call_id.clone(),
                 summary: summary.clone(),
-                changes: checked,
+                changes: crate::proposals::Batch::Finance(checked),
                 view,
             });
             Ok(json!({
