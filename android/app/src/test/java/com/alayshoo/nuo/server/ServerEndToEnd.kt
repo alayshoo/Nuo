@@ -181,6 +181,38 @@ class ServerEndToEnd {
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 
+        // The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import.
+        assertEquals("Europe/Lisbon", api.updateSettings(mapOf("time_zone" to "Europe/Lisbon")).timeZone)
+        val work = api.createCalendar("E2E work", "teal")
+        val day = java.time.LocalDate.of(2027, 3, 1)
+        val standup = com.alayshoo.nuo.ui.calendar.CalEvent(
+            0, "Stand-up", day.atTime(9, 30), day.atTime(9, 45), calendar = work.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
+            repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
+        )
+        val id = api.createEvent(CalendarJson.eventJson(standup, work.tint))
+        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = block(api) }
+        val weeks = backend.occurrences(day, day.plusDays(20)) { if (it == work.id) work.tint else null }
+        assertEquals(3, weeks.size)
+        assertTrue(weeks.all { it.eventId == id && it.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Weekly && it.event.reminders == listOf(10) })
+        assertEquals(day.atTime(9, 30), weeks[1].firstStart)
+        // The second week moved half an hour later moves the series from its first start.
+        val second = weeks[1].event
+        val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
+        backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint)
+        assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
+        // Only the changed field goes: the patch for a tick is just done.
+        assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)
+        val ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:E2E club\r\nBEGIN:VEVENT\r\nUID:e2e-1\r\nDTSTART:20270305T180000Z\r\nDTEND:20270305T190000Z\r\nSUMMARY:Climbing\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        val club = api.importCalendar(ics, null, "", "sage")
+        assertEquals("E2E club", club.name)
+        assertEquals(1, club.count)
+        assertEquals("Climbing", backend.occurrences(day.plusDays(4), day.plusDays(4)) { null }.single().event.title)
+        assertTrue(api.changeCalendar(club.id, hidden = true).hidden)
+        api.deleteCalendar(club.id)
+        api.deleteEvent(id)
+        api.deleteCalendar(work.id)
+        assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
+
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
         kotlinx.coroutines.delay(1_500)
         val old = api.token

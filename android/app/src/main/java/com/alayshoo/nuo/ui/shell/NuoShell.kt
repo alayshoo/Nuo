@@ -98,7 +98,6 @@ import com.alayshoo.nuo.ui.calendar.CalendarTab
 import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.local
-import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
 import com.alayshoo.nuo.ui.health.HealthWidget
@@ -196,18 +195,10 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
-    val calendarEvents = rememberSaveable(
-        saver = androidx.compose.runtime.saveable.listSaver(
-            save = { ArrayList<CalEvent>(it) },
-            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
-        ),
-    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
-    val calendarList = rememberSaveable(
-        saver = androidx.compose.runtime.saveable.listSaver(
-            save = { ArrayList<com.alayshoo.nuo.ui.calendar.Cal>(it) },
-            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
-        ),
-    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.calendars(clock.millis()).toTypedArray()) }
+    // The calendars and events, from the server (or memory, for a demo); opened on today.
+    val calendars = session.calendar
+    val calendarList = calendars.calendars
+    androidx.compose.runtime.LaunchedEffect(calendars) { calendars.open(today, clock.millis()) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
     // The file picker for an .ics import: what it hands back is read here and given to whoever asked.
     val pickContext = LocalContext.current
@@ -223,11 +214,9 @@ private fun Shell(
         }
         onPicked?.invoke(picked); onPicked = null
     }
-    val calendars = remember(calendarList) {
-        com.alayshoo.nuo.ui.calendar.PhoneCalendars(calendarList, clock::millis) { done ->
-            onPicked = done
-            icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
-        }
+    calendars.chooser = { done ->
+        onPicked = done
+        icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
     }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
@@ -459,12 +448,13 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendarEvents.filter { e -> calendarList.none { it.id == e.calendar && it.hidden } && calendarList.any { it.id == e.calendar } }.map { it.local(clock.zone) },
+                            events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onAdd = { e -> calendarEvents.indexOfFirst { it.id == e.id }.let { i -> if (i >= 0) calendarEvents[i] = e else calendarEvents += e } },
-                            onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
-                            onToggle = { t -> calendarEvents.indexOfFirst { it.id == t.id }.takeIf { it >= 0 }?.let { i -> calendarEvents[i] = calendarEvents[i].copy(done = !calendarEvents[i].done) } },
+                            onAdd = calendars::save,
+                            onDelete = calendars::delete,
+                            onToggle = calendars::toggle,
+                            onFocus = calendars::near,
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),
@@ -664,8 +654,9 @@ private fun Shell(
                         view = calendarView,
                         onView = { calendarView = it; setMenu(false) },
                         calendars = calendarList,
-                        onToggle = calendars::toggle,
+                        onToggle = calendars::toggleHidden,
                         onManage = { calendarsOpen = true; setMenu(false) },
+                        notice = calendars.notice,
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

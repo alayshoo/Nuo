@@ -64,6 +64,8 @@ fun CalendarDrawer(
     /** Opens the calendars page, to add, change or remove one. */
     onManage: () -> Unit,
     modifier: Modifier = Modifier,
+    /** A fetch or change that didn't work, in words for the user. */
+    notice: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
@@ -89,6 +91,12 @@ fun CalendarDrawer(
                     Text(v.label, style = TileTitle, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1)
                 }
             }
+        }
+        if (notice != null) {
+            Text(
+                notice, style = MaterialTheme.typography.bodyMedium, color = colors.error,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 16.dp),
+            )
         }
         Text(
             "Calendars", style = LabelStyle, color = colors.primary,

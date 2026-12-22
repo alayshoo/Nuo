@@ -81,6 +81,8 @@ class Session(
     var authenticate: suspend (title: String) -> Boolean = { true },
     /** The last ledger fetched, kept on the phone so the Finance tab opens on it at once. */
     private val cache: LedgerCache = MemoryLedgerCache(),
+    /** The phone's time zone, as an IANA name. */
+    private val phoneZone: () -> String = { java.time.ZoneId.systemDefault().id },
 ) {
     var phase: Phase by mutableStateOf(Phase.Starting)
         private set
@@ -300,6 +302,7 @@ class Session(
         settingsError = null
         busy = false
         chats.reset()
+        calendar.reset()
     }
 
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
@@ -312,7 +315,12 @@ class Session(
         settingsError = null
         scope.launch {
             try {
-                val s = server { it.settings() }
+                var s = server { it.settings() }
+                // Nuo reads the calendar in the phone's time zone: the server learns it, and again after a move.
+                val zone = phoneZone()
+                if (s.timeZoneSupported && s.timeZone != zone && gen == generation) {
+                    s = runCatching { server { it.updateSettings(mapOf("time_zone" to zone)) } }.getOrDefault(s)
+                }
                 if (gen == generation) settings = s
             } catch (e: SignedOut) {
             } catch (e: Exception) {
@@ -917,9 +925,21 @@ class Session(
             override suspend fun approve(id: Long) = server { it.approveProposal(id) }
             override suspend fun reject(id: Long, note: String?) = server { it.rejectProposal(id, note) }
             override suspend fun revertRecord(id: Long) = server { it.revertRecord(id) }
+            override suspend fun revertCalendarRecord(id: Long) = server { it.revertCalendarRecord(id) }
         },
         scope,
         onLedgerChanged = { refresh() },
+        onCalendarChanged = { calendar.reload() },
+    )
+        private set
+
+    /** The Calendar tab's calendars and events, from the server's calendar vault. */
+    var calendar: CalendarStore = CalendarStore(
+        object : ServerCalendarBackend() {
+            override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
+        },
+        scope,
+        { describe(it) },
     )
         private set
 
@@ -945,6 +965,11 @@ class Session(
             this.models = ModelsState.Loaded(models)
             demoMode = true
             sync = LedgerSync.Synced
+            calendar = CalendarStore(
+                MemoryCalendarBackend { today, now -> com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now) to com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today) },
+                scope,
+                ::describe,
+            )
             if (chats != null) {
                 this.chats = Chats(chats, scope)
                 this.chats.refreshList()
@@ -981,6 +1006,9 @@ class Session(
                 "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
+                "invalid_calendar" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+                "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
+                "calendar_not_found" -> "That isn't on the server any more."
                 "locked" -> "The server is locked."
                 // No error code: the server has no such route, so it's older than the app.
                 "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."

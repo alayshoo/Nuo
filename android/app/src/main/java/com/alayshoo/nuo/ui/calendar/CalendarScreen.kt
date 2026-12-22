@@ -180,6 +180,8 @@ fun CalendarTab(
     /** A task ticked or unticked. */
     onToggle: (CalEvent) -> Unit,
     onOpenMenu: () -> Unit,
+    /** The day the views have moved to, so events around it can be fetched. */
+    onFocus: (LocalDate) -> Unit = {},
     today: LocalDate,
     now: LocalTime,
     /** The phone's time zone: new events start in it. */
@@ -199,6 +201,7 @@ fun CalendarTab(
     var shownView by rememberSaveable { mutableStateOf(view) }
     if (shownView != view) { anchor = focus; shownView = view }
     val focused = LocalDate.ofEpochDay(focus)
+    androidx.compose.runtime.LaunchedEffect(focus) { onFocus(focused) }
     val shown = events.firstOrNull { it.id == opened }
 
     fun switchTo(v: CalendarView, at: LocalDate) {

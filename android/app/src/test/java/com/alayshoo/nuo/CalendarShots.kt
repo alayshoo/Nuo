@@ -1,6 +1,9 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -375,5 +378,53 @@ class CalendarShots {
         compose.onAllNodesWithText("Train to Porto")[0].performClick()
         advance(1_500)
         save("light_28_link_event")
+    }
+
+    /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
+    @Test
+    fun proposal() {
+        fun j(v: String?): kotlinx.serialization.json.JsonElement = v?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull
+        fun ev(title: String, start: String, end: String, calendar: String = "Personal", place: String? = null, repeat: String? = null, kind: String = "event", allDay: Boolean = false, reminders: String? = null) = mapOf(
+            "title" to j(title), "calendar" to j(calendar), "kind" to j(kind), "all_day" to kotlinx.serialization.json.JsonPrimitive(allDay),
+            "start" to j(start), "end" to j(end), "zone" to j(null), "place" to j(place), "notes" to j(null), "repeat" to j(repeat), "reminders" to j(reminders),
+        )
+        val op = com.alayshoo.nuo.server.ProposedChange.Op.entries
+        val p = com.alayshoo.nuo.server.Proposal(
+            7, 1, 1, "Your climbing sessions and the dentist moved", com.alayshoo.nuo.server.Proposal.Status.Pending, null, null, 0, null,
+            com.alayshoo.nuo.server.ProposalView(
+                2, 1, 1, emptyList(), emptyList(),
+                listOf(
+                    com.alayshoo.nuo.server.ProposedChange(op[0], "event", null, null, ev("Climbing", "2027-01-05T19:00", "2027-01-05T21:00", place = "Bloco", repeat = "every week on Tue, Thu", reminders = "1 hour before"), emptyList()),
+                    com.alayshoo.nuo.server.ProposedChange(op[0], "event", null, null, ev("Renew passport", "2027-01-08T10:00", "2027-01-08T10:00", kind = "task"), emptyList()),
+                    com.alayshoo.nuo.server.ProposedChange(
+                        com.alayshoo.nuo.server.ProposedChange.Op.Update, "event", 12,
+                        ev("Dentist", "2026-12-17T09:00", "2026-12-17T10:00", place = "Clínica Sousa"),
+                        ev("Dentist", "2026-12-18T15:30", "2026-12-18T16:30", place = "Clínica Sousa"),
+                        listOf("end", "start"),
+                    ),
+                    com.alayshoo.nuo.server.ProposedChange(com.alayshoo.nuo.server.ProposedChange.Op.Delete, "event", 14, ev("Book club", "2026-12-16", "2026-12-16", calendar = "Work", allDay = true), null, emptyList()),
+                ),
+            ),
+            domain = "calendar",
+        )
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                val chats = remember { com.alayshoo.nuo.server.Chats(com.alayshoo.nuo.server.DemoChats(), scope) }
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface)) {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) {
+                        com.alayshoo.nuo.ui.chat.ProposalCard(p) {}
+                    }
+                    com.alayshoo.nuo.ui.chat.ProposalReview(p, chats, null, onClose = {})
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_500)
+            save("${theme}_30_proposal")
+        }
     }
 }

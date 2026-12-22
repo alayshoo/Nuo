@@ -136,11 +136,11 @@ internal fun ProposalCard(p: Proposal, onReview: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_records), null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
+                Icon(painterResource(if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Nuo proposes changes", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Text(if (p.domain == "calendar") "Nuo proposes calendar changes" else "Nuo proposes changes", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Text(p.summary, style = CardTitle, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
@@ -313,7 +313,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
 }
 
 private const val GroupCap = 8
-private val EntityOrder = listOf("transaction", "snapshot", "product", "institution", "asset_class", "category", "goal", "goal_source")
+private val EntityOrder = listOf("event", "transaction", "snapshot", "product", "institution", "asset_class", "category", "goal", "goal_source")
 
 private fun opWord(op: ProposedChange.Op) = when (op) {
     ProposedChange.Op.Create -> "new"
@@ -323,6 +323,7 @@ private fun opWord(op: ProposedChange.Op) = when (op) {
 
 private fun entityTitle(entity: String, n: Int): String = when (entity) {
     "transaction" -> if (n == 1) "Transaction" else "Transactions"
+    "event" -> if (n == 1) "Event" else "Events"
     "snapshot" -> if (n == 1) "Balance" else "Balances"
     "product" -> if (n == 1) "Account" else "Accounts"
     "institution" -> if (n == 1) "Institution" else "Institutions"
@@ -582,6 +583,7 @@ private fun NoteField(note: String, onNote: (String) -> Unit) {
 
 private fun title(entity: String, r: Map<String, kotlinx.serialization.json.JsonElement>): String = when (entity) {
     "transaction" -> r.text("description") ?: "Transaction"
+    "event" -> r.text("title") ?: "Event"
     "snapshot" -> r.text("product")?.let { "$it balance" } ?: "Balance"
     "goal_source" -> r.text("product")?.let { p -> r.text("goal")?.let { "$p towards $it" } ?: p } ?: "Money for a goal"
     else -> r.text("name") ?: r.text("full_name") ?: entityTitle(entity, 1)
@@ -590,6 +592,7 @@ private fun title(entity: String, r: Map<String, kotlinx.serialization.json.Json
 private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.JsonElement>): String? = listOfNotNull(
     *when (entity) {
         "transaction" -> arrayOf(path(r.text("parent_category"), r.text("category")) ?: r.text("kind")?.let(::plainWord), r.text("product"), r.text("date")?.let(::day))
+        "event" -> arrayOf(r.text("calendar"), eventWhen(r), r.text("place"), r.text("repeat")?.replaceFirstChar { it.uppercase() })
         "snapshot" -> arrayOf(r.text("institution"), r.text("date")?.let(::day), r.text("quantity")?.let { "$it units" })
         "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (truthy(r.text("is_liability"))) "Liability" else null)
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
@@ -614,6 +617,7 @@ private fun edits(c: ProposedChange): List<Triple<String, String, String>> {
     val b = c.before.orEmpty()
     val a = c.after.orEmpty()
     val fields = c.changed.ifEmpty { a.keys.filter { b[it] != a[it] } }
+    if (c.entity == "event") return eventEdits(fields, b, a)
     return buildList {
         if ("category" in fields || "parent_category" in fields) {
             add(Triple("Category", path(b.text("parent_category"), b.text("category")) ?: "None", path(a.text("parent_category"), a.text("category")) ?: "None"))
@@ -680,3 +684,58 @@ internal fun money(v: BigDecimal?, currency: String?): String {
 
 /** SQLite booleans arrive as 0/1; accept true too. */
 private fun truthy(v: String?): Boolean = v == "1" || v == "true"
+
+// Calendar events.
+
+private val EventDay = DateTimeFormatter.ofPattern("EEE d MMM", Locale.UK)
+private val EventTime = DateTimeFormatter.ofPattern("H:mm", Locale.UK)
+
+/** "Fri 18 Dec, 10:00 – 11:00", "Fri 18 – Sun 20 Dec", "Task, due Fri 18 Dec 11:00", with its zone when it has one. */
+private fun eventWhen(r: Map<String, kotlinx.serialization.json.JsonElement>): String? {
+    val start = r.text("start") ?: return null
+    val end = r.text("end") ?: start
+    val allDay = truthy(r.text("all_day"))
+    val task = r.text("kind") == "task"
+    val text = runCatching {
+        if (allDay) {
+            val a = LocalDate.parse(start)
+            val b = LocalDate.parse(end)
+            if (a == b) EventDay.format(a) else "${EventDay.format(a)} – ${EventDay.format(b)}"
+        } else {
+            val a = java.time.LocalDateTime.parse(start)
+            val b = java.time.LocalDateTime.parse(end)
+            when {
+                task || a == b -> "${EventDay.format(a)}, ${EventTime.format(a)}"
+                a.toLocalDate() == b.toLocalDate() -> "${EventDay.format(a)}, ${EventTime.format(a)} – ${EventTime.format(b)}"
+                else -> "${EventDay.format(a)} ${EventTime.format(a)} – ${EventDay.format(b)} ${EventTime.format(b)}"
+            }
+        }
+    }.getOrDefault(start)
+    val zone = r.text("zone")?.let { " (${it.substringAfterLast('/').replace('_', ' ')} time)" }.orEmpty()
+    return (if (task) "Due $text" else text) + zone
+}
+
+/** An event's edits: its times read as one line, a task's tick as words. */
+private fun eventEdits(
+    fields: List<String>,
+    b: Map<String, kotlinx.serialization.json.JsonElement>,
+    a: Map<String, kotlinx.serialization.json.JsonElement>,
+): List<Triple<String, String, String>> = buildList {
+    if (fields.any { it in setOf("start", "end", "all_day", "zone") }) add(Triple("When", eventWhen(b) ?: "None", eventWhen(a) ?: "None"))
+    fields.filter { it !in setOf("start", "end", "all_day", "zone") }.forEach { f ->
+        val label = when (f) {
+            "kind" -> "Kind"
+            "done" -> "Done"
+            "repeat" -> "Repeats"
+            "reminders" -> "Notifications"
+            else -> fieldName(f)
+        }
+        fun v(r: Map<String, kotlinx.serialization.json.JsonElement>) = when (f) {
+            "done" -> if (truthy(r.text(f))) "Done" else "Not done"
+            "kind" -> plainWord(r.text(f) ?: "event")
+            "repeat" -> r.text(f)?.replaceFirstChar { it.uppercase() } ?: "Doesn't repeat"
+            else -> r.text(f) ?: "None"
+        }
+        add(Triple(label, v(b), v(a)))
+    }
+}

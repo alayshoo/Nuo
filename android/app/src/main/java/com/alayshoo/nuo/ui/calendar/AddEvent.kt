@@ -112,13 +112,17 @@ internal fun AddEventSheet(
     var wasOpen by rememberSaveable { mutableStateOf(false) }
     if ((draft != null) != wasOpen) { wasOpen = draft != null; if (wasOpen) opens++ }
     if (draft != null) last = draft
+    val mine = LocalCalendars.current.filter { !it.readOnly }
     var lastEditing by remember { mutableStateOf(editing) }
     if (draft != null) lastEditing = editing
     // A date or time being picked: Nuo's picker opens over the whole page, the sheets included.
     var picking by remember { mutableStateOf<PickRequest?>(null) }
     // A fresh form for each new draft, kept through a rotation.
     val form = rememberSaveable(opens, last, lastEditing?.id, saver = EventForm.Saver) {
-        lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home)
+        lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home).apply {
+            // A new one goes in the first calendar that can take it, in its colour.
+            mine.firstOrNull()?.let { calendar = it.id; tint = it.tint }
+        }
     }
     val open = draft != null
     val listing = open && form.choosing != Choosing.None
