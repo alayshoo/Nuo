@@ -269,6 +269,11 @@ pub fn apply(
         e => ApplyError::Stale(format!("change {}: {e}", n + 1)),
     };
     let mut ops = Vec::with_capacity(changes.len());
+    // What each event read as before this batch touched it: a change later in the
+    // batch was seen against that, not against what an earlier change made of it.
+    let mut first_seen: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    // Moved occurrences deleted with their series.
+    let mut swept: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for (n, ch) in changes.iter().enumerate() {
         match ch {
             Change::Create { event } => {
@@ -282,7 +287,7 @@ pub fn apply(
             }
             Change::Update { id, set, seen } => {
                 let before = super::own_event(&tx, *id).map_err(|e| stale(n, e))?;
-                if seen.is_some_and(|s| s != before.updated_at) {
+                if seen.is_some_and(|s| s != *first_seen.get(id).unwrap_or(&before.updated_at)) {
                     return Err(ApplyError::Stale(format!(
                         "change {}: {} was changed since",
                         n + 1,
@@ -294,14 +299,19 @@ pub fn apply(
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                 }
                 super::update(&tx, *id, &e, now)?;
+                first_seen.entry(*id).or_insert(before.updated_at);
                 ops.push(Op {
                     before: Some(before),
                     after: Some(super::event(&tx, *id).map_err(|e| stale(n, e))?),
                 });
             }
             Change::Delete { id, seen } => {
+                // Gone already with its series, earlier in this batch: nothing left to do.
+                if swept.contains(id) {
+                    continue;
+                }
                 let before = super::own_event(&tx, *id).map_err(|e| stale(n, e))?;
-                if seen.is_some_and(|s| s != before.updated_at) {
+                if seen.is_some_and(|s| s != *first_seen.get(id).unwrap_or(&before.updated_at)) {
                     return Err(ApplyError::Stale(format!(
                         "change {}: {} was changed since",
                         n + 1,
@@ -315,6 +325,10 @@ pub fn apply(
                     .collect::<Result<_, _>>()?;
                 // A moved occurrence going leaves its slot skipped, and the series says so.
                 let series = super::skip_slot_of(&tx, &before, now)?;
+                if let Some((was, _)) = &series {
+                    first_seen.entry(was.id).or_insert(was.updated_at);
+                }
+                swept.extend(moved.iter().map(|m| m.id));
                 tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
                 tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
                 ops.push(Op {
@@ -404,8 +418,13 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
     let tx = c.unchecked_transaction()?;
     // Last first: a deleted event's moved occurrences come back after it.
     let mut restores = Vec::new();
+    // Only an event's last change in the record says how it should be now:
+    // one changed and then deleted by the same proposal is meant to be gone.
+    let mut last_seen = std::collections::HashSet::new();
     for op in ops.iter().rev() {
-        if let Some(after) = &op.after {
+        let id = op.after.as_ref().or(op.before.as_ref()).map(|e| e.id);
+        let last = id.is_some_and(|id| last_seen.insert(id));
+        if let Some(after) = op.after.as_ref().filter(|_| last) {
             let now_is = super::event(&tx, after.id).ok();
             match now_is {
                 Some(e) if e.updated_at == after.updated_at => {}
@@ -457,8 +476,8 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                         }
                     }
                 }
-                // Its calendar may have gone since.
-                if super::calendar(&tx, before.calendar).is_err() {
+                // Its calendar may have gone since, or been made again as a link's.
+                if super::calendar(&tx, before.calendar).map_or(true, |c| c.read_only) {
                     return Err(RevertError::Conflict(format!(
                         "the calendar {} was in was removed since",
                         before.title
@@ -625,6 +644,65 @@ mod tests {
         revert(&c, record, 3).unwrap();
         assert_eq!(shown(&c), ["2026-12-15T19:00"]);
         assert!(super::super::event(&c, gym.id).unwrap().exdates.is_empty());
+    }
+
+    #[test]
+    fn a_moved_occurrence_and_its_series_go_together_in_either_order() {
+        for series_first in [false, true] {
+            let c = db();
+            let cal = own(&c, "Personal");
+            let gym = super::super::create_event(
+                &c,
+                crate::calendar::EventInput {
+                    rule: Some(serde_json::from_value(json!({"freq": "weekly"})).unwrap()),
+                    ..input(cal, "Gym", "2026-12-01T07:30")
+                },
+                1,
+            )
+            .unwrap();
+            let moved =
+                super::super::create_event(&c, input(cal, "Gym", "2026-12-15T19:00"), 1).unwrap();
+            c.execute(
+                "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-15T07:30' WHERE id = ?2",
+                params![gym.id, moved.id],
+            )
+            .unwrap();
+            let (a, b) = (
+                json!({"op": "delete", "id": gym.id}),
+                json!({"op": "delete", "id": moved.id}),
+            );
+            let list = if series_first {
+                json!([a, b])
+            } else {
+                json!([b, a])
+            };
+            let (batch, _) = preview(&c, changes(list)).unwrap();
+            let record = apply(&c, 1, Some(1), "x", &batch, 2).unwrap();
+            assert!(super::super::event(&c, gym.id).is_err());
+            assert!(super::super::event(&c, moved.id).is_err());
+            revert(&c, record, 3).unwrap();
+            let back = super::super::event(&c, gym.id).unwrap();
+            assert!(
+                back.exdates.is_empty(),
+                "{series_first}: {:?}",
+                back.exdates
+            );
+            assert_eq!(
+                super::super::event(&c, moved.id).unwrap().recurrence_of,
+                Some(gym.id)
+            );
+            // A rename after the moved one went is seen against the series as it was.
+            let (batch, _) = preview(
+                &c,
+                changes(json!([
+                    {"op": "delete", "id": moved.id},
+                    {"op": "update", "id": gym.id, "set": {"title": "Run"}},
+                ])),
+            )
+            .unwrap();
+            apply(&c, 2, Some(1), "y", &batch, 4).unwrap();
+            assert_eq!(super::super::event(&c, gym.id).unwrap().title, "Run");
+        }
     }
 
     #[test]

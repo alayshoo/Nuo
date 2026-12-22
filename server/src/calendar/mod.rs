@@ -27,8 +27,9 @@ pub use recur::Rule;
 /// Applied in order by the vault; never edit one that has shipped, add a new one.
 pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    // AUTOINCREMENT: a record names the calendar its events were in, so ids are never reused.
     "CREATE TABLE calendars (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         tint TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('own', 'link')),
