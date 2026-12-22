@@ -150,15 +150,9 @@ pub fn store(
             continue;
         }
         let Some(master) = masters.get(&item.uid) else {
-            // A moved occurrence of nothing: an event of its own.
-            put(
-                &tx,
-                Event {
-                    recurrence_id: None,
-                    ..to_event(item, calendar, now)
-                },
-                &mut done,
-            )?;
+            // A moved occurrence of nothing: an event of its own, still keyed by the
+            // occurrence it moved, so two of one UID stay two from one fetch to the next.
+            put(&tx, to_event(item, calendar, now), &mut done)?;
             continue;
         };
         let e = Event {
@@ -168,14 +162,18 @@ pub fn store(
         put(&tx, e, &mut done)?;
     }
     if replace {
+        // Every row not kept, read afresh: two rows of one key would be one in `existing`.
         // Overrides first: they point at the events they override.
-        let mut gone: Vec<&Event> = existing
-            .values()
-            .filter(|e| !kept.contains(&e.id))
+        let mut gone: Vec<(i64, bool)> = tx
+            .prepare("SELECT id, recurrence_of IS NULL FROM events WHERE calendar_id = ?1")?
+            .query_map([calendar], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(id, _)| !kept.contains(id))
             .collect();
-        gone.sort_by_key(|e| e.recurrence_of.is_none());
-        for e in gone {
-            tx.execute("DELETE FROM events WHERE id = ?1", [e.id])?;
+        gone.sort_by_key(|(_, master)| *master);
+        for (id, _) in gone {
+            tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
             done.removed += 1;
         }
     }

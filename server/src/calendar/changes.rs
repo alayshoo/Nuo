@@ -336,10 +336,17 @@ pub fn apply(
 }
 
 /// The record a proposal was applied as, if it was, and whether it was undone since.
-pub fn record_of_proposal(c: &Connection, proposal: i64) -> rusqlite::Result<Option<(i64, bool)>> {
+/// Matched on its conversation and summary too: a chat vault made anew counts its proposals from 1 again.
+pub fn record_of_proposal(
+    c: &Connection,
+    proposal: i64,
+    conversation: i64,
+    summary: &str,
+) -> rusqlite::Result<Option<(i64, bool)>> {
     c.query_row(
-        "SELECT id, reverted_at IS NOT NULL FROM records WHERE proposal_id = ?1 ORDER BY id DESC LIMIT 1",
-        [proposal],
+        "SELECT id, reverted_at IS NOT NULL FROM records
+         WHERE proposal_id = ?1 AND conversation_id = ?2 AND summary = ?3 ORDER BY id DESC LIMIT 1",
+        params![proposal, conversation, summary],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
@@ -413,7 +420,30 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [after.id])?;
                 tx.execute("DELETE FROM events WHERE id = ?1", [after.id])?;
             }
-            (Some(before), _) => restores.push(before.clone()),
+            (Some(before), after) => {
+                // A series moved back takes its moved occurrences back with it.
+                if let Some(after) = after
+                    && before.rule.is_some()
+                    && before.all_day == after.all_day
+                    && before.start != after.start
+                {
+                    super::shift_overrides(
+                        &tx,
+                        after.id,
+                        &after.start,
+                        &before.start,
+                        before.all_day,
+                    )?;
+                }
+                // Its calendar may have gone since.
+                if super::calendar(&tx, before.calendar).is_err() {
+                    return Err(RevertError::Conflict(format!(
+                        "the calendar {} was in was removed since",
+                        before.title
+                    )));
+                }
+                restores.push(before.clone())
+            }
             (None, None) => {}
         }
     }
@@ -474,7 +504,7 @@ mod tests {
         );
         assert_eq!(
             view["changes"][0]["after"]["repeat"],
-            "every week on TU, TH"
+            "every week on Tue, Thu"
         );
         assert_eq!(view["changes"][1]["changed"], json!(["end", "start"]));
         let record = apply(&c, 7, Some(3), "Gym, dentist moved, no haircut", &batch, 2).unwrap();
@@ -483,7 +513,15 @@ mod tests {
             "2026-12-18T10:00"
         );
         assert!(super::super::event(&c, haircut.id).is_err());
-        assert_eq!(record_of_proposal(&c, 7).unwrap(), Some((record, false)));
+        assert_eq!(
+            record_of_proposal(&c, 7, 3, "Gym, dentist moved, no haircut").unwrap(),
+            Some((record, false))
+        );
+        // A proposal 7 of a chat vault made anew isn't this one.
+        assert_eq!(
+            record_of_proposal(&c, 7, 1, "Something else").unwrap(),
+            None
+        );
         assert_eq!(revert(&c, record, 3).unwrap(), Some(7));
         assert_eq!(
             super::super::event(&c, dentist.id).unwrap().start,

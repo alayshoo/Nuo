@@ -229,7 +229,8 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/calendar/import",
             post(cal_import).layer(DefaultBodyLimit::max(
-                crate::calendar::ics::MAX_BYTES + 64 * 1024,
+                // JSON escapes each line break (\r\n → 4 bytes) and more: room for twice the file.
+                crate::calendar::ics::MAX_BYTES * 2 + 64 * 1024,
             )),
         )
         .route(
@@ -1832,7 +1833,7 @@ async fn approve_proposal(
         proposals::Batch::Calendar(batch) => {
             use crate::calendar::changes as cal;
             vault_db(&state, Domain::Calendar, move |c| {
-                if let Some(found) = cal::record_of_proposal(c, id)? {
+                if let Some(found) = cal::record_of_proposal(c, id, chat_id, &summary)? {
                     return Ok(Ok(found));
                 }
                 match cal::apply(c, id, Some(chat_id), &summary, &batch, now) {

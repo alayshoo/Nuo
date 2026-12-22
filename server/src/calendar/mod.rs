@@ -78,6 +78,12 @@ pub const MIGRATIONS: &[&str] = &[
         reverted_at INTEGER
     );
     CREATE INDEX records_proposal ON records(proposal_id)",
+    // A calendar to start with, so the first event, the user's or Nuo's, has somewhere to go.
+    // Records count from a billion, so their ids never meet the finance vault's: an app from
+    // before calendars sends every undo there.
+    "INSERT INTO calendars (name, tint, kind, position, created_at, updated_at)
+        VALUES ('Personal', 'pink', 'own', 1, CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT INTO sqlite_sequence (name, seq) VALUES ('records', 1000000000)",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -689,7 +695,69 @@ pub fn insert(
     Ok(c.last_insert_rowid())
 }
 
+/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`.
+fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
+    if all_day {
+        match (parse_day(s), parse_day(from), parse_day(to)) {
+            (Some(s), Some(a), Some(b)) => fmt_day(s + (b - a)),
+            _ => s.to_string(),
+        }
+    } else {
+        match (parse_local(s), parse_local(from), parse_local(to)) {
+            (Some(s), Some(a), Some(b)) => fmt_local(s + (b - a)),
+            _ => s.to_string(),
+        }
+    }
+}
+
+/// A repeating event's start moved from `from` to `to`: the occurrences its
+/// moved ones replace move with it, so they still replace the same ones.
+pub(crate) fn shift_overrides(
+    c: &Connection,
+    id: i64,
+    from: &str,
+    to: &str,
+    all_day: bool,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = c
+        .prepare("SELECT id, recurrence_id FROM events WHERE recurrence_of = ?1 AND recurrence_id IS NOT NULL")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (o, rid) in rows {
+        c.execute(
+            "UPDATE events SET recurrence_id = ?2 WHERE id = ?1",
+            params![o, shifted(&rid, from, to, all_day)],
+        )?;
+    }
+    Ok(())
+}
+
+/// Changes an event in place. A repeating one whose start moves takes its
+/// skipped days and moved occurrences with it.
 pub fn update(c: &Connection, id: i64, e: &Checked, now: i64) -> rusqlite::Result<()> {
+    let was: Option<(String, bool, bool, String)> = c
+        .query_row(
+            "SELECT start, all_day, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((from, all_day, repeats, exdates)) = was
+        && repeats
+        && all_day == e.all_day
+        && from != e.start
+    {
+        let days: Vec<String> = serde_json::from_str(&exdates).unwrap_or_default();
+        let days: Vec<String> = days
+            .iter()
+            .map(|d| shifted(d, &from, &e.start, all_day))
+            .collect();
+        c.execute(
+            "UPDATE events SET exdates = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(&days).expect("serializable")],
+        )?;
+        shift_overrides(c, id, &from, &e.start, all_day)?;
+    }
     c.execute(
         "UPDATE events SET calendar_id = ?2, title = ?3, all_day = ?4, start = ?5, end = ?6, zone = ?7, task = ?8,
                 done = ?9, tint = ?10, place = ?11, notes = ?12, reminders = ?13, rule = ?14, updated_at = ?15
@@ -796,10 +864,24 @@ pub fn change_event(
     event(c, id)
 }
 
-/// Removes an event, every occurrence of it.
+/// Removes an event, every occurrence of it. A moved occurrence removed
+/// stays gone: its slot in the series becomes a skipped day.
 pub fn delete_event(c: &Connection, id: i64) -> Result<(), CalendarError> {
-    own_event(c, id)?;
+    let e = own_event(c, id)?;
     let tx = c.unchecked_transaction()?;
+    if let (Some(of), Some(rid)) = (e.recurrence_of, &e.recurrence_id)
+        && let Ok(mut master) = event(&tx, of)
+        && !master.exdates.contains(rid)
+    {
+        master.exdates.push(rid.clone());
+        tx.execute(
+            "UPDATE events SET exdates = ?2 WHERE id = ?1",
+            params![
+                of,
+                serde_json::to_string(&master.exdates).expect("serializable")
+            ],
+        )?;
+    }
     tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
     tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
     tx.commit()?;
@@ -964,7 +1046,9 @@ pub fn occurrences(
                     skipped.contains(s.as_str()) || gone.is_some_and(|g| g.contains(&s))
                 };
                 // Up to two days past the range, for time zones.
-                for t in rule.starts(first, hi + Duration::days(2), &skip) {
+                // From two days before the range, less the event's length, so one already under way shows.
+                let after = lo - length - Duration::days(2);
+                for t in rule.starts(first, after, hi + Duration::days(2), &skip) {
                     let (s, en) = (fmt(t), fmt(t + length));
                     if span(&s, &en).is_some_and(overlaps) {
                         let later = (t != first).then(|| e.start.clone());
@@ -1226,6 +1310,38 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(tokyo.iter().any(|o| o.title == "Tokyo call"));
+
+        // The series moved half an hour later: the skipped Thursday stays skipped, the moved Tuesday moved.
+        let p: EventPatch =
+            serde_json::from_value(serde_json::json!({"start": "2026-12-01T08:00"})).unwrap();
+        change_event(&c, gym.id, p, 2).unwrap();
+        let later: Vec<String> = occurrences(
+            &c,
+            day("2026-12-15"),
+            day("2026-12-22"),
+            chrono_tz::Europe::Lisbon,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.title == "Gym")
+        .map(|o| o.start)
+        .collect();
+        assert_eq!(later, ["2026-12-15T08:00", "2026-12-22T19:00"]);
+        // The moved Tuesday deleted stays gone: its slot doesn't come back.
+        delete_event(&c, moved.id).unwrap();
+        let after: Vec<String> = occurrences(
+            &c,
+            day("2026-12-22"),
+            day("2026-12-22"),
+            chrono_tz::Europe::Lisbon,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.start)
+        .collect();
+        assert!(after.is_empty(), "{after:?}");
     }
 
     #[test]

@@ -156,7 +156,8 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
     var repeat by mutableStateOf(Repeat.Never)
     var rule by mutableStateOf<RepeatRule?>(null)
     var tint by mutableStateOf(EventTint.Pink)
-    var calendar by mutableStateOf(DemoCalendar.PERSONAL)
+    /** 0 until one is picked: a new form takes the first calendar that can take it. */
+    var calendar by mutableStateOf(0L)
     var place by mutableStateOf("")
     var reminders by mutableStateOf(listOf(30))
     var notes by mutableStateOf("")
@@ -236,7 +237,9 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
                 }
             }
             Spacer(Modifier.weight(1f))
-            SheetPill("Save", primary = true, enabled = f.title.isNotBlank()) { onSave(f.event(home)) }
+            // Only into a calendar of Nuo's own that's there: a link's can't take it.
+            val into = LocalCalendars.current.any { it.id == f.calendar && !it.readOnly }
+            SheetPill("Save", primary = true, enabled = f.title.isNotBlank() && into) { onSave(f.event(home)) }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Field(f.title, { f.title = it }, if (f.task) "What needs doing?" else "Add a title", CalTitle.copy(fontSize = 26.sp, lineHeight = 34.sp), Modifier.padding(start = TextStart, end = 20.dp, top = 6.dp, bottom = 14.dp).testTag("event-title"))
@@ -282,10 +285,14 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
             }
             Divider()
             Line(R.drawable.ic_cal_month, onClick = { f.choosing = Choosing.Calendar }) {
-                val cal = LocalCalendars.current.of(f.calendar)
-                Dot(cal.tint.color)
-                Spacer(Modifier.width(12.dp))
-                Text(cal.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                val cal = LocalCalendars.current.firstOrNull { it.id == f.calendar }
+                if (cal == null) {
+                    Text("No calendar to add it to yet: make one from the menu", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                } else {
+                    Dot(cal.tint.color)
+                    Spacer(Modifier.width(12.dp))
+                    Text(cal.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                }
             }
             Divider()
             // Every colour at once, in a row across the middle: one tap, no list to open.

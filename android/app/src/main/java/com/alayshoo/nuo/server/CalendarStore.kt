@@ -140,6 +140,7 @@ class CalendarStore(
         range = null
         notice = null
         loaded = false
+        pending = 0
     }
 
     private fun tintOf(calendar: Long) = calendars.firstOrNull { it.id == calendar }?.tint
@@ -158,8 +159,8 @@ class CalendarStore(
             } catch (e: Exception) {
                 if (gen == generation) describe(e).let { notice = it; onError(it) }
             } finally {
-                pending--
-                if (gen == generation) reload()
+                // A lock since zeroed the count: this change was of the session before.
+                if (gen == generation) { pending--; reload() }
             }
         }
     }
@@ -240,10 +241,10 @@ class CalendarStore(
 
     companion object {
         /** The window fetched: from this many days before the day in view to this many after. */
-        private const val Before = 120L
-        private const val After = 240L
+        private const val Before = 60L
+        private const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
-        private const val Margin = 45L
+        private const val Margin = 30L
     }
 }
 

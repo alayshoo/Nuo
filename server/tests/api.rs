@@ -3267,6 +3267,16 @@ async fn calendars_events_imports_and_nuos_proposals() {
         .await;
     assert_eq!(moved["events"][0]["start"], "2026-12-17T19:00");
     let record = approved["record_id"].as_i64().unwrap();
+    // Its id is apart from the finance vault's: an older app undoing it there finds nothing.
+    assert!(record > 1_000_000_000);
+    let (status, _) = h2
+        .authed(
+            "POST",
+            &format!("/v1/finance/records/{record}/revert"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = h2
         .authed(
             "POST",
@@ -3297,5 +3307,13 @@ async fn calendars_events_imports_and_nuos_proposals() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, cals) = h2.authed("GET", "/v1/calendar/calendars", None).await;
-    assert_eq!(cals.as_array().unwrap().len(), 1);
+    // The one made here, and Personal, which every calendar vault starts with.
+    let names: Vec<&str> = cals
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"Personal"));
 }

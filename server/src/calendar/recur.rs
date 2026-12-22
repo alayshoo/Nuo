@@ -78,6 +78,18 @@ fn parse_by_day(s: &str) -> Option<(Option<i32>, Weekday)> {
     ((1..=5).contains(&n.abs())).then_some((Some(n), day))
 }
 
+/// 1st, 2nd, 3rd, 4th, 11th, 22nd.
+fn ordinal(n: i32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 /// The time an `until` names: a day means the end of it.
 pub fn until_time(s: &str) -> Option<NaiveDateTime> {
     if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
@@ -138,7 +150,25 @@ impl Rule {
             format!("every {} {unit}s", self.interval)
         };
         if !self.by_day.is_empty() {
-            s += &format!(" on {}", self.by_day.join(", "));
+            // "Tue", "the 2nd Tue", "the last Fri": words, never the codes.
+            let days: Vec<String> = self
+                .by_day
+                .iter()
+                .map(|d| match parse_by_day(d) {
+                    Some((n, w)) => {
+                        let w = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                            [w.num_days_from_monday() as usize];
+                        match n {
+                            None => w.to_string(),
+                            Some(-1) => format!("the last {w}"),
+                            Some(n) if n < 0 => format!("the {} from last {w}", ordinal(-n)),
+                            Some(n) => format!("the {} {w}", ordinal(n)),
+                        }
+                    }
+                    None => d.clone(),
+                })
+                .collect();
+            s += &format!(" on {}", days.join(", "));
         }
         if !self.by_month_day.is_empty() {
             let days: Vec<String> = self.by_month_day.iter().map(i32::to_string).collect();
@@ -154,11 +184,13 @@ impl Rule {
     }
 
     /// The starts of every occurrence from `start` (the first, which the
-    /// rule always includes) that begin before `before`, in order, minus
-    /// those in `skip`. `count` counts skipped ones too, as RFC 5545 says.
+    /// rule always includes) that begin from `after` and before `before`,
+    /// in order, minus those in `skip`. `count` counts skipped and earlier
+    /// ones too, as RFC 5545 says.
     pub fn starts(
         &self,
         start: NaiveDateTime,
+        after: NaiveDateTime,
         before: NaiveDateTime,
         skip: &dyn Fn(NaiveDateTime) -> bool,
     ) -> Vec<NaiveDateTime> {
@@ -173,7 +205,8 @@ impl Rule {
                 return false;
             }
             made += 1;
-            if !skip(t) {
+            // Before the range: counted for COUNT, not kept.
+            if t >= after && !skip(t) {
                 out.push(t);
             }
             out.len() < MAX_OCCURRENCES
@@ -350,7 +383,7 @@ mod tests {
     }
 
     fn starts(r: &Rule, from: &str, before: &str) -> Vec<String> {
-        r.starts(at(from), at(before), &|_| false)
+        r.starts(at(from), at(from), at(before), &|_| false)
             .into_iter()
             .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
             .collect()
@@ -413,9 +446,12 @@ mod tests {
         let r =
             rule(serde_json::json!({"freq": "daily", "by_day": ["MO", "TU", "WE", "TH", "FR"]}));
         let skip = at("2026-12-17T07:30");
-        let got = r.starts(at("2026-12-17T07:30"), at("2026-12-22T00:00"), &|t| {
-            t == skip
-        });
+        let got = r.starts(
+            at("2026-12-17T07:30"),
+            at("2026-12-17T07:30"),
+            at("2026-12-22T00:00"),
+            &|t| t == skip,
+        );
         assert_eq!(got, [at("2026-12-18T07:30"), at("2026-12-21T07:30")]);
     }
 
@@ -431,5 +467,38 @@ mod tests {
             assert!(r.check().is_err());
         }
         assert!(serde_json::from_value::<Rule>(serde_json::json!({"freq": "hourly"})).is_err());
+    }
+
+    #[test]
+    fn a_series_from_long_ago_still_reaches_today() {
+        // A weekday stand-up since 2006: far more than the cap before the range, none of it kept.
+        let r =
+            rule(serde_json::json!({"freq": "weekly", "by_day": ["MO", "TU", "WE", "TH", "FR"]}));
+        let got: Vec<String> = r
+            .starts(
+                at("2006-01-02T09:30"),
+                at("2026-12-14T00:00"),
+                at("2026-12-17T00:00"),
+                &|_| false,
+            )
+            .into_iter()
+            .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
+            .collect();
+        assert_eq!(
+            got,
+            ["2026-12-14T09:30", "2026-12-15T09:30", "2026-12-16T09:30"]
+        );
+        // A count still counts from the first one.
+        let r = rule(serde_json::json!({"freq": "daily", "count": 10}));
+        assert_eq!(
+            r.starts(
+                at("2026-12-01T08:00"),
+                at("2026-12-09T00:00"),
+                at("2027-01-01T00:00"),
+                &|_| false
+            )
+            .len(),
+            2
+        );
     }
 }

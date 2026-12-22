@@ -208,7 +208,9 @@ private fun Shell(
             runCatching {
                 val name = pickContext.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "calendar.ics"
-                val text = pickContext.contentResolver.openInputStream(u)?.use { it.readBytes().decodeToString() }.orEmpty()
+                // The server takes up to 10 MB: a bigger file reads as one with no events, not a phone out of memory.
+                val bytes = pickContext.contentResolver.openInputStream(u)?.use { it.readUpTo(MaxIcsBytes + 1) } ?: ByteArray(0)
+                val text = if (bytes.size > MaxIcsBytes) "" else bytes.decodeToString()
                 com.alayshoo.nuo.ui.calendar.PickedIcs(name, text)
             }.getOrNull()
         }
@@ -745,3 +747,17 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     }
 }
 
+/** The largest .ics file the server imports. */
+private const val MaxIcsBytes = 10 * 1024 * 1024
+
+/** Up to [max] bytes of the stream (readNBytes needs Android 13). */
+private fun java.io.InputStream.readUpTo(max: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (out.size() < max) {
+        val n = read(buf, 0, minOf(buf.size, max - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}

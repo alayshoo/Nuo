@@ -213,27 +213,17 @@ enum When {
     Local(NaiveDateTime, Option<chrono_tz::Tz>),
 }
 
-fn parse_when(
-    value: &str,
-    tzid: Option<&str>,
-    date_only: bool,
-    home: chrono_tz::Tz,
-) -> Option<When> {
+fn parse_when(value: &str, tzid: Option<&str>, date_only: bool) -> Option<When> {
     let v = value.trim();
     if date_only || v.len() == 8 {
         return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d")
             .ok()
             .map(When::Day);
     }
+    // UTC stays UTC here: a repeat in UTC repeats in UTC, an hour off the user's clock half the year.
     if let Some(utc) = v.strip_suffix('Z').or_else(|| v.strip_suffix('z')) {
         let t = NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S").ok()?;
-        return Some(When::Local(
-            chrono::Utc
-                .from_utc_datetime(&t)
-                .with_timezone(&home)
-                .naive_local(),
-            Some(home),
-        ));
+        return Some(When::Local(t, Some(chrono_tz::UTC)));
     }
     let t = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
         .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M"))
@@ -277,7 +267,7 @@ fn parse_duration(s: &str) -> Option<Duration> {
 }
 
 /// RRULE, if `recur` can follow it. `zone` and `home`: for an UNTIL in UTC.
-fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>, home: chrono_tz::Tz) -> Option<Rule> {
+fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
     let mut freq = None;
     let mut rule = Rule {
         freq: Freq::Daily,
@@ -315,15 +305,15 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>, home: chrono_tz::Tz) -> 
                     .ok()?
             }
             "UNTIL" => {
-                rule.until = Some(match parse_when(v, None, false, home)? {
+                rule.until = Some(match parse_when(v, None, false)? {
                     When::Day(d) => fmt_day(d),
-                    When::Local(t, _) => {
-                        // UTC, read at home: put back in the event's own zone.
-                        let t = match zone {
-                            Some(z) if v.ends_with('Z') => home
+                    When::Local(t, from) => {
+                        // UTC, or another zone: put in the event's own.
+                        let t = match (from, zone) {
+                            (Some(a), Some(b)) if a != b => a
                                 .from_local_datetime(&t)
                                 .earliest()?
-                                .with_timezone(&z)
+                                .with_timezone(&b)
                                 .naive_local(),
                             _ => t,
                         };
@@ -486,9 +476,9 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
             "SUMMARY" => d.title = Some(unescape(line.value)),
             "LOCATION" => d.place = Some(unescape(line.value)).filter(|s| !s.is_empty()),
             "DESCRIPTION" => d.notes = Some(unescape(line.value)).filter(|s| !s.is_empty()),
-            "DTSTART" => d.start = parse_when(line.value, tzid.as_deref(), date_only, home),
-            "DTEND" => d.end = parse_when(line.value, tzid.as_deref(), date_only, home),
-            "DUE" => d.due = parse_when(line.value, tzid.as_deref(), date_only, home),
+            "DTSTART" => d.start = parse_when(line.value, tzid.as_deref(), date_only),
+            "DTEND" => d.end = parse_when(line.value, tzid.as_deref(), date_only),
+            "DUE" => d.due = parse_when(line.value, tzid.as_deref(), date_only),
             "DURATION" => d.duration = parse_duration(line.value),
             "RRULE" => d.rrule = Some(line.value.trim().to_string()),
             "EXDATE" => {
@@ -550,17 +540,34 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
             (fmt_local(s), fmt_local(end.max(s)))
         }
     };
-    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, zone, home));
+    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, zone));
     let exdates = d
         .exdates
         .iter()
         .filter_map(|(v, tz, date_only)| {
-            parse_when(v, tz.as_deref(), *date_only, home).map(|w| stored(w, all_day, zone))
+            parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
         })
         .collect();
     let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
-        parse_when(v, tz.as_deref(), *date_only, home).map(|w| stored(w, all_day, zone))
+        parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
     });
+    // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
+    let (start_s, end_s, zone) = match zone {
+        Some(chrono_tz::UTC) if rule.is_none() && !all_day => {
+            let home_of = |s: &str| {
+                super::parse_local(s).map_or(s.to_string(), |t| {
+                    fmt_local(
+                        chrono::Utc
+                            .from_utc_datetime(&t)
+                            .with_timezone(&home)
+                            .naive_local(),
+                    )
+                })
+            };
+            (home_of(&start_s), home_of(&end_s), Some(home))
+        }
+        _ => (start_s, end_s, zone),
+    };
     let mut reminders = d.reminders;
     reminders.retain(|m| (0..=40 * 24 * 60).contains(m));
     reminders.sort_unstable();
@@ -683,6 +690,41 @@ mod tests {
         // A rule it can't follow keeps the first occurrence.
         assert!(p.items[2].rule.is_none());
         assert!(p.items[2].zone.is_none());
+    }
+
+    #[test]
+    fn a_repeat_in_utc_keeps_utc_and_a_single_event_moves_home() {
+        let text = ics(concat!(
+            "BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Sync\r\nDTSTART:20270104T090000Z\r\nDTEND:20270104T093000Z\r\n",
+            "RRULE:FREQ=WEEKLY;UNTIL=20270801T000000Z\r\nEXDATE:20270705T090000Z\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:u2\r\nSUMMARY:Launch\r\nDTSTART:20270701T170000Z\r\nDTEND:20270701T180000Z\r\nEND:VEVENT\r\n",
+        ));
+        let p = parse(&text, LISBON).unwrap();
+        let [sync, launch] = &p.items[..] else {
+            panic!("{:?}", p.items)
+        };
+        assert_eq!(
+            (sync.start.as_str(), sync.zone.as_deref()),
+            ("2027-01-04T09:00", Some("UTC"))
+        );
+        assert_eq!(sync.exdates, ["2027-07-05T09:00"]);
+        assert_eq!(
+            sync.rule.as_ref().unwrap().until.as_deref(),
+            Some("2027-08-01T00:00")
+        );
+        // 17:00 UTC in July is 18:00 in Lisbon.
+        assert_eq!(
+            (
+                launch.start.as_str(),
+                launch.end.as_str(),
+                launch.zone.as_deref()
+            ),
+            (
+                "2027-07-01T18:00",
+                "2027-07-01T19:00",
+                Some("Europe/Lisbon")
+            )
+        );
     }
 
     #[test]
