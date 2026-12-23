@@ -467,7 +467,7 @@ private fun Shell(
                             events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onAdd = calendars::save,
+                            onSave = calendars::save,
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,

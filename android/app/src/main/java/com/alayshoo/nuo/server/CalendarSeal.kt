@@ -23,5 +23,7 @@ interface SharedCalendar {
     /** Whether event titles are left out, so the widget says "Busy". */
     var hideTitles: Boolean
     fun publish(snapshot: CalendarSnapshot)
+    /** Whether the last [publish] couldn't be written, as when the phone was locked meanwhile: it's to be done again. */
+    val owed: Boolean get() = false
     fun clear()
 }

@@ -55,7 +55,7 @@ Some things have to work while Nuo is locked and can't ask for a fingerprint, su
 - It is encrypted under a Keystore key of its own that asks for nothing but works only while the phone is unlocked (`setUnlockedDeviceRequired`). So files taken by an AFU extraction from a locked phone stay unreadable. That key opens this bucket only: never the master key, the device token or the copies above.
 - It is filled by the app when it syncs, and only while a widget is placed. The widget never talks to the server. It empties when the last widget is removed, and on "Lock now", on "Forget this server", and when the app learns that another phone was paired. The app locking itself after five minutes leaves it.
 - **What it doesn't protect against:** anyone holding the unlocked phone reads the widget. Android and the launcher also keep what is drawn in memory, locked or not. The widget opts out of the lock screen (`not_keyguard`, on Android versions that know it).
-- At midnight the phone is usually locked and the bucket can't be read, so the widget moves on to the new day some minutes after the phone is next unlocked. Past the last day it has, it says "Open Nuo to update", never that a day is free.
+- At midnight the phone is usually locked and the bucket can't be read, so the widget moves on to the new day a minute or two after the phone is next unlocked. A sync that ends after the phone was locked can't write it either: the last copy stays until Nuo is next opened, unless it has titles or a calendar hidden since, when it is emptied. Past the last day it has, it says "Open Nuo to update", never that a day is free.
 - Before Android 9 the Keystore has no such key, so there is no widget.
 
 ## LLM gateway (D3)

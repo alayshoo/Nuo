@@ -35,10 +35,10 @@ object WidgetViews {
             }
             setEmptyView(R.id.widget_list, R.id.widget_empty)
             // Rows fill in the day they're on.
-            setPendingIntentTemplate(R.id.widget_list, open(context, CalendarRequest.ActionDay, 1, fillIn = true))
-            setOnClickPendingIntent(R.id.widget_title, open(context, CalendarRequest.ActionDay, 2))
-            setOnClickPendingIntent(R.id.widget_empty, open(context, CalendarRequest.ActionDay, 2))
-            setOnClickPendingIntent(R.id.widget_add, open(context, CalendarRequest.ActionAdd, 3))
+            setPendingIntentTemplate(R.id.widget_list, open(context, CalendarRequest.AskDay, 1, fillIn = true))
+            setOnClickPendingIntent(R.id.widget_title, open(context, CalendarRequest.AskDay, 2))
+            setOnClickPendingIntent(R.id.widget_empty, open(context, CalendarRequest.AskDay, 2))
+            setOnClickPendingIntent(R.id.widget_add, open(context, CalendarRequest.AskAdd, 3))
         }
 
     /** The three layouts [row] picks from: a heading, a card, a note. */
@@ -95,10 +95,12 @@ object WidgetViews {
     private fun RemoteViews.onDay(id: Int, day: LocalDate?) =
         setOnClickFillInIntent(id, Intent().apply { day?.let { putExtra(CalendarRequest.ExtraDay, it.toEpochDay()) } })
 
-    private fun open(context: Context, action: String, code: Int, fillIn: Boolean = false): PendingIntent = PendingIntent.getActivity(
+    private fun open(context: Context, ask: String, code: Int, fillIn: Boolean = false): PendingIntent = PendingIntent.getActivity(
         context, code,
-        // Comes back to the app if it's open, rather than starting another on top.
-        Intent(context, MainActivity::class.java).setAction(action)
+        // The same intent as the launcher icon's but for its extra, and back to the app if it's open: an
+        // action of its own would make the icon start a second Nuo on top of the first, with its own session.
+        Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .putExtra(CalendarRequest.ExtraAsk, ask)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         // Only the list's has blanks to fill in, and its activity is named, so it can't be sent elsewhere.
         PendingIntent.FLAG_UPDATE_CURRENT or if (!fillIn) PendingIntent.FLAG_IMMUTABLE else if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,

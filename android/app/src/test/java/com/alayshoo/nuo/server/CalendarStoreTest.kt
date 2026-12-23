@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -159,6 +160,50 @@ class CalendarStoreTest {
         // The ledger's key doesn't open it: each copy has its own.
         assertNull(LedgerSeal.open(key, blob))
         assertTrue("Flight" !in blob.decodeToString())
+    }
+
+    /** "The 2nd Tuesday" has no place on the form: kept on the phone it mustn't turn into plain monthly. */
+    @Test
+    fun aRuleTheFormCantShowStaysCustomWhenKept() {
+        val rule = CalendarJson.rule(Json.parseToJsonElement("""{"freq":"monthly","by_day":["2TU"]}""") as JsonObject)
+        assertEquals(Repeat.Custom, rule.first)
+        val occ = Occurrence(CalEvent(0, "Club", day.atTime(18, 0), day.atTime(19, 0), calendar = 1, repeat = rule.first, rule = rule.second), 7, day.atTime(18, 0))
+        val key = ByteArray(32) { 3 }
+        val back = CalendarSeal.open(key, CalendarSeal.seal(key, CalendarSnapshot(listOf(Cal(1, "Personal", EventTint.Pink)), listOf(occ), 42)))!!
+        assertEquals(rule, back.occurrences.single().event.let { it.repeat to it.rule })
+    }
+
+    /** A fetch that lands while the form is open: only what was changed on the form is sent, to the same event. */
+    @Test
+    fun aFetchDuringAnEditIsNotUndone() = runBlocking {
+        val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + pool)
+        val patches = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, JsonObject>>()
+        val created = java.util.concurrent.atomic.AtomicInteger()
+        var start = day.atTime(9, 0)
+        val inner = MemoryCalendarBackend()
+        val backend = object : CalendarBackend by inner {
+            override suspend fun calendars() = listOf(Cal(1, "Personal", EventTint.Pink))
+            // Weekly, so its entry's id goes by when it starts.
+            override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
+                listOf(Occurrence(CalEvent(0, "Dentist", start, start.plusHours(1), calendar = 1, repeat = Repeat.Weekly), 7, start))
+            override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long = created.incrementAndGet().toLong()
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += id to CalendarJson.patch(was, now, calendarTint) }
+        }
+        val store = withContext(pool) { CalendarStore(backend, scope).also { it.open(day, 0) } }
+        until("loaded") { withContext(pool) { store.sync == LedgerSync.Synced } }
+        val opened = withContext(pool) { store.events.single() }
+        // Nuo moves it to the next day.
+        start = day.plusDays(1).atTime(15, 0)
+        withContext(pool) { store.reload() }
+        until("moved") { withContext(pool) { store.events.single().start == start } }
+        withContext(pool) { store.save(opened.copy(title = "Dentist, Ana"), opened) }
+        until("saved") { patches.isNotEmpty() }
+        assertEquals(0, created.get())
+        assertEquals(7L, patches.single().first)
+        assertEquals(setOf("title"), patches.single().second.keys)
+        scope.cancel()
+        pool.close()
     }
 
     @Test

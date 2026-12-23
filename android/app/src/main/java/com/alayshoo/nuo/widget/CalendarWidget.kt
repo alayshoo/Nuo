@@ -20,16 +20,17 @@ import kotlin.concurrent.thread
 /** What a tap on the widget asks the app for: a day, or a new event on it. */
 data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
     companion object {
-        const val ActionDay = "com.alayshoo.nuo.CALENDAR_DAY"
-        const val ActionAdd = "com.alayshoo.nuo.CALENDAR_ADD"
+        const val ExtraAsk = "com.alayshoo.nuo.CALENDAR"
+        const val AskDay = "day"
+        const val AskAdd = "add"
         const val ExtraDay = "day"
 
-        fun of(intent: Intent?): CalendarRequest? = when (intent?.action) {
-            ActionDay -> CalendarRequest(
+        fun of(intent: Intent?): CalendarRequest? = when (intent?.getStringExtra(ExtraAsk)) {
+            AskDay -> CalendarRequest(
                 intent.getLongExtra(ExtraDay, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() },
                 add = false,
             )
-            ActionAdd -> CalendarRequest(null, add = true)
+            AskAdd -> CalendarRequest(null, add = true)
             else -> null
         }
     }
@@ -44,7 +45,7 @@ data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
 class CalendarWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            ActionRedraw -> redraw(context, intent.getIntExtra(ExtraAttempt, 0))
+            ActionRedraw -> redraw(context)
             Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED -> redraw(context)
             else -> super.onReceive(context, intent)
         }
@@ -59,11 +60,11 @@ class CalendarWidget : AppWidgetProvider() {
 
     /** The last one was removed: nothing needs the bucket any more. */
     override fun onDisabled(context: Context) {
-        context.getSystemService(AlarmManager::class.java).cancel(redrawIntent(context, 0))
+        context.getSystemService(AlarmManager::class.java).cancel(redrawIntent(context))
         off { WidgetCalendar.orNull(context)?.clear() }
     }
 
-    private fun redraw(context: Context, attempt: Int = 0) = off { draw(context, attempt) }
+    private fun redraw(context: Context) = off { draw(context) }
 
     /** Reading the bucket asks the Keystore, which can take a while: off the main thread. */
     private fun off(work: () -> Unit) {
@@ -75,7 +76,10 @@ class CalendarWidget : AppWidgetProvider() {
 
     companion object {
         private const val ActionRedraw = "com.alayshoo.nuo.WIDGET_REDRAW"
-        private const val ExtraAttempt = "attempt"
+        private const val RetryAfterMs = 60_000L
+
+        /** Held from reading or changing the bucket until it's drawn, so an older draw can't land on a newer one. */
+        internal val drawing = Any()
 
         /** Called when the first widget is placed, while the app is running. */
         @Volatile
@@ -89,15 +93,17 @@ class CalendarWidget : AppWidgetProvider() {
         /**
          * Draws every widget from the bucket. While the phone is locked that
          * can't be read, as at midnight: what is drawn stays, and it is tried
-         * again soon after, whenever the phone is awake.
+         * again each minute the phone is awake, so it's soon right once unlocked.
          */
-        fun draw(context: Context, attempt: Int = 0) {
+        fun draw(context: Context) = synchronized(drawing) { drawNow(context) }
+
+        private fun drawNow(context: Context) {
             val ids = ids(context)
             if (ids.isEmpty()) return
             val days = try {
                 WidgetCalendar.orNull(context)?.read()
             } catch (e: BucketLocked) {
-                redrawAt(context, System.currentTimeMillis() + minOf(1L shl attempt.coerceIn(0, 5), 30L) * 60_000, attempt + 1)
+                redrawAt(context, System.currentTimeMillis() + RetryAfterMs)
                 return
             }
             val home = ZoneId.systemDefault()
@@ -108,7 +114,7 @@ class CalendarWidget : AppWidgetProvider() {
                 @Suppress("DEPRECATION")
                 if (Build.VERSION.SDK_INT < 31) manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
             }
-            redrawAt(context, today.plusDays(1).atStartOfDay(home).toInstant().toEpochMilli() + 1_000, 0)
+            redrawAt(context, today.plusDays(1).atStartOfDay(home).toInstant().toEpochMilli() + 1_000)
         }
 
         /** Room for a column of days beside the cards. */
@@ -117,11 +123,11 @@ class CalendarWidget : AppWidgetProvider() {
         private const val WideFrom = 250
 
         /** Not a wake-up: due while the phone sleeps, it comes when the phone next wakes. */
-        private fun redrawAt(context: Context, at: Long, attempt: Int) =
-            context.getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, at, redrawIntent(context, attempt))
+        private fun redrawAt(context: Context, at: Long) =
+            context.getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, at, redrawIntent(context))
 
-        private fun redrawIntent(context: Context, attempt: Int) = PendingIntent.getBroadcast(
-            context, 0, Intent(context, CalendarWidget::class.java).setAction(ActionRedraw).putExtra(ExtraAttempt, attempt),
+        private fun redrawIntent(context: Context) = PendingIntent.getBroadcast(
+            context, 0, Intent(context, CalendarWidget::class.java).setAction(ActionRedraw),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
@@ -135,22 +141,48 @@ class WidgetCalendar(private val context: Context, private val bucket: OpenBucke
         get() = prefs.getBoolean("hide_titles", false)
         set(value) { prefs.edit().putBoolean("hide_titles", value).apply() }
 
+    @Volatile
+    override var owed = false
+        private set
+
     /** Kept only while there is a widget to show it. */
-    override fun publish(snapshot: CalendarSnapshot) {
-        if (!CalendarWidget.isPlaced(context)) return bucket.clear()
+    override fun publish(snapshot: CalendarSnapshot): Unit = synchronized(CalendarWidget.drawing) {
+        if (!CalendarWidget.isPlaced(context)) return empty()
         val home = ZoneId.systemDefault()
+        val hide = hideTitles
+        val shown = snapshot.calendars.filter { !it.hidden }.map { it.id.toString() }.toSet()
         try {
-            bucket.write(WidgetDays.of(snapshot, LocalDate.now(home), home, hideTitles).json())
+            val days = WidgetDays.of(snapshot, LocalDate.now(home), home, hide).json()
+            // Noted first: what the bucket may hold is never understated.
+            note(titles = !hide || hasTitles, shown + calendarsIn)
+            bucket.write(days)
+            note(titles = !hide, shown)
+            owed = false
         } catch (e: Exception) {
-            // Better none than one from before a change, such as titles hidden since.
-            bucket.clear()
+            // Most likely the phone was locked before the sync came back. The last copy stays, to be replaced
+            // when Nuo is next in front, unless it has something that has been hidden or removed since.
+            if ((hide && hasTitles) || !shown.containsAll(calendarsIn)) empty()
+            owed = true
         }
         CalendarWidget.draw(context)
     }
 
-    override fun clear() {
-        bucket.clear()
+    override fun clear(): Unit = synchronized(CalendarWidget.drawing) {
+        empty()
         CalendarWidget.draw(context)
+    }
+
+    /** Whether the bucket has titles in it, and which calendars' events: known without opening it. */
+    private val hasTitles get() = prefs.getBoolean("has_titles", false)
+    private val calendarsIn: Set<String> get() = prefs.getStringSet("calendars_in", null)?.toSet().orEmpty()
+
+    private fun note(titles: Boolean, calendars: Set<String>) =
+        prefs.edit().putBoolean("has_titles", titles).putStringSet("calendars_in", calendars).apply()
+
+    private fun empty() {
+        bucket.clear()
+        note(titles = false, emptySet())
+        owed = false
     }
 
     /** @throws BucketLocked */

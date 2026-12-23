@@ -97,6 +97,8 @@ class CalendarStore(
     private var confirmed: Pair<List<Cal>, List<Occurrence>>? = null
     /** Each entry's occurrence: the event it belongs to and where its series starts. */
     private var sources: Map<Long, Occurrence> = emptyMap()
+    /** Every occurrence shown since the app was opened: a form may still be changing one that a fetch has moved. */
+    private val seen = HashMap<Long, Occurrence>()
     /** Ids for the occurrences of repeating events, kept so an entry keeps its id from one fetch to the next. */
     private val ids = HashMap<String, Long>()
     private var nextId = 1L shl 40
@@ -209,6 +211,7 @@ class CalendarStore(
             o.event.copy(id = id)
         }
         sources = src
+        seen += src
         calendars.clear()
         calendars.addAll(cals)
     }
@@ -219,6 +222,7 @@ class CalendarStore(
         fetch?.cancel()
         events = emptyList()
         sources = emptyMap()
+        seen.clear()
         calendars.clear()
         range = null
         today = null
@@ -265,10 +269,14 @@ class CalendarStore(
 
     // Events.
 
-    /** Saves [e]: a new event, or the one with its id changed. */
-    fun save(e: CalEvent) {
-        val was = events.firstOrNull { it.id == e.id }
-        val src = sources[e.id]
+    /**
+     * Saves [e]: a new event, or the one with its id changed. [opened] is what
+     * the form was opened with: only what was changed on it since is sent, so
+     * a fetch that came meanwhile isn't undone.
+     */
+    fun save(e: CalEvent, opened: CalEvent? = null) {
+        val was = opened ?: events.firstOrNull { it.id == e.id }
+        val src = sources[e.id] ?: opened?.let { seen[it.id] }
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
             events = events + e

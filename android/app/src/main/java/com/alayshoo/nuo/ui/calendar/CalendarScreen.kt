@@ -179,7 +179,8 @@ fun CalendarTab(
     events: List<CalEvent>,
     /** The calendars events are in, to name them and choose one. */
     calendars: List<Cal>,
-    onAdd: (CalEvent) -> Unit,
+    /** Saves an event or task: a new one, or a changed one with what the form was opened with. */
+    onSave: (CalEvent, CalEvent?) -> Unit,
     onDelete: (CalEvent) -> Unit,
     /** A task ticked or unticked. */
     onToggle: (CalEvent) -> Unit,
@@ -286,7 +287,7 @@ fun CalendarTab(
         EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
-            onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
+            onSave = { onSave(it, editing); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
             onDismiss = { draft = null; editing = null },
             editing = editing,
             onDelete = { onDelete(it); draft = null; editing = null },

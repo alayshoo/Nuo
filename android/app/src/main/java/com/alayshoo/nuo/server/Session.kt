@@ -239,7 +239,10 @@ class Session(
     fun refreshIfStale() {
         // A fetch already on its way (as just after unlocking) is fresh enough.
         if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
-        if (phase == Phase.Ready && !demoMode) calendar.refreshIfStale()
+        if (phase == Phase.Ready && !demoMode) {
+            calendar.refreshIfStale()
+            if (shared?.owed == true) republish()
+        }
     }
 
     private var loadedAt = 0L
@@ -782,13 +785,7 @@ class Session(
     private val calendarKeeper = object : CalendarKeeper {
         override suspend fun read(): CalendarSnapshot? {
             val key = masterKey?.copyOf() ?: return null
-            return withContext(Dispatchers.IO) {
-                try {
-                    calendarFile.read()?.let { CalendarSeal.open(key, it) }
-                } finally {
-                    key.fill(0)
-                }
-            }
+            return withContext(Dispatchers.IO) { readCalendar(key) }
         }
 
         override fun keep(snapshot: CalendarSnapshot) {
@@ -806,6 +803,13 @@ class Session(
         }
     }
 
+    /** The calendar kept on the phone, null if there's none it can read. Wipes [key]. */
+    private fun readCalendar(key: ByteArray): CalendarSnapshot? = try {
+        runCatching { calendarFile.read()?.let { CalendarSeal.open(key, it) } }.getOrNull()
+    } finally {
+        key.fill(0)
+    }
+
     /** Empties what the widget shows, after any write already on its way. */
     private fun clearShared() {
         val shared = shared ?: return
@@ -818,13 +822,13 @@ class Session(
      * app is locked there's no key to read it with, so it waits for the next sync.
      */
     fun republish() {
-        if (demoMode || masterKey == null) return
+        if (demoMode) return
+        val key = masterKey?.copyOf() ?: return
         val gen = generation
-        scope.launch {
-            // After any write already on its way.
-            withContext(cacheWriter) {}
-            val kept = calendarKeeper.read()
-            withContext(cacheWriter) { if (gen == generation) runCatching { if (kept != null) shared?.publish(kept) else shared?.clear() } }
+        // Read in turn with the writes, so an older calendar can't replace a newer one.
+        scope.launch(cacheWriter) {
+            val kept = readCalendar(key)
+            if (gen == generation) runCatching { if (kept != null) shared?.publish(kept) else shared?.clear() }
         }
     }
 

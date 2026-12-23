@@ -40,7 +40,7 @@ class KeystoreOpenBucket(private val context: Context, name: String) : OpenBucke
     override fun read(): ByteArray? {
         val blob = file.read() ?: return null
         if (blob.size <= IvLength) return null
-        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked) throw BucketLocked()
+        if (isLocked()) throw BucketLocked()
         return try {
             // Its key is gone (the app's data moved to another phone, say): what's here can't be read again.
             val key = existingKey() ?: return null
@@ -57,6 +57,25 @@ class KeystoreOpenBucket(private val context: Context, name: String) : OpenBucke
     }
 
     override fun write(plain: ByteArray) {
+        try {
+            seal(plain)
+        } catch (e: Exception) {
+            // Locked, nothing can be written. Unlocked, the Keystore may need a moment; if it still won't, the key is broken.
+            if (isLocked()) throw e
+            Thread.sleep(500)
+            try {
+                seal(plain)
+            } catch (e: Exception) {
+                if (isLocked()) throw e
+                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(Alias)
+                seal(plain)
+            }
+        }
+    }
+
+    private fun isLocked() = context.getSystemService(KeyguardManager::class.java).isDeviceLocked
+
+    private fun seal(plain: ByteArray) {
         val blob = Cipher.getInstance(Transformation).run {
             init(Cipher.ENCRYPT_MODE, existingKey() ?: newKey())
             iv + doFinal(plain)

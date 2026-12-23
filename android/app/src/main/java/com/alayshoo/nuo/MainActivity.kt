@@ -65,12 +65,12 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         start()
     }
 
-    init {
-        // A widget placed while the app is open behind the launcher is filled at once.
-        CalendarWidget.placed = session::republish
-    }
+    /** A widget placed while the app is open behind the launcher is filled at once. */
+    private val fillWidget: () -> Unit = { session.republish() }
 
-    override fun onCleared() { CalendarWidget.placed = null }
+    init { CalendarWidget.placed = fillWidget }
+
+    override fun onCleared() { if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null }
 
     /**
      * The system's confirm-screen-lock screen, for phones before Android 11
@@ -131,8 +131,9 @@ class MainActivity : FragmentActivity() {
         )
 
         val session = model.session
-        // A rotation comes back with the same intent, already answered.
-        if (savedInstanceState == null) CalendarRequest.of(intent)?.let { model.request = it }
+        // A rotation, or opening from the recents list, comes back with the same intent, already answered.
+        val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!again) CalendarRequest.of(intent)?.let { model.request = it }
 
         setContent {
             NuoTheme {

@@ -92,6 +92,8 @@ object CalendarJson {
     private fun occurrenceJson(o: Occurrence): JsonObject = JsonObject(
         fields(o.event, null) + buildMap {
             put("id", JsonPrimitive(o.eventId))
+            // A rule the form can't show may look like a plain one without what's missing: it stays custom.
+            if (o.event.repeat == Repeat.Custom) put("rule", JsonObject(ruleJson(o.event.repeat, o.event.rule) as JsonObject + ("custom" to JsonPrimitive(true))))
             o.firstStart?.let { put("first_start", JsonPrimitive(when_(it, o.event.allDay))) }
         },
     )
@@ -130,7 +132,7 @@ object CalendarJson {
         val byMonthDay = (o["by_month_day"] as? JsonArray).orEmpty()
         val until = o.strOrNull("until")?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
         val times = o.longOrNull("count")?.toInt()
-        if (every == 1 && byDay.isEmpty() && byMonthDay.isEmpty() && until == null && times == null) {
+        if (o.strOrNull("custom") != "true" && every == 1 && byDay.isEmpty() && byMonthDay.isEmpty() && until == null && times == null) {
             return when (unit) {
                 RepeatUnit.Day -> Repeat.Daily
                 RepeatUnit.Week -> Repeat.Weekly
