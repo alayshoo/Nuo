@@ -18,7 +18,9 @@ data_dir = "/var/lib/nuo"
 [agent]
 # The chat, title and search models are set from the app (/v1/settings).
 # Limits per chat turn: model calls, wall-clock seconds, cost in USD.
-# max_rounds = 30
+# max_rounds = 50
+# After this many model calls the model is told to wrap up (0: never).
+# note_rounds = 30
 # max_turn_secs = 900
 # max_cost_usd = 0.50
 # Token backstop for providers that don't report cost.

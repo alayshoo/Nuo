@@ -168,6 +168,9 @@ pub struct AgentConfig {
     pub search_max_results: u32,
     /// Model calls per turn.
     pub max_rounds: u32,
+    /// After this many model calls the model is told how many are left and
+    /// asked to wrap up. 0, or `max_rounds` or more: never.
+    pub note_rounds: u32,
     /// The app watches for a lost answer a little longer than the default
     /// (`WatchTries` in Chats.kt): raise the two together.
     pub max_turn_secs: u64,
@@ -204,7 +207,8 @@ impl Default for AgentConfig {
             currency: default_currency(),
             search_engine: "exa".into(),
             search_max_results: 5,
-            max_rounds: 30,
+            max_rounds: 50,
+            note_rounds: 30,
             max_turn_secs: 900,
             max_cost_usd: 0.50,
             max_turn_tokens: 1_500_000,
@@ -527,10 +531,15 @@ impl Agent {
         let mut trace = Vec::new();
         let mut usage = TurnUsage::default();
         let mut round = 0;
+        let mut note_at = None;
 
         let stop = loop {
             if round >= self.cfg.max_rounds {
                 break StopReason::MaxRounds;
+            }
+            if round > 0 && round == self.cfg.note_rounds {
+                note_at = Some(messages.len());
+                messages.push(Message::user(rounds_note(round, self.cfg.max_rounds)));
             }
             round += 1;
             let request = ChatRequest {
@@ -654,6 +663,10 @@ impl Agent {
             }
         };
 
+        // The note was about this turn only: it isn't stored or replayed.
+        if let Some(i) = note_at {
+            messages.remove(i);
+        }
         let mut new: Vec<Message> = messages.split_off(first_new);
         // Reasoning is sent back only within the turn that produced it.
         for m in &mut new {
@@ -873,6 +886,18 @@ fn validate_history(history: &[Message]) -> Result<(), AgentError> {
         }
     }
     Ok(())
+}
+
+/// Tells the model, mid-turn, that it has used many of its steps.
+fn rounds_note(used: u32, max: u32) -> String {
+    format!(
+        "[System: You have used {used} of the {max} steps you may take for this answer \
+         (a step is one reply of yours, with any tool calls in it); {} are left. At {max} \
+         the turn is cut off and the user gets no answer. Start wrapping up: make only the \
+         tool calls you still need, several in one step where you can, then answer the user. \
+         If something is left undone, say what. Don't mention this note.]",
+        max - used
+    )
 }
 
 /// Cut `s` to at most `max` characters, saying so.
@@ -1631,6 +1656,36 @@ mod tests {
         assert_eq!(turn.stop, StopReason::MaxRounds);
         assert_eq!(turn.reply, None);
         assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_valid_history(&turn.messages);
+    }
+
+    #[tokio::test]
+    async fn a_long_turn_is_told_to_wrap_up_once() {
+        let model = Scripted::new(vec![calls(&[("c", "add", r#"{"a":1,"b":1}"#)])]);
+        let cfg = AgentConfig {
+            max_rounds: 4,
+            note_rounds: 2,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        let seen = model.seen.lock().unwrap();
+        let notes = |i: usize| {
+            seen[i]
+                .messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .filter(|c| c.starts_with("[System: You have used 2 of the 4 steps"))
+                .count()
+        };
+        assert_eq!([0, 1, 2, 3].map(notes), [0, 0, 1, 1]);
+        // Right after the results of the second step.
+        assert_eq!(seen[2].messages.last().unwrap().role, "user");
+        // Not part of what the turn stores.
+        assert!(turn.messages.iter().all(|m| m.role != "user"));
+        assert_eq!(turn.messages.len(), 8);
         assert_valid_history(&turn.messages);
     }
 
