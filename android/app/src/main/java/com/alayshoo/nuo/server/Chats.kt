@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 interface ChatBackend {
     suspend fun conversations(): List<ConversationSummary>
     suspend fun conversation(id: Long): Conversation
+    /** The main chat, made the first time it's asked for; null where there is none (a server from before it). */
+    suspend fun main(): Conversation? = null
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -167,6 +169,13 @@ class Chats(
 
     var list: ChatListState by mutableStateOf(ChatListState.Loading)
         private set
+
+    /** The main chat's id, once known; null before then, and on a server from before it. */
+    var mainId: Long? by mutableStateOf(null)
+        private set
+
+    /** Whether the main chat is on screen. */
+    val onMain: Boolean get() = openId != null && openId == mainId
 
     /** The conversation on screen; null for a new one. */
     var openId: Long? by mutableStateOf(null)
@@ -332,6 +341,46 @@ class Chats(
         }
     }
 
+    /**
+     * Opens the main chat: where the app starts, and where it goes back to when
+     * the open chat is deleted. The first time, it is asked for from the server,
+     * which makes it if need be. A server from before the main chat has none:
+     * that leaves a new chat, as before.
+     */
+    fun openMain() {
+        mainId?.let { open(it); return }
+        openJob?.cancel()
+        dropFailed()
+        openId = null
+        title = null
+        exchanges = emptyList()
+        compactions = emptyList()
+        openError = null
+        opening = true
+        openJob = launch({ e -> openError = describe(e); opening = false }) {
+            val c = backend.main()
+            if (c == null) {
+                opening = false
+                return@launch
+            }
+            mainId = c.id
+            openId = c.id
+            title = c.title
+            exchanges = c.exchanges
+            compactions = c.compactions
+            if (c.compacting) compacting = compacting + c.id
+            opening = false
+            opened++
+            // Made just now, it isn't in the menu's list yet.
+            if ((list as? ChatListState.Loaded)?.chats?.none { it.id == c.id } != false) quietly { fetchList() }
+        }
+    }
+
+    /** Tries again to open what didn't open: the conversation on screen, or else the main chat. */
+    fun retryOpen() {
+        openId?.let { open(it) } ?: openMain()
+    }
+
     /** A fresh conversation: an empty screen until the first message. Nothing exists on the server until then. */
     fun newChat() {
         openJob?.cancel()
@@ -456,12 +505,13 @@ class Chats(
         notice = null
         launch({ e ->
             notice = if (e is ServerError && e.code == "conversation_busy") "Nuo is still answering in that chat. Delete it once it's done."
+            else if (e is ServerError && e.code == "main_conversation") "The main chat goes on for good, so it can't be deleted."
             else "Couldn't delete that chat. ${describe(e)}"
         }) {
             backend.delete(id)
             // Whatever was waiting on it went with it.
             if (pending?.conversationId == id) pending = null
-            if (openId == id) newChat()
+            if (openId == id) openMain()
             (list as? ChatListState.Loaded)?.let { l -> list = ChatListState.Loaded(l.chats.filter { it.id != id }) }
             fetchList()
         }
@@ -680,6 +730,7 @@ class Chats(
         list = ChatListState.Loading
         listShown = listAsked
         openId = null
+        mainId = null
         title = null
         exchanges = emptyList()
         compactions = emptyList()

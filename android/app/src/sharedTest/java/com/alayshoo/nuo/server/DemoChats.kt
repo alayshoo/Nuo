@@ -8,7 +8,13 @@ import kotlinx.serialization.json.buildJsonObject
  * Chats for screenshots: a past conversation worked through with Python, a
  * list of others by title, and replies that take a moment, as the server's do.
  */
-class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
+class DemoChats(
+    private val replyDelayMs: Long = 2_500,
+    /** The main chat: none (a server from before it), made but empty, or a few days in. */
+    private val mainChat: MainChat = MainChat.Started,
+) : ChatBackend {
+    enum class MainChat { None, Empty, Started }
+
     /**
      * When set, a reply waits for this instead of the delay: screenshot tests
      * open it when they want the answer in, whatever the clocks are doing.
@@ -246,7 +252,62 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             )
         }
         holidayPlan()
+        if (mainChat == MainChat.Started) mainPlan()
     }
+
+    /** The main chat a few days in: day-to-day things, its start already summarized. */
+    private fun mainPlan() {
+        val turns = listOf(
+            "Morning! I slept badly again, maybe five hours." to """
+                Sorry to hear it. Your watch has **5 h 10 min**, the third night under six hours this week.
+
+                The three short nights all came after evenings with coffee past 17:00. Want to try none after lunch for a few days and see?
+            """.trimIndent(),
+            "Ok, let's try that." to "Good. I'll ask you on Friday how the nights went.",
+            "What's on today?" to """
+                - **07:30** Gym
+                - **13:00** Lunch with Marta
+                - **20:00** Dinner at Inês's parents'
+
+                Rent, **€950**, also goes out today. Millennium has €2,140 before it.
+            """.trimIndent(),
+        )
+        val exchanges = turns.mapIndexed { i, (q, a) ->
+            Exchange(MAIN_TURN + i, q, emptyList(), emptyList(), a, Stop.Done, emptyList(), 0.004, "anthropic/claude-sonnet-5.5")
+        }
+        conversations[MAIN_ID] = Conversation(MAIN_ID, "Nuo", exchanges, listOf(mainSummary(exchanges[0].turnId)), main = true)
+        summaries += ConversationSummary(MAIN_ID, "Nuo", daysAgo(20), daysAgo(0, 1), 41, 0.31, main = true)
+    }
+
+    private fun mainSummary(afterTurnId: Long) = Compaction(
+        1, throughMessageId = afterTurnId * 10, afterTurnId = afterTurnId,
+        summary = """
+            ## What the user wants
+            - Keep up with their days: money, sleep and plans.
+
+            ## Preferences & constraints
+            - Short answers in the morning.
+
+            ## Done so far
+            - Set up a Holiday goal of €490 a month.
+
+            ## Decisions made
+            - None.
+
+            ## Facts & figures
+            - Rent: €950 on the 23rd.
+
+            ## Unconfirmed
+            - None.
+
+            ## Open items
+            - Ask on Friday how the nights went without coffee after lunch.
+
+            ## Latest unanswered request
+            - None.
+        """.trimIndent(),
+        model = "google/gemini-3-flash", costUsd = 0.0018, createdAt = daysAgo(1),
+    )
 
     /** Summaries of the start of conversations, as the server stores them. */
     private val compactions = mutableMapOf<Long, List<Compaction>>()
@@ -335,6 +396,17 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     override suspend fun conversations() = summaries.sortedByDescending { it.updatedAt }
 
+    override suspend fun main(): Conversation? = when (mainChat) {
+        MainChat.None -> null
+        else -> {
+            if (MAIN_ID !in conversations) {
+                conversations[MAIN_ID] = Conversation(MAIN_ID, "Nuo", emptyList(), main = true)
+                summaries += ConversationSummary(MAIN_ID, "Nuo", now, now, 0, 0.0, main = true)
+            }
+            conversation(MAIN_ID)
+        }
+    }
+
     override suspend fun conversation(id: Long) = (conversations[id] ?: throw ServerError(404, "conversation_not_found", null)).also { c ->
         // A summary being written is stored once it is let through: up to the third answer from the end.
         if (id in summarizing && summaryHold?.isCompleted != false && c.exchanges.size >= 3) {
@@ -409,7 +481,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
 
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
-        val id = conversationId ?: (summaries.maxOf { it.id } + 1)
+        val id = conversationId ?: (summaries.filter { it.id != MAIN_ID }.maxOf { it.id } + 1)
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
@@ -419,9 +491,9 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
             dictated = dictated,
         )
         val before = conversations[id]
-        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange, before?.compactions.orEmpty())
+        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange, before?.compactions.orEmpty(), main = id == MAIN_ID)
         summaries.removeAll { it.id == id }
-        summaries += ConversationSummary(id, conversations.getValue(id).title, before?.let { now } ?: now, System.currentTimeMillis(), conversations.getValue(id).exchanges.size, 0.0)
+        summaries += ConversationSummary(id, conversations.getValue(id).title, before?.let { now } ?: now, System.currentTimeMillis(), conversations.getValue(id).exchanges.size, 0.0, main = id == MAIN_ID)
         val compacting = compactNext.also { compactNext = false }
         if (compacting) summarizing += id
         return ChatReply(id, exchange, compacting)
@@ -433,6 +505,7 @@ class DemoChats(private val replyDelayMs: Long = 2_500) : ChatBackend {
     }
 
     override suspend fun delete(id: Long) {
+        if (id == MAIN_ID) throw ServerError(409, "main_conversation", null)
         conversations.remove(id)
         summaries.removeAll { it.id == id }
     }
@@ -473,4 +546,6 @@ private const val PAYSLIP = "payslip_nov_2026.pdf"
 private const val RECEIPT = "receipt.jpg"
 private const val RECEIPT_ID = 42L
 const val HOLIDAY_ID = 4L
+const val MAIN_ID = 50L
+private const val MAIN_TURN = 500L
 private const val HOLIDAY_TURN = 400L

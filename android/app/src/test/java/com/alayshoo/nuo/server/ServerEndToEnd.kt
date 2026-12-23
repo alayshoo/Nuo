@@ -423,6 +423,15 @@ class ServerEndToEnd {
         api.deleteConversation(id)
         val gone = try { api.conversation(id); null } catch (e: ServerError) { e.code }
         assertEquals("conversation_not_found", gone)
+
+        // The main chat: made once, flagged in the list, and kept.
+        val main = api.mainConversation()!!
+        assertTrue(main.main)
+        assertEquals(main.id, api.mainConversation()!!.id)
+        assertTrue(api.conversations().single { it.id == main.id }.main)
+        assertEquals(main.id, api.chat(main.id, "Morning").conversationId)
+        val kept = try { api.deleteConversation(main.id); null } catch (e: ServerError) { e.code }
+        assertEquals("main_conversation", kept)
         scope.cancel()
         thread.shutdown()
         api.lock()

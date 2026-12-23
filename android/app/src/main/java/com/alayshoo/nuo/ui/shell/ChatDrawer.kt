@@ -94,8 +94,9 @@ private val GroupLabelStyle = TextStyle(
 
 /**
  * The menu behind the burger: settings, search and a new chat across the
- * top, then past chats grouped by when they last moved. Holding a chat
- * offers to rename or delete it.
+ * top, the main chat pinned under them, then side chats grouped by when they
+ * last moved. Holding a side chat offers to rename or delete it; the main
+ * chat goes on for good, so it offers neither.
  */
 @Composable
 fun ChatDrawer(
@@ -122,10 +123,13 @@ fun ChatDrawer(
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
-    val chats = (state as? ChatListState.Loaded)?.chats.orEmpty()
+    val all = (state as? ChatListState.Loaded)?.chats.orEmpty()
+    val main = all.firstOrNull { it.main }
+    val chats = remember(all) { all.filterNot { it.main } }
     val shown = remember(chats, query) {
         if (query.isBlank()) chats else chats.filter { it.title.contains(query.trim(), ignoreCase = true) }
     }
+    val mainShown = main != null && (query.isBlank() || main.title.contains(query.trim(), ignoreCase = true))
     var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
 
     Column(
@@ -135,6 +139,9 @@ fun ChatDrawer(
             .imePadding(),
     ) {
         TopRow(query, { query = it }, onSettings, onNewChat)
+        if (mainShown && main != null) {
+            MainRow(main, main.id == selected, today, { onSelect(main.id) }, Modifier.padding(start = ListInset, end = ListInset, top = 12.dp))
+        }
         Row(
             Modifier.padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -150,8 +157,10 @@ fun ChatDrawer(
             val empty = when {
                 state is ChatListState.Failed -> state.message
                 state is ChatListState.Loading -> "Loading chats"
+                state is ChatListState.Loaded && chats.isEmpty() && main != null ->
+                    if (query.isBlank()) "Side chats go here: one-off conversations about a single thing. Start one with the plus." else if (mainShown) null else "No chats match"
                 state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
-                state is ChatListState.Loaded && shown.isEmpty() -> "No chats match"
+                state is ChatListState.Loaded && shown.isEmpty() -> if (mainShown) null else "No chats match"
                 else -> null
             }
             if (notice != null) {
@@ -197,6 +206,51 @@ fun ChatDrawer(
                 }
             }
         }
+    }
+}
+
+/**
+ * The main chat: Nuo itself, on a taller pill than a side chat's, with when
+ * it last moved. On the open chat's colour while it is open.
+ */
+@Composable
+private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected: Boolean, today: LocalDate, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(CircleShape)
+            .background(if (selected) colors.secondaryContainer else colors.surfaceContainer)
+            .clickable(onClickLabel = "Open the main chat", onClick = onClick)
+            .padding(start = 10.dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        com.alayshoo.nuo.ui.nuo.NuoBall(com.alayshoo.nuo.ui.nuo.NuoMood.Idle, size = 40.dp, seed = chat.id)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                chat.title,
+                style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+                color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text("Main chat", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1)
+        }
+        if (chat.turns > 0) {
+            Text(lastMoved(chat.updatedAt, today), style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+        }
+    }
+}
+
+/** When a chat last moved, short: the time today, "Yesterday", the weekday this week, else the day and month. */
+internal fun lastMoved(updatedAt: Long, today: LocalDate): String {
+    val at = Instant.ofEpochMilli(updatedAt).atZone(ZoneId.systemDefault())
+    val day = at.toLocalDate()
+    return when {
+        !day.isBefore(today) -> "%02d:%02d".format(at.hour, at.minute)
+        day == today.minusDays(1) -> "Yesterday"
+        day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(DateStyle.SHORT, Locale.UK)
+        else -> "${day.dayOfMonth} " + day.month.getDisplayName(DateStyle.SHORT, Locale.UK)
     }
 }
 
