@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1021237949929",
+    "project_id": "nuo-agent",
+    "storage_bucket": "nuo-agent.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1021237949929:android:31c903b162919ee8f8c778",
+        "android_client_info": {
+          "package_name": "com.alayshoo.nuo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCl3-WsBWDDo_gSIGuSzVMH2_b2-WwHfRk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

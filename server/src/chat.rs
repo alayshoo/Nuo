@@ -72,6 +72,7 @@ pub const MIGRATIONS: &[&str] = &[
     crate::checks::MIGRATION,
     // Notifications Nuo sends to the user's phone (see `notifications`).
     crate::notifications::MIGRATION,
+    crate::push::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
