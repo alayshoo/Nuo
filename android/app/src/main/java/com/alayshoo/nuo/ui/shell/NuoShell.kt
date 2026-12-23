@@ -678,7 +678,7 @@ private fun Shell(
             // Nuo's side: on the right edge, as wide and tall as the menu.
             if (side.value > 0f || sideOpen) {
                 NuoPanel(
-                    session.chats, onClose = { setSide(false) },
+                    session.chats,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .width(menuWidth)

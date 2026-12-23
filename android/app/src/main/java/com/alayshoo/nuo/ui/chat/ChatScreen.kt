@@ -288,7 +288,7 @@ fun ChatScreen(
             actions = {
                 if (onChecks != null) {
                     com.alayshoo.nuo.ui.components.NuoIconButton(
-                        icon = com.alayshoo.nuo.R.drawable.ic_tab_nuo, contentDescription = "Nuo's checks", onClick = onChecks,
+                        icon = com.alayshoo.nuo.R.drawable.ic_panel_right, contentDescription = "Nuo's side", onClick = onChecks,
                     )
                 }
             },

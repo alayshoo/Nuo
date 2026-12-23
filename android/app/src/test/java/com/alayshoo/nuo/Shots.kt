@@ -291,11 +291,11 @@ class Shots {
         compose.onAllNodesWithTag("check-change", useUnmergedTree = true)[0].performClick()
         advance(2_000)
         save("checks_panel")
-        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onAllNodes(androidx.compose.ui.test.isRoot())[0].performTouchInput { click(androidx.compose.ui.geometry.Offset(30f, centerY)) }
         advance(1_500)
         // So does the button at the top.
         dark = true
-        compose.onNodeWithContentDescription("Nuo's checks").performClick()
+        compose.onNodeWithContentDescription("Nuo's side").performClick()
         advance(2_000)
         save("checks_panel_dark")
         dark = false
@@ -305,7 +305,7 @@ class Shots {
         compose.onNodeWithText("Cancel check").performClick()
         advance(1_500)
         save("checks_cancelled")
-        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onAllNodes(androidx.compose.ui.test.isRoot())[0].performTouchInput { click(androidx.compose.ui.geometry.Offset(30f, centerY)) }
         advance(1_500)
         // Another chat open, and a check writes in the main chat meanwhile.
         compose.onNodeWithContentDescription("Menu").performClick()
