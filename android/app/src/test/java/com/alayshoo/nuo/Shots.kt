@@ -346,7 +346,10 @@ class Shots {
             compose.onNodeWithTag("composer").performTextInput(question)
             advance(500)
             compose.onNodeWithContentDescription("Send").performClick()
-            advance(7_000)
+            // In two steps: the end of the answer is only drawn on the frames after it lands.
+            advance(4_000)
+            advance(3_000)
+            compose.onNodeWithContentDescription("Copy answer").assertExists()
             save("copy_${theme}_answer")
             // The chat takes its title from the message, so the text alone is on screen twice.
             compose.onNode(
