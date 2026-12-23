@@ -902,8 +902,8 @@ class Chats(
         /** The most the files of one message may weigh together; the server takes no more. */
         const val MaxAttachmentTotal = 30 * 1024 * 1024
         private const val WatchEveryMs = 5_000L
-        /** About six minutes: longer than the server lets a turn run. */
-        private const val WatchTries = 72
+        /** About sixteen minutes: longer than the server lets a turn run. */
+        private const val WatchTries = 192
         private const val ClockSlackMs = 10 * 60_000L
 
         /** How often, and how many times, a summary being written is checked on: as long as the server waits for one. */

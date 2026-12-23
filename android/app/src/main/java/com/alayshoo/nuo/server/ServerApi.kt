@@ -673,7 +673,7 @@ class ServerApi(address: String, var token: String? = null) {
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
-        /** For a chat turn, which the server lets run for five minutes. */
+        /** For calls that take minutes. A chat turn not streamed can outlast it; its answer is then watched for. */
         // Never resent behind the app's back: a chat sent twice is answered, and paid for, twice.
         private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
 
