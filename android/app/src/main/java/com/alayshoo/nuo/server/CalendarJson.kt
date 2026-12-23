@@ -187,9 +187,11 @@ object CalendarJson {
     /**
      * What changed from [was] to [now], as a patch: only the fields that
      * differ, so a rule the form can't show stays as it is unless the repeat
-     * itself was changed. Empty when nothing did.
+     * itself was changed. Empty when nothing did. When it was [moved] its
+     * times and zone all go, whatever [was] says: that may be older than a
+     * change just made here.
      */
-    fun patch(was: CalEvent, now: CalEvent, calendarTint: EventTint?): JsonObject {
+    fun patch(was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean = false): JsonObject {
         val a = fields(was, calendarTint)
         val b = fields(now, calendarTint)
         val repeatSame = was.repeat == now.repeat && was.rule == now.rule
@@ -197,6 +199,7 @@ object CalendarJson {
             b.filter { (k, v) ->
                 when (k) {
                     "rule" -> !repeatSame
+                    "start", "end", "all_day", "zone" -> moved || a[k] != v
                     // The colour is sent when it was picked, even if it matches the calendar's now.
                     "tint" -> was.tint != now.tint || was.calendar != now.calendar
                     else -> a[k] != v

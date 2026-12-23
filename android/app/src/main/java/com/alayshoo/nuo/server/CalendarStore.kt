@@ -31,8 +31,8 @@ interface CalendarBackend {
     /** Every occurrence from [from] to [to], both included; [tints] colours those with no colour of their own. */
     suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?): List<Occurrence>
     suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long
-    /** Changes event [id] from [was] to [now]: only what differs is sent. */
-    suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?)
+    /** Changes event [id] from [was] to [now]: only what differs is sent, but its times and zone always when it was [moved]. */
+    suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean)
     suspend fun deleteEvent(id: Long)
 }
 
@@ -291,8 +291,8 @@ class CalendarStore(
             write(::notSaved) { backend.createEvent(e, tint) }
             return
         }
-        // Its times and their zone go together: left alone on the form they stay as the server has them, and
-        // changed they are compared with those, as the form may say them in another zone (a task's in the phone's).
+        // Its times and their zone go together: left alone on the form none are sent, and changed they all
+        // are, as the form may say them in another zone (a task's in the phone's).
         val has = src.event
         val moved = e.start != was.start || e.end != was.end || e.allDay != was.allDay || e.zone != was.zone
         val from = was.copy(start = has.start, end = has.end, allDay = has.allDay, zone = has.zone)
@@ -304,8 +304,11 @@ class CalendarStore(
             from.copy(start = first, end = first.plus(Duration.between(from.start, from.end))) to
                 to.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(to.start, to.end)))
         }
-        events = events.map { if (it.id == e.id) to else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
-        write(::notSaved) { backend.changeEvent(src.eventId, before, after, tint) }
+        // Shown where it is now, which a change still on its way may have moved from where the server had it.
+        val now = events.firstOrNull { it.id == e.id }
+        val shown = if (moved || now == null) to else to.copy(start = now.start, end = now.end, allDay = now.allDay, zone = now.zone)
+        events = events.map { if (it.id == e.id) shown else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
+        write(::notSaved) { backend.changeEvent(src.eventId, before, after, tint, moved) }
     }
 
     /** Deletes [e]'s event: every occurrence of it. */
@@ -321,7 +324,7 @@ class CalendarStore(
         val src = sources[e.id] ?: return
         val now = !e.done
         events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
-        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar)) }
+        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar), moved = false) }
     }
 
     /** Shows or hides a calendar's events. */
@@ -385,8 +388,8 @@ abstract class ServerCalendarBackend : CalendarBackend {
     override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
         call { it.calendarEvents(from, to) }.second.mapNotNull { CalendarJson.occurrence(it, tints) }
     override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?) = call { it.createEvent(CalendarJson.eventJson(e, calendarTint)) }
-    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
-        val patch = CalendarJson.patch(was, now, calendarTint)
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) {
+        val patch = CalendarJson.patch(was, now, calendarTint, moved)
         if (patch.isNotEmpty()) call { it.changeEvent(id, patch) }
     }
     override suspend fun deleteEvent(id: Long) = call { it.deleteEvent(id) }
@@ -441,7 +444,7 @@ class MemoryCalendarBackend(private val seed: (today: LocalDate, now: Long) -> P
     override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
         all.filter { it.lastDay >= from && it.firstDay <= to }.map { Occurrence(it, it.id, null) }
     override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long = next++.also { all += e.copy(id = it) }
-    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) {
         val i = all.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
         all[i] = now.copy(id = id)
     }

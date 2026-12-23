@@ -190,7 +190,7 @@ class CalendarStoreTest {
             override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
                 listOf(Occurrence(CalEvent(0, "Dentist", start, start.plusHours(1), calendar = 1, repeat = Repeat.Weekly), 7, start))
             override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long = created.incrementAndGet().toLong()
-            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += id to CalendarJson.patch(was, now, calendarTint) }
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) { patches += id to CalendarJson.patch(was, now, calendarTint, moved) }
         }
         val store = withContext(pool) { CalendarStore(backend, scope).also { it.open(day, 0) } }
         until("loaded") { withContext(pool) { store.sync == LedgerSync.Synced } }
@@ -218,7 +218,7 @@ class CalendarStoreTest {
         val backend = object : CalendarBackend by MemoryCalendarBackend() {
             override suspend fun calendars() = listOf(Cal(1, "Personal", EventTint.Pink))
             override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) = listOf(Occurrence(event, 7, at.minusDays(7)))
-            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += CalendarJson.patch(was, now, calendarTint) }
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) { patches += CalendarJson.patch(was, now, calendarTint, moved) }
         }
         val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)).also { it.open(at.toLocalDate(), 0) }
         val opened = store.events.single().local(home)
@@ -228,7 +228,8 @@ class CalendarStoreTest {
         // Moved an hour on the form: the series starts an hour later, in its own zone.
         store.save(form { moveStart(start.plusHours(1)) }, form {})
         assertEquals("2027-03-01T18:00", patches.last().str("start"))
-        assertEquals(setOf("start", "end"), patches.last().keys)
+        assertEquals("Asia/Tokyo", patches.last().str("zone"))
+        assertEquals(setOf("start", "end", "all_day", "zone"), patches.last().keys)
     }
 
     /** The form says a task's times on the phone's clock: moved, the zone it was in has to go with them. */
@@ -243,7 +244,7 @@ class CalendarStoreTest {
             override suspend fun calendars() = listOf(Cal(1, "Personal", EventTint.Pink))
             override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
                 listOf(Occurrence(if (first == null) task else task.copy(repeat = Repeat.Weekly), 7, first))
-            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += CalendarJson.patch(was, now, calendarTint) }
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) { patches += CalendarJson.patch(was, now, calendarTint, moved) }
         }
         fun saved(change: EventForm.() -> Unit): JsonObject {
             val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)).also { it.open(at.toLocalDate(), 0) }
@@ -266,6 +267,37 @@ class CalendarStoreTest {
         saved { moveStart(start.plusHours(1)) }.let {
             assertEquals("2027-03-01T09:00", it.str("start"))
             assertEquals(JsonNull, it["zone"])
+        }
+    }
+
+    /** Moved, then put straight back before the server has answered with the first move: the second is sent too. */
+    @Test
+    fun anEventPutBackBeforeTheNextFetchIsPutBack() {
+        for (first in listOf(null, day.minusDays(7).atTime(10, 0))) {
+            val event = CalEvent(0, "Dentist", day.atTime(10, 0), day.atTime(11, 0), calendar = 1, repeat = if (first == null) Repeat.Never else Repeat.Weekly)
+            val patches = mutableListOf<JsonObject>()
+            var away = false
+            val backend = object : CalendarBackend by MemoryCalendarBackend() {
+                override suspend fun calendars() = if (away) throw java.io.IOException() else listOf(Cal(1, "Personal", EventTint.Pink))
+                override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) = listOf(Occurrence(event, 7, first))
+                override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) { patches += CalendarJson.patch(was, now, calendarTint, moved) }
+            }
+            val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)).also { it.open(day, 0) }
+            away = true
+            fun move(h: Int, to: Int) = store.events.single().let { store.save(it.copy(start = day.atTime(h, 0), end = day.atTime(to, 0)), it) }
+            val on = first?.toLocalDate() ?: day
+            move(12, 13)
+            assertEquals("${on}T12:00", patches.last().str("start"))
+            // Renamed meanwhile, it stays where it was moved to.
+            store.events.single().let { store.save(it.copy(title = "Dentist, Ana"), it) }
+            assertEquals(setOf("title"), patches.last().keys)
+            assertEquals(day.atTime(12, 0), store.events.single().start)
+            move(10, 12)
+            assertEquals("${on}T10:00", patches.last().str("start"))
+            assertEquals("${on}T12:00", patches.last().str("end"))
+            move(10, 11)
+            assertEquals("${on}T10:00", patches.last().str("start"))
+            assertEquals("${on}T11:00", patches.last().str("end"))
         }
     }
 
