@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** A bare icon with a 48 dp touch target that gives slightly under the finger. */
@@ -28,6 +29,8 @@ fun NuoIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    /** The icon's own size unless given; the touch target stays 48 dp. */
+    iconSize: Dp = Dp.Unspecified,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -48,6 +51,6 @@ fun NuoIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), contentDescription, tint = tint)
+        Icon(painterResource(icon), contentDescription, tint = tint, modifier = Modifier.size(iconSize))
     }
 }
