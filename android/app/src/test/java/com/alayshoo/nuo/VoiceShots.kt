@@ -12,6 +12,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.server.AiModel
@@ -166,6 +169,9 @@ class VoiceShots {
             advance(700)
             compose.onNodeWithTag("voice-message").assertExists()
             save("${theme}_transcribing")
+            // Nothing to copy until the words are back.
+            val holdable = androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
+            compose.onNodeWithTag("voice-message").assert(!holdable)
 
             // The words arrive and write themselves in, then Nuo gets to work.
             demoChats.transcribing!!.complete(Unit)
@@ -181,6 +187,16 @@ class VoiceShots {
             advance(3_000)
             save("${theme}_answered")
             compose.onAllNodesWithText(demoChats.heard).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
+
+            // Held, a dictated message is copied like a typed one.
+            compose.onNode(androidx.compose.ui.test.hasTestTag("voice-message") and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText(demoChats.heard)), useUnmergedTree = true)
+                .performTouchInput { longClick() }
+            advance(800)
+            compose.onNodeWithTag("copy-message").performClick()
+            advance(500)
+            val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+                .getSystemService(android.content.ClipboardManager::class.java)
+            org.junit.Assert.assertEquals(demoChats.heard, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
             // A recording thrown away sends nothing.
             compose.onNodeWithTag("mic").performClick()
