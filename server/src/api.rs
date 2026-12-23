@@ -74,7 +74,7 @@ pub struct AppState {
     links: Option<Arc<crate::calendar::links::Links>>,
     /// Wakes the background loop (see [`run_background`]) before its next
     /// look: work was handed to a thread, or a thread reported back.
-    pub background: Arc<tokio::sync::Notify>,
+    pub background: Arc<crate::tasks::Background>,
     /// Threads running at once.
     threads: Arc<tokio::sync::Semaphore>,
 }
@@ -1908,7 +1908,7 @@ pub async fn run_background(state: AppState) {
     loop {
         tokio::select! {
             _ = tick.tick() => {}
-            _ = state.background.notified() => {}
+            _ = state.background.wake.notified() => {}
         }
         if !open(&state) {
             continue;
@@ -1972,24 +1972,38 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
         attachments: Vec::new(),
         dictated: false,
     };
+    let task_id = run.task_id;
     let outcome =
         match start_turn_for(state.clone(), body, None, Some(Wake::Thread(run.clone()))).await {
-            Ok(task) => finished(task).await,
+            Ok(task) => {
+                // end_thread can stop it from here on.
+                state.background.started(task_id, task.abort_handle());
+                let done = finished(task).await;
+                state.background.finished(task_id);
+                done
+            }
             Err(e) => Err(e),
         };
     let now = chrono::Utc::now().timestamp_millis();
     let stored = match outcome {
         Ok(done) => {
-            let mut answer = done.reply.unwrap_or_default();
-            if !matches!(done.stop, StopReason::Done) {
-                answer.push_str(&format!(
-                    "\n\n(The turn stopped before finishing: {:?}.)",
-                    done.stop
-                ));
+            let mut tools: Vec<(String, usize)> = Vec::new();
+            for step in &done.trace {
+                match tools.iter_mut().find(|(t, _)| *t == step.tool) {
+                    Some((_, n)) => *n += 1,
+                    None => tools.push((step.tool.clone(), 1)),
+                }
             }
+            let outcome = crate::tasks::Outcome {
+                answer: done.reply,
+                stopped: stopped_short(&done.stop).map(str::to_string),
+                error: None,
+                tools,
+                cost_usd: done.usage.cost_usd,
+            };
             let thread = done.conversation_id;
             chat_db(state, move |c| {
-                crate::tasks::run_finished(c, &run, Some(thread), Ok(&answer), now)
+                crate::tasks::run_finished(c, &run, Some(thread), &outcome, now)
             })
             .await
         }
@@ -1999,11 +2013,20 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
                 .await
                 .unwrap_or_else(|e| tracing::warn!(error = ?e, "thread work not requeued"));
         }
+        // Stopped by end_thread (or the server failed): an ended thread's
+        // run reports nothing, as run_finished sees.
         Err(e) => {
-            let (_, code, _) = e.parts();
+            let (_, code, detail) = e.parts();
             tracing::warn!(task = run.task_id, code, "thread run failed");
+            let outcome = crate::tasks::Outcome {
+                error: Some(match detail {
+                    Some(d) => format!("{code} ({d})"),
+                    None => code.to_string(),
+                }),
+                ..Default::default()
+            };
             chat_db(state, move |c| {
-                crate::tasks::run_finished(c, &run, run.thread_id, Err(code), now)
+                crate::tasks::run_finished(c, &run, run.thread_id, &outcome, now)
             })
             .await
         }
@@ -2012,7 +2035,18 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
         tracing::warn!(error = ?e, "thread report not stored");
     }
     // The report goes to the main chat now, not at the next look.
-    state.background.notify_one();
+    state.background.wake.notify_one();
+}
+
+/// Why a turn stopped short, in words for the main chat; None if it finished.
+fn stopped_short(stop: &StopReason) -> Option<&'static str> {
+    match stop {
+        StopReason::Done => None,
+        StopReason::Empty => Some("it answered with nothing"),
+        StopReason::MaxRounds => Some("it reached the most model calls one turn may make"),
+        StopReason::Budget => Some("it reached the cost or token budget of one turn"),
+        StopReason::Timeout => Some("it ran out of time for one turn"),
+    }
 }
 
 /// Run the threads' reports waiting for the main chat as one turn there;

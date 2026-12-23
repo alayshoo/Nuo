@@ -3702,14 +3702,44 @@ async fn nuo_notifies_the_phone_from_the_main_chat() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+/// Saves a file in the conversation, as Python would.
+struct WriteFile;
+
+impl nuo_server::agent::tools::Tool for WriteFile {
+    fn name(&self) -> &'static str {
+        "write_file"
+    }
+    fn description(&self) -> String {
+        "test".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
+    }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut nuo_server::agent::tools::TurnContext,
+        args: Value,
+    ) -> BoxFuture<'a, Result<Value, nuo_server::agent::tools::ToolError>> {
+        Box::pin(async move {
+            ctx.workspace.put(nuo_server::python::File {
+                name: args["name"].as_str().unwrap().into(),
+                bytes: args["text"].as_str().unwrap().as_bytes().to_vec(),
+            });
+            Ok(json!({}))
+        })
+    }
+}
+
 /// The orchestrator, end to end: in the main chat Nuo adds a task and hands
-/// it to a thread; the thread runs in its own conversation and reports;
-/// the report runs as a main chat turn, which updates the task; the user
-/// closes the task in the app, and the main chat is told on its next turn.
+/// it to a thread; the thread runs in its own conversation and reports its
+/// last message only; the report runs as a main chat turn, which brings over
+/// the thread's file and messages it again; the second report is handled by
+/// ending the thread. The user closes the task in the app, and the main chat
+/// is told on its next turn.
 #[tokio::test]
 async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
     let model = scripted(vec![
-        // The user asks, in the main chat.
+        // 0-2: the user asks, in the main chat.
         tool_call(
             "a1",
             "add_task",
@@ -3721,20 +3751,37 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
             json!({"task_id": 1, "instructions": "Compare three suppliers' prices for 3000 kWh a year"}),
         ),
         answer("I'm on it."),
-        // The thread works on it.
+        // 3-4: the thread works on it.
+        tool_call(
+            "w1",
+            "write_file",
+            json!({"name": "plans.csv", "text": "abc"}),
+        ),
         answer("Supplier B is 12% cheaper than the current plan."),
-        // The report, in the main chat.
+        // 4-7: its report, in the main chat.
         tool_call(
             "u1",
             "update_task",
             json!({"task_id": 1, "status": "waiting", "next_step": "The user decides", "note": "B is 12% cheaper"}),
         ),
-        answer("Supplier B would save you 12%. Switch?"),
-        // The user's next message.
+        tool_call("f1", "get_thread_files", json!({"task_id": 1})),
+        tool_call(
+            "m1",
+            "message_thread",
+            json!({"task_id": 1, "message": "Which of B's plans exactly?"}),
+        ),
+        answer("Supplier B would save you 12%. Checking which plan."),
+        // 8: the thread again.
+        answer("B-Flex, with no exit fee."),
+        // 9-10: the second report: the research is done.
+        tool_call("e1", "end_thread", json!({"task_id": 1})),
+        answer("It's B-Flex. Switch?"),
+        // 11: the user's next message.
         answer("Great, I've closed it."),
     ]);
     let mut tools = Registry::new();
     nuo_server::agent::task_tools::register(&mut tools);
+    tools.register(Arc::new(WriteFile));
     let h = harness_with(true, Some(agent_with(model.clone(), tools)));
     h.unlock().await;
     let (_, main) = h.authed("GET", "/v1/main", None).await;
@@ -3773,7 +3820,7 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
         let req = &seen[3];
         let asked = req.messages.last().unwrap().content.clone().unwrap();
         assert!(
-            asked.contains("for its task 1 \"Find a cheaper energy plan\""),
+            asked.contains("handed you this, for its task 1 \"Find a cheaper energy plan\""),
             "{asked}"
         );
         assert!(
@@ -3781,8 +3828,7 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
             "a thread is a side chat"
         );
     }
-
-    // Its report runs as a main chat turn.
+    // Its report runs as a main chat turn: only its last message, and its file's name.
     assert!(nuo_server::api::run_reports(&h.state).await);
     assert!(
         !nuo_server::api::run_reports(&h.state).await,
@@ -3790,22 +3836,55 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
     );
     {
         let seen = model.seen.lock().unwrap();
-        let note = seen[4].messages.last().unwrap().content.clone().unwrap();
+        let note = seen[5].messages.last().unwrap().content.clone().unwrap();
+        for part in [
+            format!("(conversation {thread_id}) answered:\n\nSupplier B is 12% cheaper"),
+            "Its files: plans.csv (3 bytes)".into(),
+            "Tools it used: write_file.".into(),
+            "message_thread".into(),
+        ] {
+            assert!(note.contains(&part), "{part}: {note}");
+        }
         assert!(
-            note.contains(&format!(
-                "(conversation {thread_id}) reports:\n\nSupplier B is 12% cheaper"
-            )),
-            "{note}"
+            !note.contains("Compare three suppliers"),
+            "not the thread itself: {note}"
         );
     }
     let (_, main) = h
         .authed("GET", &format!("/v1/conversations/{main_id}"), None)
         .await;
     assert_eq!(main["turns"][1]["wake"], "report");
+    let names: Vec<&str> = main["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["plans.csv"], "brought over from the thread");
     let (_, task) = h.authed("GET", "/v1/tasks/1", None).await;
     assert_eq!(task["status"], "waiting");
     assert_eq!(task["notes"][0]["text"], "Marked waiting. B is 12% cheaper");
     assert_eq!(task["notes"][0]["author"], "nuo");
+
+    // The message runs as the thread's next turn, and reports back too.
+    assert_eq!(nuo_server::api::run_threads(&h.state).await, 1);
+    {
+        let seen = model.seen.lock().unwrap();
+        let asked = seen[9].messages.last().unwrap().content.clone().unwrap();
+        assert!(asked.contains("replies, for its task 1"), "{asked}");
+        assert!(asked.ends_with("Which of B's plans exactly?"), "{asked}");
+    }
+    assert!(nuo_server::api::run_reports(&h.state).await);
+    let (_, task) = h.authed("GET", "/v1/tasks/1", None).await;
+    assert_eq!(task["thread_id"], Value::Null, "ended");
+    assert_eq!(
+        task["notes"].as_array().unwrap().last().unwrap()["text"],
+        format!("Ended its thread (conversation {thread_id}).")
+    );
+    let (status, _) = h
+        .authed("GET", &format!("/v1/conversations/{thread_id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "the conversation stays");
 
     // The user closes it in the app; the main chat hears of it.
     for (bad, code) in [
@@ -3827,7 +3906,10 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["notes"][1]["author"], "user");
+    assert_eq!(
+        task["notes"].as_array().unwrap().last().unwrap()["author"],
+        "user"
+    );
     let (_, open) = h.authed("GET", "/v1/tasks", None).await;
     assert_eq!(open, json!([]));
     let (_, all) = h.authed("GET", "/v1/tasks?closed=true", None).await;
@@ -3839,7 +3921,7 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
     )
     .await;
     let seen = model.seen.lock().unwrap();
-    let sent = seen[6].messages.last().unwrap().content.clone().unwrap();
+    let sent = seen[12].messages.last().unwrap().content.clone().unwrap();
     assert!(
         sent.contains("The user changed your task list in the app:\n- Task 1 \"Find a cheaper energy plan\": Marked done. Switched myself"),
         "{sent}"

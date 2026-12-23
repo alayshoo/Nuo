@@ -422,6 +422,38 @@ fn summary_line(t: &Task) -> String {
     line
 }
 
+/// The server's background work, as turns see it: a wake-up for the loop
+/// that runs threads and reports, and the thread turns going, so ending a
+/// thread can stop its turn.
+#[derive(Debug, Default)]
+pub struct Background {
+    pub wake: tokio::sync::Notify,
+    running: std::sync::Mutex<std::collections::HashMap<i64, tokio::task::AbortHandle>>,
+}
+
+impl Background {
+    /// Task `task`'s thread is running a turn: `handle` stops it.
+    pub fn started(&self, task: i64, handle: tokio::task::AbortHandle) {
+        self.running.lock().unwrap().insert(task, handle);
+    }
+
+    pub fn finished(&self, task: i64) {
+        self.running.lock().unwrap().remove(&task);
+    }
+
+    /// Stop task `task`'s thread's turn, if one is going: what it was doing
+    /// is lost. Returns whether one was.
+    pub fn stop(&self, task: i64) -> bool {
+        match self.running.lock().unwrap().remove(&task) {
+            Some(h) => {
+                h.abort();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// A turn of work queued for a task's thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
@@ -433,9 +465,31 @@ pub struct Run {
     pub thread_id: Option<i64>,
 }
 
-/// Queue `message` for task `task`'s thread.
+/// Start a thread for task `task`, with `message` as its first work.
 pub fn delegate(conn: &Connection, task: i64, message: &str, now: i64) -> Result<i64, TaskError> {
-    let message = text("instructions", message, MAX_MESSAGE_CHARS, false)?;
+    let t = workable(conn, task)?;
+    if let Some(c) = t.thread_id {
+        return Err(TaskError::Invalid(format!(
+            "task {task} already has a thread (conversation {c}): message it with \
+             message_thread, or end it with end_thread first to start a fresh one"
+        )));
+    }
+    queue(conn, task, message, now)
+}
+
+/// Send `message` to task `task`'s thread: more work, an answer to its
+/// question, or to carry on after it stopped short.
+pub fn message(conn: &Connection, task: i64, message: &str, now: i64) -> Result<i64, TaskError> {
+    let t = workable(conn, task)?;
+    if t.thread_id.is_none() && !running(conn, task)? {
+        return Err(TaskError::Invalid(format!(
+            "task {task} has no thread: start one with delegate_task"
+        )));
+    }
+    queue(conn, task, message, now)
+}
+
+fn workable(conn: &Connection, task: i64) -> Result<Task, TaskError> {
     let Some(t) = get(conn, task)? else {
         return Err(TaskError::NotFound);
     };
@@ -445,14 +499,25 @@ pub fn delegate(conn: &Connection, task: i64, message: &str, now: i64) -> Result
             t.status
         )));
     }
-    let busy: bool = conn.query_row(
+    Ok(t)
+}
+
+/// Its thread has work queued or going.
+fn running(conn: &Connection, task: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM thread_runs WHERE task_id = ?1 AND finished_at IS NULL)",
         [task],
         |r| r.get(0),
-    )?;
-    if busy {
+    )
+}
+
+fn queue(conn: &Connection, task: i64, message: &str, now: i64) -> Result<i64, TaskError> {
+    let message = text("message", message, MAX_MESSAGE_CHARS, false)?;
+    if running(conn, task)? {
         return Err(TaskError::Invalid(
-            "its thread is still working on what you sent: wait for its report".into(),
+            "its thread is still working on what you sent: wait for its report, or stop it with \
+             end_thread"
+                .into(),
         ));
     }
     let today: i64 = conn.query_row(
@@ -471,6 +536,46 @@ pub fn delegate(conn: &Connection, task: i64, message: &str, now: i64) -> Result
         params![task, message, now],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// End task `task`'s thread: work queued or going is called off (the caller
+/// stops a turn in progress), and the task no longer has a thread, so the
+/// next `delegate` starts a fresh one. The conversation stays, for the user
+/// to read. Returns it.
+pub fn end_thread(conn: &Connection, task: i64, now: i64) -> Result<Option<i64>, TaskError> {
+    let Some(t) = get(conn, task)? else {
+        return Err(TaskError::NotFound);
+    };
+    let called_off = conn.execute(
+        "UPDATE thread_runs SET finished_at = ?2 WHERE task_id = ?1 AND finished_at IS NULL",
+        params![task, now],
+    )?;
+    if t.thread_id.is_none() && called_off == 0 {
+        return Err(TaskError::Invalid(format!("task {task} has no thread")));
+    }
+    conn.execute("UPDATE tasks SET thread_id = NULL WHERE id = ?1", [task])?;
+    let what = match t.thread_id {
+        Some(c) => format!("Ended its thread (conversation {c})."),
+        None => "Ended its thread before it started.".into(),
+    };
+    add_note(conn, task, &what, Author::Nuo, now)?;
+    Ok(t.thread_id)
+}
+
+/// The files in task `task`'s thread (each name's latest), within `budget`
+/// bytes, newest first; and the names left out of it.
+pub fn thread_files(
+    conn: &Connection,
+    task: i64,
+    budget: usize,
+) -> Result<(Vec<crate::python::File>, Vec<String>), TaskError> {
+    let Some(t) = get(conn, task)? else {
+        return Err(TaskError::NotFound);
+    };
+    let Some(c) = t.thread_id else {
+        return Err(TaskError::Invalid(format!("task {task} has no thread")));
+    };
+    Ok(crate::chat::earlier_files(conn, c, budget)?)
 }
 
 /// Take up to `limit` queued runs to start, oldest first.
@@ -520,20 +625,27 @@ pub fn unclaim_all(conn: &Connection) -> rusqlite::Result<usize> {
 
 /// The note a thread's turn starts with: the main chat's request.
 pub fn thread_note(run: &Run) -> String {
+    let how = if run.thread_id.is_some() {
+        "replies"
+    } else {
+        "handed you this"
+    };
     format!(
-        "[System: Your main chat with the user handed you this, for its task {} \"{}\". Work on \
-         it now, then end with a report for the main chat: what you did, what you found, and \
-         what is left or needs the user. The user may read this conversation.]\n\n{}",
+        "[System: Your main chat with the user {how}, for its task {} \"{}\". Work on it now, \
+         then end with a report for the main chat: what you did, what you found, and what is \
+         left or needs the user. Only your last message reaches it, with the names of your \
+         files. The user may read this conversation.]\n\n{}",
         run.task_id, run.title, run.message
     )
 }
 
 /// Inside the thread turn's save: the turn was run `run`'s, in
-/// `conversation`, now the task's thread.
+/// `conversation`, now the task's thread (unless the thread was ended
+/// meanwhile).
 pub fn thread_saved(conn: &Connection, run: i64, conversation: i64) -> rusqlite::Result<()> {
     let task: Option<i64> = conn
         .query_row(
-            "SELECT task_id FROM thread_runs WHERE id = ?1",
+            "SELECT task_id FROM thread_runs WHERE id = ?1 AND finished_at IS NULL",
             [run],
             |r| r.get(0),
         )
@@ -551,47 +663,106 @@ pub fn thread_saved(conn: &Connection, run: i64, conversation: i64) -> rusqlite:
     Ok(())
 }
 
-/// Run `run` ended: with the thread's answer, or why it failed. Its report
-/// goes to the main chat's inbox.
+/// How a thread's turn ended, for its report.
+#[derive(Debug, Default, Clone)]
+pub struct Outcome {
+    /// Its last message, if it wrote one.
+    pub answer: Option<String>,
+    /// Why it stopped short, if it did: a limit, in words.
+    pub stopped: Option<String>,
+    /// Why it failed, if it did (nothing of the turn was kept).
+    pub error: Option<String>,
+    /// The tools it called, with how often.
+    pub tools: Vec<(String, usize)>,
+    pub cost_usd: f64,
+}
+
+/// Run `run` ended, in `thread` (if it got that far). Its report goes to
+/// the main chat's inbox: the thread's last message, why it stopped short
+/// or failed, the tools it used, its files and its cost; never the rest of
+/// the thread. Nothing is reported for a run its thread's end called off;
+/// returns whether one was.
 pub fn run_finished(
     conn: &Connection,
     run: &Run,
     thread: Option<i64>,
-    outcome: Result<&str, &str>,
+    outcome: &Outcome,
     now: i64,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE thread_runs SET finished_at = ?2 WHERE id = ?1",
+) -> rusqlite::Result<bool> {
+    let live = conn.execute(
+        "UPDATE thread_runs SET finished_at = ?2 WHERE id = ?1 AND finished_at IS NULL",
         params![run.id, now],
-    )?;
+    )? > 0;
+    if !live {
+        return Ok(false);
+    }
     let place = thread.map_or(String::new(), |c| format!(" (conversation {c})"));
-    let note = match outcome {
-        Ok(answer) => {
+    let mut note = format!(
+        "[System: The thread for task {} \"{}\"{place}",
+        run.task_id, run.title
+    );
+    match (&outcome.error, &outcome.answer) {
+        (Some(why), _) => note.push_str(&format!(" failed: {why}. Nothing of that turn was kept.")),
+        (None, Some(answer)) if !answer.trim().is_empty() => {
             let answer = answer.trim();
             let quoted: String = answer.chars().take(REPORT_CHARS).collect();
             let cut = if quoted.len() < answer.len() {
-                " [cut short: read the thread for the rest]"
+                " [cut short: read_conversation has the rest]"
             } else {
                 ""
             };
-            format!(
-                "[System: The thread for task {} \"{}\"{place} reports:\n\n{quoted}{cut}\n\nUpdate \
-                 the task (update_task), and tell the user what matters; if it can't wait and \
-                 they may be away, notify them.]",
-                run.task_id, run.title
-            )
+            note.push_str(&format!(" answered:\n\n{quoted}{cut}\n"));
         }
-        Err(why) => format!(
-            "[System: The thread for task {} \"{}\"{place} failed to answer ({why}). Decide \
-             whether to try again, do it here, or tell the user.]",
-            run.task_id, run.title
-        ),
-    };
+        _ => note.push_str(" ended its turn without an answer."),
+    }
+    if let Some(why) = &outcome.stopped {
+        note.push_str(&format!("\nIt stopped before finishing: {why}."));
+    }
+    if !outcome.tools.is_empty() {
+        let used: Vec<String> = outcome
+            .tools
+            .iter()
+            .map(|(t, n)| {
+                if *n == 1 {
+                    t.clone()
+                } else {
+                    format!("{t} ×{n}")
+                }
+            })
+            .collect();
+        note.push_str(&format!("\nTools it used: {}.", used.join(", ")));
+    }
+    if let Some(c) = thread {
+        let files: Vec<(String, i64)> = conn
+            .prepare(
+                "SELECT name, length(bytes) FROM files WHERE id IN
+                   (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
+                 ORDER BY name",
+            )?
+            .query_map([c], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        if !files.is_empty() {
+            let named: Vec<String> = files
+                .iter()
+                .map(|(n, size)| format!("{n} ({})", crate::chat::human_size(*size as usize)))
+                .collect();
+            note.push_str(&format!(
+                "\nIts files: {} (get_thread_files brings them here).",
+                named.join(", ")
+            ));
+        }
+    }
+    note.push_str(&format!("\nIt cost ${:.4}.", outcome.cost_usd));
+    note.push_str(
+        "\n\nMessage it with message_thread (to carry on, answer it, or ask for more), end it \
+         with end_thread when it's done or going nowhere, keep the task current (update_task), \
+         and tell the user what matters; if it can't wait and they may be away, notify them.]",
+    );
     conn.execute(
         "INSERT INTO inbox (task_id, note, created_at) VALUES (?1, ?2, ?3)",
         params![run.task_id, note, now],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// A report waiting for the main chat.
@@ -769,24 +940,37 @@ mod tests {
         );
     }
 
+    fn answered(text: &str) -> Outcome {
+        Outcome {
+            answer: Some(text.into()),
+            ..Outcome::default()
+        }
+    }
+
     #[test]
     fn a_thread_runs_what_it_was_handed_and_reports_back() {
         let c = db();
         let t = add(&c, "Find a cheaper energy plan", None, None, 0).unwrap();
-        let run = delegate(&c, t.id, "Compare three suppliers' plans", 1).unwrap();
         assert!(
-            delegate(&c, t.id, "again", 2)
+            message(&c, t.id, "hi", 1)
                 .unwrap_err()
                 .to_string()
-                .contains("still working")
+                .contains("delegate_task")
         );
+        let run = delegate(&c, t.id, "Compare three suppliers' plans", 1).unwrap();
+        for e in [
+            delegate(&c, t.id, "again", 2),
+            message(&c, t.id, "again", 2),
+        ] {
+            assert!(e.unwrap_err().to_string().contains("still working"));
+        }
         let runs = claim_runs(&c, 3, 2).unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!((runs[0].id, runs[0].thread_id), (run, None));
         assert!(claim_runs(&c, 3, 2).unwrap().is_empty(), "claimed once");
         let note = thread_note(&runs[0]);
         assert!(
-            note.contains("task 1 \"Find a cheaper energy plan\""),
+            note.contains("handed you this, for its task 1 \"Find a cheaper energy plan\""),
             "{note}"
         );
         assert!(
@@ -799,34 +983,70 @@ mod tests {
             [],
         )
         .unwrap();
+        c.execute(
+            "INSERT INTO turns (id, conversation_id, model, stop, started_at, finished_at, model_calls,
+                                prompt_tokens, completion_tokens, cost_usd, trace)
+             VALUES (1, 7, 'm', 'done', 0, 0, 1, 1, 1, 0, '[]')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at)
+             VALUES (7, 1, 'plans.csv', 'text/csv', x'616263', 0)",
+            [],
+        )
+        .unwrap();
         thread_saved(&c, run, 7).unwrap();
         assert_eq!(get(&c, t.id).unwrap().unwrap().thread_id, Some(7));
-        run_finished(&c, &runs[0], Some(7), Ok("Supplier B is 12% cheaper."), 3).unwrap();
+        let outcome = Outcome {
+            stopped: Some("it reached the most model calls one turn may make".into()),
+            tools: vec![("web_search".into(), 3), ("run_python".into(), 1)],
+            cost_usd: 0.0123,
+            ..answered("Supplier B is 12% cheaper.")
+        };
+        assert!(run_finished(&c, &runs[0], Some(7), &outcome, 3).unwrap());
         let inbox = inbox(&c).unwrap();
         assert_eq!(inbox.len(), 1);
-        assert!(
-            inbox[0]
-                .note
-                .contains("(conversation 7) reports:\n\nSupplier B is 12% cheaper."),
-            "{}",
-            inbox[0].note
-        );
+        let note = &inbox[0].note;
+        for part in [
+            "(conversation 7) answered:\n\nSupplier B is 12% cheaper.\n",
+            "It stopped before finishing: it reached the most model calls",
+            "Tools it used: web_search ×3, run_python.",
+            "Its files: plans.csv (3 bytes)",
+            "It cost $0.0123.",
+            "message_thread",
+        ] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
         assert_eq!(reports_failed(&c, &[inbox[0].id], 4).unwrap(), 0);
         assert_eq!(super::inbox(&c).unwrap().len(), 1, "tried again");
         handled(&c, &[inbox[0].id], 4).unwrap();
         assert!(super::inbox(&c).unwrap().is_empty());
-        // Free again; a failed run reports why.
-        delegate(&c, t.id, "Switch to B", 5).unwrap();
+        // It has a thread now: message it, don't start another.
+        assert!(
+            delegate(&c, t.id, "x", 5)
+                .unwrap_err()
+                .to_string()
+                .contains("message_thread")
+        );
+        message(&c, t.id, "Switch to B", 5).unwrap();
         let runs = claim_runs(&c, 3, 5).unwrap();
         assert_eq!(runs[0].thread_id, Some(7));
+        assert!(thread_note(&runs[0]).contains("replies, for its task"));
         unclaim(&c, runs[0].id).unwrap();
         let runs = claim_runs(&c, 3, 6).unwrap();
-        run_finished(&c, &runs[0], Some(7), Err("llm_error"), 6).unwrap();
+        let failed = Outcome {
+            error: Some("llm_error (the provider is down)".into()),
+            ..Outcome::default()
+        };
+        run_finished(&c, &runs[0], Some(7), &failed, 6).unwrap();
         assert!(
             super::inbox(&c).unwrap()[0]
                 .note
-                .contains("failed to answer (llm_error)")
+                .contains("failed: llm_error (the provider is down).")
         );
+        let (files, _) = thread_files(&c, t.id, 1 << 20).unwrap();
+        assert_eq!(files[0].name, "plans.csv");
         // A closed task takes no work.
         update(
             &c,
@@ -840,11 +1060,58 @@ mod tests {
         )
         .unwrap();
         assert!(
-            delegate(&c, t.id, "x", 8)
+            message(&c, t.id, "x", 8)
                 .unwrap_err()
                 .to_string()
                 .contains("reopen")
         );
+    }
+
+    #[test]
+    fn ending_a_thread_calls_off_its_work_and_frees_the_task() {
+        let c = db();
+        let t = add(&c, "Plan the trip", None, None, 0).unwrap();
+        assert!(
+            end_thread(&c, t.id, 0)
+                .unwrap_err()
+                .to_string()
+                .contains("no thread")
+        );
+        delegate(&c, t.id, "Find flights", 1).unwrap();
+        let runs = claim_runs(&c, 3, 1).unwrap();
+        c.execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (7, 'x', 0, 0)",
+            [],
+        )
+        .unwrap();
+        thread_saved(&c, runs[0].id, 7).unwrap();
+        // Ended mid-turn: the turn's end reports nothing.
+        assert_eq!(end_thread(&c, t.id, 2).unwrap(), Some(7));
+        assert!(!run_finished(&c, &runs[0], Some(7), &answered("late"), 3).unwrap());
+        assert!(inbox(&c).unwrap().is_empty());
+        let task = get(&c, t.id).unwrap().unwrap();
+        assert_eq!(task.thread_id, None);
+        assert_eq!(
+            task.notes.last().unwrap().text,
+            "Ended its thread (conversation 7)."
+        );
+        assert!(thread_files(&c, t.id, 1 << 20).is_err());
+        // A fresh one can start; a turn saved after its thread ended doesn't come back.
+        let fresh = delegate(&c, t.id, "Find trains instead", 4).unwrap();
+        end_thread(&c, t.id, 5).unwrap();
+        thread_saved(&c, fresh, 7).unwrap();
+        assert_eq!(get(&c, t.id).unwrap().unwrap().thread_id, None);
+    }
+
+    #[tokio::test]
+    async fn ending_a_thread_stops_its_turn() {
+        let bg = Background::default();
+        let turn = tokio::spawn(tokio::time::sleep(std::time::Duration::from_secs(60)));
+        bg.started(1, turn.abort_handle());
+        assert!(!bg.stop(2));
+        assert!(bg.stop(1));
+        assert!(turn.await.unwrap_err().is_cancelled());
+        assert!(!bg.stop(1), "once");
     }
 
     #[test]
