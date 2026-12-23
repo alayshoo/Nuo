@@ -1,6 +1,8 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    // Reads google-services.json: the Firebase project notifications are pushed through.
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -91,6 +93,9 @@ dependencies {
     implementation(libs.androidx.fragment)
     // Reading what the phone already knows about the body: steps, sleep, heart rate and the rest.
     implementation(libs.health.connect)
+    // Notifications pushed by the server, arriving with the app closed.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 

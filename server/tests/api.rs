@@ -3939,9 +3939,15 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     };
     let (status, turn) = chat("Remind me about rent").await;
     assert_eq!(status, StatusCode::OK, "{turn}");
-    // The tool pushed in the background; two rounds now wait for it, and
-    // the second retries the phone the first failed for, and no other.
+    // The tool pushed in the background; a round now waits for it. The
+    // retry is due a while later (here at once), and goes to the phone that
+    // failed, and no other.
     h.state.push.flush(&h.state.vaults).await;
+    h.vaults
+        .with_conn(nuo_server::vault::Domain::Chat, |c| {
+            c.execute("UPDATE notifications SET push_next_at = 0", [])
+        })
+        .unwrap();
     h.state.push.flush(&h.state.vaults).await;
     {
         let log = log.lock().unwrap();

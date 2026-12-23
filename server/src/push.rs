@@ -40,6 +40,8 @@ CREATE TABLE push_devices (
 );
 ALTER TABLE notifications ADD COLUMN pushed_at INTEGER;
 ALTER TABLE notifications ADD COLUMN push_attempts INTEGER NOT NULL DEFAULT 0;
+-- After a failed try, not before this: retries spread over the hour.
+ALTER TABLE notifications ADD COLUMN push_next_at INTEGER;
 -- Which phones each notification reached, so a retry goes only to the rest.
 CREATE TABLE push_deliveries (
     notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
@@ -52,6 +54,9 @@ CREATE TABLE push_deliveries (
 pub const FCM_BASE: &str = "https://fcm.googleapis.com";
 /// Tries for each notification.
 pub const MAX_ATTEMPTS: i64 = 3;
+/// How long after each failed try the next may be (ms): a short outage at
+/// Google doesn't use them all up.
+pub const RETRY_AFTER_MS: [i64; 3] = [2 * 60_000, 10 * 60_000, 30 * 60_000];
 /// A notification older than this isn't pushed any more: by then it's news
 /// the app will show when opened.
 pub const PUSH_WITHIN_MS: i64 = 3_600_000;
@@ -212,9 +217,10 @@ pub fn pending(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Notification
     conn.prepare(
         "SELECT id, conversation_id, title, body, created_at, read_at FROM notifications
          WHERE pushed_at IS NULL AND read_at IS NULL AND push_attempts < ?1 AND created_at > ?2
+           AND (push_next_at IS NULL OR push_next_at <= ?3)
          ORDER BY id",
     )?
-    .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS], |r| {
+    .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS, now], |r| {
         Ok(Notification {
             id: r.get(0)?,
             conversation_id: r.get(1)?,
@@ -267,9 +273,16 @@ pub fn pushed(
         forget(&tx, d)?;
     }
     if failed {
-        tx.execute(
-            "UPDATE notifications SET push_attempts = push_attempts + 1 WHERE id = ?1",
+        let tried: i64 = tx.query_row(
+            "SELECT push_attempts FROM notifications WHERE id = ?1",
             [id],
+            |r| r.get(0),
+        )?;
+        let wait = RETRY_AFTER_MS[(tried.max(0) as usize).min(RETRY_AFTER_MS.len() - 1)];
+        tx.execute(
+            "UPDATE notifications SET push_attempts = push_attempts + 1, push_next_at = ?2
+             WHERE id = ?1",
+            params![id, now + wait],
         )?;
     } else {
         tx.execute(
@@ -286,25 +299,30 @@ pub enum PushError {
     /// The phone's token is no longer valid: forget it.
     #[error("the device is no longer registered")]
     Gone,
+    /// The key, not the phone: refused, or for another project than the
+    /// app's. Nothing more is sent this round, and no phone is forgotten.
+    #[error("{0}")]
+    Key(String),
     #[error("{0}")]
     Failed(String),
 }
 
-/// Firebase's answer says the phone's token will never work again: the app
-/// was uninstalled (`UNREGISTERED`), the token isn't one, or it is another
-/// Firebase project's (`SENDER_ID_MISMATCH`: the key and the app's
-/// `google-services.json` must be the same project's).
-fn token_gone(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
-    let codes: Vec<&str> = body["error"]["details"]
+/// Firebase's errorCodes in an error answer.
+fn error_codes(body: &serde_json::Value) -> Vec<&str> {
+    body["error"]["details"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|d| d["errorCode"].as_str())
-        .collect();
-    if codes
-        .iter()
-        .any(|c| matches!(*c, "UNREGISTERED" | "SENDER_ID_MISMATCH"))
-    {
+        .collect()
+}
+
+/// Firebase's answer says the phone's token will never work again: the app
+/// was uninstalled (`UNREGISTERED`), or the token isn't one. Not
+/// `SENDER_ID_MISMATCH`: that is the key's project, not the phone.
+fn token_gone(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    let codes = error_codes(body);
+    if codes.contains(&"UNREGISTERED") {
         return true;
     }
     // A token that isn't one is refused as an invalid argument naming it.
@@ -437,10 +455,18 @@ impl Pusher {
         if token_gone(status, &body) {
             return Err(PushError::Gone);
         }
+        let why = body["error"]["message"].as_str().unwrap_or_default();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             *self.token.lock().unwrap() = None;
+            return Err(PushError::Key(format!(
+                "Firebase refused the access token: {why}"
+            )));
         }
-        let why = body["error"]["message"].as_str().unwrap_or_default();
+        if error_codes(&body).contains(&"SENDER_ID_MISMATCH") {
+            return Err(PushError::Key(
+                "the service account key is for another Firebase project than the app's".into(),
+            ));
+        }
         Err(PushError::Failed(format!(
             "Firebase answered {status}: {why}"
         )))
@@ -487,8 +513,9 @@ impl Pusher {
         };
         let mut sent = 0;
         let mut gone: Vec<String> = Vec::new();
+        let mut stop = false;
         for (n, left) in todo {
-            if left.is_empty() {
+            if left.is_empty() || stop {
                 continue;
             }
             let mut reached = Vec::new();
@@ -502,6 +529,13 @@ impl Pusher {
                         Err(PushError::Failed(why)) => {
                             tracing::warn!(notification = n.id, why, "push failed");
                             failed = true;
+                        }
+                        // Every send would fail the same way: the round stops here.
+                        Err(PushError::Key(why)) => {
+                            tracing::warn!(why, "push stopped");
+                            failed = true;
+                            stop = true;
+                            break;
                         }
                     }
                 }
@@ -621,7 +655,8 @@ mod tests {
                 "Requested entity was not found."
             )
         ));
-        assert!(token_gone(
+        // The key's project, not the phone: kept.
+        assert!(!token_gone(
             S::FORBIDDEN,
             &err(
                 "PERMISSION_DENIED",
@@ -668,9 +703,11 @@ mod tests {
         pushed(&c, n.id, &["a".into()], &["c".into()], true, 2_000).unwrap();
         assert_eq!(devices(&c).unwrap().len(), 2, "c forgotten");
         assert_eq!(undelivered(&c, n.id, &devices(&c).unwrap()).unwrap(), ["b"]);
-        assert_eq!(pending(&c, 2_000).unwrap().len(), 1);
-        pushed(&c, n.id, &["b".into()], &[], false, 3_000).unwrap();
-        assert!(pending(&c, 3_000).unwrap().is_empty());
+        assert!(pending(&c, 2_000).unwrap().is_empty(), "not again at once");
+        let retry = 2_000 + RETRY_AFTER_MS[0];
+        assert_eq!(pending(&c, retry).unwrap().len(), 1);
+        pushed(&c, n.id, &["b".into()], &[], false, retry).unwrap();
+        assert!(pending(&c, retry).unwrap().is_empty());
         assert!(undelivered(&c, n.id, &phones).unwrap() == ["c"]);
     }
 
@@ -695,20 +732,27 @@ mod tests {
     fn a_notification_is_pushed_until_it_goes_out_or_gives_up() {
         let c = db();
         let n = crate::notifications::send(&c, None, "Rent is due", "", 1_000).unwrap();
-        assert_eq!(pending(&c, 2_000).unwrap().len(), 1);
-        for _ in 0..MAX_ATTEMPTS {
-            pushed(&c, n.id, &[], &[], true, 2_000).unwrap();
+        // Each failed try waits longer before the next.
+        let mut at = 2_000;
+        for wait in RETRY_AFTER_MS {
+            assert_eq!(pending(&c, at).unwrap().len(), 1);
+            pushed(&c, n.id, &[], &[], true, at).unwrap();
+            assert!(
+                pending(&c, at + wait - 1).unwrap().is_empty(),
+                "waits {wait}"
+            );
+            at += wait;
         }
-        assert!(pending(&c, 2_000).unwrap().is_empty(), "given up");
-        let m = crate::notifications::send(&c, None, "Parcel arrived", "", 3_000).unwrap();
+        assert!(pending(&c, at).unwrap().is_empty(), "given up");
+        let m = crate::notifications::send(&c, None, "Parcel arrived", "", at).unwrap();
         assert!(
-            pending(&c, 3_000 + PUSH_WITHIN_MS).unwrap().is_empty(),
+            pending(&c, at + PUSH_WITHIN_MS).unwrap().is_empty(),
             "too old"
         );
-        pushed(&c, m.id, &[], &[], false, 4_000).unwrap();
-        assert!(pending(&c, 4_000).unwrap().is_empty(), "sent");
-        let r = crate::notifications::send(&c, None, "Read already", "", 5_000).unwrap();
-        crate::notifications::mark_read(&c, r.id, 5_000).unwrap();
-        assert!(pending(&c, 5_000).unwrap().is_empty(), "read in the app");
+        pushed(&c, m.id, &[], &[], false, at).unwrap();
+        assert!(pending(&c, at).unwrap().is_empty(), "sent");
+        let r = crate::notifications::send(&c, None, "Read already", "", at).unwrap();
+        crate::notifications::mark_read(&c, r.id, at).unwrap();
+        assert!(pending(&c, at).unwrap().is_empty(), "read in the app");
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -380,6 +381,27 @@ private enum class KeyCard { OpenRouter, Firebase }
 private const val MaxKeyFileBytes = 64 * 1024
 
 /**
+ * The picked key file's text; null if it can't be read or is far too big.
+ * Off the main thread: a file in a cloud folder is fetched as it's read.
+ */
+private suspend fun readKeyFile(context: android.content.Context, uri: android.net.Uri): String? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                // At most one byte past the cap: a huge file isn't held in memory.
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (out.size() <= MaxKeyFileBytes) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+                if (out.size() > MaxKeyFileBytes) null else out.toByteArray().decodeToString()
+            }
+        }.getOrNull()
+    }
+
+/**
  * The Firebase key, set like the OpenRouter key: the service account file
  * Firebase downloads, picked from the phone's files and sent to the server,
  * which keeps it encrypted and only ever says which project it is for.
@@ -391,43 +413,44 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
     val context = androidx.compose.ui.platform.LocalContext.current
     var unreadable by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf(false) }
+    // Android 13 and later ask before an app shows notifications.
+    var allowed by remember { mutableStateOf(com.alayshoo.nuo.push.Push.allowed(context)) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { allowed = it }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val text = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                // Read at most one byte past the cap: a huge file isn't held in memory.
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                while (out.size() <= MaxKeyFileBytes) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                }
-                if (out.size() > MaxKeyFileBytes) null else out.toByteArray().decodeToString()
-            }
-        }.getOrNull()
         session.clearError()
         removing = false
         onSave()
-        if (text.isNullOrBlank()) {
-            unreadable = "That file couldn't be read as a key file."
-        } else {
-            unreadable = null
-            session.saveSettings(mapOf("firebase_service_account" to text.trim()))
+        scope.launch {
+            val text = readKeyFile(context, uri)
+            if (text.isNullOrBlank()) {
+                unreadable = "That file couldn't be read as a key file."
+            } else {
+                unreadable = null
+                session.saveSettings(mapOf("firebase_service_account" to text.trim()))
+            }
         }
     }
     Card {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
                 settings.firebaseProjectId?.let {
-                    "Notifications reach this phone with the app closed, through the Firebase project $it."
+                    if (allowed) "Notifications reach this phone with the app closed, through the Firebase project $it."
+                    else "The server is set up to push through the Firebase project $it, but Android isn't letting Nuo show notifications yet."
                 } ?: ("Notifications reach this phone only while the app is open. To get them with it closed, " +
                     "choose your Firebase service account key: Firebase console, Project settings, Service accounts, " +
                     "Generate new private key. It must be the project this app is set up with."),
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
             )
+            if (!allowed && android.os.Build.VERSION.SDK_INT >= 33) {
+                Spacer(Modifier.height(12.dp))
+                NuoButton("Allow notifications", onClick = { ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) })
+            }
             Spacer(Modifier.height(12.dp))
             NuoButton(
                 when {

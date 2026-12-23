@@ -136,6 +136,16 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/unlock", buildJsonObject { put("master_key", b64(masterKey)) })
     }
 
+    /** Notifications are pushed to this phone, by its FCM token. */
+    suspend fun registerPushDevice(token: String) {
+        request("POST", "/v1/push/devices", buildJsonObject { put("token", token) })
+    }
+
+    /** No more pushes to this phone. */
+    suspend fun forgetPushDevice(token: String) {
+        request("DELETE", "/v1/push/devices", buildJsonObject { put("token", token) })
+    }
+
     suspend fun lock() {
         request("POST", "/v1/lock")
     }

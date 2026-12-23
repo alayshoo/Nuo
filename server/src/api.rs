@@ -2091,9 +2091,9 @@ struct Device {
     token: String,
 }
 
-/// The phone wants notifications pushed to it: at start, and whenever
-/// Firebase gives it a new token. Notifications from the last hour it hasn't
-/// had are pushed at once.
+/// The phone wants notifications pushed to it: each time the app opens, as
+/// Firebase may have given it a new token. Notifications still being pushed
+/// (from the last hour, not yet on every phone) go to it at once.
 async fn register_device(
     State(state): State<AppState>,
     body: Result<Json<Device>, JsonRejection>,

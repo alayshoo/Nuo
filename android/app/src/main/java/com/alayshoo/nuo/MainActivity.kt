@@ -48,6 +48,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
+        pushToken = { com.alayshoo.nuo.push.Push.token() },
     ).apply {
         authenticate = { title ->
             var answer: Boolean? = null
@@ -68,7 +69,10 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** A widget placed while the app is open behind the launcher is filled at once. */
     private val fillWidget: () -> Unit = { session.republish() }
 
-    init { CalendarWidget.placed = fillWidget }
+    init {
+        CalendarWidget.placed = fillWidget
+        com.alayshoo.nuo.push.Push.ensureChannel(app)
+    }
 
     override fun onCleared() { if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null }
 
