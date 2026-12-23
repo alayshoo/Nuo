@@ -168,6 +168,8 @@ pub struct AgentConfig {
     pub search_max_results: u32,
     /// Model calls per turn.
     pub max_rounds: u32,
+    /// The app watches for a lost answer a little longer than the default
+    /// (`WatchTries` in Chats.kt): raise the two together.
     pub max_turn_secs: u64,
     /// Stop once a turn has cost this much (USD, as OpenRouter reports it).
     pub max_cost_usd: f64,
@@ -202,10 +204,10 @@ impl Default for AgentConfig {
             currency: default_currency(),
             search_engine: "exa".into(),
             search_max_results: 5,
-            max_rounds: 10,
-            max_turn_secs: 300,
+            max_rounds: 30,
+            max_turn_secs: 900,
             max_cost_usd: 0.50,
-            max_turn_tokens: 500_000,
+            max_turn_tokens: 1_500_000,
             max_tokens: 4096,
             temperature: None,
             max_tool_result_chars: 20_000,
