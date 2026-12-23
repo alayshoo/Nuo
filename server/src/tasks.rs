@@ -88,6 +88,9 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub closed_at: Option<i64>,
+    /// What its thread is doing: `working` (a turn is running), `queued`
+    /// (work waits to start), or None (nothing).
+    pub thread_state: Option<String>,
     /// Its log, oldest first.
     pub notes: Vec<TaskNote>,
 }
@@ -293,7 +296,16 @@ pub fn update(
 }
 
 const SELECT: &str = "SELECT id, title, status, next_step, thread_id, created_at, updated_at,
-                             closed_at FROM tasks";
+                             closed_at,
+                             CASE
+                               WHEN EXISTS (SELECT 1 FROM thread_runs r WHERE r.task_id = tasks.id
+                                            AND r.finished_at IS NULL AND r.started_at IS NOT NULL)
+                                 THEN 'working'
+                               WHEN EXISTS (SELECT 1 FROM thread_runs r WHERE r.task_id = tasks.id
+                                            AND r.finished_at IS NULL)
+                                 THEN 'queued'
+                             END
+                      FROM tasks";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -305,6 +317,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
         closed_at: r.get(7)?,
+        thread_state: r.get(8)?,
         notes: Vec::new(),
     })
 }
@@ -1077,8 +1090,13 @@ mod tests {
                 .to_string()
                 .contains("no thread")
         );
+        assert_eq!(get(&c, t.id).unwrap().unwrap().thread_state, None);
         delegate(&c, t.id, "Find flights", 1).unwrap();
+        // The app sees whether its thread is waiting to start or at work.
+        let state = |c: &Connection| get(c, t.id).unwrap().unwrap().thread_state;
+        assert_eq!(state(&c).as_deref(), Some("queued"));
         let runs = claim_runs(&c, 3, 1).unwrap();
+        assert_eq!(state(&c).as_deref(), Some("working"));
         c.execute(
             "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (7, 'x', 0, 0)",
             [],
@@ -1091,6 +1109,7 @@ mod tests {
         assert!(inbox(&c).unwrap().is_empty());
         let task = get(&c, t.id).unwrap().unwrap();
         assert_eq!(task.thread_id, None);
+        assert_eq!(task.thread_state, None);
         assert_eq!(
             task.notes.last().unwrap().text,
             "Ended its thread (conversation 7)."
