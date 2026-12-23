@@ -7,8 +7,6 @@ import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,7 +19,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -33,10 +30,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
+import com.alayshoo.nuo.ui.components.NuoMenu
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -81,27 +78,19 @@ internal fun Copyable(text: String?, message: @Composable (held: Boolean, hold: 
                 }
                 .semantics(mergeDescendants = true) { onLongClick("Message options") { menu = true; true } },
         )
-        // Hung from the message's bottom right corner, where the person's messages line up.
-        Box(Modifier.align(Alignment.BottomEnd)) {
-            DropdownMenu(
-                expanded = menu,
-                onDismissRequest = { menu = false },
-                shape = RoundedCornerShape(20.dp),
-                containerColor = colors.surfaceContainerHigh,
-                offset = DpOffset(0.dp, 4.dp),
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Copy", style = MaterialTheme.typography.bodyLarge) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null, tint = colors.onSurfaceVariant) },
-                    onClick = {
-                        menu = false
-                        copy(text)
-                        // From Android 13 the system itself says something was copied.
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.testTag("copy-message"),
-                )
-            }
+        // Under the message's right corner, where the person's messages line up.
+        NuoMenu(menu, onDismiss = { menu = false }, alignEnd = true) {
+            DropdownMenuItem(
+                text = { Text("Copy", style = MaterialTheme.typography.bodyLarge) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null, tint = colors.onSurfaceVariant) },
+                onClick = {
+                    menu = false
+                    copy(text)
+                    // From Android 13 the system itself says something was copied.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.testTag("copy-message"),
+            )
         }
     }
 }
