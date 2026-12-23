@@ -2006,7 +2006,6 @@ const MAX_THREADS: usize = 3;
 pub async fn run_background(state: AppState) {
     let mut tick = tokio::time::interval(CHECK_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut requeued = false;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -2015,13 +2014,18 @@ pub async fn run_background(state: AppState) {
         if !open(&state) {
             continue;
         }
-        // Thread work going when the server stopped runs again.
-        if !requeued {
-            requeued = chat_db(&state, |c| {
-                crate::tasks::unclaim_all(c, chrono::Utc::now().timestamp_millis())
-            })
-            .await
-            .is_ok();
+        // Thread work left claimed with nothing running it (the server
+        // stopped, or the vaults locked mid-turn) goes back in the queue.
+        // Only with every place free: a claimed run always holds one, so
+        // none is running, and none can be claimed meanwhile.
+        if let Ok(all) = state
+            .threads
+            .clone()
+            .try_acquire_many_owned(MAX_THREADS as u32)
+        {
+            let now = chrono::Utc::now().timestamp_millis();
+            let _ = chat_db(&state, move |c| crate::tasks::unclaim_all(c, now)).await;
+            drop(all);
         }
         run_due_checks(&state).await;
         let threads = state.clone();
@@ -2139,9 +2143,11 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
         }
         Err(ApiError::ConversationBusy | ApiError::Vault(_) | ApiError::AgentUnavailable) => {
             let id = run.id;
-            return chat_db(state, move |c| crate::tasks::unclaim(c, id))
-                .await
-                .unwrap_or_else(|e| tracing::warn!(error = ?e, "thread work not requeued"));
+            return chat_db(state, move |c| {
+                crate::tasks::unclaim(c, id, chrono::Utc::now().timestamp_millis())
+            })
+            .await
+            .unwrap_or_else(|e| tracing::warn!(error = ?e, "thread work not requeued"));
         }
         // Stopped by end_thread (or the server failed): an ended thread's
         // run reports nothing, as run_finished sees.

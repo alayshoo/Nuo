@@ -644,7 +644,14 @@ pub fn claim_runs(conn: &Connection, limit: usize, now: i64) -> rusqlite::Result
 
 /// Put a run back in the queue: it couldn't start now (the thread is busy,
 /// the vaults locked), or the server stopped while it ran.
-pub fn unclaim(conn: &Connection, run: i64) -> rusqlite::Result<()> {
+pub fn unclaim(conn: &Connection, run: i64, now: i64) -> rusqlite::Result<()> {
+    // Its task closed meanwhile: called off rather than queued for a reopening.
+    conn.execute(
+        "UPDATE thread_runs SET finished_at = ?2
+         WHERE id = ?1 AND finished_at IS NULL
+           AND task_id IN (SELECT id FROM tasks WHERE status IN ('done', 'dropped'))",
+        params![run, now],
+    )?;
     conn.execute(
         "UPDATE thread_runs SET started_at = NULL WHERE id = ?1 AND finished_at IS NULL",
         [run],
@@ -672,6 +679,13 @@ pub fn unclaim_all(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<_, _>>()?;
+    // A closed task's interrupted work is called off, not left to replay on reopening.
+    conn.execute(
+        "UPDATE thread_runs SET finished_at = ?1
+         WHERE finished_at IS NULL AND saved_in IS NULL AND started_at IS NOT NULL
+           AND task_id IN (SELECT id FROM tasks WHERE status IN ('done', 'dropped'))",
+        [now],
+    )?;
     for (id, task, title, conversation) in saved {
         conn.execute(
             "UPDATE thread_runs SET finished_at = ?2 WHERE id = ?1",
@@ -692,7 +706,7 @@ pub fn unclaim_all(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
         )?;
     }
     conn.execute(
-        "UPDATE thread_runs SET started_at = NULL WHERE finished_at IS NULL",
+        "UPDATE thread_runs SET started_at = NULL WHERE finished_at IS NULL AND started_at IS NOT NULL",
         [],
     )
 }
@@ -1134,7 +1148,7 @@ mod tests {
         let runs = claim_runs(&c, 3, 5).unwrap();
         assert_eq!(runs[0].thread_id, Some(7));
         assert!(thread_note(&runs[0]).contains("replies, for its task"));
-        unclaim(&c, runs[0].id).unwrap();
+        unclaim(&c, runs[0].id, 2).unwrap();
         let runs = claim_runs(&c, 3, 6).unwrap();
         let failed = Outcome {
             error: Some("llm_error (the provider is down)".into()),
@@ -1246,6 +1260,48 @@ mod tests {
         assert!(!run_live(&c, run).unwrap());
         assert!(claim_runs(&c, 3, 3).unwrap().is_empty());
         assert_eq!(get(&c, t.id).unwrap().unwrap().thread_state, None);
+        // Work already going when it closed is called off once interrupted, not replayed on reopening.
+        update(
+            &c,
+            t.id,
+            Change {
+                status: Some("open".into()),
+                ..Default::default()
+            },
+            Author::User,
+            4,
+        )
+        .unwrap();
+        delegate(&c, t.id, "Find trains", 5).unwrap();
+        let going = claim_runs(&c, 3, 6).unwrap();
+        update(
+            &c,
+            t.id,
+            Change {
+                status: Some("dropped".into()),
+                ..Default::default()
+            },
+            Author::User,
+            7,
+        )
+        .unwrap();
+        unclaim_all(&c, 8).unwrap();
+        assert!(!run_live(&c, going[0].id).unwrap());
+        update(
+            &c,
+            t.id,
+            Change {
+                status: Some("open".into()),
+                ..Default::default()
+            },
+            Author::User,
+            9,
+        )
+        .unwrap();
+        assert!(
+            claim_runs(&c, 3, 10).unwrap().is_empty(),
+            "nothing replayed"
+        );
     }
 
     #[test]
