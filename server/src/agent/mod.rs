@@ -1690,6 +1690,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_that_wraps_up_after_the_note_answers_without_it() {
+        let call = || calls(&[("c", "add", r#"{"a":1,"b":1}"#)]);
+        let model = Scripted::new(vec![call(), call(), answer("2")]);
+        let cfg = AgentConfig {
+            max_rounds: 4,
+            note_rounds: 2,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.reply.as_deref(), Some("2"));
+        assert_eq!(turn.messages.len(), 5);
+        assert!(turn.messages.iter().all(|m| m.role != "user"));
+        assert_valid_history(&turn.messages);
+    }
+
+    #[tokio::test]
+    async fn no_note_when_it_is_off_or_past_the_limit() {
+        for note_rounds in [0, 3, 9] {
+            let model = Scripted::new(vec![calls(&[("c", "add", r#"{"a":1,"b":1}"#)])]);
+            let cfg = AgentConfig {
+                max_rounds: 3,
+                note_rounds,
+                ..AgentConfig::default()
+            };
+            agent(model.clone(), cfg)
+                .run_turn(history(), Workspace::default())
+                .await
+                .unwrap();
+            let seen = model.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3);
+            assert_eq!(seen[2].messages.last().unwrap().role, "tool");
+        }
+    }
+
+    #[tokio::test]
     async fn budget_stops_before_running_more_tools() {
         let model = Scripted::new(vec![calls(&[("c1", "add", r#"{"a":1,"b":1}"#)])]);
         let cfg = AgentConfig {
