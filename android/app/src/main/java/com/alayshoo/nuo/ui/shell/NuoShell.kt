@@ -164,8 +164,11 @@ fun NuoShell(
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
     /** The microphone for dictation: the phone's own, unless the screenshots bring their own. */
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput? = null,
+    /** What a tap on the Home Screen widget asked for, until it's shown. */
+    request: com.alayshoo.nuo.widget.CalendarRequest? = null,
+    onRequestShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown) }
 }
 
 @Composable
@@ -181,11 +184,12 @@ private fun Shell(
     autoBackup: Boolean,
     clock: java.time.Clock,
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput?,
+    request: com.alayshoo.nuo.widget.CalendarRequest?,
+    onRequestShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
     androidx.compose.runtime.LaunchedEffect(Unit) { if (session.settings == null) session.loadSettings() }
-    // The calendar is a shell for now: made-up events, kept in memory (and through a rotation).
     // The clock ticks on the minute, so the now line moves and today turns over at midnight.
     val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
         while (true) {
@@ -198,7 +202,12 @@ private fun Shell(
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
-    androidx.compose.runtime.LaunchedEffect(calendars) { calendars.open(today, clock.millis()) }
+    // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
+    val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
+    val asked = request.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
+    // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
+    var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
     // The file picker for an .ics import: what it hands back is read here and given to whoever asked.
     val pickContext = LocalContext.current
@@ -304,6 +313,14 @@ private fun Shell(
         if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
+    }
+
+    // From the widget: whatever covers the sheet makes way for the calendar, which takes it from there.
+    androidx.compose.runtime.LaunchedEffect(asked) {
+        if (asked == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        current = Destination.Calendar
     }
 
     fun setReview(id: Long?, velocity: Float = 0f) {
@@ -453,7 +470,7 @@ private fun Shell(
                             events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onAdd = calendars::save,
+                            onSave = calendars::save,
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,
@@ -461,6 +478,14 @@ private fun Shell(
                             today = today,
                             now = calendarNow.toLocalTime(),
                             home = clock.zone,
+                            sync = calendars.sync,
+                            onSync = calendars::reload,
+                            syncProblem = calendars.syncProblem,
+                            asOf = calendars.asOf,
+                            unsaved = calendars.unsaved,
+                            onUnsavedRead = calendars::clearUnsaved,
+                            request = asked,
+                            onRequestShown = onRequestShown,
                         )
                     },
                     health = {
@@ -590,7 +615,9 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false })
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false },
+                        widgetHides = widgetHides,
+                        onWidgetHides = { session.shared?.hideTitles = it; widgetHides = it; session.republish() })
                 }
                 if (reviewing != null && (reviewOpen || review.value > 0f)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.

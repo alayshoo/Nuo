@@ -299,6 +299,90 @@ class CalendarShots {
         save("light_13_tap_to_add")
     }
 
+    /** How the calendar stands against the server's: syncing, synced, out of reach, and a change that wasn't saved. */
+    @Test
+    fun sync() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        val calendar = session.calendar
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Calendar, clock = clock) } }
+        advance(2_000)
+        calendar.sync = com.alayshoo.nuo.server.LedgerSync.Syncing
+        advance(1_500)
+        compose.onNodeWithContentDescription("Syncing with your server").assertExists()
+        save("light_30_syncing")
+        calendar.sync = com.alayshoo.nuo.server.LedgerSync.Synced
+        advance(2_000)
+        save("light_31_synced")
+        calendar.sync = com.alayshoo.nuo.server.LedgerSync.Failed
+        calendar.syncProblem = "Couldn't reach the server. Check the address, and that Tailscale is on."
+        calendar.asOf = java.time.LocalDate.now().atTime(8, 42).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        advance(1_500)
+        save("light_32_failed")
+        compose.onNodeWithTag("sync").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Couldn't sync").assertExists()
+        save("light_33_problem")
+        compose.onNodeWithText("Close").performClick()
+        advance(1_000)
+        calendar.unsaved = "Couldn't reach the server. Check the address, and that Tailscale is on."
+        advance(1_500)
+        save("light_34_not_saved")
+        dark = true
+        advance(1_000)
+        save("dark_34_not_saved")
+        compose.onNodeWithText("Close").performClick()
+        advance(1_500)
+        compose.onNodeWithText("That change wasn't saved").assertDoesNotExist()
+        save("dark_32_failed")
+    }
+
+    /** A tap on the Home Screen widget: a day, then the button for a new event, from another tab. */
+    @Test
+    fun fromTheWidget() {
+        compose.mainClock.autoAdvance = false
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        compose.setContent { NuoTheme(dark = false) { NuoShell(session, initial = Destination.Finance, clock = clock, request = request, onRequestShown = { request = null }) } }
+        advance(2_000)
+        request = com.alayshoo.nuo.widget.CalendarRequest(java.time.LocalDate.of(2026, 12, 18), add = false)
+        advance(2_500)
+        org.junit.Assert.assertNull(request)
+        compose.onNodeWithText("Train to Porto").assertExists()
+        save("light_40_widget_day")
+        request = com.alayshoo.nuo.widget.CalendarRequest(null, add = true)
+        advance(2_500)
+        compose.onNodeWithTag("event-title").assertExists()
+        save("light_41_widget_add")
+    }
+
+    /** The widget's setting, at the foot of the calendars page. */
+    @Test
+    fun widgetSetting() {
+        var dark by mutableStateOf(false)
+        var hides by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val now = clock.millis()
+        val list = com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now)
+        val actions = com.alayshoo.nuo.ui.calendar.PhoneCalendars(androidx.compose.runtime.mutableStateListOf(*list.toTypedArray()), { now }) { it(null) }
+        compose.setContent {
+            NuoTheme(dark = dark) { com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, now, onBack = {}, widgetHides = hides, onWidgetHides = { hides = it }) }
+        }
+        advance(1_000)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Hide titles").performScrollTo()
+        compose.mainClock.autoAdvance = false
+        advance(1_000)
+        save("light_50_widget_setting")
+        compose.onNodeWithText("Hide titles").performClick()
+        advance(1_000)
+        org.junit.Assert.assertTrue(hides)
+        dark = true
+        advance(1_000)
+        save("dark_50_widget_setting_on")
+    }
+
     /** The calendars page and its ways to add one, on stand-ins that answer at once. */
     @Test
     fun calendars() {

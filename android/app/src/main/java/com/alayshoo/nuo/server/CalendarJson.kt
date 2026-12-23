@@ -75,6 +75,41 @@ object CalendarJson {
         )
     }.getOrNull()
 
+    // What the phone keeps of the calendar (see CalendarSnapshot): written as the server sends it, so it reads back the same way.
+
+    private fun calendarJson(c: Cal): JsonObject = buildJsonObject {
+        put("id", c.id)
+        put("name", c.name)
+        put("tint", tintName(c.tint))
+        put("kind", if (c.kind == Cal.Kind.Link) "link" else "own")
+        c.url?.let { put("url", it) }
+        c.refreshedAt?.let { put("refreshed_at", it) }
+        c.error?.let { put("error", it) }
+        put("count", c.count)
+        put("hidden", c.hidden)
+    }
+
+    private fun occurrenceJson(o: Occurrence): JsonObject = JsonObject(
+        fields(o.event, null) + buildMap {
+            put("id", JsonPrimitive(o.eventId))
+            // A rule the form can't show may look like a plain one without what's missing: it stays custom.
+            if (o.event.repeat == Repeat.Custom) put("rule", JsonObject(ruleJson(o.event.repeat, o.event.rule) as JsonObject + ("custom" to JsonPrimitive(true))))
+            o.firstStart?.let { put("first_start", JsonPrimitive(when_(it, o.event.allDay))) }
+        },
+    )
+
+    fun snapshotJson(s: CalendarSnapshot): JsonObject = buildJsonObject {
+        put("saved_at", s.savedAt)
+        put("calendars", JsonArray(s.calendars.map(::calendarJson)))
+        put("events", JsonArray(s.occurrences.map(::occurrenceJson)))
+    }
+
+    fun snapshot(o: JsonObject): CalendarSnapshot {
+        val cals = calendars(o["calendars"] ?: JsonArray(emptyList()))
+        val tints = cals.associate { it.id to it.tint }
+        return CalendarSnapshot(cals, (o["events"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonObject)?.let { j -> occurrence(j) { tints[it] } } }, o.longOrNull("saved_at") ?: 0L)
+    }
+
     private val Days = listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
     /**
@@ -97,7 +132,7 @@ object CalendarJson {
         val byMonthDay = (o["by_month_day"] as? JsonArray).orEmpty()
         val until = o.strOrNull("until")?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
         val times = o.longOrNull("count")?.toInt()
-        if (every == 1 && byDay.isEmpty() && byMonthDay.isEmpty() && until == null && times == null) {
+        if (o.strOrNull("custom") != "true" && every == 1 && byDay.isEmpty() && byMonthDay.isEmpty() && until == null && times == null) {
             return when (unit) {
                 RepeatUnit.Day -> Repeat.Daily
                 RepeatUnit.Week -> Repeat.Weekly
@@ -152,9 +187,11 @@ object CalendarJson {
     /**
      * What changed from [was] to [now], as a patch: only the fields that
      * differ, so a rule the form can't show stays as it is unless the repeat
-     * itself was changed. Empty when nothing did.
+     * itself was changed. Empty when nothing did. When it was [moved] its
+     * times and zone all go, whatever [was] says: that may be older than a
+     * change just made here.
      */
-    fun patch(was: CalEvent, now: CalEvent, calendarTint: EventTint?): JsonObject {
+    fun patch(was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean = false): JsonObject {
         val a = fields(was, calendarTint)
         val b = fields(now, calendarTint)
         val repeatSame = was.repeat == now.repeat && was.rule == now.rule
@@ -162,6 +199,7 @@ object CalendarJson {
             b.filter { (k, v) ->
                 when (k) {
                     "rule" -> !repeatSame
+                    "start", "end", "all_day", "zone" -> moved || a[k] != v
                     // The colour is sent when it was picked, even if it matches the calendar's now.
                     "tint" -> was.tint != now.tint || was.calendar != now.calendar
                     else -> a[k] != v

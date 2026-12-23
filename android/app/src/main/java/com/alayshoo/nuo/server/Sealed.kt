@@ -1,0 +1,87 @@
+package com.alayshoo.nuo.server
+
+import android.content.Context
+import java.io.File
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Seals what the phone keeps of the server's data: AES-256-GCM under
+ * HMAC-SHA256(master key, [label]), the format's version bound in as
+ * associated data. Each kind of copy has its own label, so its own key, and
+ * all of them can be read only while the app is unlocked.
+ */
+class Seal(private val label: String) {
+    fun seal(masterKey: ByteArray, plain: ByteArray): ByteArray {
+        val iv = ByteArray(IvLength).also(random::nextBytes)
+        val sealed = cipher(masterKey, Cipher.ENCRYPT_MODE, iv).run { updateAAD(byteArrayOf(Version)); doFinal(plain) }
+        return byteArrayOf(Version) + iv + sealed
+    }
+
+    /** Null if it was sealed under another key or label, or changed since. */
+    fun open(masterKey: ByteArray, blob: ByteArray): ByteArray? {
+        if (blob.size <= 1 + IvLength || blob[0] != Version) return null
+        return try {
+            cipher(masterKey, Cipher.DECRYPT_MODE, blob.copyOfRange(1, 1 + IvLength)).run {
+                updateAAD(byteArrayOf(Version))
+                doFinal(blob, 1 + IvLength, blob.size - 1 - IvLength)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun cipher(masterKey: ByteArray, mode: Int, iv: ByteArray): Cipher {
+        val key = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(masterKey, "HmacSHA256"))
+            doFinal(label.toByteArray())
+        }
+        return Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            key.fill(0)
+        }
+    }
+
+    private companion object {
+        const val Version: Byte = 1
+        const val IvLength = 12
+        val random = SecureRandom()
+    }
+}
+
+/** Somewhere to keep one blob of sealed bytes. */
+interface SealedFile {
+    fun read(): ByteArray?
+    fun write(blob: ByteArray)
+    fun clear()
+}
+
+/** In the app's private files, in the folder backups never copy. Written whole or not at all. */
+class PrivateSealedFile(context: Context, name: String) : SealedFile {
+    private val file = File(context.noBackupFilesDir, name)
+    private val tmp = File(file.parentFile, "$name.tmp")
+
+    override fun read(): ByteArray? = if (file.exists()) runCatching { file.readBytes() }.getOrNull() else null
+
+    override fun write(blob: ByteArray) {
+        tmp.writeBytes(blob)
+        if (!tmp.renameTo(file)) tmp.delete()
+    }
+
+    override fun clear() {
+        tmp.delete()
+        file.delete()
+    }
+}
+
+/** Keeps the bytes in memory: for screenshots and tests. */
+class MemorySealedFile : SealedFile {
+    @Volatile
+    var blob: ByteArray? = null
+    override fun read() = blob
+    override fun write(blob: ByteArray) { this.blob = blob }
+    override fun clear() { blob = null }
+}

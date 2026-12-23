@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- On the phone's own type: DeviceDefault carries the font its maker chose. -->
+    <style name="Widget.Title" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_title</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">600</item>
+    </style>
+    <style name="Widget.Heading" parent="Widget.Title">
+        <item name="android:textSize">16sp</item>
+    </style>
+    <style name="Widget.Note" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_quiet</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+    <style name="Widget.Free" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_on_free</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">500</item>
+    </style>
+    <!-- On an event's card, whose colours are the app's: always a near-black, as there. -->
+    <style name="Widget.Card" parent="Widget.Free">
+        <item name="android:textColor">#FF141414</item>
+    </style>
+    <style name="Widget.CardLine" parent="Widget.Card">
+        <item name="android:textColor">#D1141414</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="Widget.DayName" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_quiet</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="Widget.DayNumber" parent="Widget.DayName">
+        <item name="android:textColor">@color/widget_title</item>
+        <item name="android:textSize">17sp</item>
+    </style>
+    <style name="Widget.TodayName" parent="Widget.DayName">
+        <item name="android:textColor">@color/widget_on_accent</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+    <style name="Widget.TodayNumber" parent="Widget.DayNumber">
+        <item name="android:textColor">@color/widget_on_accent</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+</resources>

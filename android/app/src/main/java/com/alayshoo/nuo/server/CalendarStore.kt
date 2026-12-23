@@ -31,16 +31,31 @@ interface CalendarBackend {
     /** Every occurrence from [from] to [to], both included; [tints] colours those with no colour of their own. */
     suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?): List<Occurrence>
     suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long
-    /** Changes event [id] from [was] to [now]: only what differs is sent. */
-    suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?)
+    /** Changes event [id] from [was] to [now]: only what differs is sent, but its times and zone always when it was [moved]. */
+    suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean)
     suspend fun deleteEvent(id: Long)
+}
+
+/** The calendars and the events around today, as the server sent them at [savedAt] (epoch ms). */
+data class CalendarSnapshot(val calendars: List<Cal>, val occurrences: List<Occurrence>, val savedAt: Long)
+
+/** Keeps the last snapshot on the phone, sealed, for the next time the app opens. */
+interface CalendarKeeper {
+    suspend fun read(): CalendarSnapshot?
+    fun keep(snapshot: CalendarSnapshot)
+    /** A calendar was hidden or removed on the server: what is kept shows it no more, even if the fetch after it fails. */
+    fun leaveOut(calendar: Long) {}
 }
 
 /**
  * The Calendar tab's data: the calendars, and the events in a window of
  * days around what the views show, fetched again as they move past it.
  * Changes show at once and go to the backend in order; a change that
- * fails is undone by the fetch that follows it, and [notice] says why.
+ * fails goes back to what the server last had, and [unsaved] says why.
+ *
+ * What the server sends for the days around today is also handed to
+ * [keeper], and shows at once the next time the app opens, or while the
+ * server can't be reached: [sync] says which of the two is on screen.
  *
  * A repeating event comes as one entry per occurrence. Changing one
  * changes them all: a move shifts the whole series by the same amount,
@@ -50,6 +65,9 @@ class CalendarStore(
     private val backend: CalendarBackend,
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> String = { it.message ?: "Something went wrong." },
+    private val keeper: CalendarKeeper? = null,
+    /** Whether the app is unlocked: until then nothing is fetched or shown. */
+    private val unlocked: () -> Boolean = { true },
 ) : CalendarActions {
     val calendars = mutableStateListOf<Cal>()
     var events: List<CalEvent> by mutableStateOf(emptyList())
@@ -61,31 +79,75 @@ class CalendarStore(
     var loaded by mutableStateOf(false)
         private set
 
+    /** How what is on screen stands against the server's. */
+    var sync by mutableStateOf(LedgerSync.Syncing)
+        internal set
+    /** Why the last fetch failed, in words for the user. */
+    var syncProblem: String? by mutableStateOf(null)
+        internal set
+    /** When what is on screen came from the server (epoch ms), if known. */
+    var asOf: Long? by mutableStateOf(null)
+        internal set
+    /** Why the last change to an event wasn't saved, until it's been read. */
+    var unsaved: String? by mutableStateOf(null)
+        internal set
+
     /** Opens the phone's file picker; set by the screen, which has one. */
     var chooser: ((PickedIcs?) -> Unit) -> Unit = { it(null) }
 
+    private var today: LocalDate? = null
     private var range: ClosedRange<LocalDate>? = null
+    /** What the server last sent for [range]: a change that fails goes back to it. */
+    private var confirmed: Pair<List<Cal>, List<Occurrence>>? = null
     /** Each entry's occurrence: the event it belongs to and where its series starts. */
     private var sources: Map<Long, Occurrence> = emptyMap()
-    /** Ids for the occurrences of repeating events, kept so an entry keeps its id from one fetch to the next. */
-    private val ids = HashMap<String, Long>()
-    private var nextId = 1L shl 40
+    /** Every occurrence shown since the app was opened: a form may still be changing one that a fetch has moved. */
+    private val seen = HashMap<Long, Occurrence>()
     private var generation = 0
     private var fetch: Job? = null
     private val writes = Mutex()
     private var pending = 0
 
-    /** Opens the calendar on [today]: fetches the calendars and the events around it. */
+    /**
+     * Opens the calendar on [today]: shows what the phone kept, then fetches
+     * the calendars and the events around it. Called again when the day turns.
+     */
     fun open(today: LocalDate, now: Long) {
+        if (!unlocked()) return
         (backend as? MemoryCalendarBackend)?.open(today, now)
-        if (range == null) load(today)
+        val was = this.today
+        this.today = today
+        if (was == null) showKept()
+        // A view may have asked for its days first (see near): then this only adds today's to what is kept.
+        if (range == null) load(today) else if (was != today) reload()
+    }
+
+    /** Shows what the phone kept, unless the server's came first. */
+    private fun showKept() {
+        val keeper = keeper ?: return
+        val gen = generation
+        scope.launch {
+            val kept = keeper.read() ?: return@launch
+            if (gen != generation || loaded || pending > 0) return@launch
+            confirmed = kept.calendars to kept.occurrences
+            show(kept.calendars, kept.occurrences)
+            asOf = kept.savedAt.takeIf { it > 0 }
+        }
+    }
+
+    /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
+    fun refreshIfStale() {
+        if (range != null && fetch?.isActive != true && System.currentTimeMillis() - (asOf ?: 0L) > StaleAfterMs) reload()
     }
 
     /** Fetches the calendars and the events around [day]. */
     fun load(day: LocalDate) {
-        range = day.minusDays(Before)..day.plusDays(After)
+        if (!unlocked()) return
+        range = around(day)
         reload()
     }
+
+    private fun around(day: LocalDate) = day.minusDays(Before)..day.plusDays(After)
 
     /** The views moved to [day]: fetches a new window once it nears the edge of this one. */
     fun near(day: LocalDate) {
@@ -96,8 +158,10 @@ class CalendarStore(
     /** Fetches again what is on screen, as after Nuo changed it. */
     fun reload() {
         val r = range ?: return
+        if (!unlocked()) return
         val gen = generation
         fetch?.cancel()
+        sync = LedgerSync.Syncing
         fetch = scope.launch {
             try {
                 val cals = backend.calendars()
@@ -105,27 +169,57 @@ class CalendarStore(
                 val occ = backend.occurrences(r.start, r.endInclusive) { tints[it] }
                 // A change still on its way would be undone on screen: the fetch after it shows it.
                 if (gen != generation || pending > 0) return@launch
+                confirmed = cals to occ
                 show(cals, occ)
                 notice = null
                 loaded = true
+                val at = System.currentTimeMillis()
+                asOf = at
+                sync = LedgerSync.Synced
+                syncProblem = null
+                keep(cals, occ, r, at) { from, to -> backend.occurrences(from, to) { tints[it] } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) notice = "Couldn't load the calendar. " + describe(e)
+                if (gen == generation) {
+                    sync = LedgerSync.Failed
+                    syncProblem = describe(e)
+                }
             }
         }
     }
+
+    /** Hands the days around today to [keeper]; with the views off elsewhere, those are fetched for it. */
+    private suspend fun keep(cals: List<Cal>, occ: List<Occurrence>, shown: ClosedRange<LocalDate>, at: Long, occurrences: suspend (LocalDate, LocalDate) -> List<Occurrence>) {
+        val keeper = keeper ?: return
+        val home = around(today ?: return)
+        val gen = generation
+        val near = if (shown == home) occ else try {
+            occurrences(home.start, home.endInclusive)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // What is on screen came through; the copy waits for the next fetch.
+            return
+        }
+        if (gen == generation && pending == 0) keeper.keep(CalendarSnapshot(cals, near, at))
+    }
+
+    /** An id for one occurrence of a repeating event, the same at every fetch, and for a form restored after the app was closed. */
+    private fun entryId(o: Occurrence): Long =
+        (1L shl 60) or ((o.eventId and 0xFFFFFFFFL) shl 28) or (o.event.start.toEpochSecond(java.time.ZoneOffset.UTC) / 60 and 0xFFFFFFFL)
 
     private fun show(cals: List<Cal>, occ: List<Occurrence>) {
         val src = HashMap<Long, Occurrence>()
         events = occ.map { o ->
             val id = if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) o.eventId
-            else ids.getOrPut("${o.eventId}|${o.event.start}") { nextId++ }
+            else entryId(o)
             src[id] = o
             o.event.copy(id = id)
         }
         sources = src
+        seen += src
         calendars.clear()
         calendars.addAll(cals)
     }
@@ -136,8 +230,15 @@ class CalendarStore(
         fetch?.cancel()
         events = emptyList()
         sources = emptyMap()
+        seen.clear()
         calendars.clear()
         range = null
+        today = null
+        confirmed = null
+        sync = LedgerSync.Syncing
+        syncProblem = null
+        asOf = null
+        unsaved = null
         notice = null
         loaded = false
         pending = 0
@@ -145,7 +246,7 @@ class CalendarStore(
 
     private fun tintOf(calendar: Long) = calendars.firstOrNull { it.id == calendar }?.tint
 
-    /** Runs [block] after the changes before it, then fetches again; a failure goes to [notice]. */
+    /** Runs [block] after the changes before it, then fetches again. A failure undoes what was shown and goes to [notice] and [onError]. */
     private fun write(onError: (String) -> Unit = {}, onDone: () -> Unit = {}, block: suspend () -> Unit) {
         val gen = generation
         pending++
@@ -157,7 +258,11 @@ class CalendarStore(
                 throw e
             } catch (e: Session.SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) describe(e).let { notice = it; onError(it) }
+                if (gen == generation) {
+                    // The fetch after this may fail too, as when the server is away: go back to what it had now.
+                    (confirmed ?: (calendars.toList() to emptyList())).let { (cals, occ) -> show(cals, occ) }
+                    describe(e).let { notice = it; onError(it) }
+                }
             } finally {
                 // A lock since zeroed the count: this change was of the session before.
                 if (gen == generation) { pending--; reload() }
@@ -165,35 +270,53 @@ class CalendarStore(
         }
     }
 
+    private fun notSaved(why: String) { unsaved = why }
+
+    /** The message about the change that wasn't saved has been read. */
+    fun clearUnsaved() { unsaved = null }
+
     // Events.
 
-    /** Saves [e]: a new event, or the one with its id changed. */
-    fun save(e: CalEvent) {
-        val was = events.firstOrNull { it.id == e.id }
-        val src = sources[e.id]
+    /**
+     * Saves [e]: a new event, or the one with its id changed. [opened] is what
+     * the form would have saved had nothing been changed on it: only what was changed on it since is sent, so
+     * a fetch that came meanwhile isn't undone.
+     */
+    fun save(e: CalEvent, opened: CalEvent? = null) {
+        val src = sources[e.id] ?: opened?.let { seen[it.id] }
+        val was = opened ?: src?.event
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
             events = events + e
-            write { backend.createEvent(e, tint) }
+            write(::notSaved) { backend.createEvent(e, tint) }
             return
         }
+        // Its times and their zone go together: left alone on the form none are sent, and changed they all
+        // are, as the form may say them in another zone (a task's in the phone's).
+        val has = src.event
+        val moved = e.start != was.start || e.end != was.end || e.allDay != was.allDay || e.zone != was.zone
+        val from = was.copy(start = has.start, end = has.end, allDay = has.allDay, zone = has.zone)
+        val to = if (moved) e else e.copy(start = has.start, end = has.end, allDay = has.allDay, zone = has.zone)
         // A later occurrence moved: the series moves from its first start by as much.
         val first = src.firstStart
-        val (before, after) = if (first == null) was to e else {
-            val shift = Duration.between(was.start, e.start)
-            was.copy(start = first, end = first.plus(Duration.between(was.start, was.end))) to
-                e.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(e.start, e.end)))
+        val (before, after) = if (first == null) from to to else {
+            val shift = Duration.between(from.start, to.start)
+            from.copy(start = first, end = first.plus(Duration.between(from.start, from.end))) to
+                to.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(to.start, to.end)))
         }
-        events = events.map { if (it.id == e.id) e else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
-        write { backend.changeEvent(src.eventId, before, after, tint) }
+        // Shown where it is now, which a change still on its way may have moved from where the server had it.
+        val now = events.firstOrNull { it.id == e.id }
+        val shown = if (moved || now == null) to else to.copy(start = now.start, end = now.end, allDay = now.allDay, zone = now.zone)
+        events = events.map { if (it.id == e.id) shown else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
+        write(::notSaved) { backend.changeEvent(src.eventId, before, after, tint, moved) }
     }
 
     /** Deletes [e]'s event: every occurrence of it. */
     fun delete(e: CalEvent) {
-        val src = sources[e.id]
+        val src = sources[e.id] ?: seen[e.id]
         if (src == null) { events = events.filter { it.id != e.id }; return }
         events = events.filter { sources[it.id]?.eventId != src.eventId }
-        write { backend.deleteEvent(src.eventId) }
+        write(::notSaved) { backend.deleteEvent(src.eventId) }
     }
 
     /** Ticks a task off, or back on. */
@@ -201,7 +324,7 @@ class CalendarStore(
         val src = sources[e.id] ?: return
         val now = !e.done
         events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
-        write { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar)) }
+        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar), moved = false) }
     }
 
     /** Shows or hides a calendar's events. */
@@ -209,7 +332,7 @@ class CalendarStore(
         val i = calendars.indexOfFirst { it.id == c.id }.takeIf { it >= 0 } ?: return
         val hidden = !calendars[i].hidden
         calendars[i] = calendars[i].copy(hidden = hidden)
-        write { backend.changeCalendar(c.id, null, null, hidden) }
+        write { backend.changeCalendar(c.id, null, null, hidden); if (hidden) keeper?.leaveOut(c.id) }
     }
 
     // Calendars, from the calendars page.
@@ -227,6 +350,7 @@ class CalendarStore(
         val was = calendars.firstOrNull { it.id == cal.id }
         act(done) {
             backend.changeCalendar(cal.id, cal.name.takeIf { it != was?.name }, cal.tint.takeIf { it != was?.tint }, cal.hidden.takeIf { it != was?.hidden })
+            if (cal.hidden) keeper?.leaveOut(cal.id)
         }
     }
 
@@ -235,16 +359,17 @@ class CalendarStore(
         backend.refreshCalendar(id).error?.let { throw IllegalStateException(it) }
     }
 
-    override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id) }
+    override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id); keeper?.leaveOut(id) }
 
     override fun chooseFile(picked: (PickedIcs?) -> Unit) = chooser(picked)
 
     companion object {
         /** The window fetched: from this many days before the day in view to this many after. */
         private const val Before = 60L
-        private const val After = 120L
+        internal const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
+        private const val StaleAfterMs = 5 * 60_000L
     }
 }
 
@@ -263,8 +388,8 @@ abstract class ServerCalendarBackend : CalendarBackend {
     override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
         call { it.calendarEvents(from, to) }.second.mapNotNull { CalendarJson.occurrence(it, tints) }
     override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?) = call { it.createEvent(CalendarJson.eventJson(e, calendarTint)) }
-    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
-        val patch = CalendarJson.patch(was, now, calendarTint)
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) {
+        val patch = CalendarJson.patch(was, now, calendarTint, moved)
         if (patch.isNotEmpty()) call { it.changeEvent(id, patch) }
     }
     override suspend fun deleteEvent(id: Long) = call { it.deleteEvent(id) }
@@ -319,7 +444,7 @@ class MemoryCalendarBackend(private val seed: (today: LocalDate, now: Long) -> P
     override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
         all.filter { it.lastDay >= from && it.firstDay <= to }.map { Occurrence(it, it.id, null) }
     override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long = next++.also { all += e.copy(id = it) }
-    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean) {
         val i = all.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
         all[i] = now.copy(id = id)
     }

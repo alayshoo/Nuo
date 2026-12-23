@@ -70,7 +70,7 @@ import com.alayshoo.nuo.ui.theme.NuoPalette
 private val Disc = 28.dp
 
 /**
- * Where the ledger on screen stands, opposite the title. While a fresh one
+ * Where the ledger or calendar on screen stands, opposite the title. While a fresh one
  * comes, a pink pill reads "Syncing…" beside a turning arc; once it has,
  * the pill collapses into a disc and a tick draws itself over it. If the
  * server couldn't be reached, the disc shows a warning instead. A tap syncs
@@ -179,10 +179,10 @@ private fun Tick(color: Color, modifier: Modifier) {
 
 /**
  * What went wrong with the last sync, opened from the warning over a dimmed
- * screen: why, how old the ledger on screen is, and a way to try again.
+ * screen: why, how old what is on screen is, and a way to try again.
  */
 @Composable
-fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> Unit, onDismiss: () -> Unit) {
+fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> Unit, onDismiss: () -> Unit, title: String = "Couldn't sync", retry: String = "Try again") {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     // Kept while it closes, so the card doesn't empty on its way out.
@@ -219,7 +219,7 @@ fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> 
                     Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(26.dp), tint = colors.onErrorContainer)
                 }
                 Spacer(Modifier.height(18.dp))
-                Text("Couldn't sync", style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center)
+                Text(title, style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text(shown.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(14.dp))
@@ -230,7 +230,7 @@ fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> 
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(24.dp))
-                NuoButton("Try again", { onDismiss(); onRetry() })
+                NuoButton(retry, { onDismiss(); onRetry() })
                 Text(
                     "Close",
                     style = MaterialTheme.typography.labelLarge,
