@@ -3796,6 +3796,8 @@ async fn nuo_notifies_the_phone_from_the_main_chat() {
 async fn fake_firebase() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
     let log: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
     let (grants, sends) = (log.clone(), log.clone());
+    // `flaky-phone` fails once: Firebase is briefly unavailable for it.
+    let flaked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = Router::new()
         .route(
             "/token",
@@ -3816,12 +3818,20 @@ async fn fake_firebase() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>
                       headers: axum::http::HeaderMap,
                       axum::Json(body): axum::Json<Value>| {
                     let log = sends.clone();
+                    let flaked = flaked.clone();
                     async move {
                         let auth = headers["authorization"].to_str().unwrap().to_string();
                         let to = body["message"]["token"].as_str().unwrap().to_string();
                         log.lock()
                             .unwrap()
                             .push((format!("send {project} {auth}"), body));
+                        if to == "flaky-phone" && !flaked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(json!({"error": {"status": "UNAVAILABLE", "message": "try later",
+                                    "details": [{"errorCode": "UNAVAILABLE"}]}})),
+                            );
+                        }
                         if to == "old-phone" {
                             return (
                                 StatusCode::NOT_FOUND,
@@ -3899,8 +3909,8 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     assert_eq!(s["firebase_project_id"], "nuo-test");
     assert!(!s.to_string().contains("PRIVATE KEY"));
 
-    // Two phones; one of them was since uninstalled.
-    for t in ["phone-1", "old-phone"] {
+    // Three phones: one since uninstalled, one Firebase fails once.
+    for t in ["phone-1", "old-phone", "flaky-phone"] {
         let (status, _) = h
             .authed("POST", "/v1/push/devices", Some(json!({"token": t})))
             .await;
@@ -3929,7 +3939,9 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     };
     let (status, turn) = chat("Remind me about rent").await;
     assert_eq!(status, StatusCode::OK, "{turn}");
-    // The tool pushed in the background; a round now waits for it.
+    // The tool pushed in the background; two rounds now wait for it, and
+    // the second retries the phone the first failed for, and no other.
+    h.state.push.flush(&h.state.vaults).await;
     h.state.push.flush(&h.state.vaults).await;
     {
         let log = log.lock().unwrap();
@@ -3939,10 +3951,13 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
             [
                 "token",
                 "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1",
                 "send nuo-test Bearer at-1"
             ],
-            "one sign-in, one message per phone"
+            "one sign-in, one message per phone, one retry"
         );
+        assert_eq!(log[4].1["message"]["token"], "flaky-phone");
         let grant = log[0].1.as_str().unwrap();
         assert!(
             grant.starts_with(
@@ -3962,11 +3977,16 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
         assert_eq!(m["data"]["conversation_id"], main_id.to_string());
         assert_eq!(m["android"]["priority"], "high");
     }
-    let devices = h
+    let mut devices = h
         .vaults
         .with_conn(nuo_server::vault::Domain::Chat, nuo_server::push::devices)
         .unwrap();
-    assert_eq!(devices, ["phone-1"], "the uninstalled phone is forgotten");
+    devices.sort();
+    assert_eq!(
+        devices,
+        ["flaky-phone", "phone-1"],
+        "the uninstalled phone is forgotten"
+    );
     assert_eq!(h.state.push.flush(&h.state.vaults).await, 0, "pushed once");
 
     // The next: the access token is kept, and the gone phone isn't tried.
@@ -3974,26 +3994,24 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     h.state.push.flush(&h.state.vaults).await;
     {
         let log = log.lock().unwrap();
-        assert_eq!(log.len(), 4);
-        assert_eq!(log[3].0, "send nuo-test Bearer at-1");
+        assert_eq!(log.len(), 7, "one message per phone, no new sign-in");
+        assert_eq!(log[5].0, "send nuo-test Bearer at-1");
         assert_eq!(
-            log[3].1["message"]["notification"],
+            log[5].1["message"]["notification"],
             json!({"title": "Your parcel arrived"})
         );
     }
 
-    // The phone turns pushes off.
-    let (status, _) = h
-        .authed(
-            "DELETE",
-            "/v1/push/devices",
-            Some(json!({"token": "phone-1"})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The phones turn pushes off.
+    for t in ["phone-1", "flaky-phone"] {
+        let (status, _) = h
+            .authed("DELETE", "/v1/push/devices", Some(json!({"token": t})))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
     chat("One more").await;
     assert_eq!(h.state.push.flush(&h.state.vaults).await, 0);
-    assert_eq!(log.lock().unwrap().len(), 4);
+    assert_eq!(log.lock().unwrap().len(), 7);
     // The app still has every notification to fetch.
     let (_, all) = h.authed("GET", "/v1/notifications", None).await;
     assert_eq!(all["notifications"].as_array().unwrap().len(), 3);

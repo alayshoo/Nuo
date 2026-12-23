@@ -86,6 +86,10 @@ data class ServerSettings(
     val timeZone: String? = null,
     /** Whether the server has a calendar, and so a time zone to set. */
     val timeZoneSupported: Boolean = false,
+    /** The Firebase project notifications are pushed through, once its key is set; never the key. */
+    val firebaseProjectId: String? = null,
+    /** Whether the server pushes notifications: one from before has no Firebase setting. */
+    val pushSupported: Boolean = false,
 ) {
     /** The model summaries are actually written with, as the server falls back. */
     val compactionModelUsed: String? get() = compactionModel ?: titleModel ?: chatModel
@@ -617,6 +621,8 @@ class ServerApi(address: String, var token: String? = null) {
         compactionSupported = "compaction_tokens" in o,
         timeZone = o.strOrNull("time_zone"),
         timeZoneSupported = "time_zone" in o,
+        firebaseProjectId = o.strOrNull("firebase_project_id"),
+        pushSupported = "firebase_project_id" in o,
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =

@@ -1937,8 +1937,9 @@ pub async fn run_checks(state: AppState) {
     loop {
         tick.tick().await;
         run_due_checks(&state).await;
-        // Pushes that failed, tried again.
-        state.push.flush(&state.vaults).await;
+        // Pushes that failed, tried again, without holding up the checks.
+        let (push, vaults) = (state.push.clone(), state.vaults.clone());
+        tokio::spawn(async move { push.flush(&vaults).await });
     }
 }
 

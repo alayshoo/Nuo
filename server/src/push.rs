@@ -40,6 +40,12 @@ CREATE TABLE push_devices (
 );
 ALTER TABLE notifications ADD COLUMN pushed_at INTEGER;
 ALTER TABLE notifications ADD COLUMN push_attempts INTEGER NOT NULL DEFAULT 0;
+-- Which phones each notification reached, so a retry goes only to the rest.
+CREATE TABLE push_deliveries (
+    notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    PRIMARY KEY (notification_id, token)
+);
 ";
 
 /// Firebase's API, where messages are sent.
@@ -108,7 +114,7 @@ impl ServiceAccount {
         let token_uri = file
             .token_uri
             .unwrap_or_else(|| "https://oauth2.googleapis.com/token".into());
-        if !token_uri.starts_with("https://") && !token_uri.starts_with("http://127.0.0.1") {
+        if !token_uri_allowed(&token_uri) {
             return Err(INVALID_KEY);
         }
         Ok(Self {
@@ -145,6 +151,20 @@ impl ServiceAccount {
             .expect("an RSA key signs");
         format!("{signed}.{}", URL_SAFE_NO_PAD.encode(sig))
     }
+}
+
+/// Google's sign-in, over HTTPS; or a stand-in on this machine, for tests.
+fn token_uri_allowed(uri: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(uri) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    matches!(
+        (url.scheme(), url.host_str()),
+        ("https", Some("oauth2.googleapis.com")) | ("http", Some("127.0.0.1"))
+    )
 }
 
 /// Remember a phone's FCM token; at most [`MAX_DEVICES`], the oldest
@@ -207,20 +227,57 @@ pub fn pending(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Notification
     .collect()
 }
 
-/// Pushes went out (`ok`), or failed this time.
-pub fn pushed(conn: &Connection, id: i64, ok: bool, now: i64) -> rusqlite::Result<()> {
-    if ok {
-        conn.execute(
-            "UPDATE notifications SET pushed_at = ?2 WHERE id = ?1",
-            params![id, now],
+/// The phones of `devices` notification `id` hasn't reached yet.
+pub fn undelivered(
+    conn: &Connection,
+    id: i64,
+    devices: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT EXISTS (SELECT 1 FROM push_deliveries WHERE notification_id = ?1 AND token = ?2)",
+    )?;
+    let mut left = Vec::new();
+    for d in devices {
+        if !stmt.query_row(params![id, d], |r| r.get::<_, bool>(0))? {
+            left.push(d.clone());
+        }
+    }
+    Ok(left)
+}
+
+/// One round's results for notification `id`: the phones it reached, those
+/// Firebase says are gone (forgotten), and whether any failed (tried again
+/// later, for those only). Reached by every phone: it is pushed.
+pub fn pushed(
+    conn: &Connection,
+    id: i64,
+    reached: &[String],
+    gone: &[String],
+    failed: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for d in reached {
+        tx.execute(
+            "INSERT OR IGNORE INTO push_deliveries (notification_id, token) VALUES (?1, ?2)",
+            params![id, d],
         )?;
-    } else {
-        conn.execute(
+    }
+    for d in gone {
+        forget(&tx, d)?;
+    }
+    if failed {
+        tx.execute(
             "UPDATE notifications SET push_attempts = push_attempts + 1 WHERE id = ?1",
             [id],
         )?;
+    } else {
+        tx.execute(
+            "UPDATE notifications SET pushed_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
     }
-    Ok(())
+    tx.commit()
 }
 
 /// Why one push failed.
@@ -231,6 +288,31 @@ pub enum PushError {
     Gone,
     #[error("{0}")]
     Failed(String),
+}
+
+/// Firebase's answer says the phone's token will never work again: the app
+/// was uninstalled (`UNREGISTERED`), the token isn't one, or it is another
+/// Firebase project's (`SENDER_ID_MISMATCH`: the key and the app's
+/// `google-services.json` must be the same project's).
+fn token_gone(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    let codes: Vec<&str> = body["error"]["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["errorCode"].as_str())
+        .collect();
+    if codes
+        .iter()
+        .any(|c| matches!(*c, "UNREGISTERED" | "SENDER_ID_MISMATCH"))
+    {
+        return true;
+    }
+    // A token that isn't one is refused as an invalid argument naming it.
+    status == reqwest::StatusCode::BAD_REQUEST
+        && codes.contains(&"INVALID_ARGUMENT")
+        && body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.to_ascii_lowercase().contains("registration token"))
 }
 
 /// Sends pushes, one round at a time, keeping Google's access token while
@@ -313,10 +395,10 @@ impl Pusher {
     pub async fn send(
         &self,
         account: &ServiceAccount,
+        access: &str,
         device: &str,
         n: &Notification,
     ) -> Result<(), PushError> {
-        let access = self.access_token(account).await?;
         let mut data = json!({"notification_id": n.id.to_string()});
         if let Some(c) = n.conversation_id {
             data["conversation_id"] = json!(c.to_string());
@@ -351,19 +433,23 @@ impl Pusher {
         if status.is_success() {
             return Ok(());
         }
-        let body = res.text().await.unwrap_or_default();
-        if status == reqwest::StatusCode::NOT_FOUND || body.contains("UNREGISTERED") {
+        let body: serde_json::Value = res.json().await.unwrap_or_default();
+        if token_gone(status, &body) {
             return Err(PushError::Gone);
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             *self.token.lock().unwrap() = None;
         }
-        Err(PushError::Failed(format!("Firebase answered {status}")))
+        let why = body["error"]["message"].as_str().unwrap_or_default();
+        Err(PushError::Failed(format!(
+            "Firebase answered {status}: {why}"
+        )))
     }
 
-    /// Push every notification still to push to every registered phone.
-    /// Nothing happens without a key or a phone. Returns how many
-    /// notifications went out.
+    /// Push every notification still to push to every registered phone it
+    /// hasn't reached. Nothing happens without a key or a phone. Each
+    /// notification's results are saved as they come. Returns how many
+    /// notifications reached every phone.
     pub async fn flush(&self, vaults: &std::sync::Arc<Vaults>) -> usize {
         let _one = self.round.lock().await;
         let now = chrono::Utc::now().timestamp_millis();
@@ -373,57 +459,67 @@ impl Pusher {
             let Some(account) = settings.firebase_service_account() else {
                 return Ok(None);
             };
-            let (todo, devices) =
-                v.with_conn(Domain::Chat, |c| Ok((pending(c, now)?, devices(c)?)))?;
-            Ok(Some((account, todo, devices)))
+            let todo = v.with_conn(Domain::Chat, |c| {
+                let devices = devices(c)?;
+                let mut todo = Vec::new();
+                for n in pending(c, now)? {
+                    let left = undelivered(c, n.id, &devices)?;
+                    todo.push((n, left));
+                }
+                Ok(todo)
+            })?;
+            Ok(Some((account, todo)))
         })
         .await;
-        let Ok(Ok(Some((account, todo, devices)))) = found else {
+        let Ok(Ok(Some((account, todo)))) = found else {
             return 0;
         };
-        if todo.is_empty() || devices.is_empty() {
+        if todo.iter().all(|(_, left)| left.is_empty()) {
             return 0;
         }
+        // One sign-in for the round; without it, every notification failed this time.
+        let access = match self.access_token(&account).await {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::warn!(error = %e, "push sign-in failed");
+                None
+            }
+        };
         let mut sent = 0;
         let mut gone: Vec<String> = Vec::new();
-        let mut outcomes = Vec::new();
-        for n in &todo {
-            let mut failed = false;
-            let mut reached = false;
-            for d in &devices {
-                if gone.contains(d) {
-                    continue;
-                }
-                match self.send(&account, d, n).await {
-                    Ok(()) => reached = true,
-                    Err(PushError::Gone) => gone.push(d.clone()),
-                    Err(PushError::Failed(why)) => {
-                        tracing::warn!(notification = n.id, why, "push failed");
-                        failed = true;
+        for (n, left) in todo {
+            if left.is_empty() {
+                continue;
+            }
+            let mut reached = Vec::new();
+            let mut gone_now = Vec::new();
+            let mut failed = access.is_none();
+            if let Some(access) = &access {
+                for d in left.iter().filter(|d| !gone.contains(d)) {
+                    match self.send(&account, access, d, &n).await {
+                        Ok(()) => reached.push(d.clone()),
+                        Err(PushError::Gone) => gone_now.push(d.clone()),
+                        Err(PushError::Failed(why)) => {
+                            tracing::warn!(notification = n.id, why, "push failed");
+                            failed = true;
+                        }
                     }
                 }
             }
-            // Every phone reached or gone: done. Any failed: tried again later.
-            if reached && !failed {
+            if !failed && !reached.is_empty() {
                 sent += 1;
             }
-            outcomes.push((n.id, !failed));
-        }
-        let v = vaults.clone();
-        let saved = tokio::task::spawn_blocking(move || {
-            v.with_conn(Domain::Chat, |c| {
-                for d in &gone {
-                    forget(c, d)?;
-                }
-                for (id, ok) in outcomes {
-                    pushed(c, id, ok, now)?;
-                }
-                Ok(())
+            gone.extend(gone_now.iter().cloned());
+            let v = vaults.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                v.with_conn(Domain::Chat, |c| {
+                    pushed(c, n.id, &reached, &gone_now, failed, now)
+                })
             })
-        })
-        .await;
-        if !matches!(saved, Ok(Ok(()))) {
-            tracing::warn!("push results not saved");
+            .await;
+            if !matches!(saved, Ok(Ok(()))) {
+                tracing::warn!(notification = n.id, "push results not saved");
+            }
         }
         sent
     }
@@ -497,6 +593,9 @@ mod tests {
             ),
             ("client_email", json!("nobody")),
             ("token_uri", json!("http://evil.example/token")),
+            ("token_uri", json!("http://127.0.0.1.evil.example/token")),
+            ("token_uri", json!("http://127.0.0.1@evil.example/token")),
+            ("token_uri", json!("https://evil.example/token")),
         ] {
             let mut v = good.clone();
             v[field] = value;
@@ -505,6 +604,74 @@ mod tests {
         for b in bad {
             assert_eq!(ServiceAccount::parse(&b).unwrap_err(), INVALID_KEY, "{b}");
         }
+    }
+
+    #[test]
+    fn only_a_token_that_can_never_work_is_forgotten() {
+        use reqwest::StatusCode as S;
+        let err = |status: &str, code: &str, message: &str| {
+            json!({"error": {"status": status, "message": message,
+                "details": [{"@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", "errorCode": code}]}})
+        };
+        assert!(token_gone(
+            S::NOT_FOUND,
+            &err(
+                "NOT_FOUND",
+                "UNREGISTERED",
+                "Requested entity was not found."
+            )
+        ));
+        assert!(token_gone(
+            S::FORBIDDEN,
+            &err(
+                "PERMISSION_DENIED",
+                "SENDER_ID_MISMATCH",
+                "SenderId mismatch"
+            )
+        ));
+        assert!(token_gone(
+            S::BAD_REQUEST,
+            &err(
+                "INVALID_ARGUMENT",
+                "INVALID_ARGUMENT",
+                "The registration token is not a valid FCM registration token"
+            )
+        ));
+        // Not about the phone: the payload, the project, Firebase itself.
+        assert!(!token_gone(
+            S::BAD_REQUEST,
+            &err(
+                "INVALID_ARGUMENT",
+                "INVALID_ARGUMENT",
+                "Invalid value at 'message.android.priority'"
+            )
+        ));
+        assert!(!token_gone(
+            S::NOT_FOUND,
+            &json!({"error": {"message": "Requested entity was not found."}})
+        ));
+        assert!(!token_gone(
+            S::SERVICE_UNAVAILABLE,
+            &err("UNAVAILABLE", "UNAVAILABLE", "")
+        ));
+        assert!(!token_gone(S::NOT_FOUND, &json!(null)));
+    }
+
+    #[test]
+    fn a_retry_goes_only_to_the_phones_not_reached() {
+        let c = db();
+        let n = crate::notifications::send(&c, None, "Rent is due", "", 1_000).unwrap();
+        let phones = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        for p in &phones {
+            register(&c, p, 0).unwrap();
+        }
+        pushed(&c, n.id, &["a".into()], &["c".into()], true, 2_000).unwrap();
+        assert_eq!(devices(&c).unwrap().len(), 2, "c forgotten");
+        assert_eq!(undelivered(&c, n.id, &devices(&c).unwrap()).unwrap(), ["b"]);
+        assert_eq!(pending(&c, 2_000).unwrap().len(), 1);
+        pushed(&c, n.id, &["b".into()], &[], false, 3_000).unwrap();
+        assert!(pending(&c, 3_000).unwrap().is_empty());
+        assert!(undelivered(&c, n.id, &phones).unwrap() == ["c"]);
     }
 
     #[test]
@@ -530,7 +697,7 @@ mod tests {
         let n = crate::notifications::send(&c, None, "Rent is due", "", 1_000).unwrap();
         assert_eq!(pending(&c, 2_000).unwrap().len(), 1);
         for _ in 0..MAX_ATTEMPTS {
-            pushed(&c, n.id, false, 2_000).unwrap();
+            pushed(&c, n.id, &[], &[], true, 2_000).unwrap();
         }
         assert!(pending(&c, 2_000).unwrap().is_empty(), "given up");
         let m = crate::notifications::send(&c, None, "Parcel arrived", "", 3_000).unwrap();
@@ -538,7 +705,7 @@ mod tests {
             pending(&c, 3_000 + PUSH_WITHIN_MS).unwrap().is_empty(),
             "too old"
         );
-        pushed(&c, m.id, true, 4_000).unwrap();
+        pushed(&c, m.id, &[], &[], false, 4_000).unwrap();
         assert!(pending(&c, 4_000).unwrap().is_empty(), "sent");
         let r = crate::notifications::send(&c, None, "Read already", "", 5_000).unwrap();
         crate::notifications::mark_read(&c, r.id, 5_000).unwrap();

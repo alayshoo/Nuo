@@ -673,6 +673,30 @@ class Shots {
         save("search_reasoning")
     }
 
+    /** The Firebase key in Settings, for notifications with the app closed: not set yet, then set. */
+    @Test
+    fun pushSettings() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        session.saveSettings(mapOf("chat_model" to "anthropic/claude-sonnet-5.5"))
+        compose.setContent {
+            NuoTheme(dark = false) { com.alayshoo.nuo.ui.settings.SettingsScreen(session, onBack = {}) }
+        }
+        advance(2_000)
+        compose.onNode(androidx.compose.ui.test.hasScrollAction())
+            .performScrollToNode(androidx.compose.ui.test.hasText("Choose the key file"))
+        advance(1_000)
+        compose.onAllNodesWithText("Notifications").assertCountEquals(1)
+        save("push_settings_unset")
+        session.saveSettings(mapOf("firebase_service_account" to "{\"type\": \"service_account\"}"))
+        advance(1_000)
+        compose.onNode(androidx.compose.ui.test.hasScrollAction())
+            .performScrollToNode(androidx.compose.ui.test.hasText("Remove the key"))
+        advance(1_000)
+        compose.onAllNodesWithText("Replace the key file").assertCountEquals(1)
+        save("push_settings_set")
+    }
+
     /** An answer streaming in: the newest lines fade in from the top down while the list stays put. */
     @Test
     fun chatStreaming() {

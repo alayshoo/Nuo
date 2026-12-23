@@ -140,6 +140,8 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
     val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
     fun nameOf(id: String) = models.firstOrNull { it.id == id }?.name ?: id
     var key by remember { mutableStateOf("") }
+    // Which key the shown error is about: the OpenRouter key's card or the Firebase one's.
+    var errorFor by remember { mutableStateOf(KeyCard.OpenRouter) }
 
     Page {
         item { Section("Chat") }
@@ -239,16 +241,25 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     } else {
                         NuoButton(
                             if (session.busy && key.isNotBlank()) "Saving…" else "Save key",
-                            onClick = { session.saveSettings(mapOf("openrouter_api_key" to key.trim())) { key = "" } },
+                            onClick = {
+                                errorFor = KeyCard.OpenRouter
+                                session.saveSettings(mapOf("openrouter_api_key" to key.trim())) { key = "" }
+                            },
                             enabled = key.isNotBlank() && !session.busy,
                         )
                     }
-                    session.error?.let {
+                    session.error?.takeIf { errorFor == KeyCard.OpenRouter }?.let {
                         Spacer(Modifier.height(10.dp))
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
                     }
                 }
             }
+        }
+
+        // A server from before push has nothing to set here.
+        if (settings?.pushSupported == true) {
+            item { Section("Notifications") }
+            item { FirebaseKeyCard(session, showsError = errorFor == KeyCard.Firebase, onSave = { errorFor = KeyCard.Firebase }) }
         }
 
         // A server from before compaction has nothing to set here.
@@ -358,6 +369,93 @@ private fun ServerPage(session: Session) {
                     leading = null,
                     onClick = { if (forgetting) session.forget() else forgetting = true },
                 )
+            }
+        }
+    }
+}
+
+private enum class KeyCard { OpenRouter, Firebase }
+
+/** A service account key file is a few KB; anything far bigger isn't one. */
+private const val MaxKeyFileBytes = 64 * 1024
+
+/**
+ * The Firebase key, set like the OpenRouter key: the service account file
+ * Firebase downloads, picked from the phone's files and sent to the server,
+ * which keeps it encrypted and only ever says which project it is for.
+ */
+@Composable
+private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val settings = session.settings ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var unreadable by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                // Read at most one byte past the cap: a huge file isn't held in memory.
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (out.size() <= MaxKeyFileBytes) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+                if (out.size() > MaxKeyFileBytes) null else out.toByteArray().decodeToString()
+            }
+        }.getOrNull()
+        session.clearError()
+        removing = false
+        onSave()
+        if (text.isNullOrBlank()) {
+            unreadable = "That file couldn't be read as a key file."
+        } else {
+            unreadable = null
+            session.saveSettings(mapOf("firebase_service_account" to text.trim()))
+        }
+    }
+    Card {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                settings.firebaseProjectId?.let {
+                    "Notifications reach this phone with the app closed, through the Firebase project $it."
+                } ?: ("Notifications reach this phone only while the app is open. To get them with it closed, " +
+                    "choose your Firebase service account key: Firebase console, Project settings, Service accounts, " +
+                    "Generate new private key. It must be the project this app is set up with."),
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
+            )
+            Spacer(Modifier.height(12.dp))
+            NuoButton(
+                when {
+                    session.busy && showsError && !removing -> "Saving…"
+                    settings.firebaseProjectId != null -> "Replace the key file"
+                    else -> "Choose the key file"
+                },
+                onClick = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                enabled = !session.busy,
+            )
+            if (settings.firebaseProjectId != null) {
+                Spacer(Modifier.height(8.dp))
+                NuoButton(
+                    if (session.busy && removing) "Removing…" else "Remove the key",
+                    onClick = {
+                        session.clearError()
+                        unreadable = null
+                        onSave()
+                        removing = true
+                        session.saveSettings(mapOf("firebase_service_account" to null))
+                    },
+                    enabled = !session.busy,
+                )
+            }
+            val error = (unreadable ?: session.error).takeIf { showsError }
+            error?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
             }
         }
     }

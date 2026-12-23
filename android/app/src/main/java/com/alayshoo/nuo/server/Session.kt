@@ -319,7 +319,7 @@ class Session(
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
     fun loadSettings() {
         if (demoMode) {
-            settings = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true)
+            settings = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true, pushSupported = true)
             return
         }
         val gen = generation
@@ -371,6 +371,9 @@ class Session(
                 compactionModel = if ("compaction_model" in changes) text["compaction_model"] else s.compactionModel,
                 compactionTokens = if ("compaction_tokens" in changes) (changes["compaction_tokens"] as? Number)?.toLong() ?: ServerSettings.DefaultCompactionTokens else s.compactionTokens,
                 compactionSupported = s.compactionSupported,
+                // Any key file stands in for one in the demo.
+                firebaseProjectId = if ("firebase_service_account" in changes) text["firebase_service_account"]?.let { "demo-project" } else s.firebaseProjectId,
+                pushSupported = s.pushSupported,
             ).let { n ->
                 // Searches fall back to the title model, then the chat model: a new model
                 // to search on starts at its own default level.
