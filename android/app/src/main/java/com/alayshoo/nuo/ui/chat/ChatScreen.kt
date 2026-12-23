@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -502,19 +503,26 @@ private fun UserMessage(
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (files.isNotEmpty()) SentFiles(files, bytes)
-        if (dictated) VoiceBubble(text, transcribing)
-        else if (text.isNotEmpty()) Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        if (dictated) Copyable(text.takeUnless { transcribing }) { held, hold -> VoiceBubble(text, transcribing, held, hold) }
+        else if (text.isNotEmpty()) Copyable(text) { held, hold ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(bubble(held))
+                    .then(hold)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
     }
 }
+
+/** The person's message box, a shade stronger while it is held. */
+@Composable
+private fun bubble(held: Boolean) = MaterialTheme.colorScheme.run { if (held) secondaryContainer else surfaceContainer }
 
 /**
  * A spoken message. While its words are on their way the box says so, with
@@ -524,7 +532,7 @@ private fun UserMessage(
  * small microphone in the corner says it was dictated, not typed.
  */
 @Composable
-private fun VoiceBubble(text: String, transcribing: Boolean) {
+private fun VoiceBubble(text: String, transcribing: Boolean, held: Boolean, hold: Modifier) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge
     // Words that arrive while this box is on screen write themselves in; words already here don't.
@@ -538,7 +546,8 @@ private fun VoiceBubble(text: String, transcribing: Boolean) {
         Modifier
             .widthIn(max = 300.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(colors.surfaceContainer)
+            .background(bubble(held))
+            .then(hold)
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
             .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
             .testTag("voice-message"),
@@ -657,9 +666,19 @@ private fun NuoMessage(
             Spacer(Modifier.height(8.dp))
             Text(turn.note, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
-        if (turn.footer != null && !turn.working) {
-            Spacer(Modifier.height(10.dp))
-            Text(turn.footer, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.testTag("footer"))
+        val copyable = turn.answer?.takeIf { it.isNotBlank() }
+        if (!turn.working && (copyable != null || turn.footer != null)) {
+            // The copy button's touch target brings its own space above and below.
+            if (copyable == null) Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (copyable != null) CopyAnswer(copyable)
+                if (turn.footer != null) Text(
+                    turn.footer,
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                    // Closes the gap the button leaves by sitting over to the left.
+                    modifier = Modifier.offset(x = if (copyable != null) (-20).dp else 0.dp).testTag("footer"),
+                )
+            }
         }
         // Nuo lives under the latest answer: hopping while it works, idling after.
         if (isLatest) {
