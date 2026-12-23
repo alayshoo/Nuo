@@ -110,6 +110,36 @@ class ChatJsonTest {
         assertTrue(reply.exchange.files.isEmpty())
     }
 
+    @Test fun readsNuosTasksAndWhatStartedAThreadsTurn() {
+        val tasks = ChatJson.tasks(
+            ChatJson.parse(
+                """[{"id": 3, "title": "Car insurance", "status": "waiting", "next_step": "Fidelidade's quote", "thread_id": 60,
+                    "thread_state": "working", "created_at": 1, "updated_at": 2, "closed_at": null,
+                    "notes": [{"id": 9, "text": "Asked for quotes", "author": "nuo", "created_at": 2},
+                              {"id": 10, "text": "Not Allianz", "author": "user", "created_at": 3}]}]""",
+            ),
+        )
+        val t = tasks.single()
+        assertEquals("waiting", t.status)
+        assertEquals(60L, t.threadId)
+        assertEquals("working", t.threadState)
+        assertEquals(listOf(false, true), t.notes.map { it.byUser })
+        assertEquals(true, t.active)
+        val thread = ChatJson.conversation(
+            ChatJson.parse(
+                """{"id": 60, "title": "Car insurance", "task_id": 3,
+                 "messages": [{"id": 1, "turn_id": 20, "role": "assistant", "content": "Two quotes in.", "created_at": 5}],
+                 "turns": [{"id": 20, "model": "m", "stop": "done", "started_at": 5000, "cost_usd": 0.001, "trace": [],
+                            "wake": "thread", "wake_text": "Get three quotes"}]}""",
+            ),
+        )
+        assertEquals(3L, thread.taskId)
+        assertEquals("thread", thread.exchanges.single().wake)
+        assertEquals("Get three quotes", thread.exchanges.single().wakeText)
+        val list = ChatJson.summaries(ChatJson.parse("""[{"id": 60, "title": "x", "created_at": 1, "updated_at": 2, "task_id": 3}]"""))
+        assertEquals(3L, list.single().taskId)
+    }
+
     @Test fun readsTheList() {
         val list = ChatJson.summaries(ChatJson.parse("""[{"id": 1, "title": "A", "created_at": 5, "updated_at": 9, "turns": 2, "cost_usd": 0.5}]"""))
         assertEquals(ConversationSummary(1, "A", 5, 9, 2, 0.5), list.single())

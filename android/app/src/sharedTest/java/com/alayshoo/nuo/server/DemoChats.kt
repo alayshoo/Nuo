@@ -12,6 +12,8 @@ class DemoChats(
     private val replyDelayMs: Long = 2_500,
     /** The main chat: none (a server from before it), made but empty, or a few days in. */
     private val mainChat: MainChat = MainChat.Started,
+    /** Nuo keeps a task list and hands tasks to threads (a server with them). */
+    private val orchestrator: Boolean = false,
 ) : ChatBackend {
     enum class MainChat { None, Empty, Started }
 
@@ -300,9 +302,129 @@ class DemoChats(
             check = Check(1, MAIN_ID, AAPL_CHECK, today9.toLocalDate().toString() + " 09:00", null, 0, daysAgo(1), runs = 1),
             startedAt = today9.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(),
         )
-        val exchanges = talk + schedule + ran
+        val exchanges = talk + schedule + ran + if (orchestrator) handoff() else emptyList()
         conversations[MAIN_ID] = Conversation(MAIN_ID, "Nuo", exchanges, listOf(mainSummary(exchanges[0].turnId)), main = true)
         summaries += ConversationSummary(MAIN_ID, "Nuo", daysAgo(20), daysAgo(0, 1), 41, 0.31, main = true)
+    }
+
+    private fun at(daysBack: Int, h: Int, m: Int) =
+        java.time.LocalDate.now().minusDays(daysBack.toLong()).atTime(h, m).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    /** The person hands Nuo a chore; Nuo lists it and gives it a thread, which later reports back. */
+    private fun handoff(): List<Exchange> {
+        val ask = Exchange(
+            MAIN_TURN + 12, "Can you sort out the car insurance? It renews on the 15th and I think we're overpaying.", emptyList(),
+            listOf(
+                ToolUse(
+                    "add_task",
+                    buildJsonObject {
+                        put("title", JsonPrimitive(INSURANCE))
+                        put("next_step", JsonPrimitive("Collect quotes from three insurers"))
+                    },
+                    "{\"added\":{\"task_id\":1,\"title\":\"$INSURANCE\"}}", true, null, 6,
+                ),
+                ToolUse(
+                    "delegate_task",
+                    buildJsonObject {
+                        put("task_id", JsonPrimitive(1))
+                        put("instructions", JsonPrimitive(INSURANCE_ASK))
+                    },
+                    "{\"started\":1}", true, null, 5,
+                ),
+            ),
+            "On it. I've put it on my list and a thread is collecting quotes now. I'll tell you here what it finds.",
+            Stop.Done, emptyList(), 0.004, "anthropic/claude-sonnet-5.5", startedAt = at(0, 10, 12),
+        )
+        val report = Exchange(
+            MAIN_TURN + 13, "", emptyList(),
+            listOf(
+                ToolUse(
+                    "update_task",
+                    buildJsonObject {
+                        put("task_id", JsonPrimitive(1))
+                        put("next_step", JsonPrimitive("Wait for the Fidelidade quote"))
+                    },
+                    "{\"updated\":{\"task_id\":1,\"title\":\"$INSURANCE\"}}", true, null, 4,
+                ),
+            ),
+            "**Two quotes are in.** Ageas would be **€412** a year and Tranquilidade **€438**, against the **€519** you pay now. " +
+                "Fidelidade answers by Thursday.\n\nNothing to do yet: I'll come back once the last one is in.",
+            Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            startedAt = at(0, 11, 40), wake = "report",
+            wakeText = "Car insurance: Ageas €412 and Tranquilidade €438 a year, both with the same cover. Fidelidade replies by Thursday.",
+        )
+        return listOf(ask, report)
+    }
+
+    /** Nuo's own list, as the server has it. */
+    private val taskList = mutableListOf(
+        NuoTask(
+            1, INSURANCE, "open", "Wait for the Fidelidade quote", THREAD_ID, "working", at(0, 10, 12), at(0, 11, 40), null,
+            listOf(
+                TaskNote(1, "Added: the policy renews on the 15th at €519 a year.", false, at(0, 10, 12)),
+                TaskNote(2, "Handed to a thread to collect quotes.", false, at(0, 10, 12)),
+                TaskNote(3, "Ageas €412, Tranquilidade €438. Fidelidade by Thursday.", false, at(0, 11, 40)),
+            ),
+        ),
+        NuoTask(
+            2, "Find a dentist near the new flat", "waiting", "Inês to say which mornings suit", null, null, at(2, 9, 0), at(1, 18, 5), null,
+            listOf(TaskNote(4, "Three clinics within 10 minutes; asked which mornings suit.", false, at(1, 18, 5))),
+        ),
+        NuoTask(3, "Cancel the Disney+ subscription", "open", "Find which card it's billed to", null, "queued", at(0, 12, 0), at(0, 12, 0), null, emptyList()),
+        NuoTask(
+            4, "Move the emergency fund to the savings account", "done", null, null, null, at(6, 9, 0), at(4, 15, 30), at(4, 15, 30),
+            listOf(TaskNote(5, "Moved €6,000 to the Millennium savings account.", false, at(4, 15, 30))),
+        ),
+        NuoTask(5, "Book the boiler service", "dropped", null, null, null, at(9, 9, 0), at(7, 10, 0), at(7, 10, 0), listOf(TaskNote(6, "The landlord books it.", true, at(7, 10, 0)))),
+    )
+
+    init {
+        if (orchestrator && mainChat == MainChat.Started) {
+            val handed = Exchange(
+                THREAD_TURN, "", emptyList(),
+                listOf(
+                    ToolUse("web_search", buildJsonObject { put("query", JsonPrimitive("Ageas car insurance quote Portugal")) }, "[]", true, null, 30),
+                    ToolUse("web_search", buildJsonObject { put("query", JsonPrimitive("Tranquilidade seguro auto simulação")) }, "[]", true, null, 28),
+                ),
+                "Ageas quotes **€412** a year and Tranquilidade **€438**, both third party with glass and assistance, like the current policy. " +
+                    "Fidelidade only quotes by email; I asked and they reply by Thursday.",
+                Stop.Done, emptyList(), 0.006, "anthropic/claude-sonnet-5.5",
+                startedAt = at(0, 10, 13), wake = "thread", wakeText = INSURANCE_ASK,
+            )
+            conversations[THREAD_ID] = Conversation(THREAD_ID, INSURANCE, listOf(handed), taskId = 1)
+            summaries += ConversationSummary(THREAD_ID, INSURANCE, at(0, 10, 13), at(0, 11, 38), 1, 0.006, taskId = 1)
+            val old = Exchange(
+                THREAD_TURN + 1, "", emptyList(), emptyList(),
+                "Moved €6,000 from the current account to Millennium savings. The transfer shows as done.",
+                Stop.Done, emptyList(), 0.002, "anthropic/claude-sonnet-5.5",
+                startedAt = at(4, 15, 0), wake = "thread", wakeText = "Move €6,000 of the emergency fund to the savings account.",
+            )
+            conversations[THREAD_ID + 1] = Conversation(THREAD_ID + 1, "Move the emergency fund", listOf(old), taskId = 4)
+            summaries += ConversationSummary(THREAD_ID + 1, "Move the emergency fund", at(4, 15, 0), at(4, 15, 28), 1, 0.002, taskId = 4)
+        }
+    }
+
+    override suspend fun tasks(closed: Boolean): List<NuoTask> =
+        if (!orchestrator) throw ServerError(404, "http_404", null) else taskList.filter { closed || it.active }
+
+    override suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?): NuoTask {
+        val i = taskList.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "task_not_found", null)
+        val t = taskList[i]
+        val now = System.currentTimeMillis()
+        val closing = status == "done" || status == "dropped"
+        val notes = t.notes + listOfNotNull(
+            note?.let { TaskNote(100L + t.notes.size, it, true, now) },
+            status?.takeIf { it != t.status }?.let { TaskNote(200L + t.notes.size, "Marked $it.", true, now) },
+        )
+        val changed = t.copy(
+            status = status ?: t.status,
+            nextStep = nextStep?.let { it.ifBlank { null } } ?: t.nextStep,
+            title = title ?: t.title,
+            closedAt = if (closing) now else if (status == "open") null else t.closedAt,
+            updatedAt = now, notes = notes,
+        )
+        taskList[i] = changed
+        return changed
     }
 
     /** The checks waiting, as the server lists them. */
@@ -606,3 +728,9 @@ const val MAIN_ID = 50L
 private const val AAPL_CHECK = "See if AAPL fell below 180; the user wants to know"
 private const val MAIN_TURN = 500L
 private const val HOLIDAY_TURN = 400L
+const val THREAD_ID = 60L
+private const val THREAD_TURN = 600L
+private const val INSURANCE = "Compare car insurance before the renewal"
+private const val INSURANCE_ASK =
+    "Get yearly quotes from Ageas, Tranquilidade and Fidelidade for the Golf, with the same cover as now (third party, glass, assistance). " +
+        "The current policy is €519 and renews on the 15th."

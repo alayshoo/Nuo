@@ -122,7 +122,8 @@ fun ChatDrawer(
     var query by rememberSaveable { mutableStateOf("") }
     val all = (state as? ChatListState.Loaded)?.chats.orEmpty()
     val main = all.firstOrNull { it.main }
-    val chats = remember(all) { all.filterNot { it.main } }
+    // Nuo's threads are its own, shown in its side: not the person's chats.
+    val chats = remember(all) { all.filterNot { it.main || it.taskId != null } }
     val shown = remember(chats, query) {
         if (query.isBlank()) chats else chats.filter { it.title.contains(query.trim(), ignoreCase = true) }
     }

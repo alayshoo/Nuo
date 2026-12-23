@@ -72,7 +72,16 @@ sealed interface Turn {
         val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
         /** Checks this answer scheduled or cancelled. */
         val checkChanges: List<CheckChange> = emptyList(),
+        /** What this answer did to Nuo's tasks and their threads. */
+        val taskChanges: List<TaskChange> = emptyList(),
     ) : Turn
+
+    /**
+     * In place of the person's message: Nuo started this turn on its own, at
+     * [at] (Unix ms). In the main chat, its threads reported back
+     * ([report]); in a thread, the main chat asked it something.
+     */
+    data class Wake(override val key: String, val report: Boolean, val text: String, val at: Long) : Turn
 
     /** In place of the person's message: a check Nuo scheduled started this turn, at [at] (Unix ms). */
     data class Check(override val key: String, val check: com.alayshoo.nuo.server.Check, val at: Long) : Turn
@@ -127,12 +136,13 @@ fun turns(
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
         if (e.check != null) add(Turn.Check("u$key", e.check, e.startedAt))
+        else if (e.wake == "report" || e.wake == "thread") add(Turn.Wake("u$key", e.wake == "report", e.wakeText.orEmpty(), e.startedAt))
         else add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
         add(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
-                checkChanges = checkChanges(e.tools),
+                checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools),
             ),
         )
         compactions.filter { it.afterTurnId == e.turnId }.forEach { c ->
@@ -200,6 +210,13 @@ private fun working(live: Live?, key: String): Turn.Nuo {
         running?.tool == "list_checks" -> "Looking at its checks"
         running?.tool == "cancel_check" -> "Cancelling a check"
         running?.tool == "get_time" -> "Looking at the time"
+        running?.tool == "add_task" -> "Adding a task"
+        running?.tool == "update_task" -> "Updating a task"
+        running?.tool == "list_tasks" -> "Looking at its tasks"
+        running?.tool == "delegate_task" -> "Handing a task to a thread"
+        running?.tool == "message_thread" -> "Writing to a thread"
+        running?.tool == "get_thread_files" -> "Looking at a thread's files"
+        running?.tool == "end_thread" -> "Ending a thread"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
@@ -251,6 +268,11 @@ fun toolName(tool: String): String = when (tool) {
     "list_checks" -> "checks list"
     "cancel_check" -> "check cancelling"
     "get_time" -> "clock"
+    "add_task", "update_task", "list_tasks" -> "task list"
+    "delegate_task" -> "thread handover"
+    "message_thread" -> "thread message"
+    "get_thread_files" -> "thread files"
+    "end_thread" -> "thread ending"
     WEB_SEARCH -> "web search"
     READ_FILE -> "file reader"
     else -> tool.replace('_', ' ')
@@ -341,6 +363,38 @@ internal fun checkChanges(tools: List<ToolUse>): List<CheckChange> = tools.filte
         "cancel_check" -> CheckChange(true, "", null, null)
         else -> null
     }
+}
+
+/** What an answer did to one of Nuo's tasks or its thread, as a line under it says. */
+data class TaskChange(val kind: Kind, val taskId: Long?, val title: String?) {
+    enum class Kind { Added, Updated, Waiting, Done, Dropped, Reopened, Handed, Messaged, Ended }
+}
+
+/** The task changes [tools] made, from what each was given and answered; failed calls did nothing. */
+internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter { it.ok }.mapNotNull { t ->
+    val args = t.arguments as? JsonObject
+    fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val id = (args?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
+    // The answer names the task as it now stands.
+    val shown = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(t.result.orEmpty()) as? JsonObject }.getOrNull()
+        ?.let { (it["added"] ?: it["updated"]) as? JsonObject }
+    val title = (shown?.get("title") as? JsonPrimitive)?.content ?: arg("title")
+    val taskId = id ?: (shown?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
+    val kind = when (t.tool) {
+        "add_task" -> TaskChange.Kind.Added
+        "update_task" -> when (arg("status")) {
+            "done" -> TaskChange.Kind.Done
+            "dropped" -> TaskChange.Kind.Dropped
+            "waiting" -> TaskChange.Kind.Waiting
+            "open" -> TaskChange.Kind.Reopened
+            else -> TaskChange.Kind.Updated
+        }
+        "delegate_task" -> TaskChange.Kind.Handed
+        "message_thread" -> TaskChange.Kind.Messaged
+        "end_thread" -> TaskChange.Kind.Ended
+        else -> return@mapNotNull null
+    }
+    TaskChange(kind, taskId, title)
 }
 
 /** When a check runs, as a person reads it: "Today, 09:00", "Tomorrow, 09:00", "Thu 31 Dec, 09:00". */

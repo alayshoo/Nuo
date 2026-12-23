@@ -23,6 +23,9 @@ interface ChatBackend {
     /** The checks waiting, soonest first; a server from before them has none to list. */
     suspend fun checks(): List<Check> = throw ServerError(404, "not_found", null)
     suspend fun cancelCheck(id: Long): Unit = throw ServerError(404, "check_not_found", null)
+    suspend fun tasks(closed: Boolean): List<NuoTask> = throw ServerError(404, "not_found", null)
+    suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?): NuoTask =
+        throw ServerError(404, "task_not_found", null)
     /** What checks wrote in conversation [id] is read now. */
     suspend fun markRead(id: Long, through: Long?) {}
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
@@ -362,6 +365,7 @@ class Chats(
             if (c.main) mainId = c.id
             if (c.unread > 0 || listsUnread(id)) read(id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
+            openTaskId = c.taskId
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
@@ -386,6 +390,7 @@ class Chats(
         dropFailed()
         openId = null
         title = null
+        openTaskId = null
         exchanges = emptyList()
         compactions = emptyList()
         openError = null
@@ -400,6 +405,7 @@ class Chats(
             openId = c.id
             if (c.unread > 0 || listsUnread(c.id)) read(c.id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
+            openTaskId = c.taskId
             exchanges = c.exchanges
             compactions = c.compactions
             if (c.compacting) compacting = compacting + c.id
@@ -421,6 +427,7 @@ class Chats(
         dropFailed()
         openId = null
         title = null
+        openTaskId = null
         exchanges = emptyList()
         compactions = emptyList()
         openError = null
@@ -612,6 +619,49 @@ class Chats(
         quietly { fetchChecks() }
         Unit
     }
+
+    /** Nuo's own tasks, open first, then closed; null until fetched, or on a server without them. */
+    var tasks: List<NuoTask>? by mutableStateOf(null)
+        private set
+
+    /** False on a server from before Nuo's task list. */
+    var tasksSupported: Boolean? by mutableStateOf(null)
+        private set
+
+    fun refreshTasks() {
+        launch({ }) { fetchTasks() }
+    }
+
+    private suspend fun fetchTasks() {
+        val gen = generation
+        val list = try {
+            backend.tasks(closed = true)
+        } catch (e: ServerError) {
+            if (e.status != 404 || gen != generation) throw e
+            tasksSupported = false
+            return
+        }
+        if (gen != generation) return
+        tasksSupported = true
+        tasks = list.sortedWith(compareByDescending<NuoTask> { it.active }.thenByDescending { it.updatedAt })
+    }
+
+    /** Changes a task as the person; the list takes the answer. */
+    suspend fun updateTask(
+        id: Long, status: String? = null, note: String? = null, nextStep: String? = null, title: String? = null,
+    ): Result<NuoTask> = attempt {
+        val t = backend.updateTask(id, status, note, nextStep, title)
+        tasks = tasks?.map { if (it.id == t.id) t else it }
+        t
+    }
+
+    /** Nuo's threads, most recent first: its own conversations, not the person's chats. */
+    val threads: List<ConversationSummary> get() =
+        (list as? ChatListState.Loaded)?.chats.orEmpty().filter { it.taskId != null }
+
+    /** The task the open conversation is a thread of, if it is one. */
+    var openTaskId: Long? by mutableStateOf(null)
+        private set
 
     /** Whether Nuo wrote in the main chat on its own since it was last open, and it isn't on screen. */
     val mainUnread: Boolean get() =
@@ -834,6 +884,7 @@ class Chats(
         openId = null
         mainId = null
         title = null
+        openTaskId = null
         exchanges = emptyList()
         compactions = emptyList()
         compacting = emptySet()
@@ -850,6 +901,8 @@ class Chats(
         checks = ChecksState.Loading
         checksSupported = null
         readThrough.clear()
+        tasks = null
+        tasksSupported = null
         skills = SkillsState.Loading
         files.clear()
     }
@@ -892,7 +945,7 @@ class Chats(
             val fresh = backend.conversations()
                 .filter { it.id !in p.known && it.createdAt >= p.sentAt - ClockSlackMs }
                 .sortedBy { it.createdAt }
-            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull { it.check == null }?.message == p.message }?.id
+            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull { it.check == null && it.wake == null }?.message == p.message }?.id
         } ?: return false
         val c = backend.conversation(id)
         answered(c, p) ?: return false
@@ -902,6 +955,7 @@ class Chats(
         if (openId == p.conversationId && !opening) {
             openId = id
             title = c.title
+            openTaskId = c.taskId
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
         }
@@ -949,7 +1003,7 @@ class Chats(
 
     /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
     private fun answered(c: Conversation, p: Pending): Exchange? =
-        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.message == p.message }
+        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.wake == null && it.message == p.message }
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)
