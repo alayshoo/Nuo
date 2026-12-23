@@ -70,7 +70,12 @@ sealed interface Turn {
         val skillChanges: List<com.alayshoo.nuo.server.SkillChange> = emptyList(),
         /** Changes this answer proposed that are decided; those still waiting are at the end of the chat. */
         val decided: List<com.alayshoo.nuo.server.Proposal> = emptyList(),
+        /** Checks this answer scheduled or cancelled. */
+        val checkChanges: List<CheckChange> = emptyList(),
     ) : Turn
+
+    /** In place of the person's message: a check Nuo scheduled started this turn, at [at] (Unix ms). */
+    data class Check(override val key: String, val check: com.alayshoo.nuo.server.Check, val at: Long) : Turn
 
     /**
      * Where the start of the conversation was last summarized: Nuo reads the
@@ -121,11 +126,13 @@ fun turns(
         summaryCost = 0.0
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
         val key = landed[e.turnId]?.let { "p$it" } ?: "t${e.turnId}"
-        add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
+        if (e.check != null) add(Turn.Check("u$key", e.check, e.startedAt))
+        else add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
         add(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
+                checkChanges = checkChanges(e.tools),
             ),
         )
         compactions.filter { it.afterTurnId == e.turnId }.forEach { c ->
@@ -188,6 +195,10 @@ private fun working(live: Live?, key: String): Turn.Nuo {
         live?.compacting == true -> "Waiting for the summary of earlier messages"
         running?.tool == WEB_SEARCH -> "Searching the web"
         running?.tool == READ_FILE -> fileArg(running.arguments)?.let { "Reading $it" } ?: "Reading a file"
+        running?.tool == "schedule_check" -> "Scheduling a check"
+        running?.tool == "list_checks" -> "Looking at its checks"
+        running?.tool == "cancel_check" -> "Cancelling a check"
+        running?.tool == "get_time" -> "Looking at the time"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
@@ -235,6 +246,10 @@ private fun step(t: ToolUse): Step {
 /** A tool's name as a person reads it. */
 fun toolName(tool: String): String = when (tool) {
     "run_python" -> "Python"
+    "schedule_check" -> "scheduler"
+    "list_checks" -> "checks list"
+    "cancel_check" -> "check cancelling"
+    "get_time" -> "clock"
     WEB_SEARCH -> "web search"
     READ_FILE -> "file reader"
     else -> tool.replace('_', ' ')
@@ -310,4 +325,39 @@ private fun note(e: Exchange): String? = when (e.stop) {
     Stop.MaxRounds -> "Nuo stopped after the most steps it may take for one answer."
     Stop.Budget -> "Nuo stopped at the most it may spend on one answer."
     Stop.Timeout -> "Nuo ran out of time for this answer."
+}
+
+/** A check an answer scheduled or cancelled, as a line under it says. */
+data class CheckChange(val cancelled: Boolean, val what: String, val `when`: String?, val repeat: String?)
+
+/** The checks [tools] scheduled or cancelled, from what each call was given; failed calls did nothing. */
+internal fun checkChanges(tools: List<ToolUse>): List<CheckChange> = tools.filter { it.ok }.mapNotNull { t ->
+    val args = t.arguments as? JsonObject
+    fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+    when (t.tool) {
+        "schedule_check" -> CheckChange(false, arg("what").orEmpty(), arg("when"), arg("repeat"))
+        // The server answers with the id alone: what it was isn't known here.
+        "cancel_check" -> CheckChange(true, "", null, null)
+        else -> null
+    }
+}
+
+/** When a check runs, as a person reads it: "Today, 09:00", "Tomorrow, 09:00", "Thu 31 Dec, 09:00". */
+fun checkTime(local: java.time.LocalDateTime, today: java.time.LocalDate = java.time.LocalDate.now()): String {
+    val time = "%02d:%02d".format(local.hour, local.minute)
+    val day = local.toLocalDate()
+    return when (day) {
+        today -> "Today, $time"
+        today.plusDays(1) -> "Tomorrow, $time"
+        today.minusDays(1) -> "Yesterday, $time"
+        else -> day.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK)) + ", $time"
+    }
+}
+
+/** "every day", "every week", "every month"; null for once. */
+fun repeatLabel(repeat: String?): String? = when (repeat) {
+    "daily" -> "every day"
+    "weekly" -> "every week"
+    "monthly" -> "every month"
+    else -> null
 }

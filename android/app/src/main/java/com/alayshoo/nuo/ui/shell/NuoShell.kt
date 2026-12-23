@@ -224,6 +224,7 @@ private fun Shell(
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var memoriesOpen by rememberSaveable { mutableStateOf(false) }
+    var checksOpen by rememberSaveable { mutableStateOf(false) }
     var skillsOpen by rememberSaveable { mutableStateOf(false) }
     // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
     var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -301,7 +302,7 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -444,6 +445,7 @@ private fun Shell(
                             // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
                             dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
                             voiceInput = voiceInput,
+                            onChecks = { checksOpen = true },
                         )
                     },
                     calendar = {
@@ -576,6 +578,14 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.MemoriesScreen(session.chats, onBack = { memoriesOpen = false })
                 }
+                // And the checks Nuo has waiting.
+                androidx.compose.animation.AnimatedVisibility(
+                    checksOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.chat.ChecksScreen(session.chats, onBack = { checksOpen = false })
+                }
                 // And the user's skills.
                 androidx.compose.animation.AnimatedVisibility(
                     skillsOpen,
@@ -680,6 +690,8 @@ private fun Shell(
                         onRename = chats::rename,
                         onDelete = chats::delete,
                         onMemories = { memoriesOpen = true; setMenu(false) },
+                        // Not on a server from before checks.
+                        onChecks = if (chats.checksSupported == true) ({ checksOpen = true; setMenu(false) }) else null,
                         onSkills = { skillsOpen = true; setMenu(false) },
                         notice = chats.notice,
                         modifier = drawerModifier,

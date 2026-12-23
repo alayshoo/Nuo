@@ -272,11 +272,67 @@ class DemoChats(
                 Rent, **€950**, also goes out today. Millennium has €2,140 before it.
             """.trimIndent(),
         )
-        val exchanges = turns.mapIndexed { i, (q, a) ->
+        val talk = turns.mapIndexed { i, (q, a) ->
             Exchange(MAIN_TURN + i, q, emptyList(), emptyList(), a, Stop.Done, emptyList(), 0.004, "anthropic/claude-sonnet-5.5")
         }
+        // Nuo sets itself a check, and the next morning it runs and writes.
+        val today9 = java.time.LocalDate.now().atTime(9, 0)
+        val schedule = Exchange(
+            MAIN_TURN + 10, "Tell me at 9 if AAPL drops below 180", emptyList(),
+            listOf(
+                ToolUse("get_time", buildJsonObject {}, "{\"now\":\"...\"}", true, null, 3),
+                ToolUse(
+                    "schedule_check",
+                    buildJsonObject {
+                        put("when", JsonPrimitive(today9.toLocalDate().toString() + " 09:00"))
+                        put("what", JsonPrimitive(AAPL_CHECK))
+                    },
+                    "{\"scheduled\":{\"id\":1}}", true, null, 12,
+                ),
+            ),
+            "I'll look at 09:00 and tell you here.", Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+        )
+        val ran = Exchange(
+            MAIN_TURN + 11, "", emptyList(),
+            listOf(ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select ...")) }, "[]", true, null, 40)),
+            "**AAPL is below 180.** It opened at **175.40**, down 3.1% since yesterday.\n\nYour 12 shares are worth **€1,940**, €65 less than on Monday.",
+            Stop.Done, emptyList(), 0.005, "anthropic/claude-sonnet-5.5",
+            check = Check(1, MAIN_ID, AAPL_CHECK, today9.toLocalDate().toString() + " 09:00", null, 0, daysAgo(1), runs = 1),
+            startedAt = today9.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(),
+        )
+        val exchanges = talk + schedule + ran
         conversations[MAIN_ID] = Conversation(MAIN_ID, "Nuo", exchanges, listOf(mainSummary(exchanges[0].turnId)), main = true)
         summaries += ConversationSummary(MAIN_ID, "Nuo", daysAgo(20), daysAgo(0, 1), 41, 0.31, main = true)
+    }
+
+    /** The checks waiting, as the server lists them. */
+    private val waiting = mutableListOf<Check>().apply {
+        val today = java.time.LocalDate.now()
+        fun at(d: java.time.LocalDate, h: Int, m: Int) = d.atTime(h, m).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val friday = today.with(java.time.temporal.TemporalAdjusters.next(java.time.DayOfWeek.FRIDAY))
+        val monday = today.with(java.time.temporal.TemporalAdjusters.next(java.time.DayOfWeek.MONDAY))
+        add(Check(2, MAIN_ID, "Ask how the nights went without coffee after lunch", "$friday 09:00", null, at(friday, 9, 0), now))
+        add(Check(3, MAIN_ID, "Look at last week's spending and tell the user the three biggest changes", "$monday 08:30", "weekly", at(monday, 8, 30), now))
+        val first = today.withDayOfMonth(1).plusMonths(1)
+        add(Check(4, MAIN_ID, "Remind the user the gym membership renews, and check its price", "$first 10:00", "monthly", at(first, 10, 0), now))
+        sortBy { it.dueAt }
+    }
+
+    override suspend fun checks(): List<Check> = if (mainChat == MainChat.None) throw ServerError(404, "http_404", null) else waiting.toList()
+
+    override suspend fun cancelCheck(id: Long) {
+        if (!waiting.removeAll { it.id == id }) throw ServerError(404, "check_not_found", null)
+    }
+
+    /** A check runs while the person is elsewhere: the main chat has something unread. */
+    fun checkRan() {
+        summaries.replaceAll { if (it.id == MAIN_ID) it.copy(unread = it.unread + 1) else it }
+        conversations[MAIN_ID]?.let { conversations[MAIN_ID] = it.copy(unread = it.unread + 1) }
+    }
+
+    override suspend fun markRead(id: Long) {
+        summaries.replaceAll { if (it.id == id) it.copy(unread = 0) else it }
+        conversations[id]?.let { conversations[id] = it.copy(unread = 0) }
     }
 
     private fun mainSummary(afterTurnId: Long) = Compaction(
@@ -547,5 +603,6 @@ private const val RECEIPT = "receipt.jpg"
 private const val RECEIPT_ID = 42L
 const val HOLIDAY_ID = 4L
 const val MAIN_ID = 50L
+private const val AAPL_CHECK = "See if AAPL fell below 180; the user wants to know"
 private const val MAIN_TURN = 500L
 private const val HOLIDAY_TURN = 400L

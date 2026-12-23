@@ -43,7 +43,17 @@ class ChatsTest {
         }
 
         override suspend fun conversations() = convos.values.map {
-            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0, main = it.main)
+            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0, main = it.main, unread = unread[it.id] ?: 0)
+        }
+        /** Turns each chat has that the person hasn't seen, and the chats marked read. */
+        val unread = mutableMapOf<Long, Int>()
+        val read = mutableListOf<Long>()
+        override suspend fun markRead(id: Long) { read += id; unread.remove(id) }
+        /** The checks waiting; null is a server from before checks. */
+        var waiting: MutableList<Check>? = mutableListOf()
+        override suspend fun checks(): List<Check> = waiting?.toList() ?: throw ServerError(404, "http_404", null)
+        override suspend fun cancelCheck(id: Long) {
+            if (waiting?.removeAll { it.id == id } != true) throw ServerError(404, "check_not_found", null)
         }
         override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
         /** The files sent with each message, in order. */
@@ -419,5 +429,37 @@ class ChatsTest {
         assertEquals("Answering", next.activity)
         assertEquals("It's 4.", next.answer)
         assertEquals(listOf("Reasoning"), next.steps.map { it.label })
+    }
+
+    @Test fun listsAndCancelsChecks() = test { fake, chats ->
+        fake.waiting = mutableListOf(Check(1, 99, "Look at AAPL", "2026-12-24 09:00", null, 5, 1), Check(2, 99, "Weekly spend", "2026-12-28 08:30", "weekly", 9, 1))
+        chats.refreshChecks(); settle()
+        assertEquals(listOf(1L, 2L), (chats.checks as ChecksState.Loaded).checks.map { it.id })
+        assertEquals(true, chats.checksSupported)
+        assertTrue(chats.cancelCheck(1).isSuccess)
+        assertEquals(listOf(2L), (chats.checks as ChecksState.Loaded).checks.map { it.id })
+        // Already gone on the server (it ran, or Nuo cancelled it): gone here too, not an error.
+        fake.waiting!!.clear()
+        assertTrue(chats.cancelCheck(2).isSuccess)
+        assertEquals(emptyList<Check>(), (chats.checks as ChecksState.Loaded).checks)
+    }
+
+    @Test fun aServerFromBeforeChecksHasNone() = test { fake, chats ->
+        fake.waiting = null
+        chats.refreshChecks(); settle()
+        assertEquals(false, chats.checksSupported)
+        assertEquals(emptyList<Check>(), (chats.checks as ChecksState.Loaded).checks)
+    }
+
+    @Test fun theMainChatIsUnreadUntilOpened() = test { fake, chats ->
+        fake.add(1, 5, "Hi")
+        val main = fake.main()!!.id
+        fake.unread[main] = 1
+        chats.open(1); settle()
+        chats.refreshList(); settle()
+        assertTrue(chats.mainUnread)
+        chats.openMain(); settle()
+        assertFalse(chats.mainUnread)
+        assertEquals(listOf(main), fake.read)
     }
 }

@@ -903,6 +903,9 @@ class Session(
             override suspend fun conversations() = server { it.conversations() }
             override suspend fun conversation(id: Long) = server { it.conversation(id) }
             override suspend fun main() = server { it.mainConversation() }
+            override suspend fun checks() = server { it.checks() }
+            override suspend fun cancelCheck(id: Long) = server { it.cancelCheck(id) }
+            override suspend fun markRead(id: Long) = server { it.markRead(id) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =

@@ -102,6 +102,8 @@ fun ChatScreen(
     dictation: Boolean? = null,
     /** The microphone; the phone's own unless one is given (screenshots). */
     voiceInput: VoiceInput? = null,
+    /** Opens the checks Nuo has waiting. */
+    onChecks: () -> Unit = {},
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
@@ -247,6 +249,7 @@ fun ChatScreen(
             ) {
                 items(turns, key = { it.key }) { turn ->
                     when (turn) {
+                        is Turn.Check -> CheckLine(turn.check, turn.at)
                         is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
                         is Turn.Nuo -> NuoMessage(
                             turn = turn,
@@ -256,6 +259,7 @@ fun ChatScreen(
                             onMemory = { memoryShown = it },
                             onSkill = { skillShown = it },
                             onProposal = onReview,
+                            onChecks = onChecks,
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -279,6 +283,8 @@ fun ChatScreen(
                 else -> "Chat"
             },
             onOpenMenu = onOpenMenu,
+            // Nuo wrote in the main chat on its own, and it isn't this one.
+            badge = chats.mainUnread,
         )
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
@@ -607,6 +613,7 @@ private fun NuoMessage(
     onMemory: (com.alayshoo.nuo.server.MemoryChange) -> Unit = {},
     onSkill: (com.alayshoo.nuo.server.SkillChange) -> Unit = {},
     onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
+    onChecks: () -> Unit = {},
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -617,8 +624,9 @@ private fun NuoMessage(
             Spacer(Modifier.height(8.dp))
         }
         // What the answer did along the way: memories it kept, changes already decided.
-        if (turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty() || turn.decided.isNotEmpty()) {
+        if (turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty() || turn.decided.isNotEmpty() || turn.checkChanges.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.checkChanges.forEach { c -> CheckChip(c, onClick = onChecks) }
                 turn.memoryChanges.forEach { c -> MemoryChip(c, onClick = { onMemory(c) }) }
                 turn.skillChanges.forEach { c -> SkillChip(c, onClick = { onSkill(c) }) }
                 turn.decided.forEach { p -> ProposalChip(p, onClick = { onProposal(p) }) }

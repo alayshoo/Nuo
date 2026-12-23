@@ -21,6 +21,28 @@ data class ConversationSummary(
     val costUsd: Double,
     /** The main chat: the one that goes on for good. Every other conversation is a side chat. */
     val main: Boolean = false,
+    /** Answers Nuo wrote on its own (scheduled checks) since the person last opened it. */
+    val unread: Int = 0,
+)
+
+/**
+ * A check Nuo scheduled for itself in the main chat: when it falls due, Nuo
+ * does [what] and writes the person a message there.
+ */
+data class Check(
+    val id: Long,
+    val conversationId: Long,
+    /** Nuo's instruction to itself. */
+    val what: String,
+    /** The local date and time it was set for: `2026-12-24 09:00`. */
+    val localTime: String,
+    /** `daily`, `weekly` or `monthly`; null for once. */
+    val repeat: String?,
+    /** When it runs next (Unix ms). */
+    val dueAt: Long,
+    val createdAt: Long,
+    val runs: Int = 0,
+    val lastRunAt: Long? = null,
 )
 
 /** A file a turn wrote, such as a chart or a CSV, or one the person sent with their message. [data] is there when the server sent the bytes along. */
@@ -103,6 +125,10 @@ data class Exchange(
     val uploads: List<ChatFile> = emptyList(),
     /** The person spoke [message], and it was transcribed. */
     val dictated: Boolean = false,
+    /** A scheduled check started this turn, not the person: [message] is empty. */
+    val check: Check? = null,
+    /** When the turn started (Unix ms); 0 when unknown. */
+    val startedAt: Long = 0,
 )
 
 /**
@@ -132,6 +158,8 @@ data class Conversation(
     val compacting: Boolean = false,
     /** The main chat: the one that goes on for good. */
     val main: Boolean = false,
+    /** Answers checks wrote since the person last opened it. */
+    val unread: Int = 0,
 )
 
 /**
@@ -166,6 +194,15 @@ object ChatJson {
             o.long("id"), o.str("title"), o.long("created_at"), o.long("updated_at"),
             o.longOrNull("turns")?.toInt() ?: 0, o.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
+            unread = o.longOrNull("unread")?.toInt() ?: 0,
+        )
+    }
+
+    fun checks(json: JsonElement?): List<Check> = (json as? JsonArray).orEmpty().map { it.jsonObject }.map { c ->
+        Check(
+            c.long("id"), c.long("conversation_id"), c.strOrNull("what").orEmpty(), c.strOrNull("local_time").orEmpty(),
+            c.strOrNull("repeat"), c.longOrNull("due_at") ?: 0L, c.longOrNull("created_at") ?: 0L,
+            c.longOrNull("runs")?.toInt() ?: 0, c.longOrNull("last_run_at"),
         )
     }
 
@@ -177,6 +214,7 @@ object ChatJson {
         val memories = AgentJson.memoryChanges(o["memory_changes"]).groupBy { it.turnId }
         val skills = AgentJson.skillChanges(o["skill_changes"]).groupBy { it.turnId }
         val proposals = AgentJson.proposals(o["proposals"]).groupBy { it.turnId }
+        val checks = checks(o["checks"]).associateBy { it.id }
         // Messages come oldest first, each tagged with its turn: one exchange per turn, in that order.
         val exchanges = messages.groupBy { it.long("turn_id") }.map { (turnId, ms) ->
             val turn = turns[turnId]
@@ -194,6 +232,9 @@ object ChatJson {
                 memoryChanges = memories[turnId].orEmpty(), skillChanges = skills[turnId].orEmpty(), proposals = proposals[turnId].orEmpty(),
                 uploads = files[turnId].orEmpty().map(::file).filter { it.uploaded },
                 dictated = ms.firstOrNull { it.strOrNull("role") == "user" }?.let { (it["dictated"] as? JsonPrimitive)?.booleanOrNull } == true,
+                // A server that doesn't list the check still says a check ran the turn.
+                check = turn?.longOrNull("check_id")?.let { id -> checks[id] ?: Check(id, o.long("id"), "", "", null, 0, 0) },
+                startedAt = turn?.longOrNull("started_at") ?: 0L,
             )
         }
         val turnOf = messages.mapNotNull { m -> m.longOrNull("id")?.let { it to m.long("turn_id") } }.toMap()
@@ -208,6 +249,7 @@ object ChatJson {
             o.long("id"), o.str("title"), exchanges, compactions,
             compacting = (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true,
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
+            unread = o.longOrNull("unread")?.toInt() ?: 0,
         )
     }
 

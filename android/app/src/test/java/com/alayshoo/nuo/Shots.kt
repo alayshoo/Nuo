@@ -114,6 +114,7 @@ class Shots {
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
+        "checks_chat", "checks_chat_dark", "checks_chip", "checks_page", "checks_page_dark", "checks_cancel", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -262,6 +263,58 @@ class Shots {
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
         save("main_none_menu")
+    }
+
+    /**
+     * Checks Nuo sets itself: the line in the chat where one ran, the chip
+     * under the answer that set it, the checks page and cancelling one, and
+     * the dot when one wrote in the main chat while another chat was open.
+     */
+    @Test
+    fun checks() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(4_000)
+            save(if (theme == "light") "checks_chat" else "checks_chat_dark")
+        }
+        dark = false
+        advance(1_000)
+        // Up a little: the answer that set the check, with its chip.
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 300f, endY = top + 900f, durationMillis = 300) }
+        advance(1_500)
+        save("checks_chip")
+        compose.onAllNodesWithTag("check-change", useUnmergedTree = true)[0].performClick()
+        advance(2_000)
+        save("checks_page")
+        dark = true
+        advance(1_000)
+        save("checks_page_dark")
+        dark = false
+        advance(1_000)
+        compose.onNodeWithText("Ask how the nights went without coffee after lunch").performClick()
+        advance(800)
+        save("checks_cancel")
+        compose.onNodeWithText("Cancel check").performClick()
+        advance(1_500)
+        save("checks_cancelled")
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        // Another chat open, and a check writes in the main chat meanwhile.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Groceries and eating out")[0].performClick()
+        advance(3_000)
+        demoChats.checkRan()
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("checks_menu_unread")
+        compose.onAllNodesWithText("Groceries and eating out")[0].performClick()
+        advance(2_000)
+        save("checks_badge")
     }
 
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */

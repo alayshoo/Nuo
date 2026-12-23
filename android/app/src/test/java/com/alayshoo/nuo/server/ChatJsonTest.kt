@@ -158,4 +158,28 @@ class ChatJsonTest {
         assertEquals("Four.", c.exchanges.single().reply)
         assertEquals(ChatJson.Line.Event(TurnEvent.Reasoning(1, "Hm")), ChatJson.line("""{"type":"reasoning","round":1,"text":"Hm"}"""))
     }
+
+    @Test fun readsACheckTurnAndUnread() {
+        val json = """
+            {"id": 7, "title": "Nuo", "main": true, "unread": 1,
+             "messages": [
+               {"id": 1, "turn_id": 20, "role": "user", "content": "", "created_at": 5},
+               {"id": 2, "turn_id": 20, "role": "assistant", "content": "AAPL is at 175.", "created_at": 5}
+             ],
+             "turns": [{"id": 20, "model": "m", "stop": "done", "started_at": 5000, "finished_at": 6000, "model_calls": 1,
+                        "prompt_tokens": 1, "completion_tokens": 1, "cost_usd": 0.001, "trace": [], "check_id": 4}],
+             "checks": [{"id": 4, "conversation_id": 7, "what": "See if AAPL fell", "local_time": "2026-12-24 09:00",
+                         "repeat": "weekly", "due_at": 9, "created_at": 1, "runs": 1, "last_run_at": 5000}]}
+        """.trimIndent()
+        val c = ChatJson.conversation(ChatJson.parse(json))
+        assertEquals(1, c.unread)
+        val e = c.exchanges.single()
+        assertEquals("See if AAPL fell", e.check?.what)
+        assertEquals("weekly", e.check?.repeat)
+        assertEquals(5000L, e.startedAt)
+        // A check that's gone since still marks the turn as one.
+        val gone = ChatJson.conversation(ChatJson.parse(json.replace(Regex(""""checks": \[.*\]}""", RegexOption.DOT_MATCHES_ALL), """"checks": []}""")))
+        assertEquals(4L, gone.exchanges.single().check?.id)
+        assertEquals(2, ChatJson.summaries(ChatJson.parse("""[{"id": 7, "title": "Nuo", "created_at": 1, "updated_at": 2, "messages": 3, "cost_usd": 0, "unread": 2}]""")).single().unread)
+    }
 }
