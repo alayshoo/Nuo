@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The widget in the phone's own Material palette, from its wallpaper and style: a secondary surface, a primary container for a free day, and tertiary for the button and today. -->
+    <color name="widget_surface">@android:color/system_accent2_50</color>
+    <color name="widget_title">@android:color/system_accent1_900</color>
+    <color name="widget_quiet">@android:color/system_accent2_700</color>
+    <color name="widget_free">@android:color/system_accent1_100</color>
+    <color name="widget_on_free">@android:color/system_accent1_700</color>
+    <color name="widget_accent">@android:color/system_accent3_600</color>
+    <color name="widget_on_accent">@android:color/system_accent3_50</color>
+</resources>

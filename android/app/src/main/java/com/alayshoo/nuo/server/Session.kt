@@ -58,9 +58,9 @@ sealed interface FinanceState {
     data class Failed(val message: String) : FinanceState
 }
 
-/** How the ledger on screen stands against the server's. */
+/** How what is on screen, the ledger or the calendar, stands against the server's. */
 enum class LedgerSync {
-    /** A fresh ledger is on its way; what is on screen may be the one kept on the phone. */
+    /** A fresh one is on its way; what is on screen may be the one kept on the phone. */
     Syncing,
     /** What is on screen is what the server sent last. */
     Synced,
@@ -81,6 +81,10 @@ class Session(
     var authenticate: suspend (title: String) -> Boolean = { true },
     /** The last ledger fetched, kept on the phone so the Finance tab opens on it at once. */
     private val cache: LedgerCache = MemoryLedgerCache(),
+    /** The same for the calendar, so its tab opens on the days around today. */
+    private val calendarFile: SealedFile = MemorySealedFile(),
+    /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
+    val shared: SharedCalendar? = null,
     /** The phone's time zone, as an IANA name. */
     private val phoneZone: () -> String = { java.time.ZoneId.systemDefault().id },
 ) {
@@ -235,6 +239,10 @@ class Session(
     fun refreshIfStale() {
         // A fetch already on its way (as just after unlocking) is fresh enough.
         if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
+        if (phase == Phase.Ready && !demoMode) {
+            calendar.refreshIfStale()
+            if (shared?.owed == true) republish()
+        }
     }
 
     private var loadedAt = 0L
@@ -256,10 +264,11 @@ class Session(
     /**
      * Locks every vault on the server and the app with them; a fingerprint opens
      * both again. The app locks first, so it is locked even if the server can't
-     * be reached.
+     * be reached. The widget is emptied too: this is the way to close everything.
      */
     fun lockServer() {
         val api = api
+        if (!demoMode) clearShared()
         closeLocally()
         phase = Phase.Locked
         if (demoMode || api == null) return
@@ -275,8 +284,10 @@ class Session(
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
-        // The ledger kept on the phone goes too, after any write already on its way.
+        // The ledger and calendar kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
+        scope.launch(cacheWriter) { runCatching { calendarFile.clear() } }
+        clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
         closeLocally()
@@ -771,6 +782,74 @@ class Session(
         }
     }
 
+    private val calendarKeeper = object : CalendarKeeper {
+        override suspend fun read(): CalendarSnapshot? {
+            val key = masterKey?.copyOf() ?: return null
+            return withContext(Dispatchers.IO) { readCalendar(key) }
+        }
+
+        override fun leaveOut(calendar: Long) =
+            rewriteCalendar { s -> s.copy(calendars = s.calendars.map { if (it.id == calendar) it.copy(hidden = true) else it }) }
+
+        override fun keep(snapshot: CalendarSnapshot) {
+            val key = masterKey?.copyOf() ?: return
+            val gen = generation
+            scope.launch(cacheWriter) {
+                try {
+                    // Locked or forgotten since: nothing more is written.
+                    if (gen == generation) runCatching { calendarFile.write(CalendarSeal.seal(key, snapshot)) }
+                    if (gen == generation) runCatching { shared?.publish(snapshot) }
+                } finally {
+                    key.fill(0)
+                }
+            }
+        }
+    }
+
+    /** Changes the calendar kept on the phone, and with it what the widget shows. */
+    private fun rewriteCalendar(change: (CalendarSnapshot) -> CalendarSnapshot) {
+        val key = masterKey?.copyOf() ?: return
+        val gen = generation
+        scope.launch(cacheWriter) {
+            try {
+                val now = readCalendar(key.copyOf())?.let(change) ?: return@launch
+                if (gen == generation) runCatching { calendarFile.write(CalendarSeal.seal(key, now)) }
+                if (gen == generation) runCatching { shared?.publish(now) }
+            } finally {
+                key.fill(0)
+            }
+        }
+    }
+
+    /** The calendar kept on the phone, null if there's none it can read. Wipes [key]. */
+    private fun readCalendar(key: ByteArray): CalendarSnapshot? = try {
+        runCatching { calendarFile.read()?.let { CalendarSeal.open(key, it) } }.getOrNull()
+    } finally {
+        key.fill(0)
+    }
+
+    /** Empties what the widget shows, after any write already on its way. */
+    private fun clearShared() {
+        val shared = shared ?: return
+        scope.launch(cacheWriter) { runCatching { shared.clear() } }
+    }
+
+    /**
+     * Writes what the widget shows again from the calendar kept on the phone,
+     * as when a widget has just been placed or its setting changed. While the
+     * app is locked there's no key to read it with, so it waits for the next sync.
+     */
+    fun republish() {
+        if (demoMode) return
+        val key = masterKey?.copyOf() ?: return
+        val gen = generation
+        // Read in turn with the writes, so an older calendar can't replace a newer one.
+        scope.launch(cacheWriter) {
+            val kept = readCalendar(key)
+            if (gen == generation) runCatching { if (kept != null) shared?.publish(kept) else shared?.clear() }
+        }
+    }
+
     /** A fetch after changes made here, so the ledger kept on the phone has them too. */
     private var resync: kotlinx.coroutines.Job? = null
 
@@ -849,6 +928,8 @@ class Session(
                 e.code == "locked" && key != null && gen == generation -> { api.unlock(key); call(api) }
                 e.code == "unauthorized" && gen == generation -> {
                     withContext(Dispatchers.IO) { store.clearCredentials() }
+                    // Signed out from elsewhere, as when this phone was lost: the widget shows nothing more.
+                    clearShared()
                     closeLocally()
                     phase = Phase.Pair(address, "Another phone was paired with this server, so this one was signed out. Enter the passphrase to pair it again.")
                     throw SignedOut()
@@ -903,6 +984,9 @@ class Session(
             override suspend fun conversations() = server { it.conversations() }
             override suspend fun conversation(id: Long) = server { it.conversation(id) }
             override suspend fun main() = server { it.mainConversation() }
+            override suspend fun checks() = server { it.checks() }
+            override suspend fun cancelCheck(id: Long) = server { it.cancelCheck(id) }
+            override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
@@ -942,6 +1026,8 @@ class Session(
         },
         scope,
         { describe(it) },
+        calendarKeeper,
+        unlocked = { masterKey != null },
     )
         private set
 

@@ -6,7 +6,7 @@
 |---|---|
 | Stolen disk, provider snapshot, leaked offsite backup | Data is encrypted at rest, key not on disk |
 | Network eavesdropping | Everything in flight is encrypted |
-| Lost or stolen phone, including AFU extraction | All app data encrypted under a Keystore key that needs a fresh biometric (see Phone) |
+| Lost or stolen phone, including AFU extraction | All app data encrypted under a Keystore key that needs a fresh biometric, but for the little the Home Screen widget shows (see Phone, "The open bucket") |
 | Compromise of the running server (root access while key is in RAM) | **No.** Accepted trade-off of decision D4 |
 | Hypervisor-level memory access by the hosting provider | **No.** Same reason |
 | LLM provider seeing prompt content | Reduced, not eliminated: ZDR plus minimal prompts |
@@ -40,6 +40,23 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 - An AFU extraction still gets nothing: the window only opens after a real strong authentication, which a seized phone hasn't had.
 - **Unlocking the server from the phone:** the first time, the user types the passphrase; the app fetches `GET /v1/kdf`, derives the master key itself with Argon2id, sends `{"master_key": ...}` to `POST /v1/unlock`, and stores the master key encrypted under the Keystore key. Later unlocks are one biometric prompt. The passphrase itself is never stored.
 - Re-lock after a short time in the background, `FLAG_SECURE`, no cloud backup of app data (as in Strata).
+
+- **Copies of the server's data** (the ledger, and the calendar from 60 days back to 120 ahead) are sealed with AES-256-GCM, each under its own key derived from the master key (`Seal`), so they open only while the app is unlocked. They let a tab open at once and be read with the server away; they are not backups, and changes still need the server. Forgetting the server deletes them.
+
+### The open bucket
+
+Some things have to work while Nuo is locked and can't ask for a fingerprint, such as the Home Screen widget. What they need goes in a second, separate store, `OpenBucket`. **Nothing may be put in it that isn't listed here.**
+
+| What | Fields | For |
+|---|---|---|
+| Calendar, today and the next 14 days, plus tasks still to do from the last 3 | title, start and end (with their time zone), all-day, colour, task, done | The agenda widget |
+
+- **Not in it:** places, notes, calendar names, link addresses (which can work like passwords), and anything from hidden calendars. With "Hide titles" on, titles aren't written either: the widget says "Busy".
+- It is encrypted under a Keystore key of its own that asks for nothing but works only while the phone is unlocked (`setUnlockedDeviceRequired`). So files taken by an AFU extraction from a locked phone stay unreadable. That key opens this bucket only: never the master key, the device token or the copies above.
+- It is filled by the app when it syncs, and only while a widget is placed. The widget never talks to the server. It empties when the last widget is removed, and on "Lock now", on "Forget this server", and when the app learns that another phone was paired. The app locking itself after five minutes leaves it.
+- **What it doesn't protect against:** anyone holding the unlocked phone reads the widget. Android and the launcher also keep what is drawn in memory, locked or not. The widget opts out of the lock screen (`not_keyguard`, on Android versions that know it).
+- At midnight the phone is usually locked and the bucket can't be read, so the widget moves on to the new day a minute or two after the phone is next unlocked. A sync that ends after the phone was locked can't write it either: the last copy stays until Nuo is next opened, unless it has titles or a calendar hidden since, when it is emptied. Past the last day it has, it says "Open Nuo to update", never that a day is free.
+- Before Android 9 the Keystore has no such key, so there is no widget.
 
 ## LLM gateway (D3)
 

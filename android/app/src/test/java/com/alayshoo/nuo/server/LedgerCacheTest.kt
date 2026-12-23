@@ -46,7 +46,7 @@ class LedgerCacheTest {
         val store = MemoryCredentialStore("http://127.0.0.1:9", Credentials("token", key.copyOf()))
         val session = Session(store, JvmArgon2, scope, cache = cache)
         kotlinx.coroutines.withContext(one) { session.start(); session.unlock() }
-        kotlinx.coroutines.withTimeout(30_000) { while (session.sync != LedgerSync.Failed) kotlinx.coroutines.delay(20) }
+        kotlinx.coroutines.withTimeout(30_000) { while (session.sync != LedgerSync.Failed || session.finance !is FinanceState.Loaded) kotlinx.coroutines.delay(20) }
         val finance = session.finance
         assertTrue(finance.toString().take(200), finance is FinanceState.Loaded)
         assertEquals("Current", (finance as FinanceState.Loaded).ledger.products.single().name)
@@ -58,6 +58,53 @@ class LedgerCacheTest {
         // Forgetting the server forgets the ledger kept for it.
         kotlinx.coroutines.withContext(one) { session.forget() }
         kotlinx.coroutines.withTimeout(5_000) { while (cache.blob != null) kotlinx.coroutines.delay(20) }
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        one.close()
+    }
+
+    private class Shared : SharedCalendar {
+        @Volatile var shown: List<String>? = null
+        override var hideTitles = false
+        override fun publish(snapshot: CalendarSnapshot) { shown = snapshot.occurrences.map { it.event.title } }
+        override fun clear() { shown = null }
+    }
+
+    /** The calendar kept on the phone opens the same way, fills the widget, and both go when they should. */
+    @Test
+    fun theKeptCalendarOpensAndTheWidgetIsEmptied() = runBlocking {
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + one)
+        suspend fun until(done: () -> Boolean) = kotlinx.coroutines.withTimeout(30_000) { while (!kotlinx.coroutines.withContext(one) { done() }) kotlinx.coroutines.delay(20) }
+        val day = java.time.LocalDate.of(2026, 12, 23)
+        val event = com.alayshoo.nuo.ui.calendar.CalEvent(0, "Dentist", day.atTime(9, 0), day.atTime(10, 0), calendar = 1)
+        val kept = CalendarSnapshot(listOf(com.alayshoo.nuo.ui.calendar.Cal(1, "Personal", com.alayshoo.nuo.ui.calendar.EventTint.Pink)), listOf(Occurrence(event, 7, null)), 1_765_000_000_000)
+        val file = MemorySealedFile().apply { write(CalendarSeal.seal(key, kept)) }
+        val shared = Shared()
+        val session = Session(MemoryCredentialStore("http://127.0.0.1:9", Credentials("token", key.copyOf())), JvmArgon2, scope, calendarFile = file, shared = shared)
+        kotlinx.coroutines.withContext(one) { session.start(); session.republish(); session.unlock() }
+        until { session.phase == Phase.Ready }
+        // Locked, there was no key to fill it with.
+        assertNull(shared.shown)
+        kotlinx.coroutines.withContext(one) { session.calendar.open(day, 0) }
+        until { session.calendar.sync == LedgerSync.Failed && session.calendar.events.isNotEmpty() }
+        assertEquals("Dentist", session.calendar.events.single().title)
+        assertEquals(1_765_000_000_000L, session.calendar.asOf)
+
+        // A widget placed now is filled from the kept calendar; the app locking itself leaves it be.
+        kotlinx.coroutines.withContext(one) { session.republish() }
+        until { shared.shown == listOf("Dentist") }
+        kotlinx.coroutines.withContext(one) { session.lockApp() }
+        kotlinx.coroutines.delay(100)
+        assertEquals(listOf("Dentist"), shared.shown)
+        assertTrue(session.calendar.events.isEmpty())
+
+        // Locking the server empties the widget but keeps the sealed calendar; forgetting it removes both.
+        kotlinx.coroutines.withContext(one) { session.lockServer() }
+        until { shared.shown == null }
+        assertNotNull(file.blob)
+        shared.shown = listOf("x")
+        kotlinx.coroutines.withContext(one) { session.forget() }
+        until { shared.shown == null && file.blob == null }
         scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
         one.close()
     }
