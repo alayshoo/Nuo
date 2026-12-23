@@ -164,8 +164,11 @@ fun NuoShell(
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
     /** The microphone for dictation: the phone's own, unless the screenshots bring their own. */
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput? = null,
+    /** What a tap on the Home Screen widget asked for, until it's shown. */
+    request: com.alayshoo.nuo.widget.CalendarRequest? = null,
+    onRequestShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown) }
 }
 
 @Composable
@@ -181,11 +184,12 @@ private fun Shell(
     autoBackup: Boolean,
     clock: java.time.Clock,
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput?,
+    request: com.alayshoo.nuo.widget.CalendarRequest?,
+    onRequestShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
     androidx.compose.runtime.LaunchedEffect(Unit) { if (session.settings == null) session.loadSettings() }
-    // The calendar is a shell for now: made-up events, kept in memory (and through a rotation).
     // The clock ticks on the minute, so the now line moves and today turns over at midnight.
     val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
         while (true) {
@@ -198,7 +202,12 @@ private fun Shell(
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
-    androidx.compose.runtime.LaunchedEffect(calendars) { calendars.open(today, clock.millis()) }
+    // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
+    val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
+    val asked = request.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
+    // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
+    var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
     // The file picker for an .ics import: what it hands back is read here and given to whoever asked.
     val pickContext = LocalContext.current
@@ -275,7 +284,13 @@ private fun Shell(
     androidx.compose.runtime.DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> health.refresh(java.time.Duration.ofMinutes(5))
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> session.chats.visible = false
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    session.chats.visible = current == Destination.Nuo
+                    health.refresh(java.time.Duration.ofMinutes(5))
+                    // A check may have written in the main chat meanwhile.
+                    if (session.chats.mainId != null) session.chats.refreshList()
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> { health.pause(); healthSync.pause() }
                 else -> {}
             }
@@ -290,6 +305,10 @@ private fun Shell(
     // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
     var openCount by rememberSaveable { mutableIntStateOf(0) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
+    // Nuo's own side, on the right: the menu's mirror.
+    var sideOpen by rememberSaveable { mutableStateOf(false) }
+    // Open after a rotation if it was open before.
+    val side = remember { Animatable(if (sideOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -301,9 +320,17 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
+    }
+
+    // From the widget: whatever covers the sheet makes way for the calendar, which takes it from there.
+    androidx.compose.runtime.LaunchedEffect(asked) {
+        if (asked == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        current = Destination.Calendar
     }
 
     fun setReview(id: Long?, velocity: Float = 0f) {
@@ -333,7 +360,29 @@ private fun Shell(
     }
 
     // Back from any other tab returns to the chat before leaving the app.
-    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen) { current = Destination.Nuo }
+    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen && !sideOpen) { current = Destination.Nuo }
+
+    fun setSide(open: Boolean, velocity: Float = 0f) {
+        if (open && !sideOpen) { session.chats.refreshChecks(); focus.clearFocus() }
+        sideOpen = open
+        scope.launch { side.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
+    }
+    androidx.compose.runtime.LaunchedEffect(current) {
+        session.chats.visible = current == Destination.Nuo
+        // Back on the chat: what a check wrote meanwhile shows, and is read.
+        if (current == Destination.Nuo && session.chats.mainId != null) session.chats.refreshList()
+    }
+    // Nuo's side belongs to the chat: leaving it, however, closes it.
+    androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
+    PredictiveBackHandler(enabled = sideOpen) { progress ->
+        try {
+            progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }
+            setSide(false)
+        } catch (e: CancellationException) {
+            setSide(true)
+            throw e
+        }
+    }
 
     // Predictive back: the menu leans towards closed as the gesture runs.
     PredictiveBackHandler(enabled = menuOpen) { progress ->
@@ -349,7 +398,7 @@ private fun Shell(
     // The dock surface dims as the menu opens: to pure black in dark mode, to a warm sand in light.
     val base = MaterialTheme.colorScheme.surfaceDim
     val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
-    val progress = { maxOf(menu.value, review.value).coerceIn(0f, 1f) }
+    val progress = { maxOf(menu.value, review.value, side.value).coerceIn(0f, 1f) }
 
     // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -387,6 +436,19 @@ private fun Shell(
                 },
             )
 
+            val sideDrag = rememberDraggableState { delta ->
+                scope.launch { side.snapTo((side.value - delta / travelPx).coerceIn(0f, 1f)) }
+            }
+            val sideDragModifier = Modifier.draggable(
+                state = sideDrag,
+                orientation = Orientation.Horizontal,
+                enabled = sideOpen,
+                onDragStopped = { velocity ->
+                    val v = -velocity / travelPx
+                    setSide(if (abs(v) > 1.5f) v > 0 else side.value > 0.5f, v)
+                },
+            )
+
             val reviewDrag = rememberDraggableState { delta ->
                 scope.launch { review.snapTo((review.value - delta / reviewPx).coerceIn(0f, 1f)) }
             }
@@ -407,12 +469,13 @@ private fun Shell(
                     .fillMaxSize()
                     .graphicsLayer {
                         val r = review.value
-                        val f = maxOf(menu.value, r)
+                        val sv = side.value
+                        val f = maxOf(menu.value, r, sv)
                         val scale = 1f - (1f - openScale) * f
                         scaleX = scale
                         scaleY = scale
-                        transformOrigin = if (r > 0f) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)
-                        translationX = menu.value * travelPx - r * reviewPx
+                        transformOrigin = if (r > 0f || sv > 0f) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)
+                        translationX = menu.value * travelPx - r * reviewPx - sv * travelPx
                         // Radii are in unscaled pixels; divide so they land at their nominal size.
                         val top = cornerPx * progress() / scale
                         val bottom = cornerPx / scale
@@ -437,6 +500,19 @@ private fun Shell(
                         // Names for the model under each answer; fetched once a run.
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
+                        // Whether the server has checks: asked until it answers, then once a minute
+                        // the list, so a check that writes while the app is open shows up.
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            while (true) {
+                                if (session.chats.checksSupported == null) session.chats.refreshChecks()
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null) {
+                                    session.chats.refreshList()
+                                    // The checks too while they're shown: one that ran has moved on or gone.
+                                    if (sideOpen) session.chats.refreshChecks()
+                                }
+                                kotlinx.coroutines.delay(if (session.chats.checksSupported == null) 15_000 else 60_000)
+                            }
+                        }
                         ChatScreen(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
                             onReview = { setReview(it.id) },
@@ -444,6 +520,8 @@ private fun Shell(
                             // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
                             dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
                             voiceInput = voiceInput,
+                            // Shown once the server turns out to have checks.
+                            onChecks = if (session.chats.checksSupported == true) ({ setSide(true) }) else null,
                         )
                     },
                     calendar = {
@@ -453,7 +531,7 @@ private fun Shell(
                             events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onAdd = calendars::save,
+                            onSave = calendars::save,
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,
@@ -461,6 +539,14 @@ private fun Shell(
                             today = today,
                             now = calendarNow.toLocalTime(),
                             home = clock.zone,
+                            sync = calendars.sync,
+                            onSync = calendars::reload,
+                            syncProblem = calendars.syncProblem,
+                            asOf = calendars.asOf,
+                            unsaved = calendars.unsaved,
+                            onUnsavedRead = calendars::clearUnsaved,
+                            request = asked,
+                            onRequestShown = onRequestShown,
                         )
                     },
                     health = {
@@ -590,7 +676,9 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false })
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false },
+                        widgetHides = widgetHides,
+                        onWidgetHides = { session.shared?.hideTitles = it; widgetHides = it; session.republish() })
                 }
                 if (reviewing != null && (reviewOpen || review.value > 0f)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.
@@ -599,6 +687,15 @@ private fun Shell(
                             .fillMaxSize()
                             .then(reviewDragModifier)
                             .pointerInput(Unit) { detectTapGestures { setReview(null) } },
+                    )
+                }
+                if (sideOpen) {
+                    // The strip of chat beside Nuo's side: tapping or dragging it closes it.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(sideDragModifier)
+                            .pointerInput(Unit) { detectTapGestures { setSide(false) } },
                     )
                 }
                 if (menuOpen) {
@@ -629,6 +726,19 @@ private fun Shell(
                             .then(reviewDragModifier),
                     )
                 }
+            }
+
+            // Nuo's side: on the right edge, as wide and tall as the menu.
+            if (side.value > 0f || sideOpen) {
+                NuoPanel(
+                    session.chats,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .width(menuWidth)
+                        .fillMaxHeight(openScale)
+                        .graphicsLayer { translationX = ((1f - side.value) * travelPx).coerceAtLeast(0f) }
+                        .then(sideDragModifier),
+                )
             }
 
             // The menu: on the left edge, as tall as the inset sheet and level with it.
@@ -691,7 +801,7 @@ private fun Shell(
         if (!keyboardUp) {
             Dock(
                 selected = current,
-                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false) },
+                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false); if (sideOpen) setSide(false) },
                 onLongPress = {
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {

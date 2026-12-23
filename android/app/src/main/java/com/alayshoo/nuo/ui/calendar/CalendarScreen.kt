@@ -83,9 +83,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.ui.components.NuoTopBar
+import com.alayshoo.nuo.ui.finance.SyncBadge
+import com.alayshoo.nuo.ui.finance.SyncProblem
 import com.alayshoo.nuo.ui.theme.NuoPalette
 import com.alayshoo.nuo.ui.theme.Poppins
+import com.alayshoo.nuo.widget.CalendarRequest
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -164,9 +168,9 @@ internal fun Modifier.eventBox(fill: Color, corner: androidx.compose.ui.unit.Dp)
     clip(RoundedCornerShape(corner)).background(fill)
 
 /**
- * The Calendar tab. A shell for now: the events are made up and kept in
- * memory, and nothing reaches the server. The menu picks the view; the title
- * follows the month in view; the pink button adds an event.
+ * The Calendar tab. The menu picks the view; the title follows the month in
+ * view, with how the calendar stands against the server's opposite it; the
+ * round button adds an event.
  */
 @Composable
 fun CalendarTab(
@@ -175,7 +179,8 @@ fun CalendarTab(
     events: List<CalEvent>,
     /** The calendars events are in, to name them and choose one. */
     calendars: List<Cal>,
-    onAdd: (CalEvent) -> Unit,
+    /** Saves an event or task: a new one, or a changed one with what the form would have saved unchanged. */
+    onSave: (CalEvent, CalEvent?) -> Unit,
     onDelete: (CalEvent) -> Unit,
     /** A task ticked or unticked. */
     onToggle: (CalEvent) -> Unit,
@@ -187,6 +192,18 @@ fun CalendarTab(
     /** The phone's time zone: new events start in it. */
     home: java.time.ZoneId,
     modifier: Modifier = Modifier,
+    /** How the events stand against the server's, shown as on the Finance tab. */
+    sync: LedgerSync = LedgerSync.Synced,
+    onSync: () -> Unit = {},
+    /** Why the last sync failed, and when what is on screen came from the server (epoch ms). */
+    syncProblem: String? = null,
+    asOf: Long? = null,
+    /** Why the last change wasn't saved, until it's been read. */
+    unsaved: String? = null,
+    onUnsavedRead: () -> Unit = {},
+    /** What a tap on the Home Screen widget asked for. */
+    request: CalendarRequest? = null,
+    onRequestShown: () -> Unit = {},
 ) = androidx.compose.runtime.CompositionLocalProvider(LocalCalendars provides calendars) {
     // Where a view opens; the views report back what they show, so switching keeps the place.
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
@@ -203,6 +220,21 @@ fun CalendarTab(
     val focused = LocalDate.ofEpochDay(focus)
     androidx.compose.runtime.LaunchedEffect(focus) { onFocus(focused) }
     val shown = events.firstOrNull { it.id == opened }
+    // Goes up with each request, so a view already anchored on its day opens there afresh.
+    var openings by rememberSaveable { mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(request) {
+        if (request == null) return@LaunchedEffect
+        val day = request.day ?: today
+        opened = null
+        anchor = day.toEpochDay(); focus = anchor
+        openings++
+        // A form already open stays, with what was typed in it.
+        if (request.add && draft == null) { editing = null; draft = today.atTime(now.hour, 0).plusHours(1) }
+        onRequestShown()
+    }
+    // Why the sync failed, opened from the warning.
+    var explaining by rememberSaveable { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
 
     fun switchTo(v: CalendarView, at: LocalDate) {
         focus = at.toEpochDay()
@@ -214,7 +246,11 @@ fun CalendarTab(
             NuoTopBar(
                 title = monthName(focused) + if (focused.year != today.year) " ${focused.year}" else "",
                 onOpenMenu = onOpenMenu,
-                actions = { TodayButton(today) { jumps++ } },
+                actions = {
+                    TodayButton(today) { jumps++ }
+                    Spacer(Modifier.width(4.dp))
+                    SyncBadge(sync, { if (sync == LedgerSync.Failed && syncProblem != null) explaining = true else onSync() })
+                },
             )
         }
         val motion = MaterialTheme.motionScheme
@@ -224,12 +260,12 @@ fun CalendarTab(
         if (view != CalendarView.Agenda) bar()
         // Switching views cross-fades, the new one rising a touch into place.
         AnimatedContent(
-            view to anchor,
+            Triple(view, anchor, openings),
             transitionSpec = {
                 (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.97f)) togetherWith fadeOut(motion.fastEffectsSpec())
             },
             label = "view",
-        ) { (v, a) ->
+        ) { (v, a, _) ->
             val at = LocalDate.ofEpochDay(a)
             when (v) {
                 CalendarView.Agenda -> AgendaView(events, today, now, at, jumps, onFocus, onOpen, onToggle, onReanchor = { anchor = it.toEpochDay() })
@@ -252,11 +288,14 @@ fun CalendarTab(
         EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
-            onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
+            onSave = { e, was -> onSave(e, was); draft = null; editing = null; focus = e.local(home).firstDay.toEpochDay(); anchor = focus },
             onDismiss = { draft = null; editing = null },
             editing = editing,
             onDelete = { onDelete(it); draft = null; editing = null },
         )
+        // A change that came to nothing is said right away: what it did on screen has just been undone.
+        SyncProblem(unsaved != null, unsaved, asOf, onRetry = onSync, onDismiss = onUnsavedRead, title = "That change wasn't saved", retry = "Sync again")
+        SyncProblem(explaining && syncProblem != null && unsaved == null, syncProblem, asOf, onRetry = onSync, onDismiss = { explaining = false })
     }
 }
 

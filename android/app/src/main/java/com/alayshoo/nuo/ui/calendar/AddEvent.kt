@@ -99,7 +99,8 @@ internal fun AddEventSheet(
     draft: LocalDateTime?,
     today: LocalDate,
     home: ZoneId,
-    onSave: (CalEvent) -> Unit,
+    /** Saves what the form says; for a changed one, with what it would have said left as it was. */
+    onSave: (CalEvent, CalEvent?) -> Unit,
     onDismiss: () -> Unit,
     /** An event or task being changed rather than a new one: the form opens filled in, and saving keeps its place. */
     editing: CalEvent? = null,
@@ -132,7 +133,13 @@ internal fun AddEventSheet(
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {
         Form(
-            form, today, home, { picking = it }, { e -> onSave(lastEditing?.let { was -> e.copy(id = was.id, done = was.done && e.task) } ?: e) }, onDismiss,
+            form, today, home, { picking = it }, { e ->
+                val was = lastEditing
+                if (was == null) onSave(e, null) else {
+                    fun CalEvent.kept() = copy(id = was.id, done = was.done && task)
+                    onSave(e.kept(), EventForm.of(was, home).event(home).kept())
+                }
+            }, onDismiss,
             onDelete = lastEditing?.let { was -> { onDelete(was) } },
             key = opens,
         )

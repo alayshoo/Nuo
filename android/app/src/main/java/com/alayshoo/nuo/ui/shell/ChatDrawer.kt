@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.alayshoo.nuo.ui.components.NuoMenu
 import com.alayshoo.nuo.ui.theme.Poppins
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -53,7 +54,6 @@ import com.alayshoo.nuo.R
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
@@ -86,7 +86,7 @@ private val BottomCorner = ListInset + RowHeight / 2
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
 
 /** "Today", "Yesterday"…: the titles' face, Poppins, at a small size in ink teal. */
-private val GroupLabelStyle = TextStyle(
+internal val GroupLabelStyle = TextStyle(
     fontFamily = Poppins,
     fontWeight = FontWeight.SemiBold,
     fontSize = 13.sp,
@@ -233,8 +233,12 @@ private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected:
                 style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
                 color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            Text("Main chat", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1)
+            Text(
+                if (chat.unread > 0 && !selected) "New from Nuo" else "Main chat",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1,
+            )
         }
+        if (chat.unread > 0 && !selected) com.alayshoo.nuo.ui.components.UnreadDot()
     }
 }
 
@@ -393,12 +397,7 @@ private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRen
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        DropdownMenu(
-            expanded = menu,
-            onDismissRequest = { menu = false },
-            shape = RoundedCornerShape(20.dp),
-            containerColor = colors.surfaceContainerHigh,
-        ) {
+        NuoMenu(menu, onDismiss = { menu = false }) {
             if (!confirming) {
                 DropdownMenuItem(text = { Text("Rename", style = MaterialTheme.typography.bodyLarge) }, onClick = { menu = false; onRename() })
                 DropdownMenuItem(text = { Text("Delete", style = MaterialTheme.typography.bodyLarge, color = colors.error) }, onClick = { confirming = true })

@@ -9,11 +9,6 @@ import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
-/**
- * The calendar is a shell for now: everything here lives in memory, with a
- * few made-up events around today, and nothing goes to the server.
- */
-
 /** The ways of looking at the calendar, in the menu's order. */
 enum class CalendarView(val label: String, val days: Int) {
     Agenda("Agenda", 0),

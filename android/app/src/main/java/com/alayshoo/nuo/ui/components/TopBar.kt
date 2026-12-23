@@ -1,6 +1,9 @@
 package com.alayshoo.nuo.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +50,8 @@ fun NuoTopBar(
     iconDescription: String = "Menu",
     /** Controls on the right end, such as an edit pencil. */
     actions: @Composable () -> Unit = {},
+    /** A dot on the icon: something new behind it. */
+    badge: Boolean = false,
 ) {
     val surface = MaterialTheme.colorScheme.surface
     Box(
@@ -59,7 +64,10 @@ fun NuoTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(start = 8.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NuoIconButton(icon = icon, contentDescription = iconDescription, onClick = onOpenMenu)
+            Box {
+                NuoIconButton(icon = icon, contentDescription = if (badge) "$iconDescription, new from Nuo" else iconDescription, onClick = onOpenMenu)
+                if (badge) UnreadDot(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp))
+            }
             Spacer(Modifier.width(4.dp))
             Text(
                 text = title,
@@ -100,3 +108,9 @@ private fun DrawScope.drawBand(surface: Color) {
 private const val ShortLayer = 0.55f
 
 private const val EaseSteps = 16
+
+/** Something new from Nuo: a small dot in its pink. */
+@Composable
+fun UnreadDot(modifier: Modifier = Modifier) {
+    Box(modifier.size(9.dp).clip(androidx.compose.foundation.shape.CircleShape).background(com.alayshoo.nuo.ui.theme.NuoPalette.Pink))
+}

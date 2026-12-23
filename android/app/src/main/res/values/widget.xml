@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The widget needs a Keystore key tied to the phone being unlocked: Android 9 and later. -->
+    <bool name="widget_available">false</bool>
+    <dimen name="widget_radius">28dp</dimen>
+    <string name="widget_calendar">Agenda</string>
+    <string name="widget_calendar_about">Today and the two weeks after it, from Nuo\'s calendar</string>
+    <string name="widget_open">Open Nuo to update</string>
+    <string name="widget_free">Nothing scheduled</string>
+    <string name="widget_new_event">New event</string>
+    <string name="widget_preview_tomorrow">Tomorrow</string>
+    <string name="widget_preview_lunch">Lunch with Marta</string>
+    <string name="widget_preview_review">Design review</string>
+    <string name="widget_preview_gym">Gym</string>
+</resources>

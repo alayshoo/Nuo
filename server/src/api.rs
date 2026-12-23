@@ -68,6 +68,11 @@ pub struct AppState {
     chat_busy: Arc<Mutex<HashSet<i64>>>,
     /// Of those, the ones being compacted: a turn waits for these.
     chat_compacting: Arc<Mutex<HashSet<i64>>>,
+    /// Of those, the ones running a check: a message waits for these too.
+    chat_checking: Arc<Mutex<HashSet<i64>>>,
+    /// Messages waiting for their conversation, by conversation: a check
+    /// due there waits for them, so they don't queue behind every check.
+    chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -106,6 +111,8 @@ impl AppState {
             pairing: Arc::default(),
             chat_busy: Arc::default(),
             chat_compacting: Arc::default(),
+            chat_checking: Arc::default(),
+            chat_waiting: Arc::default(),
             fx: None,
             links: None,
             background: Arc::default(),
@@ -1183,20 +1190,75 @@ impl Drop for Busy {
 /// past it, the conversation is busy. Above the summary call's own limit.
 const COMPACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long a message waits for a check running in its conversation: past
+/// the longest a turn may run.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(960);
+const CHECK_MARGIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Busy {
     /// As [`Busy::acquire`], but a conversation being compacted is waited
     /// for: it is busy only with a turn.
+    /// So is one running a scheduled check: the person's message goes in
+    /// after it rather than being refused.
     async fn acquire_after_compaction(state: &AppState, id: i64) -> Result<Self, ApiError> {
-        let start = tokio::time::Instant::now();
+        let _waiting = Waiting::new(state, id);
+        // Each reason to wait has its own limit, counted from when it began.
+        let mut waited: Option<(bool, tokio::time::Instant)> = None;
         loop {
             match Self::acquire(state, id) {
-                Err(ApiError::ConversationBusy)
-                    if state.chat_compacting.lock().unwrap().contains(&id)
-                        && start.elapsed() < COMPACTION_WAIT =>
-                {
+                Err(ApiError::ConversationBusy) => {
+                    let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+                    let checking = state.chat_checking.lock().unwrap().contains(&id);
+                    if !compacting && !checking {
+                        return Err(ApiError::ConversationBusy);
+                    }
+                    let since = match waited {
+                        Some((c, since)) if c == compacting => since,
+                        _ => tokio::time::Instant::now(),
+                    };
+                    waited = Some((compacting, since));
+                    let limit = if compacting {
+                        COMPACTION_WAIT
+                    } else {
+                        // Past the longest a turn may run, however that is set.
+                        state.agent().map_or(CHECK_WAIT, |a| {
+                            (a.max_turn() + CHECK_MARGIN).max(CHECK_WAIT)
+                        })
+                    };
+                    if since.elapsed() >= limit {
+                        return Err(ApiError::ConversationBusy);
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
                 other => return other,
+            }
+        }
+    }
+}
+
+/// A message waiting for its conversation, while it lives.
+struct Waiting {
+    map: Arc<Mutex<HashMap<i64, usize>>>,
+    id: i64,
+}
+
+impl Waiting {
+    fn new(state: &AppState, id: i64) -> Self {
+        *state.chat_waiting.lock().unwrap().entry(id).or_default() += 1;
+        Self {
+            map: state.chat_waiting.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if let Some(n) = map.get_mut(&self.id) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.id);
             }
         }
     }
@@ -1210,9 +1272,18 @@ struct Compacting {
 
 impl Compacting {
     fn mark(state: &AppState, id: i64) -> Self {
-        state.chat_compacting.lock().unwrap().insert(id);
+        Self::mark_in(&state.chat_compacting, id)
+    }
+
+    /// Marks a conversation as running a check while it lives.
+    fn checking(state: &AppState, id: i64) -> Self {
+        Self::mark_in(&state.chat_checking, id)
+    }
+
+    fn mark_in(set: &Arc<Mutex<HashSet<i64>>>, id: i64) -> Self {
+        set.lock().unwrap().insert(id);
         Self {
-            set: state.chat_compacting.clone(),
+            set: set.clone(),
             id,
         }
     }
@@ -1338,39 +1409,57 @@ async fn chat_stream(
         let tx = tx.clone();
         Arc::new(move |e| send_line(&tx, &serde_json::to_value(e).unwrap_or_default()))
     };
-    let compacting = body
-        .conversation_id
-        .is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
-    if compacting {
-        send_line(&tx, &json!({ "type": "compacting" }));
-        tokio::spawn(async move {
-            let started = start_turn(state, body, Some(events));
-            tokio::pin!(started);
-            let mut ping = tokio::time::interval(STREAM_PING);
-            ping.tick().await;
-            let started = loop {
-                tokio::select! {
-                    r = &mut started => break r,
-                    _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
-                }
-            };
-            match started {
-                Ok(task) => stream_turn(tx, task).await,
-                Err(e) => send_error(&tx, e),
-            }
-        });
-    } else {
-        let task = start_turn(state, body, Some(events)).await?;
-        tokio::spawn(stream_turn(tx, task));
+    let id = body.conversation_id;
+    let compacting =
+        |state: &AppState| id.is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
+    let checking =
+        |state: &AppState| id.is_some_and(|id| state.chat_checking.lock().unwrap().contains(&id));
+    let waiting = compacting(&state) || checking(&state);
+    let mut started = Box::pin(start_turn(state.clone(), body, Some(events)));
+    // Not waiting when asked, the turn starts at once, or is refused. A check
+    // may take the conversation in the meantime: then, as when it was
+    // already waiting, the stream starts with why, and pings.
+    if !waiting && let Ok(r) = tokio::time::timeout(START_WAIT, &mut started).await {
+        tokio::spawn(stream_turn(tx, r?));
+        return Ok(ndjson(rx));
     }
-    Ok((
+    let wait = if compacting(&state) {
+        "compacting"
+    } else {
+        "check_running"
+    };
+    send_line(&tx, &json!({ "type": wait }));
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(STREAM_PING);
+        ping.tick().await;
+        let started = loop {
+            tokio::select! {
+                r = &mut started => break r,
+                _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
+            }
+        };
+        match started {
+            Ok(task) => stream_turn(tx, task).await,
+            Err(e) => send_error(&tx, e),
+        }
+    });
+    Ok(ndjson(rx))
+}
+
+/// How long a streamed message may take to start before the stream starts
+/// anyway, saying it waits; well under the phone's read timeout.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A streamed body of JSON lines.
+fn ndjson(rx: tokio::sync::mpsc::UnboundedReceiver<bytes::Bytes>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
             (header::CACHE_CONTROL, "no-store"),
         ],
         axum::body::Body::from_stream(Lines(rx)),
     )
-        .into_response())
+        .into_response()
 }
 
 /// One line of a streamed turn. A phone that went away just stops reading;
@@ -1478,7 +1567,16 @@ async fn start_turn_for(
     }
     let sent = decode_uploads(body.attachments)?;
 
+    // A turn Nuo starts on its own (a check, a report, a thread's work)
+    // marks itself first, so a message sent meanwhile waits for it rather
+    // than being refused; it doesn't wait itself: a busy conversation leaves
+    // it for later.
+    let checking = wake
+        .as_ref()
+        .and(body.conversation_id)
+        .map(|id| Compacting::checking(&state, id));
     let busy = match body.conversation_id {
+        Some(id) if wake.is_some() => Some(Busy::acquire(&state, id)?),
         Some(id) => Some(Busy::acquire_after_compaction(&state, id).await?),
         None => None,
     };
@@ -1486,6 +1584,8 @@ async fn start_turn_for(
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
+        // Dropped in reverse: free before unmarked, so a message waiting on it goes.
+        let _checking = checking;
         let busy = busy;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
@@ -1973,17 +2073,25 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
         dictated: false,
     };
     let task_id = run.task_id;
-    let outcome =
-        match start_turn_for(state.clone(), body, None, Some(Wake::Thread(run.clone()))).await {
-            Ok(task) => {
-                // end_thread can stop it from here on.
-                state.background.started(task_id, task.abort_handle());
-                let done = finished(task).await;
-                state.background.finished(task_id);
-                done
-            }
-            Err(e) => Err(e),
-        };
+    // The user is waiting to send a message in the thread: they go first.
+    let waiting = run
+        .thread_id
+        .is_some_and(|id| state.chat_waiting.lock().unwrap().contains_key(&id));
+    let started = if waiting {
+        Err(ApiError::ConversationBusy)
+    } else {
+        start_turn_for(state.clone(), body, None, Some(Wake::Thread(run.clone()))).await
+    };
+    let outcome = match started {
+        Ok(task) => {
+            // end_thread can stop it from here on.
+            state.background.started(task_id, task.abort_handle());
+            let done = finished(task).await;
+            state.background.finished(task_id);
+            done
+        }
+        Err(e) => Err(e),
+    };
     let now = chrono::Utc::now().timestamp_millis();
     let stored = match outcome {
         Ok(done) => {
@@ -2063,7 +2171,8 @@ pub async fn run_reports(state: &AppState) -> bool {
     else {
         return false;
     };
-    if reports.is_empty() {
+    // Nor while the user waits to send a message there: they go first.
+    if reports.is_empty() || state.chat_waiting.lock().unwrap().contains_key(&main) {
         return false;
     }
     let ids: Vec<i64> = reports.iter().map(|r| r.id).collect();
@@ -2110,6 +2219,35 @@ pub async fn run_due_checks(state: &AppState) -> usize {
     let mut ran = 0;
     for check in due {
         let id = check.id;
+        // Cancelled, or moved, while the ones before it ran.
+        let Ok(Some(check)) = chat_db(state, move |c| crate::checks::get(c, id)).await else {
+            continue;
+        };
+        if check.due_at > chrono::Utc::now().timestamp_millis() {
+            continue;
+        }
+        // The user is waiting to chat there: they go first.
+        if state
+            .chat_waiting
+            .lock()
+            .unwrap()
+            .contains_key(&check.conversation_id)
+        {
+            continue;
+        }
+        // However checks keep scheduling checks, they run a bounded number
+        // of times a day; the rest wait.
+        let day_ago = chrono::Utc::now().timestamp_millis() - 86_400_000;
+        if chat_db(state, move |c| crate::checks::runs_since(c, day_ago))
+            .await
+            .is_ok_and(|n| n >= crate::checks::MAX_RUNS_A_DAY)
+        {
+            tracing::warn!(
+                "check runs paused: {} in the last day",
+                crate::checks::MAX_RUNS_A_DAY
+            );
+            break;
+        }
         let body = ChatBody {
             conversation_id: Some(check.conversation_id),
             message: String::new(),
@@ -2128,7 +2266,8 @@ pub async fn run_due_checks(state: &AppState) -> usize {
             Err(e) => {
                 let (_, code, detail) = e.parts();
                 let now = chrono::Utc::now().timestamp_millis();
-                let stopped = chat_db(state, move |c| crate::checks::failed(c, id, now))
+                let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
+                let stopped = chat_db(state, move |c| crate::checks::failed(c, id, now, zone))
                     .await
                     .unwrap_or(false);
                 tracing::warn!(check = id, code, ?detail, stopped, "check run failed");
@@ -2303,12 +2442,19 @@ async fn cancel_check(
     }
 }
 
+#[derive(Deserialize)]
+struct ReadQuery {
+    /// The last turn the app has shown; checks that wrote after it stay unread.
+    through: Option<i64>,
+}
+
 /// The user has read the conversation: what checks ran in it is no longer unread.
 async fn mark_read(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ReadQuery>,
 ) -> Result<StatusCode, ApiError> {
-    match chat_db(&state, move |c| crate::checks::mark_read(c, id)).await? {
+    match chat_db(&state, move |c| crate::checks::mark_read(c, id, q.through)).await? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::ConversationNotFound),
     }

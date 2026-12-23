@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -90,7 +91,11 @@ interface CalendarActions {
  * link, or remove it.
  */
 @Composable
-fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, onBack: () -> Unit, modifier: Modifier = Modifier,
+    /** Whether the Home Screen widget leaves titles out; null where there's no widget to set. */
+    widgetHides: Boolean? = null,
+    onWidgetHides: (Boolean) -> Unit = {},
+) {
     // "" is the list; "new", "link" and "file" add one; "c<id>" is one calendar.
     var at by rememberSaveable { mutableStateOf("") }
     BackHandler { if (at.isEmpty()) onBack() else at = "" }
@@ -107,7 +112,7 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             val back = { at = "" }
             when {
-                page.isEmpty() -> CalendarList(calendars, now, onOpen = { at = it })
+                page.isEmpty() -> CalendarList(calendars, now, widgetHides, onWidgetHides, onOpen = { at = it })
                 page == "new" -> NewCalendar(calendars, actions, back)
                 page == "link" -> NewLink(calendars, actions, back)
                 page == "file" -> ImportFile(calendars, actions, back)
@@ -137,7 +142,7 @@ private fun Page(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun CalendarList(calendars: List<Cal>, now: Long, onOpen: (String) -> Unit) {
+private fun CalendarList(calendars: List<Cal>, now: Long, widgetHides: Boolean?, onWidgetHides: (Boolean) -> Unit, onOpen: (String) -> Unit) {
     Page {
         Intro("Nuo's own calendars hold what you add here and what Nuo adds for you. A link's calendar is fetched from its address every hour and only read.")
         val own = calendars.filter { !it.readOnly }
@@ -155,6 +160,11 @@ private fun CalendarList(calendars: List<Cal>, now: Long, onOpen: (String) -> Un
             AddRow(R.drawable.ic_plus, "New calendar", "Empty, for you and Nuo to fill") { onOpen("new") }
             AddRow(R.drawable.ic_link, "Add a calendar link", "Google, Apple, Outlook or Proton, kept up to date") { onOpen("link") }
             AddRow(R.drawable.ic_file, "Import an .ics file", "A copy of its events, yours to change") { onOpen("file") }
+        }
+        if (widgetHides != null) {
+            Section("Home Screen widget")
+            Card { HideTitlesRow(widgetHides, onWidgetHides) }
+            Intro("The widget can be read without unlocking Nuo, by anyone holding your unlocked phone. It keeps today and the next two weeks, without places or notes, and leaves hidden calendars out.")
         }
     }
 }
@@ -221,6 +231,29 @@ private fun AddRow(icon: Int, title: String, sub: String, onClick: () -> Unit) {
             Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
             Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
         }
+    }
+}
+
+@Composable
+private fun HideTitlesRow(on: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(colors.surfaceContainer), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_eye_off), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Hide titles", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
+            Text("Shows only \"Busy\" and the time", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+        }
+        Spacer(Modifier.width(12.dp))
+        androidx.compose.material3.Switch(
+            checked = on, onCheckedChange = null,
+            colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary, uncheckedTrackColor = colors.surfaceContainer, uncheckedBorderColor = colors.onSurfaceVariant.copy(alpha = 0.5f)),
+        )
     }
 }
 

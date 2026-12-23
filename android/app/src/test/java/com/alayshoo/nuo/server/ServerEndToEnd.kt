@@ -198,7 +198,7 @@ class ServerEndToEnd {
         // The second week moved half an hour later moves the series from its first start.
         val second = weeks[1].event
         val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
-        backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint)
+        backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint, moved = true)
         assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
         // Only the changed field goes: the patch for a tick is just done.
         assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)

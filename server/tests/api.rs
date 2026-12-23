@@ -3558,6 +3558,12 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
     let turns = main["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["check_id"], 1);
+    // The check it ran, though it's done, says what the turn was for.
+    assert_eq!(main["checks"][0]["id"], 1);
+    assert_eq!(
+        main["checks"][0]["what"],
+        "See if AAPL fell below 180; the user wants to know"
+    );
     assert_eq!(turns[0].get("check_id"), None);
     let last = main["messages"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["content"], "AAPL is at 175, below your 180.");
@@ -3609,6 +3615,81 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
         (status, body["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("check_not_found"))
     );
+}
+
+/// A message sent to the main chat while a check runs there waits for it
+/// and goes in after it, rather than being refused as busy.
+#[tokio::test]
+async fn a_message_sent_while_a_check_runs_waits_for_it() {
+    use nuo_server::clock::Zone;
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Hi."),
+            answer("Checked."),
+            answer("Yes."),
+            answer("Checked again."),
+        ]),
+        title: Some(answer("Hi")),
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let mut tools = Registry::new();
+    check_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model, tools)));
+    h.unlock().await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].as_i64().unwrap();
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Hello"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let now = chrono::Utc::now().timestamp_millis();
+    let when = (Zone::default().now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    h.vaults
+        .with_conn_try(nuo_server::vault::Domain::Chat, |c| {
+            // Two checks due at once, as after a night with the vaults locked.
+            for what in ["Look", "Look again"] {
+                nuo_server::checks::schedule(c, id, &when, what, None, now, Zone::default())
+                    .map_err(|e| match e {
+                        nuo_server::checks::CheckError::Db(e) => {
+                            nuo_server::vault::VaultError::Db(e)
+                        }
+                        e => panic!("{e}"),
+                    })?;
+            }
+            c.execute("UPDATE checks SET due_at = ?1", [now - 1000])
+                .map_err(nuo_server::vault::VaultError::Db)
+        })
+        .unwrap();
+
+    let state = h.state.clone();
+    let checks = tokio::spawn(async move { run_due_checks(&state).await });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Still there?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The second check waited for the message rather than the other way round.
+    assert_eq!(checks.await.unwrap(), 1);
+    assert_eq!(run_due_checks(&h.state).await, 1);
+    let (_, main) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    let turns = main["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 4, "{main}");
+    assert_eq!(turns[1]["check_id"], 1, "the check went first");
+    assert_eq!(turns[2].get("check_id"), None);
+    assert_eq!(turns[3]["check_id"], 2);
 }
 
 /// In the main chat Nuo sends a notification; the phone lists it, waits

@@ -38,11 +38,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.DpOffset
 import com.alayshoo.nuo.server.Attachment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
+import com.alayshoo.nuo.ui.components.NuoMenu
 import kotlin.math.roundToInt
 
 /** Collapsed, the box is a 56 dp capsule; its 28 dp radius stays as it grows, so it never changes shape. */
@@ -312,13 +311,7 @@ internal fun Waveform(levels: List<Float>, modifier: Modifier = Modifier) {
 @Composable
 private fun AttachMenu(open: Boolean, onDismiss: () -> Unit, onPhotos: () -> Unit, onFiles: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    DropdownMenu(
-        expanded = open,
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(20.dp),
-        containerColor = colors.surfaceContainerHigh,
-        offset = DpOffset(0.dp, (-8).dp),
-    ) {
+    NuoMenu(open, onDismiss, gap = 8.dp) {
         DropdownMenuItem(
             text = { Text("Photos", style = MaterialTheme.typography.bodyLarge) },
             leadingIcon = { Icon(painterResource(R.drawable.ic_image), null, tint = colors.onSurfaceVariant) },
