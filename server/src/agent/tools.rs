@@ -78,6 +78,8 @@ pub struct TurnContext {
     pub conversation_id: Option<i64>,
     /// It is the user's main chat: tools that are [`Tool::main_only`] are offered.
     pub main: bool,
+    /// The user's time zone: times the tools show are in it (see `clock`).
+    pub zone: crate::clock::Zone,
     /// The conversation's system prompt, as its first turn rendered it.
     /// None: render one from `memories`.
     pub system_prompt: Option<String>,

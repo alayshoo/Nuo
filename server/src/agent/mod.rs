@@ -9,6 +9,7 @@
 //! Logs carry tool names, timings and counts, never arguments or results.
 
 pub mod calendar_tools;
+pub mod check_tools;
 pub mod compaction;
 pub mod finance_tools;
 pub mod lenient;
@@ -19,6 +20,7 @@ pub mod read_file;
 pub mod search_tools;
 pub mod skill_tools;
 pub mod skills;
+pub mod time_tool;
 pub mod title;
 pub mod tools;
 pub mod web_search;
@@ -161,6 +163,10 @@ pub struct AgentConfig {
     /// The user's main currency, for the finance skill. Set from the phone.
     #[serde(skip, default = "default_currency")]
     pub currency: String,
+    /// The user's time zone, which the dates and times the model sees are
+    /// in. Set from the phone.
+    #[serde(skip)]
+    pub zone: crate::clock::Zone,
     /// The engine OpenRouter's web search uses: `exa` (default), `auto`,
     /// `native`, `parallel` or `perplexity`.
     pub search_engine: String,
@@ -197,6 +203,7 @@ fn default_currency() -> String {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
+            zone: Default::default(),
             title_model: None,
             chat_reasoning: None,
             title_reasoning: None,
@@ -417,6 +424,16 @@ impl Agent {
         }
     }
 
+    /// The user's time zone (see `clock`).
+    /// The longest a turn may run.
+    pub fn max_turn(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.cfg.max_turn_secs)
+    }
+
+    pub fn zone(&self) -> crate::clock::Zone {
+        self.cfg.zone
+    }
+
     pub fn model_id(&self) -> &str {
         &self.model_id
     }
@@ -522,7 +539,12 @@ impl Agent {
         let mut messages = Vec::with_capacity(history.len() + 8);
         let system = match ctx.system_prompt.take() {
             Some(p) => p,
-            None => self.system_prompt(&prompt::today(), &ctx.memories, &ctx.user_skills, ctx.main),
+            None => self.system_prompt(
+                &prompt::today(ctx.zone),
+                &ctx.memories,
+                &ctx.user_skills,
+                ctx.main,
+            ),
         };
         messages.push(Message::system(system));
         messages.extend(self.replayable(history, &ctx.skills, ctx.main));

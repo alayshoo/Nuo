@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -53,12 +53,14 @@ const SNIPPET_WORDS: i64 = 16;
 pub struct Filter {
     /// Leave this conversation out (the one the model is in).
     pub exclude: Option<i64>,
-    /// Only messages written on or after this day (server's local time).
+    /// Only messages written on or after this day, in `zone`.
     pub since: Option<NaiveDate>,
     /// Only messages written on or before this day.
     pub until: Option<NaiveDate>,
     /// Conversations to return, 1 to `MAX_CONVERSATIONS`.
     pub limit: usize,
+    /// The user's time zone, which the days are in.
+    pub zone: crate::clock::Zone,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -107,24 +109,14 @@ fn fts_query(text: &str, joiner: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(joiner))
 }
 
-fn day_start(day: NaiveDate) -> i64 {
-    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    // A day that starts in a DST gap starts at the first time that exists.
-    (0..=24 * 4)
-        .find_map(|quarter| {
-            Local
-                .from_local_datetime(&(midnight + chrono::Duration::minutes(15 * quarter)))
-                .earliest()
-        })
-        .unwrap_or_else(|| Local.from_utc_datetime(&midnight))
-        .timestamp_millis()
-}
-
 /// The millisecond range `[from, to)` a filter's days cover.
 fn range(filter: &Filter) -> (Option<i64>, Option<i64>) {
     (
-        filter.since.map(day_start),
-        filter.until.and_then(|d| d.succ_opt()).map(day_start),
+        filter.since.map(|d| filter.zone.day_start(d)),
+        filter
+            .until
+            .and_then(|d| d.succ_opt())
+            .map(|d| filter.zone.day_start(d)),
     )
 }
 
@@ -641,13 +633,13 @@ mod tests {
         let old = conversation(
             &c,
             "old",
-            day_start(day(1)) + 1000,
+            crate::clock::Zone::default().day_start(day(1)) + 1000,
             &[("user", "gift ideas")],
         );
         let new = conversation(
             &c,
             "new",
-            day_start(day(10)) + 1000,
+            crate::clock::Zone::default().day_start(day(10)) + 1000,
             &[("user", "gift list")],
         );
         let since = |d| Filter {
@@ -849,7 +841,10 @@ mod tests {
         // and never more than a day before it.
         for d in 1..=365 {
             let day = NaiveDate::from_yo_opt(2026, d).unwrap();
-            let (a, b) = (day_start(day), day_start(day.succ_opt().unwrap()));
+            let (a, b) = (
+                crate::clock::Zone::default().day_start(day),
+                crate::clock::Zone::default().day_start(day.succ_opt().unwrap()),
+            );
             assert!(b > a && b - a <= 25 * 3_600_000, "{day}");
         }
     }

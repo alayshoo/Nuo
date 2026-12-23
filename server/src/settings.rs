@@ -123,6 +123,10 @@ impl Settings {
 
     /// The user's time zone: the one the phone set, or the server's own
     /// (UTC if the server's can't be named).
+    pub fn zone(&self) -> crate::clock::Zone {
+        crate::clock::Zone(self.time_zone())
+    }
+
     pub fn time_zone(&self) -> chrono_tz::Tz {
         self.time_zone
             .as_deref()

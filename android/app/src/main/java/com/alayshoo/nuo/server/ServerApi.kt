@@ -371,6 +371,18 @@ class ServerApi(address: String, var token: String? = null) {
 
     suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
 
+    /** The checks Nuo scheduled that are waiting, soonest first. */
+    suspend fun checks(): List<Check> = ChatJson.checks(request("GET", "/v1/checks"))
+
+    suspend fun cancelCheck(id: Long) {
+        request("DELETE", "/v1/checks/$id")
+    }
+
+    /** What checks wrote in conversation [id] is read now. */
+    suspend fun markRead(id: Long, through: Long?) {
+        request("POST", "/v1/conversations/$id/read" + (through?.let { "?through=$it" } ?: ""))
+    }
+
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
     suspend fun mainConversation(): Conversation? = try {
         ChatJson.conversation(request("GET", "/v1/main"))

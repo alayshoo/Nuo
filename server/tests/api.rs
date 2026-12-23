@@ -11,17 +11,17 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use nuo_server::{
     agent::{
-        Agent, AgentConfig, ChatModel, SpeechModel,
+        Agent, AgentConfig, ChatModel, SpeechModel, check_tools,
         compaction::COMPACTION_INSTRUCTIONS,
         finance_tools::{FinanceQuery, ProposeChanges},
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
-        search_tools, skill_tools,
+        search_tools, skill_tools, time_tool,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
-    api::{AgentBuilder, AppState, router},
+    api::{AgentBuilder, AppState, router, run_due_checks},
     auth::DeviceAuth,
     gateway::{ChatRequest, ChatResponse, GatewayError, Transcript, TranscriptionRequest},
     keys::KdfParams,
@@ -37,6 +37,8 @@ const PASSPHRASE: &str = "four random words here";
 struct Harness {
     _dir: tempfile::TempDir,
     app: Router,
+    /// The router's state, to run what the server runs in the background.
+    state: AppState,
     vaults: Arc<Vaults>,
     token: String,
 }
@@ -76,7 +78,8 @@ fn harness_full(
         state = state.with_fx(fx);
     }
     Harness {
-        app: router(state),
+        app: router(state.clone()),
+        state,
         vaults,
         token,
         _dir: dir,
@@ -1523,6 +1526,7 @@ async fn the_phone_sets_the_key_and_models() {
         json!({"chat_model": "has spaces"}),
         json!({"chat_reasoning": "very high"}),
         json!({"compaction_tokens": 100}),
+        json!({"time_zone": "Lisbon"}),
         json!({"model": "provider/x"}),
     ] {
         let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
@@ -3150,7 +3154,11 @@ async fn the_main_chat_is_opened_once_and_kept() {
             "{}",
             prompt(0)
         );
-        assert!(!prompt(1).contains("main chat"), "{}", prompt(1));
+        assert!(
+            !prompt(1).contains("This is your main chat"),
+            "{}",
+            prompt(1)
+        );
     }
 
     let (_, list) = h.authed("GET", "/v1/conversations", None).await;
@@ -3282,15 +3290,13 @@ async fn calendars_events_imports_and_nuos_proposals() {
         ),
         answer("I proposed moving the gym to the evening."),
     ]);
+    let state2 = AppState::new(h.vaults.clone(), DeviceAuth::new(h._dir.path()), {
+        let agent = Arc::new(agent_with(model.clone(), calendar_tools()));
+        Arc::new(move |_: &Settings| Some(agent.clone()))
+    });
     let h2 = Harness {
-        app: router(AppState::new(
-            h.vaults.clone(),
-            DeviceAuth::new(h._dir.path()),
-            {
-                let agent = Arc::new(agent_with(model.clone(), calendar_tools()));
-                Arc::new(move |_: &Settings| Some(agent.clone()))
-            },
-        )),
+        app: router(state2.clone()),
+        state: state2,
         vaults: h.vaults.clone(),
         token: h.token.clone(),
         _dir: tempfile::tempdir().unwrap(),
@@ -3384,4 +3390,304 @@ async fn calendars_events_imports_and_nuos_proposals() {
         .collect();
     assert_eq!(names.len(), 2);
     assert!(names.contains(&"Personal"));
+}
+
+/// In the main chat Nuo schedules a check for itself; when it is due, the
+/// scheduler runs it as a turn there, started by the check's note, and the
+/// app sees the turn as the check's, marked unread until read. Side chats
+/// aren't offered the tools. The app lists and cancels waiting checks.
+#[tokio::test]
+async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
+    use nuo_server::clock::Zone;
+    let tokyo = Zone::parse("Asia/Tokyo").unwrap();
+    let tomorrow = (tokyo.now() + chrono::Duration::days(1))
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    let model = scripted(vec![
+        answer("Sure."),
+        tool_call("t1", "get_time", json!({})),
+        tool_call(
+            "c1",
+            "schedule_check",
+            json!({"when": tomorrow, "what": "See if AAPL fell below 180; the user wants to know"}),
+        ),
+        answer("I'll look tomorrow morning."),
+        answer("AAPL is at 175, below your 180."),
+    ]);
+    // Built as the server builds it: in the user's time zone.
+    let scripted_model = model.clone();
+    let h = harness_built(
+        true,
+        Arc::new(move |s: &Settings| {
+            let mut tools = Registry::new();
+            check_tools::register(&mut tools);
+            time_tool::register(&mut tools);
+            let cfg = AgentConfig {
+                zone: s.zone(),
+                ..AgentConfig::default()
+            };
+            Some(Arc::new(Agent::new(
+                scripted_model.clone(),
+                "test/model".into(),
+                tools,
+                cfg,
+            )))
+        }),
+    );
+    h.unlock().await;
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Asia/Tokyo"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = h.authed("POST", "/v1/chat", Some(say("Hi"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].as_i64().unwrap();
+    let (status, turn) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Tell me tomorrow if AAPL drops below 180"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    {
+        let seen = model.seen.lock().unwrap();
+        let tools = |i: usize| {
+            seen[i]
+                .tools
+                .iter()
+                .map(|t| t.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !tools(0).contains(&"schedule_check".to_string()),
+            "a side chat: {:?}",
+            tools(0)
+        );
+        assert!(tools(0).contains(&"get_time".to_string()), "{:?}", tools(0));
+        assert!(
+            tools(1).contains(&"schedule_check".to_string()),
+            "{:?}",
+            tools(1)
+        );
+        // The time, and when the check runs, are in the user's zone.
+        let result = |i: usize| -> Value {
+            let m = seen[i].messages.last().unwrap();
+            serde_json::from_str(m.content.as_deref().unwrap()).unwrap()
+        };
+        let time = result(2);
+        assert_eq!(time["time_zone"], "Asia/Tokyo (UTC+09:00)", "{time}");
+        let scheduled = result(3);
+        let local = chrono::NaiveDateTime::parse_from_str(&tomorrow, "%Y-%m-%d %H:%M").unwrap();
+        let due = tokyo.instant(local).unwrap();
+        assert_eq!(
+            scheduled["scheduled"]["next"],
+            tokyo.show(due),
+            "{scheduled}"
+        );
+        assert_eq!(scheduled["time_zone"], "Asia/Tokyo (UTC+09:00)");
+        let next_in = scheduled["scheduled"]["next_in"].as_str().unwrap();
+        assert!(
+            next_in == "in 1 day" || next_in.starts_with("in 23 hours"),
+            "{next_in}"
+        );
+    }
+
+    let (_, checks) = h.authed("GET", "/v1/checks", None).await;
+    assert_eq!(checks.as_array().unwrap().len(), 1, "{checks}");
+    assert_eq!(checks[0]["conversation_id"], id);
+    assert_eq!(checks[0]["local_time"], tomorrow);
+    assert_eq!(checks[0]["repeat"], Value::Null);
+    // The user flies to Lisbon: the check keeps its local time there, 9 hours later.
+    let tokyo_due = checks[0]["due_at"].as_i64().unwrap();
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Europe/Lisbon"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, checks) = h.authed("GET", "/v1/checks", None).await;
+    assert_eq!(
+        checks[0]["due_at"].as_i64().unwrap() - tokyo_due,
+        9 * 3_600_000
+    );
+    // Not due yet: nothing runs.
+    assert_eq!(run_due_checks(&h.state).await, 0);
+
+    // An hour overdue, as if the vaults had been locked when it was due.
+    let hour_ago = chrono::Utc::now().timestamp_millis() - 3_600_000;
+    h.vaults
+        .with_conn(nuo_server::vault::Domain::Chat, |c| {
+            c.execute("UPDATE checks SET due_at = ?1", [hour_ago])
+        })
+        .unwrap();
+    assert_eq!(run_due_checks(&h.state).await, 1);
+    {
+        let seen = model.seen.lock().unwrap();
+        let note = seen
+            .last()
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .clone()
+            .unwrap();
+        // After a note of the new date, if the zone change crossed midnight.
+        assert!(note.contains("[System: A check you scheduled on"), "{note}");
+        assert!(
+            note.contains("\"See if AAPL fell below 180; the user wants to know\""),
+            "{note}"
+        );
+        assert!(note.contains("so it runs late"), "{note}");
+    }
+    let (_, checks) = h.authed("GET", "/v1/checks", None).await;
+    assert_eq!(checks, json!([]), "a one-off is done once it ran");
+
+    let (_, main) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    let turns = main["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["check_id"], 1);
+    // The check it ran, though it's done, says what the turn was for.
+    assert_eq!(main["checks"][0]["id"], 1);
+    assert_eq!(
+        main["checks"][0]["what"],
+        "See if AAPL fell below 180; the user wants to know"
+    );
+    assert_eq!(turns[0].get("check_id"), None);
+    let last = main["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["content"], "AAPL is at 175, below your 180.");
+    assert_eq!(main["unread"], 1);
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    assert_eq!(list[0]["id"], id, "the main chat moved to the top");
+    assert_eq!(list[0]["unread"], 1);
+    let (status, _) = h
+        .authed("POST", &format!("/v1/conversations/{id}/read"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, main) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(main["unread"], 0);
+
+    // The app cancels a waiting check.
+    let now = chrono::Utc::now().timestamp_millis();
+    let check = h
+        .vaults
+        .with_conn_try(nuo_server::vault::Domain::Chat, |c| {
+            nuo_server::checks::schedule(
+                c,
+                id,
+                &tomorrow,
+                "Weekly spending look",
+                Some(nuo_server::checks::Repeat::Weekly),
+                now,
+                Zone::default(),
+            )
+            .map_err(|e| {
+                nuo_server::vault::VaultError::Db(match e {
+                    nuo_server::checks::CheckError::Db(e) => e,
+                    e => panic!("{e}"),
+                })
+            })
+        })
+        .unwrap();
+    let (_, checks) = h.authed("GET", "/v1/checks", None).await;
+    assert_eq!(checks[0]["repeat"], "weekly");
+    let (status, _) = h
+        .authed("DELETE", &format!("/v1/checks/{}", check.id), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = h
+        .authed("DELETE", &format!("/v1/checks/{}", check.id), None)
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("check_not_found"))
+    );
+}
+
+/// A message sent to the main chat while a check runs there waits for it
+/// and goes in after it, rather than being refused as busy.
+#[tokio::test]
+async fn a_message_sent_while_a_check_runs_waits_for_it() {
+    use nuo_server::clock::Zone;
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Hi."),
+            answer("Checked."),
+            answer("Yes."),
+            answer("Checked again."),
+        ]),
+        title: Some(answer("Hi")),
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let mut tools = Registry::new();
+    check_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model, tools)));
+    h.unlock().await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].as_i64().unwrap();
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Hello"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let now = chrono::Utc::now().timestamp_millis();
+    let when = (Zone::default().now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    h.vaults
+        .with_conn_try(nuo_server::vault::Domain::Chat, |c| {
+            // Two checks due at once, as after a night with the vaults locked.
+            for what in ["Look", "Look again"] {
+                nuo_server::checks::schedule(c, id, &when, what, None, now, Zone::default())
+                    .map_err(|e| match e {
+                        nuo_server::checks::CheckError::Db(e) => {
+                            nuo_server::vault::VaultError::Db(e)
+                        }
+                        e => panic!("{e}"),
+                    })?;
+            }
+            c.execute("UPDATE checks SET due_at = ?1", [now - 1000])
+                .map_err(nuo_server::vault::VaultError::Db)
+        })
+        .unwrap();
+
+    let state = h.state.clone();
+    let checks = tokio::spawn(async move { run_due_checks(&state).await });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (status, body) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Still there?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The second check waited for the message rather than the other way round.
+    assert_eq!(checks.await.unwrap(), 1);
+    assert_eq!(run_due_checks(&h.state).await, 1);
+    let (_, main) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    let turns = main["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 4, "{main}");
+    assert_eq!(turns[1]["check_id"], 1, "the check went first");
+    assert_eq!(turns[2].get("check_id"), None);
+    assert_eq!(turns[3]["check_id"], 2);
 }

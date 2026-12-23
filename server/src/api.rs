@@ -68,6 +68,11 @@ pub struct AppState {
     chat_busy: Arc<Mutex<HashSet<i64>>>,
     /// Of those, the ones being compacted: a turn waits for these.
     chat_compacting: Arc<Mutex<HashSet<i64>>>,
+    /// Of those, the ones running a check: a message waits for these too.
+    chat_checking: Arc<Mutex<HashSet<i64>>>,
+    /// Messages waiting for their conversation, by conversation: a check
+    /// due there waits for them, so they don't queue behind every check.
+    chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -101,6 +106,8 @@ impl AppState {
             pairing: Arc::default(),
             chat_busy: Arc::default(),
             chat_compacting: Arc::default(),
+            chat_checking: Arc::default(),
+            chat_waiting: Arc::default(),
             fx: None,
             links: None,
         }
@@ -215,6 +222,9 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_conversation),
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
+        .route("/v1/conversations/{id}/read", post(mark_read))
+        .route("/v1/checks", get(list_checks))
+        .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
         .route("/v1/proposals/{id}", get(get_proposal))
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
@@ -556,13 +566,23 @@ async fn update_settings(
     let now = chrono::Utc::now().timestamp_millis();
     // Written and rebuilt in order with other changes and locks.
     let _one = state.agents.changing.lock().await;
-    let s = vault_db(&state, Domain::Settings, move |c| {
-        settings::apply(c, change, now).map_err(|e| match e {
+    let (before, s) = vault_db(&state, Domain::Settings, move |c| {
+        let before = settings::load(c)?.zone();
+        let after = settings::apply(c, change, now).map_err(|e| match e {
             SettingsError::Invalid(what) => ApiError::InvalidSettings(what.into()),
             SettingsError::Db(e) => e.into(),
-        })
+        })?;
+        Ok((before, after))
     })
     .await?;
+    // A new time zone (the user travelled): waiting checks keep their local time.
+    let after = s.zone();
+    if after != before {
+        match chat_db(&state, move |c| crate::checks::rezone(c, before, after)).await {
+            Ok(moved) => tracing::info!(moved, zone = ?after.name(), "time zone changed"),
+            Err(e) => tracing::warn!(error = ?e, "checks not moved to the new time zone"),
+        }
+    }
     state.rebuild_agent().await;
     Ok(Json(s.view()))
 }
@@ -1159,20 +1179,75 @@ impl Drop for Busy {
 /// past it, the conversation is busy. Above the summary call's own limit.
 const COMPACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long a message waits for a check running in its conversation: past
+/// the longest a turn may run.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(960);
+const CHECK_MARGIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Busy {
     /// As [`Busy::acquire`], but a conversation being compacted is waited
     /// for: it is busy only with a turn.
+    /// So is one running a scheduled check: the person's message goes in
+    /// after it rather than being refused.
     async fn acquire_after_compaction(state: &AppState, id: i64) -> Result<Self, ApiError> {
-        let start = tokio::time::Instant::now();
+        let _waiting = Waiting::new(state, id);
+        // Each reason to wait has its own limit, counted from when it began.
+        let mut waited: Option<(bool, tokio::time::Instant)> = None;
         loop {
             match Self::acquire(state, id) {
-                Err(ApiError::ConversationBusy)
-                    if state.chat_compacting.lock().unwrap().contains(&id)
-                        && start.elapsed() < COMPACTION_WAIT =>
-                {
+                Err(ApiError::ConversationBusy) => {
+                    let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+                    let checking = state.chat_checking.lock().unwrap().contains(&id);
+                    if !compacting && !checking {
+                        return Err(ApiError::ConversationBusy);
+                    }
+                    let since = match waited {
+                        Some((c, since)) if c == compacting => since,
+                        _ => tokio::time::Instant::now(),
+                    };
+                    waited = Some((compacting, since));
+                    let limit = if compacting {
+                        COMPACTION_WAIT
+                    } else {
+                        // Past the longest a turn may run, however that is set.
+                        state.agent().map_or(CHECK_WAIT, |a| {
+                            (a.max_turn() + CHECK_MARGIN).max(CHECK_WAIT)
+                        })
+                    };
+                    if since.elapsed() >= limit {
+                        return Err(ApiError::ConversationBusy);
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
                 other => return other,
+            }
+        }
+    }
+}
+
+/// A message waiting for its conversation, while it lives.
+struct Waiting {
+    map: Arc<Mutex<HashMap<i64, usize>>>,
+    id: i64,
+}
+
+impl Waiting {
+    fn new(state: &AppState, id: i64) -> Self {
+        *state.chat_waiting.lock().unwrap().entry(id).or_default() += 1;
+        Self {
+            map: state.chat_waiting.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if let Some(n) = map.get_mut(&self.id) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.id);
             }
         }
     }
@@ -1186,9 +1261,18 @@ struct Compacting {
 
 impl Compacting {
     fn mark(state: &AppState, id: i64) -> Self {
-        state.chat_compacting.lock().unwrap().insert(id);
+        Self::mark_in(&state.chat_compacting, id)
+    }
+
+    /// Marks a conversation as running a check while it lives.
+    fn checking(state: &AppState, id: i64) -> Self {
+        Self::mark_in(&state.chat_checking, id)
+    }
+
+    fn mark_in(set: &Arc<Mutex<HashSet<i64>>>, id: i64) -> Self {
+        set.lock().unwrap().insert(id);
         Self {
-            set: state.chat_compacting.clone(),
+            set: set.clone(),
             id,
         }
     }
@@ -1212,8 +1296,13 @@ async fn compaction_plan(
     state: &AppState,
     id: i64,
     threshold: u64,
+    zone: crate::clock::Zone,
 ) -> Option<crate::compaction::Plan> {
-    match chat_db(state, move |c| crate::compaction::plan(c, id, threshold)).await {
+    match chat_db(state, move |c| {
+        crate::compaction::plan(c, id, threshold, zone)
+    })
+    .await
+    {
         Ok(Some(plan)) => Some(plan),
         Ok(None) => {
             tracing::info!(conversation = id, "compaction: nothing to fold yet");
@@ -1253,8 +1342,9 @@ async fn compact(
     // A fifth of the threshold, in characters (about four to a token).
     let keep_chars = (threshold as usize).saturating_mul(4) / 5;
     let (prompt_tokens, cost) = (summary.prompt_tokens, summary.cost_usd);
+    let zone = agent.zone();
     let stored = chat_db(&state, move |c| {
-        let today = crate::agent::prompt::today();
+        let today = crate::agent::prompt::today(zone);
         let render =
             |memories: &[crate::memory::Memory],
              user_skills: &[crate::user_skills::UserSkill],
@@ -1265,6 +1355,7 @@ async fn compact(
             &summary,
             &crate::compaction::Context {
                 today: &today,
+                zone,
                 skills: &skills,
                 keep_chars,
                 render: &render,
@@ -1307,39 +1398,57 @@ async fn chat_stream(
         let tx = tx.clone();
         Arc::new(move |e| send_line(&tx, &serde_json::to_value(e).unwrap_or_default()))
     };
-    let compacting = body
-        .conversation_id
-        .is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
-    if compacting {
-        send_line(&tx, &json!({ "type": "compacting" }));
-        tokio::spawn(async move {
-            let started = start_turn(state, body, Some(events));
-            tokio::pin!(started);
-            let mut ping = tokio::time::interval(STREAM_PING);
-            ping.tick().await;
-            let started = loop {
-                tokio::select! {
-                    r = &mut started => break r,
-                    _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
-                }
-            };
-            match started {
-                Ok(task) => stream_turn(tx, task).await,
-                Err(e) => send_error(&tx, e),
-            }
-        });
-    } else {
-        let task = start_turn(state, body, Some(events)).await?;
-        tokio::spawn(stream_turn(tx, task));
+    let id = body.conversation_id;
+    let compacting =
+        |state: &AppState| id.is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
+    let checking =
+        |state: &AppState| id.is_some_and(|id| state.chat_checking.lock().unwrap().contains(&id));
+    let waiting = compacting(&state) || checking(&state);
+    let mut started = Box::pin(start_turn(state.clone(), body, Some(events)));
+    // Not waiting when asked, the turn starts at once, or is refused. A check
+    // may take the conversation in the meantime: then, as when it was
+    // already waiting, the stream starts with why, and pings.
+    if !waiting && let Ok(r) = tokio::time::timeout(START_WAIT, &mut started).await {
+        tokio::spawn(stream_turn(tx, r?));
+        return Ok(ndjson(rx));
     }
-    Ok((
+    let wait = if compacting(&state) {
+        "compacting"
+    } else {
+        "check_running"
+    };
+    send_line(&tx, &json!({ "type": wait }));
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(STREAM_PING);
+        ping.tick().await;
+        let started = loop {
+            tokio::select! {
+                r = &mut started => break r,
+                _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
+            }
+        };
+        match started {
+            Ok(task) => stream_turn(tx, task).await,
+            Err(e) => send_error(&tx, e),
+        }
+    });
+    Ok(ndjson(rx))
+}
+
+/// How long a streamed message may take to start before the stream starts
+/// anyway, saying it waits; well under the phone's read timeout.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A streamed body of JSON lines.
+fn ndjson(rx: tokio::sync::mpsc::UnboundedReceiver<bytes::Bytes>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
             (header::CACHE_CONTROL, "no-store"),
         ],
         axum::body::Body::from_stream(Lines(rx)),
     )
-        .into_response())
+        .into_response()
 }
 
 /// One line of a streamed turn. A phone that went away just stops reading;
@@ -1400,6 +1509,18 @@ async fn start_turn(
     body: ChatBody,
     events: Option<EventSink>,
 ) -> Result<TurnTask, ApiError> {
+    start_turn_for(state, body, events, None).await
+}
+
+/// As [`start_turn`]; with `check`, the turn is that scheduled check's run:
+/// it starts with the check's note instead of a message from the user
+/// (`body.message` is empty), and stores that it ran.
+async fn start_turn_for(
+    state: AppState,
+    body: ChatBody,
+    events: Option<EventSink>,
+    check: Option<crate::checks::Check>,
+) -> Result<TurnTask, ApiError> {
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
@@ -1418,14 +1539,22 @@ async fn start_turn(
     }
     .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
-    if (message.is_empty() && body.attachments.is_empty())
+    if (message.is_empty() && body.attachments.is_empty() && check.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
     {
         return Err(ApiError::BadRequest);
     }
     let sent = decode_uploads(body.attachments)?;
 
+    // A check marks itself first, so a message sent meanwhile waits for it
+    // rather than being refused; it doesn't wait itself: a busy conversation
+    // leaves it for the next look.
+    let checking = check
+        .as_ref()
+        .and(body.conversation_id)
+        .map(|id| Compacting::checking(&state, id));
     let busy = match body.conversation_id {
+        Some(id) if check.is_some() => Some(Busy::acquire(&state, id)?),
         Some(id) => Some(Busy::acquire_after_compaction(&state, id).await?),
         None => None,
     };
@@ -1433,6 +1562,8 @@ async fn start_turn(
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
+        // Dropped in reverse: free before unmarked, so a message waiting on it goes.
+        let _checking = checking;
         let busy = busy;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
@@ -1489,8 +1620,10 @@ async fn start_turn(
         .await?;
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here.
-        let today = crate::agent::prompt::today();
-        let frozen = match frozen {
+        let zone = agent.zone();
+        ctx.zone = zone;
+        let today = crate::agent::prompt::today(zone);
+        let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
@@ -1506,7 +1639,7 @@ async fn start_turn(
             None => {
                 let start = started
                     .filter(|_| !history.is_empty())
-                    .map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                    .map_or_else(|| today.clone(), |t| crate::agent::prompt::day_of(t, zone));
                 let (note, known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
@@ -1517,6 +1650,15 @@ async fn start_turn(
                 }
             }
         };
+        // A check's run starts with its note, after any note of what changed.
+        if let Some(check) = &check {
+            let due = crate::checks::note(check, chrono::Utc::now().timestamp_millis(), zone);
+            frozen.note = Some(match frozen.note.take() {
+                Some(n) => format!("{n}\n\n{due}"),
+                None => due,
+            });
+        }
+        let check_id = check.as_ref().map(|c| (c.id, zone));
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;
         ctx.user_skills = user_skills;
@@ -1577,6 +1719,7 @@ async fn start_turn(
                     started_at,
                     &turn,
                     &frozen,
+                    check_id,
                 )
             })
             .await?
@@ -1591,7 +1734,7 @@ async fn start_turn(
                 Some(busy) => {
                     // Marked before the reply goes, so a message sent next waits.
                     let marked = Compacting::mark(&state, id);
-                    match compaction_plan(&state, id, threshold).await {
+                    match compaction_plan(&state, id, threshold, agent.zone()).await {
                         Some(plan) => {
                             let state = state.clone();
                             tokio::spawn(async move {
@@ -1684,8 +1827,10 @@ async fn search_conversations(
     {
         return Err(ApiError::InvalidSearch("since is after until".into()));
     }
+    let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
     let filter = search::Filter {
         exclude: None,
+        zone,
         since,
         until,
         limit: q.limit.unwrap_or(search::MAX_CONVERSATIONS),
@@ -1761,6 +1906,143 @@ async fn delete_conversation(
         (true, _) => Err(ApiError::MainConversation),
         (_, true) => Ok(StatusCode::NO_CONTENT),
         _ => Err(ApiError::ConversationNotFound),
+    }
+}
+
+/// How often due checks are looked for.
+const CHECK_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs scheduled checks as they fall due (see `checks`), for as long as
+/// the server runs. Nothing runs while the vaults are locked: checks due
+/// meanwhile run once they are open again.
+pub async fn run_checks(state: AppState) {
+    let mut tick = tokio::time::interval(CHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        run_due_checks(&state).await;
+    }
+}
+
+/// Run the checks due now, one at a time, each as a turn in its
+/// conversation (the main chat); returns how many ran. One whose
+/// conversation is busy (the user is chatting there) waits for the next
+/// look. One whose run fails is tried again later and stops after a few
+/// failures; a lock in the middle isn't a failure, the check just runs
+/// again once the vaults are open.
+pub async fn run_due_checks(state: &AppState) -> usize {
+    let open = state.vaults.is_initialized()
+        && Domain::ALL
+            .into_iter()
+            .all(|d| state.vaults.state(d) == VaultState::Unlocked);
+    if !open || state.agent().is_none() {
+        return 0;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let Ok(due) = chat_db(state, move |c| crate::checks::due(c, now)).await else {
+        return 0;
+    };
+    let mut ran = 0;
+    for check in due {
+        let id = check.id;
+        // Cancelled, or moved, while the ones before it ran.
+        let Ok(Some(check)) = chat_db(state, move |c| crate::checks::get(c, id)).await else {
+            continue;
+        };
+        if check.due_at > chrono::Utc::now().timestamp_millis() {
+            continue;
+        }
+        // The user is waiting to chat there: they go first.
+        if state
+            .chat_waiting
+            .lock()
+            .unwrap()
+            .contains_key(&check.conversation_id)
+        {
+            continue;
+        }
+        // However checks keep scheduling checks, they run a bounded number
+        // of times a day; the rest wait.
+        let day_ago = chrono::Utc::now().timestamp_millis() - 86_400_000;
+        if chat_db(state, move |c| crate::checks::runs_since(c, day_ago))
+            .await
+            .is_ok_and(|n| n >= crate::checks::MAX_RUNS_A_DAY)
+        {
+            tracing::warn!(
+                "check runs paused: {} in the last day",
+                crate::checks::MAX_RUNS_A_DAY
+            );
+            break;
+        }
+        let body = ChatBody {
+            conversation_id: Some(check.conversation_id),
+            message: String::new(),
+            attachments: Vec::new(),
+            dictated: false,
+        };
+        let outcome = match start_turn_for(state.clone(), body, None, Some(check)).await {
+            Ok(task) => finished(task).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(()) => ran += 1,
+            Err(ApiError::ConversationBusy) => {}
+            Err(ApiError::Vault(_) | ApiError::AgentUnavailable) => break,
+            Err(e) => {
+                let (_, code, detail) = e.parts();
+                let now = chrono::Utc::now().timestamp_millis();
+                let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
+                let stopped = chat_db(state, move |c| crate::checks::failed(c, id, now, zone))
+                    .await
+                    .unwrap_or(false);
+                tracing::warn!(check = id, code, ?detail, stopped, "check run failed");
+            }
+        }
+    }
+    ran
+}
+
+/// The checks waiting, soonest first.
+async fn list_checks(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::checks::Check>>, ApiError> {
+    chat_db(&state, crate::checks::active).await.map(Json)
+}
+
+/// Cancel a waiting check.
+async fn cancel_check(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let cancelled = chat_db(&state, move |c| match crate::checks::cancel(c, id, now) {
+        Ok(()) => Ok(true),
+        Err(crate::checks::CheckError::Db(e)) => Err(e),
+        Err(_) => Ok(false),
+    })
+    .await?;
+    if cancelled {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::CheckNotFound)
+    }
+}
+
+#[derive(Deserialize)]
+struct ReadQuery {
+    /// The last turn the app has shown; checks that wrote after it stay unread.
+    through: Option<i64>,
+}
+
+/// The user has read the conversation: what checks ran in it is no longer unread.
+async fn mark_read(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<ReadQuery>,
+) -> Result<StatusCode, ApiError> {
+    match chat_db(&state, move |c| crate::checks::mark_read(c, id, q.through)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::ConversationNotFound),
     }
 }
 
@@ -2615,6 +2897,7 @@ pub enum ApiError {
     /// The main chat can't be deleted.
     MainConversation,
     FileNotFound,
+    CheckNotFound,
     GoalNotFound,
     ProposalNotFound,
     /// The proposal was already decided: its status.
@@ -2738,6 +3021,7 @@ impl ApiError {
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
             ApiError::MainConversation => (StatusCode::CONFLICT, "main_conversation"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
+            ApiError::CheckNotFound => (StatusCode::NOT_FOUND, "check_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
             ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),
             ApiError::ProposalDecided(status) => {

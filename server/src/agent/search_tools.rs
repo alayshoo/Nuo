@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -51,14 +51,6 @@ async fn with_chat<R: Send + 'static>(
         tracing::error!(error = %e, "conversation search");
         unavailable()
     })
-}
-
-/// A stored time (ms) as the model reads it, in the server's local time.
-fn when(ms: i64) -> String {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map_or_else(String::new, |t| t.format("%a %Y-%m-%d %H:%M").to_string())
 }
 
 fn day(field: &str, text: Option<String>) -> Result<Option<NaiveDate>, ToolError> {
@@ -134,6 +126,7 @@ impl Tool for SearchConversations {
             let query = args.query.unwrap_or_default();
             let filter = Filter {
                 exclude: ctx.conversation_id,
+                zone: ctx.zone,
                 since: day("since", args.since)?,
                 until: day("until", args.until)?,
                 limit: args.limit.map_or(DEFAULT_LIMIT, |n| {
@@ -162,12 +155,12 @@ impl Tool for SearchConversations {
                     json!({
                         "conversation_id": f.conversation_id,
                         "title": f.title,
-                        "started": when(f.created_at),
-                        "last_active": when(f.updated_at),
+                        "started": ctx.zone.show(f.created_at),
+                        "last_active": ctx.zone.show(f.updated_at),
                         "matches": f.hits.into_iter().map(|h| json!({
                             "message_id": h.message_id,
                             "from": h.role,
-                            "when": when(h.created_at),
+                            "when": ctx.zone.show(h.created_at),
                             "text": h.snippet,
                         })).collect::<Vec<_>>(),
                     })
@@ -299,7 +292,7 @@ impl Tool for ReadConversation {
                         "conversation_id": conversation_id,
                         "message_id": piece.message_id,
                         "from": piece.role,
-                        "when": when(piece.created_at),
+                        "when": ctx.zone.show(piece.created_at),
                         "offset": piece.offset,
                         "text": piece.text,
                     });
@@ -318,15 +311,15 @@ impl Tool for ReadConversation {
                     Ok(json!({
                         "conversation_id": excerpt.conversation_id,
                         "title": excerpt.title,
-                        "started": when(excerpt.created_at),
-                        "last_active": when(excerpt.updated_at),
+                        "started": ctx.zone.show(excerpt.created_at),
+                        "last_active": ctx.zone.show(excerpt.updated_at),
                         "more_before": excerpt.more_before,
                         "more_after": excerpt.more_after,
                         "messages": excerpt.messages.into_iter().map(|m| {
                             let mut v = json!({
                                 "message_id": m.message_id,
                                 "from": m.role,
-                                "when": when(m.created_at),
+                                "when": ctx.zone.show(m.created_at),
                                 "text": m.text,
                             });
                             if m.cut {

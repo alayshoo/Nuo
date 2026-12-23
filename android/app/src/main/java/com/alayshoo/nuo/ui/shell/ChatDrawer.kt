@@ -86,7 +86,7 @@ private val BottomCorner = ListInset + RowHeight / 2
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
 
 /** "Today", "Yesterday"…: the titles' face, Poppins, at a small size in ink teal. */
-private val GroupLabelStyle = TextStyle(
+internal val GroupLabelStyle = TextStyle(
     fontFamily = Poppins,
     fontWeight = FontWeight.SemiBold,
     fontSize = 13.sp,
@@ -233,8 +233,12 @@ private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected:
                 style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
                 color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            Text("Main chat", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1)
+            Text(
+                if (chat.unread > 0 && !selected) "New from Nuo" else "Main chat",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1,
+            )
         }
+        if (chat.unread > 0 && !selected) com.alayshoo.nuo.ui.components.UnreadDot()
     }
 }
 

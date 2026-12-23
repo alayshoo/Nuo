@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,6 +20,11 @@ interface ChatBackend {
     suspend fun conversation(id: Long): Conversation
     /** The main chat, made the first time it's asked for; null where there is none (a server from before it). */
     suspend fun main(): Conversation? = null
+    /** The checks waiting, soonest first; a server from before them has none to list. */
+    suspend fun checks(): List<Check> = throw ServerError(404, "not_found", null)
+    suspend fun cancelCheck(id: Long): Unit = throw ServerError(404, "check_not_found", null)
+    /** What checks wrote in conversation [id] is read now. */
+    suspend fun markRead(id: Long, through: Long?) {}
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -52,6 +58,13 @@ interface ChatBackend {
 }
 
 /** Nuo's memories, as the memories page lists them. */
+/** The checks Nuo has waiting, as the checks page lists them. */
+sealed interface ChecksState {
+    data object Loading : ChecksState
+    data class Loaded(val checks: List<Check>) : ChecksState
+    data class Failed(val message: String) : ChecksState
+}
+
 sealed interface MemoriesState {
     data object Loading : MemoriesState
     data class Loaded(val live: List<Memory>, val deleted: List<Memory>) : MemoriesState
@@ -115,11 +128,14 @@ data class Live(
     val rounds: List<LiveRound> = emptyList(),
     /** The message waits while the start of its conversation is summarized. */
     val compacting: Boolean = false,
+    /** The message waits while a check Nuo scheduled runs in its conversation. */
+    val checkRunning: Boolean = false,
 ) {
     /** This, with [e] taken in. */
     fun with(e: TurnEvent): Live = when (e) {
         TurnEvent.Compacting -> copy(compacting = true)
-        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false)
+        TurnEvent.CheckRunning -> copy(checkRunning = true)
+        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false)
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
         is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
@@ -305,9 +321,22 @@ class Chats(
         val chats = backend.conversations()
         // The main chat's id, known from the list too: a first openMain() that failed or was cut short leaves it unknown.
         if (mainId == null) chats.firstOrNull { it.main }?.let { mainId = it.id }
+        // Nuo wrote in the main chat on its own while it was on screen: show it, and it's read.
+        val written = chats.firstOrNull { it.main && it.unread > 0 && it.id == openId }
         if (asked > listShown) {
             listShown = asked
             list = ChatListState.Loaded(chats)
+        }
+        if (written != null && visible && !opening && pending == null) {
+            quietly {
+                val c = backend.conversation(written.id)
+                // Read only what was fetched, and only if it's still what's on screen.
+                if (openId == written.id && !opening && pending == null) {
+                    exchanges = merge(c.exchanges, exchanges)
+                    compactions = c.compactions
+                    read(written.id, c.exchanges.lastOrNull()?.turnId)
+                }
+            }
         }
         return chats
     }
@@ -331,6 +360,7 @@ class Chats(
             val c = backend.conversation(id)
             if (openId != id) return@launch
             if (c.main) mainId = c.id
+            if (c.unread > 0 || listsUnread(id)) read(id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
@@ -368,6 +398,7 @@ class Chats(
             }
             mainId = c.id
             openId = c.id
+            if (c.unread > 0 || listsUnread(c.id)) read(c.id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
             exchanges = c.exchanges
             compactions = c.compactions
@@ -542,6 +573,74 @@ class Chats(
 
     var memories: MemoriesState by mutableStateOf(MemoriesState.Loading)
         private set
+
+    var checks: ChecksState by mutableStateOf(ChecksState.Loading)
+        private set
+
+    fun refreshChecks() {
+        launch({ e -> if (checks !is ChecksState.Loaded) checks = ChecksState.Failed(describe(e)) }) { fetchChecks() }
+    }
+
+    /** False once the server turned out to have no checks (one from before them). */
+    var checksSupported: Boolean? by mutableStateOf(null)
+        private set
+
+    private suspend fun fetchChecks() {
+        val gen = generation
+        val list = try {
+            backend.checks()
+        } catch (e: ServerError) {
+            if (e.status != 404 || gen != generation) throw e
+            checksSupported = false
+            checks = ChecksState.Loaded(emptyList())
+            return
+        }
+        if (gen != generation) return
+        checksSupported = true
+        checks = ChecksState.Loaded(list)
+    }
+
+    /** Cancels a waiting check: it won't run. */
+    suspend fun cancelCheck(id: Long): Result<Unit> = attempt {
+        try {
+            backend.cancelCheck(id)
+        } catch (e: ServerError) {
+            // Ran or cancelled meanwhile: either way it's no longer waiting.
+            if (e.code != "check_not_found") throw e
+        }
+        (checks as? ChecksState.Loaded)?.let { l -> checks = ChecksState.Loaded(l.checks.filter { it.id != id }) }
+        quietly { fetchChecks() }
+        Unit
+    }
+
+    /** Whether Nuo wrote in the main chat on its own since it was last open, and it isn't on screen. */
+    val mainUnread: Boolean get() =
+        !onMain && (list as? ChatListState.Loaded)?.chats?.any { it.main && it.unread > 0 } == true
+
+    private fun listsUnread(id: Long) = (list as? ChatListState.Loaded)?.chats?.any { it.id == id && it.unread > 0 } == true
+
+    /** What checks wrote in [id] has been seen: the server and the menu are told. */
+    private fun read(id: Long, through: Long?) {
+        (list as? ChatListState.Loaded)?.let { l ->
+            if (l.chats.none { it.id == id && it.unread > 0 }) return@let
+            list = ChatListState.Loaded(l.chats.map { if (it.id == id) it.copy(unread = 0) else it })
+        }
+        // One at a time, and never back: a late call for an older turn would bring the mark back.
+        launch {
+            reading.withLock {
+                val sent = readThrough[id]
+                if (through != null && sent != null && through <= sent) return@withLock
+                backend.markRead(id, through)
+                if (through != null) readThrough[id] = through
+            }
+        }
+    }
+
+    private val reading = kotlinx.coroutines.sync.Mutex()
+    private val readThrough = mutableMapOf<Long, Long>()
+
+    /** Whether the chat is on screen (its tab shown, the app in front): only then is what lands in it read. */
+    var visible: Boolean = true
 
     fun refreshMemories() {
         launch({ e -> if (memories !is MemoriesState.Loaded) memories = MemoriesState.Failed(describe(e)) }) { fetchMemories() }
@@ -748,6 +847,9 @@ class Chats(
         readingFiles = 0
         notice = null
         memories = MemoriesState.Loading
+        checks = ChecksState.Loading
+        checksSupported = null
+        readThrough.clear()
         skills = SkillsState.Loading
         files.clear()
     }
@@ -790,7 +892,7 @@ class Chats(
             val fresh = backend.conversations()
                 .filter { it.id !in p.known && it.createdAt >= p.sentAt - ClockSlackMs }
                 .sortedBy { it.createdAt }
-            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull()?.message == p.message }?.id
+            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull { it.check == null }?.message == p.message }?.id
         } ?: return false
         val c = backend.conversation(id)
         answered(c, p) ?: return false
@@ -847,7 +949,7 @@ class Chats(
 
     /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
     private fun answered(c: Conversation, p: Pending): Exchange? =
-        c.exchanges.firstOrNull { it.turnId > p.after && it.message == p.message }
+        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.message == p.message }
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)
