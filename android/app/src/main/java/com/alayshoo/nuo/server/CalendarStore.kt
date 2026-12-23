@@ -36,11 +36,24 @@ interface CalendarBackend {
     suspend fun deleteEvent(id: Long)
 }
 
+/** The calendars and the events around today, as the server sent them at [savedAt] (epoch ms). */
+class CalendarSnapshot(val calendars: List<Cal>, val occurrences: List<Occurrence>, val savedAt: Long)
+
+/** Keeps the last snapshot on the phone, sealed, for the next time the app opens. */
+interface CalendarKeeper {
+    suspend fun read(): CalendarSnapshot?
+    fun keep(snapshot: CalendarSnapshot)
+}
+
 /**
  * The Calendar tab's data: the calendars, and the events in a window of
  * days around what the views show, fetched again as they move past it.
  * Changes show at once and go to the backend in order; a change that
- * fails is undone by the fetch that follows it, and [notice] says why.
+ * fails goes back to what the server last had, and [unsaved] says why.
+ *
+ * What the server sends for the days around today is also handed to
+ * [keeper], and shows at once the next time the app opens, or while the
+ * server can't be reached: [sync] says which of the two is on screen.
  *
  * A repeating event comes as one entry per occurrence. Changing one
  * changes them all: a move shifts the whole series by the same amount,
@@ -50,6 +63,7 @@ class CalendarStore(
     private val backend: CalendarBackend,
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> String = { it.message ?: "Something went wrong." },
+    private val keeper: CalendarKeeper? = null,
 ) : CalendarActions {
     val calendars = mutableStateListOf<Cal>()
     var events: List<CalEvent> by mutableStateOf(emptyList())
@@ -61,10 +75,26 @@ class CalendarStore(
     var loaded by mutableStateOf(false)
         private set
 
+    /** How what is on screen stands against the server's. */
+    var sync by mutableStateOf(LedgerSync.Syncing)
+        internal set
+    /** Why the last fetch failed, in words for the user. */
+    var syncProblem: String? by mutableStateOf(null)
+        internal set
+    /** When what is on screen came from the server (epoch ms), if known. */
+    var asOf: Long? by mutableStateOf(null)
+        internal set
+    /** Why the last change to an event wasn't saved, until it's been read. */
+    var unsaved: String? by mutableStateOf(null)
+        internal set
+
     /** Opens the phone's file picker; set by the screen, which has one. */
     var chooser: ((PickedIcs?) -> Unit) -> Unit = { it(null) }
 
+    private var today: LocalDate? = null
     private var range: ClosedRange<LocalDate>? = null
+    /** What the server last sent for [range]: a change that fails goes back to it. */
+    private var confirmed: Pair<List<Cal>, List<Occurrence>>? = null
     /** Each entry's occurrence: the event it belongs to and where its series starts. */
     private var sources: Map<Long, Occurrence> = emptyMap()
     /** Ids for the occurrences of repeating events, kept so an entry keeps its id from one fetch to the next. */
@@ -75,17 +105,44 @@ class CalendarStore(
     private val writes = Mutex()
     private var pending = 0
 
-    /** Opens the calendar on [today]: fetches the calendars and the events around it. */
+    /**
+     * Opens the calendar on [today]: shows what the phone kept, then fetches
+     * the calendars and the events around it. Called again when the day turns.
+     */
     fun open(today: LocalDate, now: Long) {
         (backend as? MemoryCalendarBackend)?.open(today, now)
-        if (range == null) load(today)
+        val was = this.today
+        this.today = today
+        if (was == null) showKept()
+        // A view may have asked for its days first (see near): then this only adds today's to what is kept.
+        if (range == null) load(today) else if (was != today) reload()
+    }
+
+    /** Shows what the phone kept, unless the server's came first. */
+    private fun showKept() {
+        val keeper = keeper ?: return
+        val gen = generation
+        scope.launch {
+            val kept = keeper.read() ?: return@launch
+            if (gen != generation || loaded || pending > 0) return@launch
+            confirmed = kept.calendars to kept.occurrences
+            show(kept.calendars, kept.occurrences)
+            asOf = kept.savedAt.takeIf { it > 0 }
+        }
+    }
+
+    /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
+    fun refreshIfStale() {
+        if (range != null && fetch?.isActive != true && System.currentTimeMillis() - (asOf ?: 0L) > StaleAfterMs) reload()
     }
 
     /** Fetches the calendars and the events around [day]. */
     fun load(day: LocalDate) {
-        range = day.minusDays(Before)..day.plusDays(After)
+        range = around(day)
         reload()
     }
+
+    private fun around(day: LocalDate) = day.minusDays(Before)..day.plusDays(After)
 
     /** The views moved to [day]: fetches a new window once it nears the edge of this one. */
     fun near(day: LocalDate) {
@@ -98,6 +155,7 @@ class CalendarStore(
         val r = range ?: return
         val gen = generation
         fetch?.cancel()
+        sync = LedgerSync.Syncing
         fetch = scope.launch {
             try {
                 val cals = backend.calendars()
@@ -105,16 +163,41 @@ class CalendarStore(
                 val occ = backend.occurrences(r.start, r.endInclusive) { tints[it] }
                 // A change still on its way would be undone on screen: the fetch after it shows it.
                 if (gen != generation || pending > 0) return@launch
+                confirmed = cals to occ
                 show(cals, occ)
                 notice = null
                 loaded = true
+                val at = System.currentTimeMillis()
+                asOf = at
+                sync = LedgerSync.Synced
+                syncProblem = null
+                keep(cals, occ, r, at) { from, to -> backend.occurrences(from, to) { tints[it] } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) notice = "Couldn't load the calendar. " + describe(e)
+                if (gen == generation) {
+                    sync = LedgerSync.Failed
+                    syncProblem = describe(e)
+                }
             }
         }
+    }
+
+    /** Hands the days around today to [keeper]; with the views off elsewhere, those are fetched for it. */
+    private suspend fun keep(cals: List<Cal>, occ: List<Occurrence>, shown: ClosedRange<LocalDate>, at: Long, occurrences: suspend (LocalDate, LocalDate) -> List<Occurrence>) {
+        val keeper = keeper ?: return
+        val home = around(today ?: return)
+        val gen = generation
+        val near = if (shown == home) occ else try {
+            occurrences(home.start, home.endInclusive)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // What is on screen came through; the copy waits for the next fetch.
+            return
+        }
+        if (gen == generation && pending == 0) keeper.keep(CalendarSnapshot(cals, near, at))
     }
 
     private fun show(cals: List<Cal>, occ: List<Occurrence>) {
@@ -138,6 +221,12 @@ class CalendarStore(
         sources = emptyMap()
         calendars.clear()
         range = null
+        today = null
+        confirmed = null
+        sync = LedgerSync.Syncing
+        syncProblem = null
+        asOf = null
+        unsaved = null
         notice = null
         loaded = false
         pending = 0
@@ -145,7 +234,7 @@ class CalendarStore(
 
     private fun tintOf(calendar: Long) = calendars.firstOrNull { it.id == calendar }?.tint
 
-    /** Runs [block] after the changes before it, then fetches again; a failure goes to [notice]. */
+    /** Runs [block] after the changes before it, then fetches again. A failure undoes what was shown and goes to [notice] and [onError]. */
     private fun write(onError: (String) -> Unit = {}, onDone: () -> Unit = {}, block: suspend () -> Unit) {
         val gen = generation
         pending++
@@ -157,13 +246,22 @@ class CalendarStore(
                 throw e
             } catch (e: Session.SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) describe(e).let { notice = it; onError(it) }
+                if (gen == generation) {
+                    // The fetch after this may fail too, as when the server is away: go back to what it had now.
+                    (confirmed ?: (calendars.toList() to emptyList())).let { (cals, occ) -> show(cals, occ) }
+                    describe(e).let { notice = it; onError(it) }
+                }
             } finally {
                 // A lock since zeroed the count: this change was of the session before.
                 if (gen == generation) { pending--; reload() }
             }
         }
     }
+
+    private fun notSaved(why: String) { unsaved = why }
+
+    /** The message about the change that wasn't saved has been read. */
+    fun clearUnsaved() { unsaved = null }
 
     // Events.
 
@@ -174,7 +272,7 @@ class CalendarStore(
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
             events = events + e
-            write { backend.createEvent(e, tint) }
+            write(::notSaved) { backend.createEvent(e, tint) }
             return
         }
         // A later occurrence moved: the series moves from its first start by as much.
@@ -185,7 +283,7 @@ class CalendarStore(
                 e.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(e.start, e.end)))
         }
         events = events.map { if (it.id == e.id) e else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
-        write { backend.changeEvent(src.eventId, before, after, tint) }
+        write(::notSaved) { backend.changeEvent(src.eventId, before, after, tint) }
     }
 
     /** Deletes [e]'s event: every occurrence of it. */
@@ -193,7 +291,7 @@ class CalendarStore(
         val src = sources[e.id]
         if (src == null) { events = events.filter { it.id != e.id }; return }
         events = events.filter { sources[it.id]?.eventId != src.eventId }
-        write { backend.deleteEvent(src.eventId) }
+        write(::notSaved) { backend.deleteEvent(src.eventId) }
     }
 
     /** Ticks a task off, or back on. */
@@ -201,7 +299,7 @@ class CalendarStore(
         val src = sources[e.id] ?: return
         val now = !e.done
         events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
-        write { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar)) }
+        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar)) }
     }
 
     /** Shows or hides a calendar's events. */
@@ -245,6 +343,7 @@ class CalendarStore(
         private const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
+        private const val StaleAfterMs = 5 * 60_000L
     }
 }
 

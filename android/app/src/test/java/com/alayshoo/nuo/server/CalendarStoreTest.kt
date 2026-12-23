@@ -115,4 +115,90 @@ class CalendarStoreTest {
         scope.cancel()
         pool.close()
     }
+
+    /** A backend that can go away, over one in memory. */
+    private class Flaky(val inner: CalendarBackend) : CalendarBackend by inner {
+        @Volatile var away = false
+        private fun up() { if (away) throw java.io.IOException("Couldn't reach the server.") }
+        override suspend fun calendars() = run { up(); inner.calendars() }
+        override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) = run { up(); inner.occurrences(from, to, tints) }
+        override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?) = run { up(); inner.createEvent(e, calendarTint) }
+        override suspend fun deleteEvent(id: Long) = run { up(); inner.deleteEvent(id) }
+    }
+
+    /** Keeps the snapshot sealed, as the phone does. */
+    private class Sealed : CalendarKeeper {
+        private val key = ByteArray(32) { it.toByte() }
+        @Volatile var blob: ByteArray? = null
+        override suspend fun read() = blob?.let { CalendarSeal.open(key, it) }
+        override fun keep(snapshot: CalendarSnapshot) { blob = CalendarSeal.seal(key, snapshot) }
+    }
+
+    private suspend fun until(what: String, done: suspend () -> Boolean) {
+        repeat(300) { if (done()) return; delay(10) }
+        throw AssertionError("never: $what")
+    }
+
+    @Test
+    fun whatIsKeptReadsBackTheSame() {
+        val cals = listOf(Cal(1, "Personal", EventTint.Pink, count = 2), Cal(2, "Proton", EventTint.Sky, Cal.Kind.Link, "https://x/y.ics", 5L, "404", 3, hidden = true))
+        val occ = listOf(
+            Occurrence(
+                CalEvent(0, "Flight", day.atTime(18, 5), day.atTime(21, 40), tint = EventTint.Sage, place = "LIS", calendar = 1, zone = ZoneId.of("Asia/Tokyo"), repeat = Repeat.Custom,
+                    reminders = listOf(60), notes = "Seat 4A", rule = RepeatRule(2, RepeatUnit.Week, setOf(DayOfWeek.MONDAY), times = 4)), 7, day.minusDays(14).atTime(18, 5),
+            ),
+            Occurrence(CalEvent(0, "Trip", day.atStartOfDay(), day.plusDays(2).atStartOfDay(), allDay = true, calendar = 2, tint = EventTint.Sky, task = true, done = true), 8, null),
+        )
+        val key = ByteArray(32) { 3 }
+        val blob = CalendarSeal.seal(key, CalendarSnapshot(cals, occ, 42))
+        val back = CalendarSeal.open(key, blob)!!
+        assertEquals(cals, back.calendars)
+        assertEquals(occ, back.occurrences)
+        assertEquals(42L, back.savedAt)
+        assertNull(CalendarSeal.open(ByteArray(32) { 4 }, blob))
+        // The ledger's key doesn't open it: each copy has its own.
+        assertNull(LedgerSeal.open(key, blob))
+        assertTrue("Flight" !in blob.decodeToString())
+    }
+
+    @Test
+    fun withTheServerAwayTheKeptCalendarShowsAndChangesAreUndone() = runBlocking {
+        val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + pool)
+        val backend = Flaky(MemoryCalendarBackend { _, _ -> listOf(Cal(1, "Personal", EventTint.Pink)) to emptyList() })
+        val keeper = Sealed()
+        (backend.inner as MemoryCalendarBackend).open(day, 0)
+        backend.inner.createEvent(CalEvent(0, "Dentist", day.atTime(9, 0), day.atTime(10, 0), calendar = 1), null)
+
+        val first = withContext(pool) { CalendarStore(backend, scope, keeper = keeper).also { it.open(day, 0) } }
+        until("synced and kept") { withContext(pool) { first.sync == LedgerSync.Synced } && keeper.blob != null }
+
+        // Looking at days far off still keeps the ones around today.
+        withContext(pool) { first.near(day.plusDays(300)) }
+        until("fetched far off") { withContext(pool) { first.sync == LedgerSync.Synced && first.events.isEmpty() } }
+        delay(50)
+        assertEquals(listOf("Dentist"), keeper.read()!!.occurrences.map { it.event.title })
+
+        backend.away = true
+        // The views may ask for their days before the calendar is opened on today.
+        val store = withContext(pool) { CalendarStore(backend, scope, keeper = keeper).also { it.near(day); it.open(day, 0) } }
+        until("failed") { withContext(pool) { store.sync == LedgerSync.Failed && store.events.isNotEmpty() } }
+        withContext(pool) {
+            assertEquals(listOf("Dentist"), store.events.map { it.title })
+            assertEquals("Couldn't reach the server.", store.syncProblem)
+            assertTrue(store.asOf != null)
+            store.delete(store.events.single())
+            assertTrue(store.events.isEmpty())
+        }
+        until("undone") { withContext(pool) { store.unsaved != null } }
+        withContext(pool) {
+            assertEquals(listOf("Dentist"), store.events.map { it.title })
+            store.clearUnsaved()
+        }
+        backend.away = false
+        withContext(pool) { store.reload() }
+        until("synced again") { withContext(pool) { store.sync == LedgerSync.Synced && store.syncProblem == null } }
+        scope.cancel()
+        pool.close()
+    }
 }

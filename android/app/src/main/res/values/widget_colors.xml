@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The widget before Android 12, which has no system palette: Nuo's own (ui/theme/Color.kt). -->
+    <color name="widget_surface">#F9F9F7</color>
+    <color name="widget_title">#03363D</color>
+    <color name="widget_quiet">#434343</color>
+    <color name="widget_free">#DFDDD8</color>
+    <color name="widget_on_free">#434343</color>
+    <color name="widget_accent">#03363D</color>
+    <color name="widget_on_accent">#F9F9F7</color>
+</resources>

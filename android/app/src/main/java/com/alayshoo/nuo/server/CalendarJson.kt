@@ -75,6 +75,39 @@ object CalendarJson {
         )
     }.getOrNull()
 
+    // What the phone keeps of the calendar (see CalendarSnapshot): written as the server sends it, so it reads back the same way.
+
+    private fun calendarJson(c: Cal): JsonObject = buildJsonObject {
+        put("id", c.id)
+        put("name", c.name)
+        put("tint", tintName(c.tint))
+        put("kind", if (c.kind == Cal.Kind.Link) "link" else "own")
+        c.url?.let { put("url", it) }
+        c.refreshedAt?.let { put("refreshed_at", it) }
+        c.error?.let { put("error", it) }
+        put("count", c.count)
+        put("hidden", c.hidden)
+    }
+
+    private fun occurrenceJson(o: Occurrence): JsonObject = JsonObject(
+        fields(o.event, null) + buildMap {
+            put("id", JsonPrimitive(o.eventId))
+            o.firstStart?.let { put("first_start", JsonPrimitive(when_(it, o.event.allDay))) }
+        },
+    )
+
+    fun snapshotJson(s: CalendarSnapshot): JsonObject = buildJsonObject {
+        put("saved_at", s.savedAt)
+        put("calendars", JsonArray(s.calendars.map(::calendarJson)))
+        put("events", JsonArray(s.occurrences.map(::occurrenceJson)))
+    }
+
+    fun snapshot(o: JsonObject): CalendarSnapshot {
+        val cals = calendars(o["calendars"] ?: JsonArray(emptyList()))
+        val tints = cals.associate { it.id to it.tint }
+        return CalendarSnapshot(cals, (o["events"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonObject)?.let { j -> occurrence(j) { tints[it] } } }, o.longOrNull("saved_at") ?: 0L)
+    }
+
     private val Days = listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
     /**

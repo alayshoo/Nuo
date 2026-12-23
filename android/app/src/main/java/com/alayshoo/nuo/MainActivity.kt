@@ -18,11 +18,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alayshoo.nuo.server.KeystoreCredentialStore
 import com.alayshoo.nuo.server.FileLedgerCache
+import com.alayshoo.nuo.server.PrivateSealedFile
 import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.server.authenticate
 import com.alayshoo.nuo.ui.connect.ConnectFlow
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
+import com.alayshoo.nuo.widget.CalendarRequest
+import com.alayshoo.nuo.widget.CalendarWidget
+import com.alayshoo.nuo.widget.WidgetCalendar
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.content.Intent
@@ -35,7 +42,13 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** The activity in front, if any. A prompt waits for one, so it never starts on a stopped or destroyed activity. */
     val resumed = MutableStateFlow<FragmentActivity?>(null)
 
-    val session = Session(KeystoreCredentialStore(app), cache = FileLedgerCache(app), scope = viewModelScope).apply {
+    /** What a tap on the widget asked for, until the app is unlocked and has shown it. */
+    var request by mutableStateOf<CalendarRequest?>(null)
+
+    val session = Session(
+        KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
+        shared = WidgetCalendar.orNull(app), scope = viewModelScope,
+    ).apply {
         authenticate = { title ->
             var answer: Boolean? = null
             while (answer == null) {
@@ -51,6 +64,13 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         }
         start()
     }
+
+    init {
+        // A widget placed while the app is open behind the launcher is filled at once.
+        CalendarWidget.placed = session::republish
+    }
+
+    override fun onCleared() { CalendarWidget.placed = null }
 
     /**
      * The system's confirm-screen-lock screen, for phones before Android 11
@@ -101,6 +121,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         splash.setOnExitAnimationListener(::playSplashExit)
 
+        // Nothing of the app in screenshots, screen recordings or the recents list (doc 02, "Hygiene").
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+
         // Transparent system bars whose icons follow the light or dark theme.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -108,12 +131,19 @@ class MainActivity : FragmentActivity() {
         )
 
         val session = model.session
+        // A rotation comes back with the same intent, already answered.
+        if (savedInstanceState == null) CalendarRequest.of(intent)?.let { model.request = it }
 
         setContent {
             NuoTheme {
-                ConnectFlow(session) { NuoShell(session) }
+                ConnectFlow(session) { NuoShell(session, request = model.request, onRequestShown = { model.request = null }) }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        CalendarRequest.of(intent)?.let { model.request = it }
     }
 
     override fun onStart() {
