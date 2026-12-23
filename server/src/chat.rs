@@ -743,6 +743,13 @@ pub fn save_turn(
             Woken::Reports { ids, .. } => crate::tasks::handled(&tx, ids, now)?,
             Woken::Thread { run, .. } => crate::tasks::thread_saved(&tx, *run, conversation_id)?,
         }
+        // Written on Nuo's own, like a check's answer: unread until the app shows it.
+        if !matches!(w, Woken::Check { .. }) {
+            tx.execute(
+                "UPDATE conversations SET unread = unread + 1 WHERE id = ?1",
+                [conversation_id],
+            )?;
+        }
     }
 
     let mut insert = tx.prepare(

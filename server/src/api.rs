@@ -1713,8 +1713,10 @@ async fn start_turn_for(
             }
             Wake::Reports(reports) => {
                 let notes: Vec<&str> = reports.iter().map(|r| r.note.as_str()).collect();
-                let text = notes.join("\n\n");
-                add_note(text.clone());
+                add_note(notes.join("\n\n"));
+                // The app shows what came back, not the note's instructions to Nuo.
+                let shown: Vec<&str> = reports.iter().map(|r| r.shown.as_str()).collect();
+                let text = shown.join("\n\n");
                 chat::Woken::Reports {
                     ids: reports.iter().map(|r| r.id).collect(),
                     text,
@@ -2015,7 +2017,11 @@ pub async fn run_background(state: AppState) {
         }
         // Thread work going when the server stopped runs again.
         if !requeued {
-            requeued = chat_db(&state, crate::tasks::unclaim_all).await.is_ok();
+            requeued = chat_db(&state, |c| {
+                crate::tasks::unclaim_all(c, chrono::Utc::now().timestamp_millis())
+            })
+            .await
+            .is_ok();
         }
         run_due_checks(&state).await;
         let threads = state.clone();
@@ -2039,19 +2045,25 @@ fn open(state: &AppState) -> bool {
 /// main chat as a report; work that can't start now (the user is chatting
 /// in the thread, the vaults locked) waits for the next look.
 pub async fn run_threads(state: &AppState) -> usize {
-    let free = state.threads.available_permits();
-    if free == 0 || !open(state) {
+    if !open(state) {
         return 0;
     }
+    // Places first, then as many runs as there are places: a run is never
+    // claimed (shown working) while it waits for one.
+    let mut permits = Vec::new();
+    while let Ok(p) = state.threads.clone().try_acquire_owned() {
+        permits.push(p);
+    }
+    if permits.is_empty() {
+        return 0;
+    }
+    let free = permits.len();
     let now = chrono::Utc::now().timestamp_millis();
     let Ok(runs) = chat_db(state, move |c| crate::tasks::claim_runs(c, free, now)).await else {
         return 0;
     };
     let mut running = Vec::new();
-    for run in runs {
-        let Ok(permit) = state.threads.clone().acquire_owned().await else {
-            break;
-        };
+    for (run, permit) in runs.into_iter().zip(permits) {
         let state = state.clone();
         running.push(tokio::spawn(async move {
             let _permit = permit;
@@ -2077,6 +2089,14 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
     let waiting = run
         .thread_id
         .is_some_and(|id| state.chat_waiting.lock().unwrap().contains_key(&id));
+    // Called off (end_thread, the task closed) since it was claimed: nothing to run.
+    let id = run.id;
+    if !chat_db(state, move |c| crate::tasks::run_live(c, id))
+        .await
+        .unwrap_or(true)
+    {
+        return;
+    }
     let started = if waiting {
         Err(ApiError::ConversationBusy)
     } else {
@@ -2085,9 +2105,11 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
     let outcome = match started {
         Ok(task) => {
             // end_thread can stop it from here on.
-            state.background.started(task_id, task.abort_handle());
+            state
+                .background
+                .started(task_id, run.id, task.abort_handle());
             let done = finished(task).await;
-            state.background.finished(task_id);
+            state.background.finished(task_id, run.id);
             done
         }
         Err(e) => Err(e),

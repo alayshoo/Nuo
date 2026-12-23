@@ -324,8 +324,8 @@ class Chats(
         val chats = backend.conversations()
         // The main chat's id, known from the list too: a first openMain() that failed or was cut short leaves it unknown.
         if (mainId == null) chats.firstOrNull { it.main }?.let { mainId = it.id }
-        // Nuo wrote in the main chat on its own while it was on screen: show it, and it's read.
-        val written = chats.firstOrNull { it.main && it.unread > 0 && it.id == openId }
+        // Nuo wrote on its own in the main chat, or in a thread of its own, while it was on screen: show it, and it's read.
+        val written = chats.firstOrNull { (it.main || it.taskId != null) && it.unread > 0 && it.id == openId }
         if (asked > listShown) {
             listShown = asked
             list = ChatListState.Loaded(chats)
@@ -354,7 +354,10 @@ class Chats(
         openJob?.cancel()
         dropFailed()
         openId = id
-        title = (list as? ChatListState.Loaded)?.chats?.firstOrNull { it.id == id }?.title
+        val known = (list as? ChatListState.Loaded)?.chats?.firstOrNull { it.id == id }
+        title = known?.title
+        // A thread's look comes with it from the start, and a user chat's doesn't keep the last thread's.
+        openTaskId = known?.taskId
         exchanges = emptyList()
         compactions = emptyList()
         openError = null

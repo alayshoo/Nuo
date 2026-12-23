@@ -461,7 +461,7 @@ pub fn mark_read(
     Ok(conn.execute(
         "UPDATE conversations SET unread = CASE WHEN ?2 IS NULL THEN 0 ELSE
              (SELECT COUNT(*) FROM turns
-              WHERE conversation_id = ?1 AND check_id IS NOT NULL AND id > ?2) END
+              WHERE conversation_id = ?1 AND (check_id IS NOT NULL OR wake IS NOT NULL) AND id > ?2) END
          WHERE id = ?1",
         params![conversation_id, through],
     )? > 0)

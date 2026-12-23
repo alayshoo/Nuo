@@ -146,7 +146,7 @@ fun ChatScreen(
     }
     val sending = chats.pendingHere?.takeIf { it.error == null }?.id
     LaunchedEffect(sending) {
-        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
 
     fun send(text: String) {
