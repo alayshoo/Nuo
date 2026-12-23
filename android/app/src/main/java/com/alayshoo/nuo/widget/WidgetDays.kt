@@ -135,7 +135,7 @@ fun widgetRows(days: WidgetDays?, today: LocalDate, home: ZoneId, wide: Boolean)
             // Whole days only: past what a widget can hold, the rest is in the app.
             if (out.size + on.size > MaxRows && out.isNotEmpty()) {
                 out += WidgetRow.Note("There's more in Nuo.")
-                return out
+                break
             }
             if (wide && d.withDayOfMonth(1) != month) {
                 month = d.withDayOfMonth(1)

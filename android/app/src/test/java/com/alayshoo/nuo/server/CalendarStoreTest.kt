@@ -231,6 +231,44 @@ class CalendarStoreTest {
         assertEquals(setOf("start", "end"), patches.last().keys)
     }
 
+    /** The form says a task's times on the phone's clock: moved, the zone it was in has to go with them. */
+    @Test
+    fun aTaskFromAnotherZoneIsMovedToWhatTheFormSays() {
+        val home = ZoneId.of("Europe/Lisbon")
+        val at = LocalDate.of(2027, 3, 8).atTime(17, 0)
+        val patches = mutableListOf<JsonObject>()
+        var first: java.time.LocalDateTime? = null
+        val task = CalEvent(0, "File it", at, at.plusMinutes(30), calendar = 1, zone = ZoneId.of("Asia/Tokyo"), task = true)
+        val backend = object : CalendarBackend by MemoryCalendarBackend() {
+            override suspend fun calendars() = listOf(Cal(1, "Personal", EventTint.Pink))
+            override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
+                listOf(Occurrence(if (first == null) task else task.copy(repeat = Repeat.Weekly), 7, first))
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += CalendarJson.patch(was, now, calendarTint) }
+        }
+        fun saved(change: EventForm.() -> Unit): JsonObject {
+            val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)).also { it.open(at.toLocalDate(), 0) }
+            val opened = store.events.single().local(home)
+            assertEquals(LocalDate.of(2027, 3, 8).atTime(8, 0), opened.start)
+            fun form(f: EventForm.() -> Unit) = EventForm.of(opened, home).apply(f).event(home).copy(id = opened.id)
+            store.save(form(change), form {})
+            return patches.last()
+        }
+        assertEquals(setOf("title"), saved { title = "File them" }.keys)
+        saved { moveStart(start.plusHours(1)) }.let {
+            assertEquals("2027-03-08T09:00", it.str("start"))
+            assertEquals(JsonNull, it["zone"])
+        }
+        // An all-day one has no zone: the server refuses it otherwise.
+        assertEquals(JsonNull, saved { allDay = true }["zone"])
+        // Repeating, the series starts a week before.
+        first = at.minusDays(7)
+        assertEquals(setOf("title"), saved { title = "File them" }.keys)
+        saved { moveStart(start.plusHours(1)) }.let {
+            assertEquals("2027-03-01T09:00", it.str("start"))
+            assertEquals(JsonNull, it["zone"])
+        }
+    }
+
     /** Hidden on the server, a calendar leaves what is kept even if the fetch after it fails. */
     @Test
     fun aHiddenCalendarIsLeftOutThoughTheNextFetchFails() = runBlocking {

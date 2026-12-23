@@ -103,9 +103,6 @@ class CalendarStore(
     private var sources: Map<Long, Occurrence> = emptyMap()
     /** Every occurrence shown since the app was opened: a form may still be changing one that a fetch has moved. */
     private val seen = HashMap<Long, Occurrence>()
-    /** Ids for the occurrences of repeating events, kept so an entry keeps its id from one fetch to the next. */
-    private val ids = HashMap<String, Long>()
-    private var nextId = 1L shl 40
     private var generation = 0
     private var fetch: Job? = null
     private val writes = Mutex()
@@ -209,11 +206,15 @@ class CalendarStore(
         if (gen == generation && pending == 0) keeper.keep(CalendarSnapshot(cals, near, at))
     }
 
+    /** An id for one occurrence of a repeating event, the same at every fetch, and for a form restored after the app was closed. */
+    private fun entryId(o: Occurrence): Long =
+        (1L shl 60) or ((o.eventId and 0xFFFFFFFFL) shl 28) or (o.event.start.toEpochSecond(java.time.ZoneOffset.UTC) / 60 and 0xFFFFFFFL)
+
     private fun show(cals: List<Cal>, occ: List<Occurrence>) {
         val src = HashMap<Long, Occurrence>()
         events = occ.map { o ->
             val id = if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) o.eventId
-            else ids.getOrPut("${o.eventId}|${o.event.start}") { nextId++ }
+            else entryId(o)
             src[id] = o
             o.event.copy(id = id)
         }
@@ -278,33 +279,38 @@ class CalendarStore(
 
     /**
      * Saves [e]: a new event, or the one with its id changed. [opened] is what
-     * the form would have saved had nothing been changed on it, so its times
-     * are in the same zone as [e]'s: only what was changed on it since is sent, so
+     * the form would have saved had nothing been changed on it: only what was changed on it since is sent, so
      * a fetch that came meanwhile isn't undone.
      */
     fun save(e: CalEvent, opened: CalEvent? = null) {
-        val was = opened ?: events.firstOrNull { it.id == e.id }
         val src = sources[e.id] ?: opened?.let { seen[it.id] }
+        val was = opened ?: src?.event
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
             events = events + e
             write(::notSaved) { backend.createEvent(e, tint) }
             return
         }
+        // Its times and their zone go together: left alone on the form they stay as the server has them, and
+        // changed they are compared with those, as the form may say them in another zone (a task's in the phone's).
+        val has = src.event
+        val moved = e.start != was.start || e.end != was.end || e.allDay != was.allDay || e.zone != was.zone
+        val from = was.copy(start = has.start, end = has.end, allDay = has.allDay, zone = has.zone)
+        val to = if (moved) e else e.copy(start = has.start, end = has.end, allDay = has.allDay, zone = has.zone)
         // A later occurrence moved: the series moves from its first start by as much.
         val first = src.firstStart
-        val (before, after) = if (first == null) was to e else {
-            val shift = Duration.between(was.start, e.start)
-            was.copy(start = first, end = first.plus(Duration.between(was.start, was.end))) to
-                e.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(e.start, e.end)))
+        val (before, after) = if (first == null) from to to else {
+            val shift = Duration.between(from.start, to.start)
+            from.copy(start = first, end = first.plus(Duration.between(from.start, from.end))) to
+                to.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(to.start, to.end)))
         }
-        events = events.map { if (it.id == e.id) e else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
+        events = events.map { if (it.id == e.id) to else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
         write(::notSaved) { backend.changeEvent(src.eventId, before, after, tint) }
     }
 
     /** Deletes [e]'s event: every occurrence of it. */
     fun delete(e: CalEvent) {
-        val src = sources[e.id]
+        val src = sources[e.id] ?: seen[e.id]
         if (src == null) { events = events.filter { it.id != e.id }; return }
         events = events.filter { sources[it.id]?.eventId != src.eventId }
         write(::notSaved) { backend.deleteEvent(src.eventId) }
