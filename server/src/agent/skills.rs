@@ -40,6 +40,7 @@ pub struct Skill {
 
 const SOURCES: &[(&str, &str)] = &[
     ("finance.md", include_str!("skills/finance.md")),
+    ("calendar.md", include_str!("skills/calendar.md")),
     ("web.md", include_str!("skills/web.md")),
 ];
 

@@ -1,0 +1,327 @@
+package com.alayshoo.nuo.server
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.alayshoo.nuo.ui.calendar.Cal
+import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.CalendarActions
+import com.alayshoo.nuo.ui.calendar.EventTint
+import com.alayshoo.nuo.ui.calendar.PickedIcs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Duration
+import java.time.LocalDate
+
+/** Where the calendar's data lives: the server's calendar vault, or memory for a demo. */
+interface CalendarBackend {
+    suspend fun calendars(): List<Cal>
+    suspend fun createCalendar(name: String, tint: EventTint): Cal
+    /** A null field stays as it is. */
+    suspend fun changeCalendar(id: Long, name: String?, tint: EventTint?, hidden: Boolean?): Cal
+    suspend fun deleteCalendar(id: Long)
+    suspend fun refreshCalendar(id: Long): Cal
+    suspend fun subscribe(url: String, name: String, tint: EventTint): Cal
+    suspend fun import(text: String, into: Long?, name: String, tint: EventTint): Cal
+    /** Every occurrence from [from] to [to], both included; [tints] colours those with no colour of their own. */
+    suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?): List<Occurrence>
+    suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long
+    /** Changes event [id] from [was] to [now]: only what differs is sent. */
+    suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?)
+    suspend fun deleteEvent(id: Long)
+}
+
+/**
+ * The Calendar tab's data: the calendars, and the events in a window of
+ * days around what the views show, fetched again as they move past it.
+ * Changes show at once and go to the backend in order; a change that
+ * fails is undone by the fetch that follows it, and [notice] says why.
+ *
+ * A repeating event comes as one entry per occurrence. Changing one
+ * changes them all: a move shifts the whole series by the same amount,
+ * and deleting one deletes the event.
+ */
+class CalendarStore(
+    private val backend: CalendarBackend,
+    private val scope: CoroutineScope,
+    private val describe: (Throwable) -> String = { it.message ?: "Something went wrong." },
+) : CalendarActions {
+    val calendars = mutableStateListOf<Cal>()
+    var events: List<CalEvent> by mutableStateOf(emptyList())
+        private set
+    /** What went wrong with the last fetch or change, for the menu to say. Cleared by the next one that works. */
+    var notice: String? by mutableStateOf(null)
+        private set
+    /** Whether a fetch has come back since the app was opened. */
+    var loaded by mutableStateOf(false)
+        private set
+
+    /** Opens the phone's file picker; set by the screen, which has one. */
+    var chooser: ((PickedIcs?) -> Unit) -> Unit = { it(null) }
+
+    private var range: ClosedRange<LocalDate>? = null
+    /** Each entry's occurrence: the event it belongs to and where its series starts. */
+    private var sources: Map<Long, Occurrence> = emptyMap()
+    /** Ids for the occurrences of repeating events, kept so an entry keeps its id from one fetch to the next. */
+    private val ids = HashMap<String, Long>()
+    private var nextId = 1L shl 40
+    private var generation = 0
+    private var fetch: Job? = null
+    private val writes = Mutex()
+    private var pending = 0
+
+    /** Opens the calendar on [today]: fetches the calendars and the events around it. */
+    fun open(today: LocalDate, now: Long) {
+        (backend as? MemoryCalendarBackend)?.open(today, now)
+        if (range == null) load(today)
+    }
+
+    /** Fetches the calendars and the events around [day]. */
+    fun load(day: LocalDate) {
+        range = day.minusDays(Before)..day.plusDays(After)
+        reload()
+    }
+
+    /** The views moved to [day]: fetches a new window once it nears the edge of this one. */
+    fun near(day: LocalDate) {
+        val r = range
+        if (r == null || day < r.start.plusDays(Margin) || day > r.endInclusive.minusDays(Margin)) load(day)
+    }
+
+    /** Fetches again what is on screen, as after Nuo changed it. */
+    fun reload() {
+        val r = range ?: return
+        val gen = generation
+        fetch?.cancel()
+        fetch = scope.launch {
+            try {
+                val cals = backend.calendars()
+                val tints = cals.associate { it.id to it.tint }
+                val occ = backend.occurrences(r.start, r.endInclusive) { tints[it] }
+                // A change still on its way would be undone on screen: the fetch after it shows it.
+                if (gen != generation || pending > 0) return@launch
+                show(cals, occ)
+                notice = null
+                loaded = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Session.SignedOut) {
+            } catch (e: Exception) {
+                if (gen == generation) notice = "Couldn't load the calendar. " + describe(e)
+            }
+        }
+    }
+
+    private fun show(cals: List<Cal>, occ: List<Occurrence>) {
+        val src = HashMap<Long, Occurrence>()
+        events = occ.map { o ->
+            val id = if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) o.eventId
+            else ids.getOrPut("${o.eventId}|${o.event.start}") { nextId++ }
+            src[id] = o
+            o.event.copy(id = id)
+        }
+        sources = src
+        calendars.clear()
+        calendars.addAll(cals)
+    }
+
+    /** Forgets everything, as when the app locks. */
+    fun reset() {
+        generation++
+        fetch?.cancel()
+        events = emptyList()
+        sources = emptyMap()
+        calendars.clear()
+        range = null
+        notice = null
+        loaded = false
+        pending = 0
+    }
+
+    private fun tintOf(calendar: Long) = calendars.firstOrNull { it.id == calendar }?.tint
+
+    /** Runs [block] after the changes before it, then fetches again; a failure goes to [notice]. */
+    private fun write(onError: (String) -> Unit = {}, onDone: () -> Unit = {}, block: suspend () -> Unit) {
+        val gen = generation
+        pending++
+        scope.launch {
+            try {
+                writes.withLock { if (gen == generation) block() }
+                if (gen == generation) { notice = null; onDone() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Session.SignedOut) {
+            } catch (e: Exception) {
+                if (gen == generation) describe(e).let { notice = it; onError(it) }
+            } finally {
+                // A lock since zeroed the count: this change was of the session before.
+                if (gen == generation) { pending--; reload() }
+            }
+        }
+    }
+
+    // Events.
+
+    /** Saves [e]: a new event, or the one with its id changed. */
+    fun save(e: CalEvent) {
+        val was = events.firstOrNull { it.id == e.id }
+        val src = sources[e.id]
+        val tint = tintOf(e.calendar)
+        if (was == null || src == null) {
+            events = events + e
+            write { backend.createEvent(e, tint) }
+            return
+        }
+        // A later occurrence moved: the series moves from its first start by as much.
+        val first = src.firstStart
+        val (before, after) = if (first == null) was to e else {
+            val shift = Duration.between(was.start, e.start)
+            was.copy(start = first, end = first.plus(Duration.between(was.start, was.end))) to
+                e.copy(start = first.plus(shift), end = first.plus(shift).plus(Duration.between(e.start, e.end)))
+        }
+        events = events.map { if (it.id == e.id) e else if (sources[it.id]?.eventId == src.eventId) it.copy(title = e.title, tint = e.tint, place = e.place, notes = e.notes, calendar = e.calendar) else it }
+        write { backend.changeEvent(src.eventId, before, after, tint) }
+    }
+
+    /** Deletes [e]'s event: every occurrence of it. */
+    fun delete(e: CalEvent) {
+        val src = sources[e.id]
+        if (src == null) { events = events.filter { it.id != e.id }; return }
+        events = events.filter { sources[it.id]?.eventId != src.eventId }
+        write { backend.deleteEvent(src.eventId) }
+    }
+
+    /** Ticks a task off, or back on. */
+    fun toggle(e: CalEvent) {
+        val src = sources[e.id] ?: return
+        val now = !e.done
+        events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
+        write { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar)) }
+    }
+
+    /** Shows or hides a calendar's events. */
+    fun toggleHidden(c: Cal) {
+        val i = calendars.indexOfFirst { it.id == c.id }.takeIf { it >= 0 } ?: return
+        val hidden = !calendars[i].hidden
+        calendars[i] = calendars[i].copy(hidden = hidden)
+        write { backend.changeCalendar(c.id, null, null, hidden) }
+    }
+
+    // Calendars, from the calendars page.
+
+    private fun act(done: (String?) -> Unit, block: suspend () -> Unit) = write(onError = { done(it) }, onDone = { done(null) }, block = block)
+
+    override fun create(name: String, tint: EventTint, done: (String?) -> Unit) = act(done) { backend.createCalendar(name, tint) }
+
+    override fun subscribe(url: String, name: String, tint: EventTint, done: (String?) -> Unit) = act(done) { backend.subscribe(url, name, tint) }
+
+    override fun import(file: PickedIcs, into: Long?, name: String, tint: EventTint, done: (String?) -> Unit) =
+        act(done) { backend.import(file.text, into, name, tint) }
+
+    override fun change(cal: Cal, done: (String?) -> Unit) {
+        val was = calendars.firstOrNull { it.id == cal.id }
+        act(done) {
+            backend.changeCalendar(cal.id, cal.name.takeIf { it != was?.name }, cal.tint.takeIf { it != was?.tint }, cal.hidden.takeIf { it != was?.hidden })
+        }
+    }
+
+    override fun refresh(id: Long, done: (String?) -> Unit) = act(done) {
+        // A fetch that failed comes back on the calendar: say so on the page too.
+        backend.refreshCalendar(id).error?.let { throw IllegalStateException(it) }
+    }
+
+    override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id) }
+
+    override fun chooseFile(picked: (PickedIcs?) -> Unit) = chooser(picked)
+
+    companion object {
+        /** The window fetched: from this many days before the day in view to this many after. */
+        private const val Before = 60L
+        private const val After = 120L
+        /** How close to the window's edge a view gets before the next is fetched. */
+        private const val Margin = 30L
+    }
+}
+
+/** The calendar on the server; [call] reaches it, unlocking it first if it has to. */
+abstract class ServerCalendarBackend : CalendarBackend {
+    protected abstract suspend fun <T> call(block: suspend (ServerApi) -> T): T
+
+    override suspend fun calendars() = call { it.calendars() }
+    override suspend fun createCalendar(name: String, tint: EventTint) = call { it.createCalendar(name, CalendarJson.tintName(tint)) }
+    override suspend fun changeCalendar(id: Long, name: String?, tint: EventTint?, hidden: Boolean?) =
+        call { it.changeCalendar(id, name, tint?.let(CalendarJson::tintName), hidden) }
+    override suspend fun deleteCalendar(id: Long) = call { it.deleteCalendar(id) }
+    override suspend fun refreshCalendar(id: Long) = call { it.refreshCalendar(id) }
+    override suspend fun subscribe(url: String, name: String, tint: EventTint) = call { it.subscribeCalendar(url, name, CalendarJson.tintName(tint)) }
+    override suspend fun import(text: String, into: Long?, name: String, tint: EventTint) = call { it.importCalendar(text, into, name, CalendarJson.tintName(tint)) }
+    override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
+        call { it.calendarEvents(from, to) }.second.mapNotNull { CalendarJson.occurrence(it, tints) }
+    override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?) = call { it.createEvent(CalendarJson.eventJson(e, calendarTint)) }
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
+        val patch = CalendarJson.patch(was, now, calendarTint)
+        if (patch.isNotEmpty()) call { it.changeEvent(id, patch) }
+    }
+    override suspend fun deleteEvent(id: Long) = call { it.deleteEvent(id) }
+}
+
+/**
+ * A calendar kept in memory, for a demo and for tests: repeats aren't
+ * expanded. [seed] fills it the first time it's opened, around that day.
+ */
+class MemoryCalendarBackend(private val seed: (today: LocalDate, now: Long) -> Pair<List<Cal>, List<CalEvent>> = { _, _ -> emptyList<Cal>() to emptyList() }) : CalendarBackend {
+    private val cals = mutableListOf<Cal>()
+    private val all = mutableListOf<CalEvent>()
+    private var next = 1L
+    private var seeded = false
+
+    /** Fills the calendar the first time, with events around [today]. */
+    fun open(today: LocalDate, now: Long) {
+        if (seeded) return
+        seeded = true
+        val (c, e) = seed(today, now)
+        cals += c
+        all += e
+        next = maxOf(e.maxOfOrNull { it.id } ?: 0L, c.maxOfOrNull { it.id } ?: 0L) + 1
+    }
+
+    private fun counted(c: Cal) = c.copy(count = all.count { it.calendar == c.id }.takeIf { it > 0 } ?: c.count)
+
+    override suspend fun calendars() = cals.map(::counted)
+    override suspend fun createCalendar(name: String, tint: EventTint) = Cal(next++, name, tint).also { cals += it }
+    override suspend fun changeCalendar(id: Long, name: String?, tint: EventTint?, hidden: Boolean?): Cal {
+        val i = cals.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
+        cals[i] = cals[i].copy(name = name ?: cals[i].name, tint = tint ?: cals[i].tint, hidden = hidden ?: cals[i].hidden)
+        return cals[i]
+    }
+    override suspend fun deleteCalendar(id: Long) { cals.removeAll { it.id == id }; all.removeAll { it.calendar == id } }
+    override suspend fun refreshCalendar(id: Long): Cal {
+        val i = cals.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
+        cals[i] = cals[i].copy(refreshedAt = System.currentTimeMillis(), error = null)
+        return cals[i]
+    }
+    override suspend fun subscribe(url: String, name: String, tint: EventTint) =
+        Cal(next++, name.ifBlank { url.substringAfterLast('/').substringBeforeLast('.').ifEmpty { "Calendar" } }, tint, Cal.Kind.Link, url, System.currentTimeMillis()).also { cals += it }
+    override suspend fun import(text: String, into: Long?, name: String, tint: EventTint): Cal {
+        val n = PickedIcs("calendar.ics", text).events
+        if (into != null) {
+            val i = cals.indexOfFirst { it.id == into }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
+            cals[i] = cals[i].copy(count = cals[i].count + n)
+            return cals[i]
+        }
+        return Cal(next++, name.ifBlank { "Imported" }, tint, count = n).also { cals += it }
+    }
+    override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
+        all.filter { it.lastDay >= from && it.firstDay <= to }.map { Occurrence(it, it.id, null) }
+    override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long = next++.also { all += e.copy(id = it) }
+    override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) {
+        val i = all.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
+        all[i] = now.copy(id = id)
+    }
+    override suspend fun deleteEvent(id: Long) { all.removeAll { it.id == id } }
+}

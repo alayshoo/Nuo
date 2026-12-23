@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod api;
 pub mod auth;
+pub mod calendar;
 pub mod chat;
 pub mod checks;
 pub mod clock;

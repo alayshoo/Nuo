@@ -66,9 +66,9 @@ class Shots {
 
     /** A session already open on the demo ledger, with no server behind it. */
     /** The demo's chats: replies wait on [com.alayshoo.nuo.server.DemoChats.hold] while one is set. */
-    private val demoChats = com.alayshoo.nuo.server.DemoChats()
+    private var demoChats = com.alayshoo.nuo.server.DemoChats()
 
-    private fun demo() = com.alayshoo.nuo.server.Session.demo(
+    private fun demo(chats: com.alayshoo.nuo.server.DemoChats = demoChats) = com.alayshoo.nuo.server.Session.demo(
         com.alayshoo.nuo.finance.DemoLedger.ledger,
         models = listOf(
             com.alayshoo.nuo.server.AiModel(
@@ -76,7 +76,7 @@ class Shots {
                 com.alayshoo.nuo.server.Provider.of("anthropic/claude-sonnet-5.5"), 3.0, 15.0, 200_000, true, 0,
             ),
         ),
-        chats = demoChats,
+        chats = chats,
     )
 
     /** Opens the demo's worked conversation from the menu. */
@@ -113,6 +113,7 @@ class Shots {
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
+        "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -195,6 +196,72 @@ class Shots {
             compose.onNodeWithContentDescription("New chat").performClick()
             advance(1_500)
         }
+    }
+
+    /**
+     * The main chat: where the app opens, pinned at the top of the menu above
+     * the side chats; a side chat from the plus; the main chat before its first
+     * message; and a server from before it, with no main chat at all.
+     */
+    @Test
+    fun mainChat() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        var chats by mutableStateOf(com.alayshoo.nuo.server.DemoChats())
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                androidx.compose.runtime.key(chats) {
+                    NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets)
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(4_000)
+            save("main_$theme")
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            save("main_menu_$theme")
+            compose.onNodeWithContentDescription("Menu").let { }
+            compose.onNodeWithContentDescription("New chat").performClick()
+            advance(1_500)
+            if (theme == "light") {
+                save("main_side_new")
+                compose.onNodeWithTag("composer").performTextInput("Is the fixed-rate offer from my bank any good?")
+                advance(500)
+                compose.onNodeWithContentDescription("Send").performClick()
+                advance(4_000)
+                compose.onNodeWithContentDescription("Menu").performClick()
+                advance(1_500)
+                save("main_side_menu")
+            } else {
+                compose.onNodeWithContentDescription("Menu").performClick()
+                advance(1_500)
+            }
+            compose.onNodeWithText("Main chat").performClick()
+            advance(3_000)
+        }
+        // Scrolled up to where the start was summarized.
+        dark = false
+        repeat(4) {
+            compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 900f, durationMillis = 300) }
+            advance(1_000)
+        }
+        save("main_summary")
+
+        chats = com.alayshoo.nuo.server.DemoChats(mainChat = com.alayshoo.nuo.server.DemoChats.MainChat.Empty)
+        advance(4_000)
+        save("main_empty")
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("main_empty_menu")
+
+        chats = com.alayshoo.nuo.server.DemoChats(mainChat = com.alayshoo.nuo.server.DemoChats.MainChat.None)
+        advance(4_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("main_none_menu")
     }
 
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */
@@ -494,6 +561,8 @@ class Shots {
     @Test
     fun chatStreaming() {
         looperTime = true
+        // Into the main chat, still empty: the one answer on screen is the one streaming.
+        demoChats = com.alayshoo.nuo.server.DemoChats(mainChat = com.alayshoo.nuo.server.DemoChats.MainChat.Empty)
         compose.mainClock.autoAdvance = false
         compose.setContent { NuoTheme(dark = false) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
         advance(2_000)

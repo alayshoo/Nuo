@@ -43,7 +43,7 @@ class ChatsTest {
         }
 
         override suspend fun conversations() = convos.values.map {
-            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0)
+            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0, main = it.main)
         }
         override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
         /** The files sent with each message, in order. */
@@ -69,7 +69,18 @@ class ChatsTest {
             return chat(conversationId, message, attachments, dictated)
         }
         override suspend fun rename(id: Long, title: String) {}
-        override suspend fun delete(id: Long) { convos.remove(id) }
+        override suspend fun delete(id: Long) {
+            if (id == mainId) throw ServerError(409, "main_conversation", null)
+            convos.remove(id)
+        }
+        /** The main chat's id once made; [hasMain] false is a server from before it. */
+        var mainId: Long? = null
+        var hasMain = true
+        override suspend fun main(): Conversation? {
+            if (!hasMain) return null
+            val id = mainId ?: 99L.also { mainId = it; convos[it] = Conversation(it, "Nuo", emptyList(), main = true); created[it] = 1L }
+            return convos.getValue(id)
+        }
         override suspend fun file(conversationId: Long, fileId: Long) = ByteArray(0)
     }
 
@@ -107,6 +118,50 @@ class ChatsTest {
         assertEquals(listOf("Where did my money go?"), chats.exchanges.map { it.message })
         assertEquals(1L, chats.openId)
         assertEquals(1, fake.chats)
+    }
+
+    @Test
+    fun theMainChatOpensFirstAndIsWhereADeletedChatGoesBackTo() = test { fake, chats ->
+        fake.add(1, 100, "Fixed or variable?")
+        chats.refreshList(); chats.openMain(); settle()
+        assertEquals(99L, chats.mainId)
+        assertEquals(99L, chats.openId)
+        assertTrue(chats.onMain)
+        assertEquals("Nuo", chats.title)
+        // Made just now, it is fetched into the menu's list.
+        assertTrue((chats.list as ChatListState.Loaded).chats.any { it.id == 99L })
+        // A message here goes into the main chat.
+        assertTrue(chats.send("Morning!")); settle()
+        assertEquals(listOf("Morning!"), fake.convos.getValue(99L).exchanges.map { it.message })
+        // Deleting the side chat on screen goes back to the main chat.
+        chats.open(1); settle()
+        assertFalse(chats.onMain)
+        chats.delete(1); settle()
+        assertEquals(99L, chats.openId)
+        // The main chat itself can't be deleted, and the menu says so.
+        chats.delete(99); settle()
+        assertEquals("The main chat goes on for good, so it can't be deleted.", chats.notice)
+        assertTrue(99L in fake.convos)
+    }
+
+    @Test
+    fun theMainChatIsKnownFromTheListWhenOpeningItWasCutShort() = test { fake, chats ->
+        fake.main()
+        chats.refreshList(); settle()
+        assertEquals(99L, chats.mainId)
+        chats.open(99); settle()
+        assertTrue(chats.onMain)
+    }
+
+    @Test
+    fun aServerFromBeforeTheMainChatStartsOnANewChat() = test { fake, chats ->
+        fake.hasMain = false
+        chats.openMain(); settle()
+        assertNull(chats.mainId)
+        assertNull(chats.openId)
+        assertFalse(chats.opening)
+        assertFalse(chats.onMain)
+        assertTrue(chats.canSend)
     }
 
     @Test

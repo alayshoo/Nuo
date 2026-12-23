@@ -403,7 +403,7 @@ mod tests {
     }
 
     fn at(s: &str) -> i64 {
-        Zone::Server.instant(parse_local(s).unwrap()).unwrap()
+        Zone::default().instant(parse_local(s).unwrap()).unwrap()
     }
 
     fn turn(c: &Connection) -> i64 {
@@ -428,7 +428,7 @@ mod tests {
             " Check the flight price ",
             None,
             now,
-            Zone::Server,
+            Zone::default(),
         )
         .unwrap();
         assert_eq!(check.what, "Check the flight price");
@@ -442,7 +442,7 @@ mod tests {
             "x",
             Some(Repeat::Weekly),
             now,
-            Zone::Server,
+            Zone::default(),
         )
         .unwrap();
         for (when, why) in [
@@ -451,12 +451,12 @@ mod tests {
             ("tomorrow", "YYYY-MM-DD HH:MM"),
             ("2026-13-01 09:00", "YYYY-MM-DD HH:MM"),
         ] {
-            let e = schedule(&c, 1, when, "x", None, now, Zone::Server)
+            let e = schedule(&c, 1, when, "x", None, now, Zone::default())
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(why), "{when}: {e}");
         }
-        assert!(schedule(&c, 1, "2026-12-23 09:00", " ", None, now, Zone::Server).is_err());
+        assert!(schedule(&c, 1, "2026-12-23 09:00", " ", None, now, Zone::default()).is_err());
         assert_eq!(active(&c).unwrap().len(), 2);
     }
 
@@ -465,21 +465,30 @@ mod tests {
         let c = db();
         let now = at("2026-12-22 10:00");
         for _ in 0..MAX_ACTIVE {
-            schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap();
+            schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::default()).unwrap();
         }
-        let e = schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap_err();
+        let e = schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::default()).unwrap_err();
         assert!(e.to_string().contains("cancel"), "{e}");
         let first = active(&c).unwrap()[0].id;
         cancel(&c, first, now).unwrap();
         assert!(matches!(cancel(&c, first, now), Err(CheckError::NotFound)));
-        schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap();
+        schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::default()).unwrap();
     }
 
     #[test]
     fn a_one_off_is_done_after_it_runs_and_a_repeat_moves_on() {
         let c = db();
         let now = at("2026-12-22 10:00");
-        let once = schedule(&c, 1, "2026-12-23 09:00", "once", None, now, Zone::Server).unwrap();
+        let once = schedule(
+            &c,
+            1,
+            "2026-12-23 09:00",
+            "once",
+            None,
+            now,
+            Zone::default(),
+        )
+        .unwrap();
         let weekly = schedule(
             &c,
             1,
@@ -487,15 +496,15 @@ mod tests {
             "weekly",
             Some(Repeat::Weekly),
             now,
-            Zone::Server,
+            Zone::default(),
         )
         .unwrap();
         assert!(due(&c, now).unwrap().is_empty());
         let then = at("2026-12-23 09:00");
         assert_eq!(due(&c, then).unwrap().len(), 2);
         let t = turn(&c);
-        ran(&c, once.id, t, then, Zone::Server).unwrap();
-        ran(&c, weekly.id, turn(&c), then, Zone::Server).unwrap();
+        ran(&c, once.id, t, then, Zone::default()).unwrap();
+        ran(&c, weekly.id, turn(&c), then, Zone::default()).unwrap();
         assert_eq!(get(&c, once.id).unwrap(), None);
         let w = get(&c, weekly.id).unwrap().unwrap();
         assert_eq!(
@@ -517,7 +526,7 @@ mod tests {
             weekly.id,
             turn(&c),
             at("2027-01-20 12:00"),
-            Zone::Server,
+            Zone::default(),
         )
         .unwrap();
         assert_eq!(
@@ -583,7 +592,7 @@ mod tests {
     fn failing_runs_back_off_then_stop() {
         let c = db();
         let now = at("2026-12-22 10:00");
-        let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now, Zone::Server).unwrap();
+        let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now, Zone::default()).unwrap();
         let then = at("2026-12-22 11:00");
         assert!(!failed(&c, check.id, then).unwrap());
         assert_eq!(get(&c, check.id).unwrap().unwrap().due_at, then + 600_000);
@@ -604,10 +613,10 @@ mod tests {
             "See if AAPL fell below 180",
             Some(Repeat::Daily),
             now,
-            Zone::Server,
+            Zone::default(),
         )
         .unwrap();
-        let on_time = note(&check, check.due_at + 60_000, Zone::Server);
+        let on_time = note(&check, check.due_at + 60_000, Zone::default());
         assert!(
             on_time.starts_with("[System: A check you scheduled on Tue 2026-12-22 10:00"),
             "{on_time}"
@@ -615,7 +624,7 @@ mod tests {
         assert!(on_time.contains("repeating daily"));
         assert!(on_time.contains("\"See if AAPL fell below 180\""));
         assert!(!on_time.contains("runs late"), "{on_time}");
-        let late = note(&check, check.due_at + 3_600_000, Zone::Server);
+        let late = note(&check, check.due_at + 3_600_000, Zone::default());
         assert!(
             late.contains("It was due Wed 2026-12-23 09:00, so it runs late"),
             "{late}"

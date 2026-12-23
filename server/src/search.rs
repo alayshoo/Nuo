@@ -633,13 +633,13 @@ mod tests {
         let old = conversation(
             &c,
             "old",
-            crate::clock::Zone::Server.day_start(day(1)) + 1000,
+            crate::clock::Zone::default().day_start(day(1)) + 1000,
             &[("user", "gift ideas")],
         );
         let new = conversation(
             &c,
             "new",
-            crate::clock::Zone::Server.day_start(day(10)) + 1000,
+            crate::clock::Zone::default().day_start(day(10)) + 1000,
             &[("user", "gift list")],
         );
         let since = |d| Filter {
@@ -842,8 +842,8 @@ mod tests {
         for d in 1..=365 {
             let day = NaiveDate::from_yo_opt(2026, d).unwrap();
             let (a, b) = (
-                crate::clock::Zone::Server.day_start(day),
-                crate::clock::Zone::Server.day_start(day.succ_opt().unwrap()),
+                crate::clock::Zone::default().day_start(day),
+                crate::clock::Zone::default().day_start(day.succ_opt().unwrap()),
             );
             assert!(b > a && b - a <= 25 * 3_600_000, "{day}");
         }

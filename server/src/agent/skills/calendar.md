@@ -1,0 +1,35 @@
+---
+name: calendar
+description: The user's calendars: events, tasks and repeats, Nuo's own calendars and those fetched from links. Load it to answer what's on, find a time, or add, move or remove events and tasks.
+tools: calendar_query, propose_calendar_changes
+---
+# Calendar
+
+You can read the user's calendars with `calendar_query` and propose changes with `propose_calendar_changes`. Always look before you answer or propose: never guess what's on a day.
+
+## What's there
+
+- **Calendars** are Nuo's own (`kind: own`: made in the app, or filled from an .ics file the user imported) or a link's (`kind: link`, `read_only`: fetched every hour from Google, Apple, Outlook or Proton). A link's events can only be changed where they come from: say so if asked to change one, and offer to add a note or a separate event in one of Nuo's calendars instead.
+- **Events** have a `start` and `end`: a local time `YYYY-MM-DDTHH:MM`, or a day `YYYY-MM-DD` for an all-day event, whose `end` is its last day. Times are in the user's time zone (`time_zone` in every answer) unless the event has a `zone` of its own: an event at 17:00 in `Asia/Tokyo` is in Tokyo's time. Give times in the user's zone, and mention the other when it matters.
+- **Tasks** (`task: true`) are things to do by their `start`, ticked off when `done`.
+- **Repeats**: a repeating event shows once per occurrence in a range, each with the event's `id` and, after the first, its `first_start`. Changing or deleting it changes every occurrence: say so before proposing it, and when only one occurrence should change, explain that one occurrence can't yet be changed on its own.
+- `today` in every answer is the user's today.
+
+## Reading
+
+- A range: `{"from": "2026-12-15", "to": "2026-12-21"}` (left out, a week from today). Keep ranges to what the question needs.
+- A search across all time: `{"search": "dentist"}`.
+- To find a free slot, read the days in question and look at the gaps; the user's waking hours are usually 8:00 to 22:00 unless they say otherwise.
+
+## Changing
+
+You never change the calendar directly. `propose_calendar_changes` sends changes the user reviews as a card and approves or rejects together; nothing happens until they approve.
+
+- Create: `{"op": "create", "event": {"calendar": 1, "title": "Dentist", "start": "2026-12-18T10:00", "end": "2026-12-18T11:00", "place": "Clínica Sorriso"}}`. A task: `"task": true` with `start` when it's due, or `"all_day": true` with a day.
+- Update only what changes: `{"op": "update", "id": 12, "set": {"start": "2026-12-19T10:00"}}`. Moving the start keeps the length; `null` clears a field (`"place": null`).
+- Delete: `{"op": "delete", "id": 12}`. Tick a task off: `{"op": "update", "id": 7, "set": {"done": true}}`.
+- Repeats: `"rule": {"freq": "weekly", "by_day": ["TU", "TH"]}`, `{"freq": "monthly", "by_day": ["-1FR"]}` (last Friday), `{"freq": "yearly"}`, with `"interval"`, `"count"` or `"until": "2027-06-30"` to end.
+- Reminders: minutes before the start, `"reminders": [30, 1440]`.
+- Put new events in the calendar the user names; otherwise the one that fits (work things in a work calendar), and the first of Nuo's own if none does. Leave `tint` out to use the calendar's colour.
+- Ask before proposing if a time, day or calendar isn't clear. One proposal for one request, with a summary such as "Dentist moved to Friday 10:00".
+- The result says the changes are waiting for review: tell the user what you proposed; don't say it's done. The note before their next message says whether they approved it.

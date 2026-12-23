@@ -112,6 +112,9 @@ class ChatJsonTest {
     @Test fun readsTheList() {
         val list = ChatJson.summaries(ChatJson.parse("""[{"id": 1, "title": "A", "created_at": 5, "updated_at": 9, "turns": 2, "cost_usd": 0.5}]"""))
         assertEquals(ConversationSummary(1, "A", 5, 9, 2, 0.5), list.single())
+        val main = ChatJson.summaries(ChatJson.parse("""[{"id": 2, "title": "Nuo", "created_at": 5, "updated_at": 9, "turns": 0, "cost_usd": 0, "main": true}]"""))
+        assertTrue(main.single().main)
+        assertTrue(ChatJson.conversation(ChatJson.parse("""{"id": 2, "title": "Nuo", "messages": [], "turns": [], "main": true}""")).main)
     }
 
     @Test fun readsTheLinesOfAStreamedTurn() {

@@ -3,14 +3,17 @@
 //! scheduled checks). The phone sets it as the `time_zone` setting; until
 //! then it is the server's own.
 
-use chrono::{Duration, Local, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono::{Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Zone {
-    /// The server's time zone: the user's isn't set.
-    #[default]
-    Server,
-    Named(chrono_tz::Tz),
+/// The user's time zone (the `time_zone` setting, or the server's own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zone(pub chrono_tz::Tz);
+
+impl Default for Zone {
+    /// The server's own, as when the phone hasn't set one.
+    fn default() -> Self {
+        Self(crate::settings::server_zone())
+    }
 }
 
 /// How the model reads a time: `Wed 2026-12-23 14:05`.
@@ -19,23 +22,17 @@ const SHOWN: &str = "%a %Y-%m-%d %H:%M";
 impl Zone {
     /// An IANA time zone name, as the phone has it (`Europe/Lisbon`).
     pub fn parse(name: &str) -> Option<Self> {
-        name.trim().parse().ok().map(Self::Named)
+        name.trim().parse().ok().map(Self)
     }
 
-    pub fn name(&self) -> Option<&'static str> {
-        match self {
-            Self::Server => None,
-            Self::Named(tz) => Some(tz.name()),
-        }
+    pub fn name(&self) -> &'static str {
+        self.0.name()
     }
 
     /// The local date and time at `ms` (Unix milliseconds).
     pub fn local(&self, ms: i64) -> Option<NaiveDateTime> {
         let utc = Utc.timestamp_millis_opt(ms).single()?;
-        Some(match self {
-            Self::Server => utc.with_timezone(&Local).naive_local(),
-            Self::Named(tz) => utc.with_timezone(tz).naive_local(),
-        })
+        Some(utc.with_timezone(&self.0).naive_local())
     }
 
     /// The instant a local time names. One the clocks skip (spring forward)
@@ -43,17 +40,10 @@ impl Zone {
     /// (fall back) is the first.
     pub fn instant(&self, local: NaiveDateTime) -> Option<i64> {
         (0..=16).find_map(|step| {
-            let t = local + Duration::minutes(15 * step);
-            match self {
-                Self::Server => Local
-                    .from_local_datetime(&t)
-                    .earliest()
-                    .map(|t| t.timestamp_millis()),
-                Self::Named(tz) => tz
-                    .from_local_datetime(&t)
-                    .earliest()
-                    .map(|t| t.timestamp_millis()),
-            }
+            self.0
+                .from_local_datetime(&(local + Duration::minutes(15 * step)))
+                .earliest()
+                .map(|t| t.timestamp_millis())
         })
     }
 
@@ -82,26 +72,16 @@ impl Zone {
             .unwrap_or_default()
     }
 
-    /// The zone, with its offset from UTC at `ms`: `Europe/Lisbon (UTC+00:00)`,
-    /// or `UTC+00:00` when it is the server's.
+    /// The zone, with its offset from UTC at `ms`: `Europe/Lisbon (UTC+00:00)`.
     pub fn label(&self, ms: i64) -> String {
-        let seconds = match self {
-            Self::Server => Local
-                .offset_from_utc_datetime(&utc(ms))
-                .fix()
-                .local_minus_utc(),
-            Self::Named(tz) => tz
-                .offset_from_utc_datetime(&utc(ms))
-                .fix()
-                .local_minus_utc(),
-        };
+        let seconds = self
+            .0
+            .offset_from_utc_datetime(&utc(ms))
+            .fix()
+            .local_minus_utc();
         let sign = if seconds < 0 { '-' } else { '+' };
         let (h, m) = (seconds.abs() / 3600, seconds.abs() % 3600 / 60);
-        let offset = format!("UTC{sign}{h:02}:{m:02}");
-        match self.name() {
-            Some(name) => format!("{name} ({offset})"),
-            None => offset,
-        }
+        format!("{} (UTC{sign}{h:02}:{m:02})", self.name())
     }
 }
 

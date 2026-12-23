@@ -17,14 +17,10 @@ pub fn register(tools: &mut super::tools::Registry) {
 
 /// What `get_time` answers at `now` (Unix milliseconds) in `zone`.
 pub fn answer(zone: crate::clock::Zone, now: i64) -> serde_json::Value {
-    let mut out = json!({
+    json!({
         "now": zone.show(now),
         "time_zone": zone.label(now),
-    });
-    if zone.name().is_none() {
-        out["note"] = json!("The user's time zone isn't set: this is the server's.");
-    }
-    out
+    })
 }
 
 impl Tool for GetTime {
@@ -68,11 +64,5 @@ mod tests {
         );
         let tokyo = answer(Zone::parse("Asia/Tokyo").unwrap(), now);
         assert_eq!(tokyo["now"], "Wed 2026-12-23 23:05");
-        assert!(
-            answer(Zone::Server, now)["note"]
-                .as_str()
-                .unwrap()
-                .contains("isn't set")
-        );
     }
 }

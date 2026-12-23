@@ -266,7 +266,7 @@ async fn before_setup_nothing_unlocks() {
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], false);
     assert_eq!(s["agent"], Value::Null);
-    assert_eq!(h.states().await, ["absent"; 4]);
+    assert_eq!(h.states().await, ["absent"; 5]);
     let (status, b) = h
         .authed(
             "POST",
@@ -290,7 +290,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
     let h = harness(true);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], true);
-    assert_eq!(h.states().await, ["locked"; 4]);
+    assert_eq!(h.states().await, ["locked"; 5]);
 
     let (status, b) = h
         .authed(
@@ -303,7 +303,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         (status, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    assert_eq!(h.states().await, ["locked"; 4]);
+    assert_eq!(h.states().await, ["locked"; 5]);
 
     let (status, _) = h
         .authed(
@@ -313,13 +313,13 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked"; 4]);
+    assert_eq!(h.states().await, ["unlocked"; 5]);
 
     assert_eq!(
         h.authed("POST", "/v1/lock", None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(h.states().await, ["locked"; 4]);
+    assert_eq!(h.states().await, ["locked"; 5]);
 }
 
 #[tokio::test]
@@ -340,7 +340,7 @@ async fn the_phone_can_unlock_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked"; 4]);
+    assert_eq!(h.states().await, ["unlocked"; 5]);
 
     h.authed("POST", "/v1/lock", None).await;
     let (status, b) = h
@@ -1483,7 +1483,7 @@ async fn the_phone_sets_the_key_and_models() {
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
                "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR",
                "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
-               "time_zone": null})
+               "time_zone": nuo_server::settings::server_zone().name()})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1504,7 +1504,7 @@ async fn the_phone_sets_the_key_and_models() {
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
                "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP",
                "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
-               "time_zone": null})
+               "time_zone": nuo_server::settings::server_zone().name()})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
@@ -3187,6 +3187,211 @@ async fn the_main_chat_is_opened_once_and_kept() {
     assert_eq!(status, StatusCode::OK);
 }
 
+fn calendar_tools() -> Registry {
+    let mut tools = Registry::new();
+    nuo_server::agent::calendar_tools::register(&mut tools);
+    tools
+}
+
+#[tokio::test]
+async fn calendars_events_imports_and_nuos_proposals() {
+    let h = harness(true);
+    h.unlock().await;
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Europe/Lisbon"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Personal", "tint": "pink"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cal}");
+    let personal = cal["id"].as_i64().unwrap();
+    let (status, gym) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(
+                json!({"calendar": personal, "title": "Gym", "start": "2026-12-15T07:30",
+                        "rule": {"freq": "weekly", "by_day": ["TU", "TH"]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gym}");
+    let (status, bad) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(json!({"calendar": personal, "title": "x", "start": "tomorrow"})),
+        )
+        .await;
+    assert_eq!(
+        (status, bad["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_calendar"))
+    );
+
+    // An .ics file into a new calendar named after it.
+    let ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Climbing\r\nBEGIN:VEVENT\r\nUID:c1\r\nSUMMARY:Bouldering\r\n\
+               DTSTART;TZID=Europe/Lisbon:20261216T190000\r\nDTEND;TZID=Europe/Lisbon:20261216T210000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let (status, imported) = h
+        .authed(
+            "POST",
+            "/v1/calendar/import",
+            Some(json!({"text": ics, "tint": "sage"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert_eq!(
+        (
+            imported["calendar"]["name"].as_str(),
+            imported["stored"]["added"].as_i64()
+        ),
+        (Some("Climbing"), Some(1))
+    );
+    assert_eq!(imported["calendar"]["read_only"], false);
+
+    let (status, week) = h
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2026-12-14&to=2026-12-20",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{week}");
+    let titles: Vec<&str> = week["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Gym", "Bouldering", "Gym"]);
+    assert_eq!(week["time_zone"], "Europe/Lisbon");
+
+    // Nuo proposes moving the gym; nothing changes until it's approved, and it can be undone.
+    let gym_id = gym["id"].as_i64().unwrap();
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "calendar"})),
+        tool_call(
+            "c2",
+            "calendar_query",
+            json!({"from": "2026-12-14", "to": "2026-12-20"}),
+        ),
+        tool_call(
+            "c3",
+            "propose_calendar_changes",
+            json!({"summary": "Gym in the evenings", "changes": [{"op": "update", "id": gym_id, "set": {"start": "2026-12-15T19:00"}}]}),
+        ),
+        answer("I proposed moving the gym to the evening."),
+    ]);
+    let state2 = AppState::new(h.vaults.clone(), DeviceAuth::new(h._dir.path()), {
+        let agent = Arc::new(agent_with(model.clone(), calendar_tools()));
+        Arc::new(move |_: &Settings| Some(agent.clone()))
+    });
+    let h2 = Harness {
+        app: router(state2.clone()),
+        state: state2,
+        vaults: h.vaults.clone(),
+        token: h.token.clone(),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    h2.unlock().await;
+    let (status, body) = h2
+        .authed("POST", "/v1/chat", Some(say("Move the gym to the evening")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let p = &body["proposals"][0];
+    assert_eq!(
+        (p["domain"].as_str(), p["view"]["counts"]["update"].as_i64()),
+        (Some("calendar"), Some(1))
+    );
+    assert_eq!(
+        p["view"]["changes"][0]["after"]["start"],
+        "2026-12-15T19:00"
+    );
+    let id = p["id"].as_i64().unwrap();
+    let (_, still) = h2
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2026-12-15&to=2026-12-15",
+            None,
+        )
+        .await;
+    assert_eq!(still["events"][0]["start"], "2026-12-15T07:30");
+    let (status, approved) = h2
+        .authed("POST", &format!("/v1/proposals/{id}/approve"), None)
+        .await;
+    assert_eq!(
+        (status, approved["status"].as_str()),
+        (StatusCode::OK, Some("applied")),
+        "{approved}"
+    );
+    let (_, moved) = h2
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2026-12-17&to=2026-12-17",
+            None,
+        )
+        .await;
+    assert_eq!(moved["events"][0]["start"], "2026-12-17T19:00");
+    let record = approved["record_id"].as_i64().unwrap();
+    // Its id is apart from the finance vault's: an older app undoing it there finds nothing.
+    assert!(record > 1_000_000_000);
+    let (status, _) = h2
+        .authed(
+            "POST",
+            &format!("/v1/finance/records/{record}/revert"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = h2
+        .authed(
+            "POST",
+            &format!("/v1/calendar/records/{record}/revert"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, back) = h2
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2026-12-17&to=2026-12-17",
+            None,
+        )
+        .await;
+    assert_eq!(back["events"][0]["start"], "2026-12-17T07:30");
+    let (_, after) = h2.authed("GET", &format!("/v1/proposals/{id}"), None).await;
+    assert_eq!(after["status"], "reverted");
+
+    // Removing a calendar takes its events.
+    let climbing = imported["calendar"]["id"].as_i64().unwrap();
+    let (status, _) = h2
+        .authed(
+            "DELETE",
+            &format!("/v1/calendar/calendars/{climbing}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, cals) = h2.authed("GET", "/v1/calendar/calendars", None).await;
+    // The one made here, and Personal, which every calendar vault starts with.
+    let names: Vec<&str> = cals
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"Personal"));
+}
+
 /// In the main chat Nuo schedules a check for itself; when it is due, the
 /// scheduler runs it as a turn there, started by the check's note, and the
 /// app sees the turn as the check's, marked unread until read. Side chats
@@ -3336,10 +3541,8 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
             .content
             .clone()
             .unwrap();
-        assert!(
-            note.starts_with("[System: A check you scheduled on"),
-            "{note}"
-        );
+        // After a note of the new date, if the zone change crossed midnight.
+        assert!(note.contains("[System: A check you scheduled on"), "{note}");
         assert!(
             note.contains("\"See if AAPL fell below 180; the user wants to know\""),
             "{note}"
@@ -3383,7 +3586,7 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
                 "Weekly spending look",
                 Some(nuo_server::checks::Repeat::Weekly),
                 now,
-                Zone::Server,
+                Zone::default(),
             )
             .map_err(|e| {
                 nuo_server::vault::VaultError::Db(match e {
