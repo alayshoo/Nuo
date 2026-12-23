@@ -224,7 +224,6 @@ private fun Shell(
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var memoriesOpen by rememberSaveable { mutableStateOf(false) }
-    var checksOpen by rememberSaveable { mutableStateOf(false) }
     var skillsOpen by rememberSaveable { mutableStateOf(false) }
     // A proposal under review beside the chat, which slides left to make room: the menu's mirror.
     var reviewing by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -291,6 +290,9 @@ private fun Shell(
     // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
     var openCount by rememberSaveable { mutableIntStateOf(0) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
+    // Nuo's own side, on the right: the menu's mirror.
+    val side = remember { Animatable(0f) }
+    var sideOpen by rememberSaveable { mutableStateOf(false) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -334,7 +336,22 @@ private fun Shell(
     }
 
     // Back from any other tab returns to the chat before leaving the app.
-    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen) { current = Destination.Nuo }
+    BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen && !sideOpen) { current = Destination.Nuo }
+
+    fun setSide(open: Boolean, velocity: Float = 0f) {
+        if (open && !sideOpen) session.chats.refreshChecks()
+        sideOpen = open
+        scope.launch { side.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
+    }
+    PredictiveBackHandler(enabled = sideOpen) { progress ->
+        try {
+            progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }
+            setSide(false)
+        } catch (e: CancellationException) {
+            setSide(true)
+            throw e
+        }
+    }
 
     // Predictive back: the menu leans towards closed as the gesture runs.
     PredictiveBackHandler(enabled = menuOpen) { progress ->
@@ -350,7 +367,7 @@ private fun Shell(
     // The dock surface dims as the menu opens: to pure black in dark mode, to a warm sand in light.
     val base = MaterialTheme.colorScheme.surfaceDim
     val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
-    val progress = { maxOf(menu.value, review.value).coerceIn(0f, 1f) }
+    val progress = { maxOf(menu.value, review.value, side.value).coerceIn(0f, 1f) }
 
     // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -388,6 +405,19 @@ private fun Shell(
                 },
             )
 
+            val sideDrag = rememberDraggableState { delta ->
+                scope.launch { side.snapTo((side.value - delta / travelPx).coerceIn(0f, 1f)) }
+            }
+            val sideDragModifier = Modifier.draggable(
+                state = sideDrag,
+                orientation = Orientation.Horizontal,
+                enabled = sideOpen,
+                onDragStopped = { velocity ->
+                    val v = -velocity / travelPx
+                    setSide(if (abs(v) > 1.5f) v > 0 else side.value > 0.5f, v)
+                },
+            )
+
             val reviewDrag = rememberDraggableState { delta ->
                 scope.launch { review.snapTo((review.value - delta / reviewPx).coerceIn(0f, 1f)) }
             }
@@ -408,12 +438,13 @@ private fun Shell(
                     .fillMaxSize()
                     .graphicsLayer {
                         val r = review.value
-                        val f = maxOf(menu.value, r)
+                        val sv = side.value
+                        val f = maxOf(menu.value, r, sv)
                         val scale = 1f - (1f - openScale) * f
                         scaleX = scale
                         scaleY = scale
-                        transformOrigin = if (r > 0f) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)
-                        translationX = menu.value * travelPx - r * reviewPx
+                        transformOrigin = if (r > 0f || sv > 0f) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)
+                        translationX = menu.value * travelPx - r * reviewPx - sv * travelPx
                         // Radii are in unscaled pixels; divide so they land at their nominal size.
                         val top = cornerPx * progress() / scale
                         val bottom = cornerPx / scale
@@ -438,6 +469,7 @@ private fun Shell(
                         // Names for the model under each answer; fetched once a run.
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
+                        androidx.compose.runtime.LaunchedEffect(session.chats.checksSupported) { if (session.chats.checksSupported == null) session.chats.refreshChecks() }
                         ChatScreen(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
                             onReview = { setReview(it.id) },
@@ -445,7 +477,8 @@ private fun Shell(
                             // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
                             dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
                             voiceInput = voiceInput,
-                            onChecks = { checksOpen = true },
+                            // Shown once the server turns out to have checks.
+                            onChecks = if (session.chats.checksSupported == true) ({ setSide(true) }) else null,
                         )
                     },
                     calendar = {
@@ -578,14 +611,6 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.MemoriesScreen(session.chats, onBack = { memoriesOpen = false })
                 }
-                // And the checks Nuo has waiting.
-                androidx.compose.animation.AnimatedVisibility(
-                    checksOpen,
-                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
-                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
-                ) {
-                    com.alayshoo.nuo.ui.chat.ChecksScreen(session.chats, onBack = { checksOpen = false })
-                }
                 // And the user's skills.
                 androidx.compose.animation.AnimatedVisibility(
                     skillsOpen,
@@ -609,6 +634,15 @@ private fun Shell(
                             .fillMaxSize()
                             .then(reviewDragModifier)
                             .pointerInput(Unit) { detectTapGestures { setReview(null) } },
+                    )
+                }
+                if (sideOpen) {
+                    // The strip of chat beside Nuo's side: tapping or dragging it closes it.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(sideDragModifier)
+                            .pointerInput(Unit) { detectTapGestures { setSide(false) } },
                     )
                 }
                 if (menuOpen) {
@@ -639,6 +673,19 @@ private fun Shell(
                             .then(reviewDragModifier),
                     )
                 }
+            }
+
+            // Nuo's side: on the right edge, as wide and tall as the menu.
+            if (side.value > 0f || sideOpen) {
+                NuoPanel(
+                    session.chats, onClose = { setSide(false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .width(menuWidth)
+                        .fillMaxHeight(openScale)
+                        .graphicsLayer { translationX = ((1f - side.value) * travelPx).coerceAtLeast(0f) }
+                        .then(sideDragModifier),
+                )
             }
 
             // The menu: on the left edge, as tall as the inset sheet and level with it.
@@ -690,8 +737,6 @@ private fun Shell(
                         onRename = chats::rename,
                         onDelete = chats::delete,
                         onMemories = { memoriesOpen = true; setMenu(false) },
-                        // Not on a server from before checks.
-                        onChecks = if (chats.checksSupported == true) ({ checksOpen = true; setMenu(false) }) else null,
                         onSkills = { skillsOpen = true; setMenu(false) },
                         notice = chats.notice,
                         modifier = drawerModifier,
@@ -703,7 +748,7 @@ private fun Shell(
         if (!keyboardUp) {
             Dock(
                 selected = current,
-                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false) },
+                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false); if (sideOpen) setSide(false) },
                 onLongPress = {
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {

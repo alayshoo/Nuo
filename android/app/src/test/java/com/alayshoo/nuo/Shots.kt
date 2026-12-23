@@ -114,7 +114,7 @@ class Shots {
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
-        "checks_chat", "checks_chat_dark", "checks_chip", "checks_page", "checks_page_dark", "checks_cancel", "checks_cancelled", "checks_menu_unread", "checks_badge",
+        "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -287,21 +287,25 @@ class Shots {
         compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 300f, endY = top + 900f, durationMillis = 300) }
         advance(1_500)
         save("checks_chip")
+        // The chip opens Nuo's side, on the right.
         compose.onAllNodesWithTag("check-change", useUnmergedTree = true)[0].performClick()
         advance(2_000)
-        save("checks_page")
+        save("checks_panel")
+        compose.onNodeWithContentDescription("Close").performClick()
+        advance(1_500)
+        // So does the button at the top.
         dark = true
-        advance(1_000)
-        save("checks_page_dark")
+        compose.onNodeWithContentDescription("Nuo's checks").performClick()
+        advance(2_000)
+        save("checks_panel_dark")
         dark = false
         advance(1_000)
         compose.onNodeWithText("Ask how the nights went without coffee after lunch").performClick()
         advance(800)
-        save("checks_cancel")
         compose.onNodeWithText("Cancel check").performClick()
         advance(1_500)
         save("checks_cancelled")
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
         advance(1_500)
         // Another chat open, and a check writes in the main chat meanwhile.
         compose.onNodeWithContentDescription("Menu").performClick()

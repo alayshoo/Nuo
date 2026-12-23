@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.ui.chat
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,23 +7,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,11 +41,6 @@ import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.Check
 import com.alayshoo.nuo.server.Chats
 import com.alayshoo.nuo.server.ChecksState
-import com.alayshoo.nuo.ui.components.NuoTopBar
-import com.alayshoo.nuo.ui.components.TopBarBottom
-import com.alayshoo.nuo.ui.finance.Card
-import com.alayshoo.nuo.ui.finance.IconBadge
-import com.alayshoo.nuo.ui.finance.Intro
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -124,41 +114,46 @@ internal fun CheckChip(change: CheckChange, onClick: () -> Unit) {
 }
 
 /**
- * The checks Nuo has waiting: what each will do and when, soonest first.
+ * The checks in Nuo's sidebar: what each will do and when, soonest first.
  * Tapping one offers to cancel it.
  */
 @Composable
-fun ChecksScreen(chats: Chats, onBack: () -> Unit, modifier: Modifier = Modifier, today: LocalDate = LocalDate.now()) {
-    LaunchedEffect(Unit) { chats.refreshChecks() }
-    BackHandler(onBack = onBack)
+internal fun ChecksSection(chats: Chats, today: LocalDate = LocalDate.now()) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var problem by remember { mutableStateOf<String?>(null) }
-    Box(modifier.fillMaxSize().background(colors.surface)) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = TopBarBottom, bottom = 24.dp).testTag("checks"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Intro("Things Nuo set itself to look at later. When one is due, Nuo does it and writes to you in the main chat. Ask Nuo there to set or change one.")
-            problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp)) }
-            when (val s = chats.checks) {
-                ChecksState.Loading -> Intro("Loading checks")
-                is ChecksState.Failed -> Text(s.message, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp))
-                is ChecksState.Loaded -> {
-                    if (s.checks.isEmpty()) Intro("Nothing waiting.")
-                    else Card {
-                        s.checks.forEach { c ->
-                            CheckRow(c, today, onCancel = {
-                                problem = null
-                                scope.launch { chats.cancelCheck(c.id).onFailure { e -> problem = "Couldn't cancel that check. ${com.alayshoo.nuo.server.Session.describe(e)}" } }
-                            })
-                        }
-                    }
+    Column(Modifier.fillMaxWidth().testTag("checks")) {
+        Text(
+            "Checks", style = com.alayshoo.nuo.ui.shell.GroupLabelStyle, color = colors.primary,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+        )
+        Text(
+            "Nuo looks at these later and writes to you in the main chat.",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+        )
+        problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        when (val s = chats.checks) {
+            ChecksState.Loading -> Empty("Loading checks")
+            is ChecksState.Failed -> Text(s.message, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            is ChecksState.Loaded ->
+                if (s.checks.isEmpty()) Empty("Nothing waiting. Ask Nuo to look at something later and it shows here.")
+                else s.checks.forEach { c ->
+                    CheckRow(c, today, onCancel = {
+                        problem = null
+                        scope.launch { chats.cancelCheck(c.id).onFailure { e -> problem = "Couldn't cancel that check. ${com.alayshoo.nuo.server.Session.describe(e)}" } }
+                    })
                 }
-            }
         }
-        NuoTopBar(title = "Checks", onOpenMenu = onBack, icon = R.drawable.ic_back, iconDescription = "Back")
     }
+}
+
+@Composable
+private fun Empty(text: String) {
+    Text(
+        text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -168,17 +163,21 @@ private fun CheckRow(c: Check, today: LocalDate, onCancel: () -> Unit) {
     val next = LocalDateTime.ofInstant(Instant.ofEpochMilli(c.dueAt), ZoneId.systemDefault())
     Box {
         Row(
-            Modifier.fillMaxWidth().clickable(onClickLabel = "Cancel it") { menu = true }.padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (menu) colors.surfaceContainer else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable(onClickLabel = "Cancel it") { menu = true }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            IconBadge(if (c.repeat != null) R.drawable.ic_repeat else R.drawable.ic_bell, 36.dp)
-            Spacer(Modifier.width(14.dp))
+            Icon(
+                painterResource(if (c.repeat != null) R.drawable.ic_repeat else R.drawable.ic_bell), null,
+                tint = colors.onSecondaryContainer, modifier = Modifier.padding(top = 2.dp).size(18.dp),
+            )
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    c.what,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                )
+                Text(c.what, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     listOfNotNull(checkTime(next, today), repeatLabel(c.repeat)).joinToString(", "),

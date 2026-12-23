@@ -86,7 +86,7 @@ private val BottomCorner = ListInset + RowHeight / 2
 private val MenuShape = RoundedCornerShape(topEnd = TopCorner, bottomEnd = BottomCorner)
 
 /** "Today", "Yesterday"…: the titles' face, Poppins, at a small size in ink teal. */
-private val GroupLabelStyle = TextStyle(
+internal val GroupLabelStyle = TextStyle(
     fontFamily = Poppins,
     fontWeight = FontWeight.SemiBold,
     fontSize = 13.sp,
@@ -117,8 +117,6 @@ fun ChatDrawer(
     onMemories: () -> Unit = {},
     /** Opens the user's skills. */
     onSkills: () -> Unit = {},
-    /** Opens the checks Nuo has waiting; null on a server without them. */
-    onChecks: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
@@ -143,12 +141,10 @@ fun ChatDrawer(
         }
         Row(
             Modifier.padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (onChecks != null) 6.dp else 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // The longer label gets the room it needs once there are three.
-            KeptRow(R.drawable.ic_brain, "Memories", onMemories, Modifier.weight(if (onChecks != null) 1.25f else 1f))
+            KeptRow(R.drawable.ic_brain, "Memories", onMemories, Modifier.weight(1f))
             KeptRow(R.drawable.ic_skill, "Skills", onSkills, Modifier.weight(1f))
-            if (onChecks != null) KeptRow(R.drawable.ic_bell, "Checks", onChecks, Modifier.weight(1f))
         }
 
         LazyColumn(
@@ -256,16 +252,15 @@ private fun KeptRow(icon: Int, label: String, onClick: () -> Unit, modifier: Mod
             .clip(CircleShape)
             .background(colors.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(start = 14.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(painterResource(icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(6.dp))
+        Icon(painterResource(icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
             label,
-            style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp),
-            color = colors.onSurface, maxLines = 1, softWrap = false,
+            style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
+            color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false,
         )
     }
 }

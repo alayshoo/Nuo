@@ -102,8 +102,8 @@ fun ChatScreen(
     dictation: Boolean? = null,
     /** The microphone; the phone's own unless one is given (screenshots). */
     voiceInput: VoiceInput? = null,
-    /** Opens the checks Nuo has waiting. */
-    onChecks: () -> Unit = {},
+    /** Opens Nuo's side panel, with its checks; null on a server without them. */
+    onChecks: (() -> Unit)? = null,
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
@@ -259,7 +259,7 @@ fun ChatScreen(
                             onMemory = { memoryShown = it },
                             onSkill = { skillShown = it },
                             onProposal = onReview,
-                            onChecks = onChecks,
+                            onChecks = onChecks ?: {},
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -285,6 +285,13 @@ fun ChatScreen(
             onOpenMenu = onOpenMenu,
             // Nuo wrote in the main chat on its own, and it isn't this one.
             badge = chats.mainUnread,
+            actions = {
+                if (onChecks != null) {
+                    com.alayshoo.nuo.ui.components.NuoIconButton(
+                        icon = com.alayshoo.nuo.R.drawable.ic_tab_nuo, contentDescription = "Nuo's checks", onClick = onChecks,
+                    )
+                }
+            },
         )
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
