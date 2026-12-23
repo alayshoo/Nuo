@@ -238,6 +238,16 @@ pub fn active(conn: &Connection) -> rusqlite::Result<Vec<Check>> {
     .collect()
 }
 
+/// The checks that ran turns in conversation `id`, finished ones included,
+/// so the app can say what each turn was for.
+pub fn ran_in(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Check>> {
+    conn.prepare(&format!(
+        "{SELECT} WHERE id IN (SELECT check_id FROM turns WHERE conversation_id = ?1) ORDER BY id"
+    ))?
+    .query_map([id], row)?
+    .collect()
+}
+
 /// Those due by `now`, soonest first.
 pub fn due(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Check>> {
     conn.prepare(&format!(

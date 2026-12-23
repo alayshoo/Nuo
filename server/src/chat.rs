@@ -922,6 +922,9 @@ pub struct Conversation {
     /// Times its start was summarized, oldest first: the model sees the
     /// latest summary and the messages after its `through_message_id`.
     pub compactions: Vec<crate::compaction::Compaction>,
+    /// The scheduled checks its turns ran (each turn's `check_id`), finished
+    /// ones included: what each was for.
+    pub checks: Vec<crate::checks::Check>,
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
@@ -1018,6 +1021,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         proposals: crate::proposals::of_conversation(conn, id)?,
         memory_changes: crate::memory::changes_in_conversation(conn, id)?,
         skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
+        checks: crate::checks::ran_in(conn, id)?,
         compactions: crate::compaction::of_conversation(conn, id)?,
     }))
 }

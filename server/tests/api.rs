@@ -3558,6 +3558,12 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
     let turns = main["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["check_id"], 1);
+    // The check it ran, though it's done, says what the turn was for.
+    assert_eq!(main["checks"][0]["id"], 1);
+    assert_eq!(
+        main["checks"][0]["what"],
+        "See if AAPL fell below 180; the user wants to know"
+    );
     assert_eq!(turns[0].get("check_id"), None);
     let last = main["messages"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["content"], "AAPL is at 175, below your 180.");
