@@ -428,7 +428,8 @@ class Shots {
             advance(500)
             compose.onNodeWithTag("copy-message").assertDoesNotExist()
             org.junit.Assert.assertEquals(question, clip())
-            org.junit.Assert.assertTrue(clipboard.primaryClipDescription!!.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
+            // Not marked sensitive: the system would hide it in its preview, like a password.
+            org.junit.Assert.assertNotEquals(true, clipboard.primaryClipDescription!!.extras?.getBoolean("android.content.extra.IS_SENSITIVE"))
             compose.onNodeWithContentDescription("Copy answer").performClick()
             advance(300)
             save("copy_${theme}_copied")
