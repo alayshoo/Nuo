@@ -32,6 +32,8 @@ pub fn register(tools: &mut super::tools::Registry) {
 const MAX_SHOWN: usize = 400;
 /// Events a search returns.
 const MAX_FOUND: usize = 50;
+/// Skipped starts given for one event.
+const MAX_SKIPPED: usize = 50;
 
 fn unavailable() -> ToolError {
     ToolError::Failed("the calendar isn't available right now".into())
@@ -169,7 +171,7 @@ impl Tool for CalendarQuery {
                 let mut told = std::collections::HashSet::new();
                 out["events"] = found
                     .iter()
-                    .map(|o| occurrence_json(o, told.insert(o.id)))
+                    .map(|o| occurrence_json(o, told.insert(o.id).then_some((from, to))))
                     .collect();
                 Ok(out)
             })
@@ -186,16 +188,35 @@ fn compact(mut v: Value) -> Value {
     v
 }
 
-/// `with_skipped`: the starts its event skips too, said once per event as they can be many.
-fn occurrence_json(o: &calendar::Occurrence, with_skipped: bool) -> Value {
+/// The latest starts an event skips, up to `MAX_SKIPPED`: an old series can have hundreds.
+fn latest_skipped(starts: impl Iterator<Item = String>) -> Vec<String> {
+    let mut s: Vec<String> = starts.collect();
+    s.sort_unstable();
+    s.split_off(s.len().saturating_sub(MAX_SKIPPED))
+}
+
+/// `skipped_in`: the starts its event skips between two days too, said once per event.
+fn occurrence_json(
+    o: &calendar::Occurrence,
+    skipped_in: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+) -> Value {
+    let skipped = skipped_in.map(|(from, to)| {
+        let (from, to) = (calendar::fmt_day(from), calendar::fmt_day(to));
+        latest_skipped(
+            o.exdates
+                .iter()
+                .filter(|s| s.get(..10).is_some_and(|d| d >= &from[..] && d <= &to[..]))
+                .cloned(),
+        )
+    });
     compact(json!({
         "id": o.id, "calendar": o.calendar, "title": o.title, "task": o.task, "done": o.done,
         "all_day": o.all_day, "start": o.start, "end": o.end, "zone": o.zone, "place": o.place,
         "tint": o.tint, "notes": o.notes, "reminders": o.reminders,
         "repeats": o.rule.as_ref().map(|r| r.describe()),
         "first_start": o.first_start, "read_only": o.read_only,
-        "skipped": if with_skipped { o.exdates.as_slice() } else { &[] },
-        "occurrence_of": o.recurrence_of, "moved_from": o.recurrence_id,
+        "skipped": skipped,
+        "occurrence_of": o.recurrence_of, "moved_from": o.recurrence_of.and(o.recurrence_id.as_ref()),
     }))
 }
 
@@ -205,8 +226,8 @@ fn event_json(e: &calendar::Event, read_only: bool) -> Value {
         "all_day": e.all_day, "start": e.start, "end": e.end, "zone": e.zone, "place": e.place,
         "tint": e.tint, "notes": e.notes, "reminders": e.reminders,
         "repeats": e.rule.as_ref().map(|r| r.describe()),
-        "read_only": read_only, "skipped": e.exdates,
-        "occurrence_of": e.recurrence_of, "moved_from": e.recurrence_id,
+        "read_only": read_only, "skipped": latest_skipped(e.exdates.iter().cloned()),
+        "occurrence_of": e.recurrence_of, "moved_from": e.recurrence_of.and(e.recurrence_id.as_ref()),
     }))
 }
 
@@ -231,13 +252,6 @@ impl Tool for ProposeCalendarChanges {
     }
 
     fn parameters(&self) -> Value {
-        // Null too: a schema enforced to the letter would refuse it otherwise.
-        let tints: Vec<Option<&str>> = calendar::TINTS
-            .iter()
-            .copied()
-            .map(Some)
-            .chain([None])
-            .collect();
         let event = json!({
             "type": "object",
             "properties": {
@@ -249,7 +263,7 @@ impl Tool for ProposeCalendarChanges {
                 "zone": {"type": ["string", "null"], "description": "IANA time zone the times are in, when not the user's own."},
                 "task": {"type": "boolean", "description": "A task, to tick off, rather than an event."},
                 "done": {"type": "boolean"},
-                "tint": {"type": ["string", "null"], "enum": tints, "description": "Its own colour; left out of a new event, or null, the calendar's."},
+                "tint": {"type": ["string", "null"], "enum": calendar::TINTS, "description": "Its own colour; left out of a new event, or null, the calendar's."},
                 "place": {"type": ["string", "null"]},
                 "notes": {"type": ["string", "null"]},
                 "reminders": {"type": "array", "items": {"type": "integer"}, "description": "Minutes before the start to remind."},
@@ -287,7 +301,7 @@ impl Tool for ProposeCalendarChanges {
                         "required": ["op"],
                         "additionalProperties": false
                     },
-                    "description": "create: {op, event}; update: {op, id, set} with only what changes; delete: {op, id}. Changing or deleting a repeating event changes every occurrence."
+                    "description": "create: {op, event}; update: {op, id, set} with only what changes; delete: {op, id}. Changing a repeating event changes every occurrence but those moved on their own (occurrence_of); deleting it deletes them too."
                 }
             },
             "required": ["summary", "changes"],
@@ -359,7 +373,7 @@ mod tests {
     #[test]
     fn the_schema_names_every_tint() {
         let p = ProposeCalendarChanges.parameters();
-        assert_eq!(p["properties"]["changes"]["items"]["properties"]["event"]["properties"]["tint"]["enum"].as_array().unwrap().len(), calendar::TINTS.len() + 1);
+        assert_eq!(p["properties"]["changes"]["items"]["properties"]["event"]["properties"]["tint"]["enum"].as_array().unwrap().len(), calendar::TINTS.len());
     }
 
     #[test]
@@ -379,7 +393,7 @@ mod tests {
         .unwrap();
         let moved = calendar::create_event(&c, input(cal, "Gym", "2026-12-16T19:00"), 1).unwrap();
         c.execute(
-            "UPDATE events SET exdates = '[\"2026-12-15T07:30\"]' WHERE id = ?1",
+            "UPDATE events SET exdates = '[\"2026-12-15T07:30\", \"2026-12-20T07:30\"]' WHERE id = ?1",
             [gym.id],
         )
         .unwrap();
@@ -389,18 +403,13 @@ mod tests {
         )
         .unwrap();
         let day = |s| calendar::parse_day(s).unwrap();
-        let found = calendar::occurrences(
-            &c,
-            day("2026-12-14"),
-            day("2026-12-17"),
-            chrono_tz::Europe::Lisbon,
-            &[],
-        )
-        .unwrap();
+        let range = (day("2026-12-14"), day("2026-12-17"));
+        let found =
+            calendar::occurrences(&c, range.0, range.1, chrono_tz::Europe::Lisbon, &[]).unwrap();
         let mut told = std::collections::HashSet::new();
         let got: Vec<Value> = found
             .iter()
-            .map(|o| occurrence_json(o, told.insert(o.id)))
+            .map(|o| occurrence_json(o, told.insert(o.id).then_some(range)))
             .collect();
         assert_eq!(got.len(), 3);
         assert_eq!(got[0]["tint"], "teal");
@@ -419,7 +428,11 @@ mod tests {
             (&e["tint"], &e["read_only"]),
             (&json!("teal"), &json!(true))
         );
-        assert_eq!(e["skipped"], json!(["2026-12-15T07:30"]));
+        // A search has no range: the latest are given.
+        assert_eq!(
+            e["skipped"],
+            json!(["2026-12-15T07:30", "2026-12-20T07:30"])
+        );
         let e = event_json(&calendar::event(&c, moved.id).unwrap(), false);
         assert_eq!(e["occurrence_of"], gym.id);
     }
