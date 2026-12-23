@@ -48,7 +48,8 @@ class ChatsTest {
         /** Turns each chat has that the person hasn't seen, and the chats marked read. */
         val unread = mutableMapOf<Long, Int>()
         val read = mutableListOf<Long>()
-        override suspend fun markRead(id: Long) { read += id; unread.remove(id) }
+        override suspend fun markRead(id: Long, through: Long?) { read += id; readThrough += through; unread.remove(id) }
+        val readThrough = mutableListOf<Long?>()
         /** The checks waiting; null is a server from before checks. */
         var waiting: MutableList<Check>? = mutableListOf()
         override suspend fun checks(): List<Check> = waiting?.toList() ?: throw ServerError(404, "http_404", null)
@@ -461,5 +462,7 @@ class ChatsTest {
         chats.openMain(); settle()
         assertFalse(chats.mainUnread)
         assertEquals(listOf(main), fake.read)
+        // Read up to the last turn shown: one a check writes after it stays unread on the server.
+        assertEquals(listOf(fake.convos.getValue(main).exchanges.lastOrNull()?.turnId), fake.readThrough)
     }
 }

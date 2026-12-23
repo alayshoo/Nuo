@@ -379,8 +379,8 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     /** What checks wrote in conversation [id] is read now. */
-    suspend fun markRead(id: Long) {
-        request("POST", "/v1/conversations/$id/read")
+    suspend fun markRead(id: Long, through: Long?) {
+        request("POST", "/v1/conversations/$id/read" + (through?.let { "?through=$it" } ?: ""))
     }
 
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */

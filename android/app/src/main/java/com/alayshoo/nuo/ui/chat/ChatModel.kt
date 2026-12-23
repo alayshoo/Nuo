@@ -193,6 +193,7 @@ private fun working(live: Live?, key: String): Turn.Nuo {
     val running = rounds.flatMap { it.tools }.lastOrNull { !it.done }
     val activity = when {
         live?.compacting == true -> "Waiting for the summary of earlier messages"
+        live?.checkRunning == true -> "Finishing a check first"
         running?.tool == WEB_SEARCH -> "Searching the web"
         running?.tool == READ_FILE -> fileArg(running.arguments)?.let { "Reading $it" } ?: "Reading a file"
         running?.tool == "schedule_check" -> "Scheduling a check"

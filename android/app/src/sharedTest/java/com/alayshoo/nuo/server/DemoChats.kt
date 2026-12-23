@@ -330,7 +330,7 @@ class DemoChats(
         conversations[MAIN_ID]?.let { conversations[MAIN_ID] = it.copy(unread = it.unread + 1) }
     }
 
-    override suspend fun markRead(id: Long) {
+    override suspend fun markRead(id: Long, through: Long?) {
         summaries.replaceAll { if (it.id == id) it.copy(unread = 0) else it }
         conversations[id]?.let { conversations[id] = it.copy(unread = 0) }
     }

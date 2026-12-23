@@ -23,7 +23,7 @@ interface ChatBackend {
     suspend fun checks(): List<Check> = throw ServerError(404, "not_found", null)
     suspend fun cancelCheck(id: Long): Unit = throw ServerError(404, "check_not_found", null)
     /** What checks wrote in conversation [id] is read now. */
-    suspend fun markRead(id: Long) {}
+    suspend fun markRead(id: Long, through: Long?) {}
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -127,11 +127,14 @@ data class Live(
     val rounds: List<LiveRound> = emptyList(),
     /** The message waits while the start of its conversation is summarized. */
     val compacting: Boolean = false,
+    /** The message waits while a check Nuo scheduled runs in its conversation. */
+    val checkRunning: Boolean = false,
 ) {
     /** This, with [e] taken in. */
     fun with(e: TurnEvent): Live = when (e) {
         TurnEvent.Compacting -> copy(compacting = true)
-        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false)
+        TurnEvent.CheckRunning -> copy(checkRunning = true)
+        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false)
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
         is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
@@ -326,12 +329,13 @@ class Chats(
         if (written != null && !opening && pending == null) {
             quietly {
                 val c = backend.conversation(written.id)
+                // Read only what was fetched, and only if it's still what's on screen.
                 if (openId == written.id && !opening && pending == null) {
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
+                    read(written.id, c.exchanges.lastOrNull()?.turnId)
                 }
             }
-            read(written.id)
         }
         return chats
     }
@@ -355,7 +359,7 @@ class Chats(
             val c = backend.conversation(id)
             if (openId != id) return@launch
             if (c.main) mainId = c.id
-            if (c.unread > 0 || listsUnread(id)) read(id)
+            if (c.unread > 0 || listsUnread(id)) read(id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
@@ -393,7 +397,7 @@ class Chats(
             }
             mainId = c.id
             openId = c.id
-            if (c.unread > 0 || listsUnread(c.id)) read(c.id)
+            if (c.unread > 0 || listsUnread(c.id)) read(c.id, c.exchanges.lastOrNull()?.turnId)
             title = c.title
             exchanges = c.exchanges
             compactions = c.compactions
@@ -615,12 +619,12 @@ class Chats(
     private fun listsUnread(id: Long) = (list as? ChatListState.Loaded)?.chats?.any { it.id == id && it.unread > 0 } == true
 
     /** What checks wrote in [id] has been seen: the server and the menu are told. */
-    private fun read(id: Long) {
+    private fun read(id: Long, through: Long?) {
         (list as? ChatListState.Loaded)?.let { l ->
             if (l.chats.none { it.id == id && it.unread > 0 }) return@let
             list = ChatListState.Loaded(l.chats.map { if (it.id == id) it.copy(unread = 0) else it })
         }
-        launch { backend.markRead(id) }
+        launch { backend.markRead(id, through) }
     }
 
     fun refreshMemories() {
@@ -872,7 +876,7 @@ class Chats(
             val fresh = backend.conversations()
                 .filter { it.id !in p.known && it.createdAt >= p.sentAt - ClockSlackMs }
                 .sortedBy { it.createdAt }
-            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull()?.message == p.message }?.id
+            fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull { it.check == null }?.message == p.message }?.id
         } ?: return false
         val c = backend.conversation(id)
         answered(c, p) ?: return false
@@ -929,7 +933,7 @@ class Chats(
 
     /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
     private fun answered(c: Conversation, p: Pending): Exchange? =
-        c.exchanges.firstOrNull { it.turnId > p.after && it.message == p.message }
+        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.message == p.message }
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)

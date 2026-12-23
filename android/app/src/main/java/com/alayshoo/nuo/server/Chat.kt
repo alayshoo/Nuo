@@ -184,6 +184,8 @@ sealed interface TurnEvent {
     data class ToolEnd(val callId: String, val ok: Boolean, val error: String?, val result: String?) : TurnEvent
     /** The conversation's start is still being summarized: the turn starts once that is done. */
     data object Compacting : TurnEvent
+    /** A check Nuo scheduled is running in the conversation: the turn starts once it is done. */
+    data object CheckRunning : TurnEvent
 }
 
 /** Reads the server's chat JSON. Pure, so it can be tested without a server. */
@@ -345,6 +347,7 @@ object ChatJson {
                 TurnEvent.ToolEnd(o.str("call_id"), o.strOrNull("ok")?.toBoolean() ?: true, o.strOrNull("error"), o.strOrNull("result")),
             )
             "compacting" -> Line.Event(TurnEvent.Compacting)
+            "check_running" -> Line.Event(TurnEvent.CheckRunning)
             "done" -> o["turn"]?.let { Line.Done(it) } ?: Line.Nothing
             "error" -> {
                 val code = o.strOrNull("error") ?: "internal"

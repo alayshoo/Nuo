@@ -275,7 +275,11 @@ private fun Shell(
     androidx.compose.runtime.DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> health.refresh(java.time.Duration.ofMinutes(5))
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    health.refresh(java.time.Duration.ofMinutes(5))
+                    // A check may have written in the main chat meanwhile.
+                    if (session.chats.mainId != null) session.chats.refreshList()
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> { health.pause(); healthSync.pause() }
                 else -> {}
             }
@@ -291,8 +295,9 @@ private fun Shell(
     var openCount by rememberSaveable { mutableIntStateOf(0) }
     val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
     // Nuo's own side, on the right: the menu's mirror.
-    val side = remember { Animatable(0f) }
     var sideOpen by rememberSaveable { mutableStateOf(false) }
+    // Open after a rotation if it was open before.
+    val side = remember { Animatable(if (sideOpen) 1f else 0f) }
     var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -469,7 +474,15 @@ private fun Shell(
                         // Names for the model under each answer; fetched once a run.
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
-                        androidx.compose.runtime.LaunchedEffect(session.chats.checksSupported) { if (session.chats.checksSupported == null) session.chats.refreshChecks() }
+                        // Whether the server has checks: asked until it answers, then once a minute
+                        // the list, so a check that writes while the app is open shows up.
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            while (true) {
+                                if (session.chats.checksSupported == null) session.chats.refreshChecks()
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null) session.chats.refreshList()
+                                kotlinx.coroutines.delay(if (session.chats.checksSupported == null) 15_000 else 60_000)
+                            }
+                        }
                         ChatScreen(
                             session.chats, onOpenMenu = { setMenu(true) }, onOpenSettings = { settingsOpen = true },
                             onReview = { setReview(it.id) },

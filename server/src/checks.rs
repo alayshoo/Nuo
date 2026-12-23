@@ -54,6 +54,10 @@ pub const MIN_AHEAD: Duration = Duration::minutes(5);
 pub const MAX_AHEAD: Duration = Duration::days(366);
 /// A check whose run fails this many times in a row stops.
 pub const MAX_FAILURES: i64 = 3;
+
+/// Check runs in a day, across all checks: a check that schedules another
+/// each time it runs can't keep the model busy round the clock.
+pub const MAX_RUNS_A_DAY: i64 = 48;
 /// Running this much after it was due, its note says it is late.
 const LATE: Duration = Duration::minutes(10);
 /// How the model writes times, and how the app is shown them.
@@ -322,13 +326,13 @@ pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64, zone: Zone) -> ru
     match next {
         Some(due_at) => conn.execute(
             "UPDATE checks SET runs = runs + 1, last_run_at = ?2, failures = 0, due_at = ?3
-             WHERE id = ?1",
+             WHERE id = ?1 AND ended_at IS NULL",
             params![id, now, due_at],
         )?,
         None => conn.execute(
             "UPDATE checks SET runs = runs + 1, last_run_at = ?2, failures = 0,
                                ended_at = ?2, ended = 'done'
-             WHERE id = ?1",
+             WHERE id = ?1 AND ended_at IS NULL",
             params![id, now],
         )?,
     };
@@ -370,15 +374,34 @@ pub fn rezone(conn: &Connection, old: Zone, new: Zone) -> rusqlite::Result<usize
 }
 
 /// A check's run failed (the model errored, the vaults locked): it is tried
-/// again later, a little later each time, and stops after
-/// [`MAX_FAILURES`]. Returns whether it stopped.
-pub fn failed(conn: &Connection, id: i64, now: i64) -> rusqlite::Result<bool> {
+/// again later, a little later each time. After [`MAX_FAILURES`] a one-off
+/// stops; a repeating one gives up on this run and waits for its next time,
+/// so an outage doesn't end it for good. Returns whether it stopped.
+pub fn failed(conn: &Connection, id: i64, now: i64, zone: Zone) -> rusqlite::Result<bool> {
     conn.execute(
         "UPDATE checks SET failures = failures + 1,
                            due_at = ?2 + 600000 * (failures + 1)
          WHERE id = ?1 AND ended_at IS NULL",
         params![id, now],
     )?;
+    let found: Option<(String, Option<String>, i64)> = conn
+        .query_row(
+            "SELECT local_time, repeat, failures FROM checks WHERE id = ?1 AND ended_at IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((local_time, Some(repeat), failures)) = found
+        && failures >= MAX_FAILURES
+        && let Some(next) =
+            Repeat::parse(&repeat).and_then(|r| next_after(r, &local_time, now, zone))
+    {
+        conn.execute(
+            "UPDATE checks SET failures = 0, due_at = ?2 WHERE id = ?1",
+            params![id, next],
+        )?;
+        return Ok(false);
+    }
     Ok(conn.execute(
         "UPDATE checks SET ended_at = ?2, ended = 'failed'
          WHERE id = ?1 AND ended_at IS NULL AND failures >= ?3",
@@ -386,11 +409,29 @@ pub fn failed(conn: &Connection, id: i64, now: i64) -> rusqlite::Result<bool> {
     )? > 0)
 }
 
+/// How many check turns started since `since` (Unix ms), in all conversations.
+pub fn runs_since(conn: &Connection, since: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM turns WHERE check_id IS NOT NULL AND started_at >= ?1",
+        [since],
+        |r| r.get(0),
+    )
+}
+
 /// The user read the conversation: its checks' answers are no longer unread.
-pub fn mark_read(conn: &Connection, conversation_id: i64) -> rusqlite::Result<bool> {
+/// With `through`, the last turn the app showed, checks that wrote after it
+/// stay unread: the app hasn't fetched them yet.
+pub fn mark_read(
+    conn: &Connection,
+    conversation_id: i64,
+    through: Option<i64>,
+) -> rusqlite::Result<bool> {
     Ok(conn.execute(
-        "UPDATE conversations SET unread = 0 WHERE id = ?1",
-        [conversation_id],
+        "UPDATE conversations SET unread = CASE WHEN ?2 IS NULL THEN 0 ELSE
+             (SELECT COUNT(*) FROM turns
+              WHERE conversation_id = ?1 AND check_id IS NOT NULL AND id > ?2) END
+         WHERE id = ?1",
+        params![conversation_id, through],
     )? > 0)
 }
 
@@ -529,7 +570,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!((check_id, unread), (Some(once.id), 2));
-        assert!(mark_read(&c, 1).unwrap());
+        // Read up to the turn before the last check's: that one stays unread.
+        let last: i64 = c
+            .query_row(
+                "SELECT MAX(id) FROM turns WHERE check_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(mark_read(&c, 1, Some(last - 1)).unwrap());
+        let unread = |c: &Connection| -> i64 {
+            c.query_row("SELECT unread FROM conversations WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(unread(&c), 1);
+        assert!(mark_read(&c, 1, Some(last)).unwrap());
+        assert_eq!(unread(&c), 0);
         // Missed weeks (the vaults were locked) are skipped, not run in a row.
         ran(
             &c,
@@ -604,12 +662,49 @@ mod tests {
         let now = at("2026-12-22 10:00");
         let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now, Zone::default()).unwrap();
         let then = at("2026-12-22 11:00");
-        assert!(!failed(&c, check.id, then).unwrap());
+        assert!(!failed(&c, check.id, then, Zone::default()).unwrap());
         assert_eq!(get(&c, check.id).unwrap().unwrap().due_at, then + 600_000);
-        assert!(!failed(&c, check.id, then).unwrap());
+        assert!(!failed(&c, check.id, then, Zone::default()).unwrap());
         assert_eq!(get(&c, check.id).unwrap().unwrap().due_at, then + 1_200_000);
-        assert!(failed(&c, check.id, then).unwrap());
+        assert!(failed(&c, check.id, then, Zone::default()).unwrap());
         assert_eq!(get(&c, check.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_repeating_check_that_keeps_failing_waits_for_its_next_time() {
+        let c = db();
+        let now = at("2026-12-22 10:00");
+        let z = Zone::default();
+        let check = schedule(&c, 1, "2026-12-22 11:00", "x", Some(Repeat::Daily), now, z).unwrap();
+        let then = at("2026-12-22 11:00");
+        assert!(!failed(&c, check.id, then, z).unwrap());
+        assert!(!failed(&c, check.id, then, z).unwrap());
+        // The third failure gives up on today's run, not on the check.
+        assert!(!failed(&c, check.id, then, z).unwrap());
+        let left = get(&c, check.id).unwrap().unwrap();
+        assert_eq!(left.due_at, at("2026-12-23 11:00"));
+    }
+
+    #[test]
+    fn a_cancelled_check_that_ran_anyway_stays_cancelled() {
+        let c = db();
+        let now = at("2026-12-22 10:00");
+        let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now, Zone::default()).unwrap();
+        cancel(&c, check.id, now).unwrap();
+        ran(
+            &c,
+            check.id,
+            turn(&c),
+            at("2026-12-22 11:00"),
+            Zone::default(),
+        )
+        .unwrap();
+        let ended: String = c
+            .query_row("SELECT ended FROM checks WHERE id = ?1", [check.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(ended, "cancelled");
     }
 
     #[test]

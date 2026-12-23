@@ -73,6 +73,7 @@ class ChatJsonTest {
         // A server from before compaction doesn't say.
         assertTrue(!reply("").compacting)
         assertEquals(ChatJson.Line.Event(TurnEvent.Compacting), ChatJson.line("""{"type":"compacting"}"""))
+        assertEquals(ChatJson.Line.Event(TurnEvent.CheckRunning), ChatJson.line("""{"type":"check_running"}"""))
     }
 
     @Test fun readsAChatReplyWithItsFile() {
