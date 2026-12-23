@@ -94,12 +94,10 @@ import com.alayshoo.nuo.health.HealthModel
 import com.alayshoo.nuo.health.HealthSource
 import com.alayshoo.nuo.ui.health.DefaultHealthWidgets
 import com.alayshoo.nuo.ui.health.HealthDrawer
-import com.alayshoo.nuo.ui.calendar.CalendarSource
 import com.alayshoo.nuo.ui.calendar.CalendarTab
 import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.local
-import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
 import com.alayshoo.nuo.ui.health.HealthWidget
@@ -197,13 +195,31 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
-    val calendarEvents = rememberSaveable(
-        saver = androidx.compose.runtime.saveable.listSaver(
-            save = { ArrayList<CalEvent>(it) },
-            restore = { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) },
-        ),
-    ) { androidx.compose.runtime.mutableStateListOf(*DemoCalendar.events(today).toTypedArray()) }
-    var hiddenCalendars by rememberSaveable { mutableStateOf(emptySet<CalendarSource>()) }
+    // The calendars and events, from the server (or memory, for a demo); opened on today.
+    val calendars = session.calendar
+    val calendarList = calendars.calendars
+    androidx.compose.runtime.LaunchedEffect(calendars) { calendars.open(today, clock.millis()) }
+    var calendarsOpen by rememberSaveable { mutableStateOf(false) }
+    // The file picker for an .ics import: what it hands back is read here and given to whoever asked.
+    val pickContext = LocalContext.current
+    var onPicked by remember { mutableStateOf<((com.alayshoo.nuo.ui.calendar.PickedIcs?) -> Unit)?>(null) }
+    val icsPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val picked = uri?.let { u ->
+            runCatching {
+                val name = pickContext.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "calendar.ics"
+                // The server takes up to 10 MB: a bigger file reads as one with no events, not a phone out of memory.
+                val bytes = pickContext.contentResolver.openInputStream(u)?.use { it.readUpTo(MaxIcsBytes + 1) } ?: ByteArray(0)
+                val text = if (bytes.size > MaxIcsBytes) "" else bytes.decodeToString()
+                com.alayshoo.nuo.ui.calendar.PickedIcs(name, text)
+            }.getOrNull()
+        }
+        onPicked?.invoke(picked); onPicked = null
+    }
+    calendars.chooser = { done ->
+        onPicked = done
+        icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
+    }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -434,11 +450,13 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendarEvents.filter { it.source !in hiddenCalendars }.map { it.local(clock.zone) },
+                            events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
+                            calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onAdd = { e -> calendarEvents.indexOfFirst { it.id == e.id }.let { i -> if (i >= 0) calendarEvents[i] = e else calendarEvents += e } },
-                            onDelete = { gone -> calendarEvents.removeAll { it.id == gone.id } },
-                            onToggle = { t -> calendarEvents.indexOfFirst { it.id == t.id }.takeIf { it >= 0 }?.let { i -> calendarEvents[i] = calendarEvents[i].copy(done = !calendarEvents[i].done) } },
+                            onAdd = calendars::save,
+                            onDelete = calendars::delete,
+                            onToggle = calendars::toggle,
+                            onFocus = calendars::near,
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),
@@ -566,6 +584,14 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.SkillsScreen(session.chats, onBack = { skillsOpen = false })
                 }
+                // And the calendars, from the Calendar menu.
+                androidx.compose.animation.AnimatedVisibility(
+                    calendarsOpen,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false })
+                }
                 if (reviewing != null && (reviewOpen || review.value > 0f)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.
                     Box(
@@ -629,8 +655,10 @@ private fun Shell(
                     CalendarDrawer(
                         view = calendarView,
                         onView = { calendarView = it; setMenu(false) },
-                        hidden = hiddenCalendars,
-                        onToggle = { s -> hiddenCalendars = if (s in hiddenCalendars) hiddenCalendars - s else hiddenCalendars + s },
+                        calendars = calendarList,
+                        onToggle = calendars::toggleHidden,
+                        onManage = { calendarsOpen = true; setMenu(false) },
+                        notice = calendars.notice,
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {
@@ -719,3 +747,17 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     }
 }
 
+/** The largest .ics file the server imports. */
+private const val MaxIcsBytes = 10 * 1024 * 1024
+
+/** Up to [max] bytes of the stream (readNBytes needs Android 13). */
+private fun java.io.InputStream.readUpTo(max: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (out.size() < max) {
+        val n = read(buf, 0, minOf(buf.size, max - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}

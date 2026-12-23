@@ -173,17 +173,21 @@ fun CalendarTab(
     view: CalendarView,
     onView: (CalendarView) -> Unit,
     events: List<CalEvent>,
+    /** The calendars events are in, to name them and choose one. */
+    calendars: List<Cal>,
     onAdd: (CalEvent) -> Unit,
     onDelete: (CalEvent) -> Unit,
     /** A task ticked or unticked. */
     onToggle: (CalEvent) -> Unit,
     onOpenMenu: () -> Unit,
+    /** The day the views have moved to, so events around it can be fetched. */
+    onFocus: (LocalDate) -> Unit = {},
     today: LocalDate,
     now: LocalTime,
     /** The phone's time zone: new events start in it. */
     home: java.time.ZoneId,
     modifier: Modifier = Modifier,
-) {
+) = androidx.compose.runtime.CompositionLocalProvider(LocalCalendars provides calendars) {
     // Where a view opens; the views report back what they show, so switching keeps the place.
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     var focus by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
@@ -197,6 +201,7 @@ fun CalendarTab(
     var shownView by rememberSaveable { mutableStateOf(view) }
     if (shownView != view) { anchor = focus; shownView = view }
     val focused = LocalDate.ofEpochDay(focus)
+    androidx.compose.runtime.LaunchedEffect(focus) { onFocus(focused) }
     val shown = events.firstOrNull { it.id == opened }
 
     fun switchTo(v: CalendarView, at: LocalDate) {
@@ -244,7 +249,7 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDelete = { onDelete(it); opened = null }, onDismiss = { opened = null })
+        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
             onSave = { onAdd(it); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
@@ -432,12 +437,12 @@ internal fun BottomSheet(
 
 /**
  * An event or task, opened: what, when, where and which calendar, on the
- * card's own colour, so it reads as the card grown into a sheet. An event
- * is changed or deleted through the pencil; a task is also ticked here, and
- * deleted from here, since the small views can't tick it in place.
+ * card's own colour, so it reads as the card grown into a sheet. Both are
+ * changed or deleted through the pencil; a task is also ticked here, since
+ * the small views can't tick it in place.
  */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDelete: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDismiss: () -> Unit) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
@@ -462,10 +467,10 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                     Spacer(Modifier.height(4.dp))
                     Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = quiet)
                 }
-                Spacer(Modifier.width(8.dp))
-                // Edit, in a soft round button beside the title.
-                Box(
+                // Edit, in a soft round button beside the title; a link's events are only read, so they have none.
+                if (!LocalCalendars.current.of(e.calendar).readOnly) Box(
                     Modifier
+                        .padding(start = 8.dp)
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(veil)
@@ -488,14 +493,11 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
             }
             if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule), ink, quiet)
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it), ink, quiet) }
-            DetailRow(R.drawable.ic_cal_month, e.source.label, ink, quiet)
+            DetailRow(R.drawable.ic_cal_month, LocalCalendars.current.of(e.calendar).let { if (it.readOnly) "${it.name}  ·  from a link, read only" else it.name }, ink, quiet)
             e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
             if (e.task) {
                 Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CardPill("Delete", Modifier.weight(1f), fill = veil, text = ink) { onDelete(e) }
-                    CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.weight(1f), fill = ink, text = Color.White) { onToggle(e) }
-                }
+                CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.fillMaxWidth(), fill = ink, text = Color.White) { onToggle(e) }
             } else Spacer(Modifier.height(6.dp))
         }
     }

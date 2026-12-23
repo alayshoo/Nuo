@@ -1,0 +1,1391 @@
+//! Calendars and their events, in the calendar vault.
+//!
+//! A calendar is Nuo's own (made in the app, or filled from an .ics file),
+//! whose events the user and Nuo change, or a link's: an .ics address the
+//! server fetches every hour (`links`), whose events are only read.
+//!
+//! An event keeps its times as the user wrote them: a day for an all-day
+//! event (`2026-12-24`, the last day inclusive), a local time otherwise
+//! (`2026-12-24T19:30`) in its own time zone, or in the user's when it has
+//! none. Repeats are a rule (`recur`) expanded when events are read, minus
+//! the occurrences skipped (`exdates`) or moved (a row that overrides one).
+//! A task is an event that can be ticked off; its start is when it's due.
+
+pub mod changes;
+pub mod ics;
+pub mod links;
+pub mod recur;
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub use recur::Rule;
+
+/// Applied in order by the vault; never edit one that has shipped, add a new one.
+pub const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    // AUTOINCREMENT: a record names the calendar its events were in, so ids are never reused.
+    "CREATE TABLE calendars (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        tint TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('own', 'link')),
+        url TEXT,                   -- a link's address
+        etag TEXT,                  -- what the address answered last, to ask whether it changed
+        refreshed_at INTEGER,       -- ms: when a link was last fetched
+        error TEXT,                 -- why the last fetch failed
+        hidden INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    -- AUTOINCREMENT: a record names the events it changed, so ids are never reused.
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+        uid TEXT NOT NULL,          -- the iCalendar UID: from the file or link, or made here
+        title TEXT NOT NULL,
+        all_day INTEGER NOT NULL,
+        start TEXT NOT NULL,        -- YYYY-MM-DD, or YYYY-MM-DDTHH:MM in zone
+        end TEXT NOT NULL,          -- the same form; an all-day event's last day
+        zone TEXT,                  -- IANA; none: the user's own
+        task INTEGER NOT NULL DEFAULT 0,
+        done INTEGER NOT NULL DEFAULT 0,
+        tint TEXT,                  -- none: the calendar's
+        place TEXT,
+        notes TEXT,
+        reminders TEXT NOT NULL DEFAULT '[]',   -- JSON: minutes before
+        rule TEXT,                  -- JSON: recur::Rule
+        exdates TEXT NOT NULL DEFAULT '[]',     -- JSON: starts of skipped occurrences
+        recurrence_of INTEGER REFERENCES events(id) ON DELETE CASCADE,
+        recurrence_id TEXT,         -- the start of the occurrence this row replaces
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX events_calendar ON events(calendar_id);
+    CREATE INDEX events_uid ON events(calendar_id, uid);
+    CREATE INDEX events_start ON events(start);
+    -- Changes Nuo proposed and the user approved, to undo them.
+    CREATE TABLE records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        proposal_id INTEGER,
+        conversation_id INTEGER,
+        summary TEXT NOT NULL,
+        ops TEXT NOT NULL,          -- JSON: each event before and after
+        created_at INTEGER NOT NULL,
+        reverted_at INTEGER
+    );
+    CREATE INDEX records_proposal ON records(proposal_id)",
+    // A calendar to start with, so the first event, the user's or Nuo's, has somewhere to go.
+    // Records count from a billion, so their ids never meet the finance vault's: an app from
+    // before calendars sends every undo there.
+    "INSERT INTO calendars (name, tint, kind, position, created_at, updated_at)
+        VALUES ('Personal', 'pink', 'own', 1, CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT INTO sqlite_sequence (name, seq) VALUES ('records', 1000000000)",
+];
+
+/// The colours an event or calendar can be, as the app names them.
+pub const TINTS: &[&str] = &[
+    "pink", "teal", "lavender", "sage", "amber", "sky", "coral", "stone",
+];
+
+pub const MAX_NAME_CHARS: usize = 60;
+pub const MAX_TITLE_CHARS: usize = 300;
+pub const MAX_PLACE_CHARS: usize = 300;
+pub const MAX_NOTES_CHARS: usize = 8_000;
+pub const MAX_REMINDERS: usize = 10;
+/// Events read at once, however long the range.
+pub const MAX_OCCURRENCES: usize = 10_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CalendarError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("not found")]
+    NotFound,
+    /// The calendar is a link's: its events change where they come from.
+    #[error("{0}")]
+    ReadOnly(String),
+    #[error(transparent)]
+    Db(#[from] rusqlite::Error),
+}
+
+fn invalid(s: impl Into<String>) -> CalendarError {
+    CalendarError::Invalid(s.into())
+}
+
+/// A local time as stored: `2026-12-24T19:30`, seconds allowed.
+pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+}
+
+pub fn parse_day(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .ok()
+        .filter(|d| d.format("%Y-%m-%d").to_string() == s)
+}
+
+pub fn fmt_local(t: NaiveDateTime) -> String {
+    t.format("%Y-%m-%dT%H:%M").to_string()
+}
+
+pub fn fmt_day(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Calendar {
+    pub id: i64,
+    pub name: String,
+    pub tint: String,
+    /// `own` or `link`.
+    pub kind: String,
+    pub url: Option<String>,
+    pub refreshed_at: Option<i64>,
+    pub error: Option<String>,
+    pub hidden: bool,
+    /// How many events it holds (a repeating one counts once).
+    pub count: i64,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Event {
+    pub id: i64,
+    pub calendar: i64,
+    pub uid: String,
+    pub title: String,
+    pub all_day: bool,
+    pub start: String,
+    pub end: String,
+    pub zone: Option<String>,
+    pub task: bool,
+    pub done: bool,
+    pub tint: Option<String>,
+    pub place: Option<String>,
+    pub notes: Option<String>,
+    pub reminders: Vec<i64>,
+    pub rule: Option<Rule>,
+    #[serde(default)]
+    pub exdates: Vec<String>,
+    #[serde(default)]
+    pub recurrence_of: Option<i64>,
+    #[serde(default)]
+    pub recurrence_id: Option<String>,
+    pub updated_at: i64,
+}
+
+/// What an event is made from, by the app, an import, or Nuo.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventInput {
+    pub calendar: i64,
+    pub title: String,
+    #[serde(default)]
+    pub all_day: bool,
+    pub start: String,
+    /// Left out: an hour after the start (a task: its start); an all-day event's start day.
+    #[serde(default)]
+    pub end: Option<String>,
+    #[serde(default)]
+    pub zone: Option<String>,
+    #[serde(default)]
+    pub task: bool,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub tint: Option<String>,
+    #[serde(default)]
+    pub place: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub reminders: Vec<i64>,
+    #[serde(default)]
+    pub rule: Option<Rule>,
+}
+
+/// A change to an event: a field left out stays as it is; `null` clears it.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_day: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub zone: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tint: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub place: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub notes: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<Vec<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rule: Option<Option<Rule>>,
+}
+
+/// Tells a field set to `null` (Some(None)) from one left out (None).
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+impl EventPatch {
+    pub fn is_empty(&self) -> bool {
+        *self == EventPatch::default()
+    }
+
+    /// The event as it would be with the patch, as input for checking.
+    pub fn onto(&self, e: &Event) -> EventInput {
+        let all_day = self.all_day.unwrap_or(e.all_day);
+        let switched = all_day != e.all_day;
+        EventInput {
+            calendar: self.calendar.unwrap_or(e.calendar),
+            title: self.title.clone().unwrap_or_else(|| e.title.clone()),
+            all_day,
+            start: self
+                .start
+                .clone()
+                .unwrap_or_else(|| reshape(&e.start, all_day, switched, true)),
+            // A new start without an end keeps the length.
+            end: match (&self.end, &self.start) {
+                (Some(end), _) => Some(end.clone()),
+                (None, Some(start)) if !switched => keep_length(e, start),
+                _ => Some(reshape(&e.end, all_day, switched, false)),
+            },
+            zone: self.zone.clone().unwrap_or_else(|| e.zone.clone()),
+            task: self.task.unwrap_or(e.task),
+            done: self.done.unwrap_or(e.done),
+            tint: self.tint.clone().unwrap_or_else(|| e.tint.clone()),
+            place: self.place.clone().unwrap_or_else(|| e.place.clone()),
+            notes: self.notes.clone().unwrap_or_else(|| e.notes.clone()),
+            reminders: self
+                .reminders
+                .clone()
+                .unwrap_or_else(|| e.reminders.clone()),
+            rule: self.rule.clone().unwrap_or_else(|| e.rule.clone()),
+        }
+    }
+}
+
+/// A stored start or end in the other form when an event turns all-day or timed.
+fn reshape(s: &str, all_day: bool, switched: bool, start: bool) -> String {
+    if !switched {
+        return s.to_string();
+    }
+    if all_day {
+        s.get(..10).unwrap_or(s).to_string()
+    } else {
+        format!("{s}T{}", if start { "09:00" } else { "10:00" })
+    }
+}
+
+fn keep_length(e: &Event, start: &str) -> Option<String> {
+    if e.all_day {
+        let (a, b, s) = (parse_day(&e.start)?, parse_day(&e.end)?, parse_day(start)?);
+        Some(fmt_day(s + (b - a)))
+    } else {
+        let (a, b, s) = (
+            parse_local(&e.start)?,
+            parse_local(&e.end)?,
+            parse_local(start)?,
+        );
+        Some(fmt_local(s + (b - a)))
+    }
+}
+
+fn clean(s: Option<String>, max: usize, what: &str) -> Result<Option<String>, CalendarError> {
+    let s = s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if s.as_ref().is_some_and(|s| s.chars().count() > max) {
+        return Err(invalid(format!("{what}: up to {max} characters")));
+    }
+    Ok(s)
+}
+
+pub fn check_tint(t: &str) -> Result<(), CalendarError> {
+    if TINTS.contains(&t) {
+        Ok(())
+    } else {
+        Err(invalid(format!("tint {t:?}: one of {}", TINTS.join(", "))))
+    }
+}
+
+pub fn check_zone(z: &str) -> Result<(), CalendarError> {
+    z.parse::<chrono_tz::Tz>().map(|_| ()).map_err(|_| {
+        invalid(format!(
+            "zone {z:?}: an IANA time zone, such as Europe/Lisbon"
+        ))
+    })
+}
+
+/// Checked and tidied: what's stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    pub calendar: i64,
+    pub title: String,
+    pub all_day: bool,
+    pub start: String,
+    pub end: String,
+    pub zone: Option<String>,
+    pub task: bool,
+    pub done: bool,
+    pub tint: Option<String>,
+    pub place: Option<String>,
+    pub notes: Option<String>,
+    pub reminders: Vec<i64>,
+    pub rule: Option<Rule>,
+}
+
+pub fn check(i: EventInput) -> Result<Checked, CalendarError> {
+    let title = clean(Some(i.title), MAX_TITLE_CHARS, "title")?
+        .ok_or_else(|| invalid("title: required"))?;
+    let (start, end) = if i.all_day {
+        let s = parse_day(&i.start).ok_or_else(|| {
+            invalid(format!(
+                "start {:?}: YYYY-MM-DD for an all-day event",
+                i.start
+            ))
+        })?;
+        let e = match &i.end {
+            Some(e) => parse_day(e)
+                .ok_or_else(|| invalid(format!("end {e:?}: YYYY-MM-DD, the last day")))?,
+            None => s,
+        };
+        if e < s {
+            return Err(invalid("end: on or after the start"));
+        }
+        if (e - s).num_days() > 366 * 5 {
+            return Err(invalid("an all-day event lasts up to five years"));
+        }
+        (fmt_day(s), fmt_day(e))
+    } else {
+        let s = parse_local(&i.start)
+            .ok_or_else(|| invalid(format!("start {:?}: YYYY-MM-DDTHH:MM", i.start)))?;
+        let e = match &i.end {
+            Some(e) => {
+                parse_local(e).ok_or_else(|| invalid(format!("end {e:?}: YYYY-MM-DDTHH:MM")))?
+            }
+            None if i.task => s,
+            None => s + Duration::hours(1),
+        };
+        if e < s {
+            return Err(invalid("end: on or after the start"));
+        }
+        if (e - s).num_days() > 366 {
+            return Err(invalid("an event lasts up to a year"));
+        }
+        (fmt_local(s), fmt_local(e))
+    };
+    let zone = clean(i.zone, 64, "zone")?;
+    if let Some(z) = &zone {
+        if i.all_day {
+            return Err(invalid("zone: an all-day event has none"));
+        }
+        check_zone(z)?;
+    }
+    if let Some(t) = &i.tint {
+        check_tint(t)?;
+    }
+    if i.reminders.len() > MAX_REMINDERS
+        || i.reminders.iter().any(|m| !(0..=40 * 24 * 60).contains(m))
+    {
+        return Err(invalid(format!(
+            "reminders: up to {MAX_REMINDERS}, each 0 to 57600 minutes before"
+        )));
+    }
+    let mut reminders = i.reminders;
+    reminders.sort_unstable();
+    reminders.dedup();
+    if let Some(r) = &i.rule {
+        r.check().map_err(|e| invalid(format!("rule: {e}")))?;
+    }
+    Ok(Checked {
+        calendar: i.calendar,
+        title,
+        all_day: i.all_day,
+        start,
+        end,
+        zone,
+        task: i.task,
+        done: i.task && i.done,
+        tint: i.tint,
+        place: clean(i.place, MAX_PLACE_CHARS, "place")?,
+        notes: clean(i.notes, MAX_NOTES_CHARS, "notes")?,
+        reminders,
+        rule: i.rule,
+    })
+}
+
+// --- Calendars --------------------------------------------------------------
+
+const CAL_SELECT: &str =
+    "SELECT c.id, c.name, c.tint, c.kind, c.url, c.refreshed_at, c.error, c.hidden,
+        (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.id AND e.recurrence_of IS NULL)
+     FROM calendars c";
+
+fn cal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
+    let kind: String = r.get(3)?;
+    Ok(Calendar {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        tint: r.get(2)?,
+        read_only: kind == "link",
+        kind,
+        url: r.get(4)?,
+        refreshed_at: r.get(5)?,
+        error: r.get(6)?,
+        hidden: r.get(7)?,
+        count: r.get(8)?,
+    })
+}
+
+pub fn calendars(c: &Connection) -> rusqlite::Result<Vec<Calendar>> {
+    c.prepare(&format!(
+        "{CAL_SELECT} ORDER BY c.kind = 'link', c.position, c.id"
+    ))?
+    .query_map([], cal_row)?
+    .collect()
+}
+
+pub fn calendar(c: &Connection, id: i64) -> Result<Calendar, CalendarError> {
+    c.query_row(&format!("{CAL_SELECT} WHERE c.id = ?1"), [id], cal_row)
+        .optional()?
+        .ok_or(CalendarError::NotFound)
+}
+
+fn check_name(name: &str) -> Result<String, CalendarError> {
+    clean(Some(name.to_string()), MAX_NAME_CHARS, "name")?.ok_or_else(|| invalid("name: required"))
+}
+
+/// A new calendar of Nuo's own.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewCalendar {
+    pub name: String,
+    pub tint: String,
+}
+
+pub fn create_calendar(
+    c: &Connection,
+    n: NewCalendar,
+    now: i64,
+) -> Result<Calendar, CalendarError> {
+    let name = check_name(&n.name)?;
+    check_tint(&n.tint)?;
+    let position: i64 = c.query_row(
+        "SELECT COALESCE(MAX(position), 0) + 1 FROM calendars",
+        [],
+        |r| r.get(0),
+    )?;
+    c.execute(
+        "INSERT INTO calendars (name, tint, kind, position, created_at, updated_at) VALUES (?1, ?2, 'own', ?3, ?4, ?4)",
+        params![name, n.tint, position, now],
+    )?;
+    calendar(c, c.last_insert_rowid())
+}
+
+/// A link's calendar, before its first fetch.
+pub fn create_link(
+    c: &Connection,
+    name: &str,
+    tint: &str,
+    url: &str,
+    now: i64,
+) -> Result<Calendar, CalendarError> {
+    let name = check_name(name)?;
+    check_tint(tint)?;
+    let position: i64 = c.query_row(
+        "SELECT COALESCE(MAX(position), 0) + 1 FROM calendars",
+        [],
+        |r| r.get(0),
+    )?;
+    c.execute(
+        "INSERT INTO calendars (name, tint, kind, url, position, created_at, updated_at) VALUES (?1, ?2, 'link', ?3, ?4, ?5, ?5)",
+        params![name, tint, url, position, now],
+    )?;
+    calendar(c, c.last_insert_rowid())
+}
+
+/// A calendar's name, colour, or whether it's shown.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarPatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub tint: Option<String>,
+    #[serde(default)]
+    pub hidden: Option<bool>,
+}
+
+pub fn change_calendar(
+    c: &Connection,
+    id: i64,
+    p: CalendarPatch,
+    now: i64,
+) -> Result<Calendar, CalendarError> {
+    calendar(c, id)?;
+    let name = p.name.as_deref().map(check_name).transpose()?;
+    if let Some(t) = &p.tint {
+        check_tint(t)?;
+    }
+    c.execute(
+        "UPDATE calendars SET name = COALESCE(?2, name), tint = COALESCE(?3, tint), hidden = COALESCE(?4, hidden), updated_at = ?5 WHERE id = ?1",
+        params![id, name, p.tint, p.hidden, now],
+    )?;
+    calendar(c, id)
+}
+
+/// Removes a calendar and its events.
+pub fn delete_calendar(c: &Connection, id: i64) -> Result<(), CalendarError> {
+    calendar(c, id)?;
+    let tx = c.unchecked_transaction()?;
+    // Overrides first: they point at the events they override.
+    tx.execute(
+        "DELETE FROM events WHERE calendar_id = ?1 AND recurrence_of IS NOT NULL",
+        [id],
+    )?;
+    tx.execute("DELETE FROM events WHERE calendar_id = ?1", [id])?;
+    tx.execute("DELETE FROM calendars WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The calendar `id`, which must be Nuo's own for its events to change.
+pub fn own_calendar(c: &Connection, id: i64) -> Result<Calendar, CalendarError> {
+    let cal = calendar(c, id).map_err(|e| match e {
+        CalendarError::NotFound => invalid(format!("calendar {id}: no such calendar")),
+        e => e,
+    })?;
+    if cal.read_only {
+        return Err(CalendarError::ReadOnly(format!(
+            "{} is a link's calendar: its events can only be changed where they come from",
+            cal.name
+        )));
+    }
+    Ok(cal)
+}
+
+// --- Events -----------------------------------------------------------------
+
+const EVENT_SELECT: &str = "SELECT id, calendar_id, uid, title, all_day, start, end, zone, task, done, tint,
+        place, notes, reminders, rule, exdates, recurrence_of, recurrence_id, updated_at FROM events";
+
+fn json_col<T: serde::de::DeserializeOwned + Default>(s: Option<String>) -> T {
+    s.and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    Ok(Event {
+        id: r.get(0)?,
+        calendar: r.get(1)?,
+        uid: r.get(2)?,
+        title: r.get(3)?,
+        all_day: r.get(4)?,
+        start: r.get(5)?,
+        end: r.get(6)?,
+        zone: r.get(7)?,
+        task: r.get(8)?,
+        done: r.get(9)?,
+        tint: r.get(10)?,
+        place: r.get(11)?,
+        notes: r.get(12)?,
+        reminders: json_col(r.get(13)?),
+        rule: r
+            .get::<_, Option<String>>(14)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        exdates: json_col(r.get(15)?),
+        recurrence_of: r.get(16)?,
+        recurrence_id: r.get(17)?,
+        updated_at: r.get(18)?,
+    })
+}
+
+pub fn event(c: &Connection, id: i64) -> Result<Event, CalendarError> {
+    c.query_row(&format!("{EVENT_SELECT} WHERE id = ?1"), [id], event_row)
+        .optional()?
+        .ok_or(CalendarError::NotFound)
+}
+
+pub fn events_of(c: &Connection, calendar: i64) -> rusqlite::Result<Vec<Event>> {
+    c.prepare(&format!(
+        "{EVENT_SELECT} WHERE calendar_id = ?1 ORDER BY id"
+    ))?
+    .query_map([calendar], event_row)?
+    .collect()
+}
+
+/// A fresh UID for an event made here.
+pub fn new_uid() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("random bytes");
+    format!("{}@nuo", hex::encode(b))
+}
+
+/// Stores a checked event; `id` to put one back as it was (undoing a delete).
+pub fn insert(
+    c: &Connection,
+    e: &Checked,
+    uid: &str,
+    id: Option<i64>,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    c.execute(
+        "INSERT INTO events (id, calendar_id, uid, title, all_day, start, end, zone, task, done, tint, place, notes,
+                             reminders, rule, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+        params![
+            id,
+            e.calendar,
+            uid,
+            e.title,
+            e.all_day,
+            e.start,
+            e.end,
+            e.zone,
+            e.task,
+            e.done,
+            e.tint,
+            e.place,
+            e.notes,
+            serde_json::to_string(&e.reminders).expect("serializable"),
+            e.rule.as_ref().map(|r| serde_json::to_string(r).expect("serializable")),
+            now
+        ],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`.
+pub(crate) fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
+    if all_day {
+        match (parse_day(s), parse_day(from), parse_day(to)) {
+            (Some(s), Some(a), Some(b)) => fmt_day(s + (b - a)),
+            _ => s.to_string(),
+        }
+    } else {
+        match (parse_local(s), parse_local(from), parse_local(to)) {
+            (Some(s), Some(a), Some(b)) => fmt_local(s + (b - a)),
+            _ => s.to_string(),
+        }
+    }
+}
+
+/// A repeating event's start moved from `from` to `to`: the occurrences its
+/// moved ones replace move with it, so they still replace the same ones.
+pub(crate) fn shift_overrides(
+    c: &Connection,
+    id: i64,
+    from: &str,
+    to: &str,
+    all_day: bool,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = c
+        .prepare("SELECT id, recurrence_id FROM events WHERE recurrence_of = ?1 AND recurrence_id IS NOT NULL")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (o, rid) in rows {
+        c.execute(
+            "UPDATE events SET recurrence_id = ?2 WHERE id = ?1",
+            params![o, shifted(&rid, from, to, all_day)],
+        )?;
+    }
+    Ok(())
+}
+
+/// Changes an event in place. A repeating one whose start moves takes its
+/// skipped days and moved occurrences with it.
+pub fn update(c: &Connection, id: i64, e: &Checked, now: i64) -> rusqlite::Result<()> {
+    let was: Option<(String, bool, bool, String)> = c
+        .query_row(
+            "SELECT start, all_day, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((from, all_day, repeats, exdates)) = was
+        && repeats
+        && all_day == e.all_day
+        && from != e.start
+    {
+        let days: Vec<String> = serde_json::from_str(&exdates).unwrap_or_default();
+        let days: Vec<String> = days
+            .iter()
+            .map(|d| shifted(d, &from, &e.start, all_day))
+            .collect();
+        c.execute(
+            "UPDATE events SET exdates = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(&days).expect("serializable")],
+        )?;
+        shift_overrides(c, id, &from, &e.start, all_day)?;
+    }
+    // Its moved occurrences go where it goes.
+    c.execute(
+        "UPDATE events SET calendar_id = ?2 WHERE recurrence_of = ?1 AND calendar_id != ?2",
+        params![id, e.calendar],
+    )?;
+    c.execute(
+        "UPDATE events SET calendar_id = ?2, title = ?3, all_day = ?4, start = ?5, end = ?6, zone = ?7, task = ?8,
+                done = ?9, tint = ?10, place = ?11, notes = ?12, reminders = ?13, rule = ?14, updated_at = ?15
+         WHERE id = ?1",
+        params![
+            id,
+            e.calendar,
+            e.title,
+            e.all_day,
+            e.start,
+            e.end,
+            e.zone,
+            e.task,
+            e.done,
+            e.tint,
+            e.place,
+            e.notes,
+            serde_json::to_string(&e.reminders).expect("serializable"),
+            e.rule.as_ref().map(|r| serde_json::to_string(r).expect("serializable")),
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Puts an event back exactly as it was, overrides' links and skipped days
+/// included: changed in place if it's there (so its overrides stay), made
+/// again with its id if it isn't (a new one if its id is 0).
+pub fn restore(c: &Connection, e: &Event) -> rusqlite::Result<()> {
+    let reminders = serde_json::to_string(&e.reminders).expect("serializable");
+    let rule = e
+        .rule
+        .as_ref()
+        .map(|r| serde_json::to_string(r).expect("serializable"));
+    let exdates = serde_json::to_string(&e.exdates).expect("serializable");
+    // Id 0: a new event, given the next id.
+    let id = (e.id != 0).then_some(e.id);
+    let values = params![
+        id,
+        e.calendar,
+        e.uid,
+        e.title,
+        e.all_day,
+        e.start,
+        e.end,
+        e.zone,
+        e.task,
+        e.done,
+        e.tint,
+        e.place,
+        e.notes,
+        reminders,
+        rule,
+        exdates,
+        e.recurrence_of,
+        e.recurrence_id,
+        e.updated_at
+    ];
+    let changed = c.execute(
+        "UPDATE events SET calendar_id = ?2, uid = ?3, title = ?4, all_day = ?5, start = ?6, end = ?7, zone = ?8,
+                task = ?9, done = ?10, tint = ?11, place = ?12, notes = ?13, reminders = ?14, rule = ?15,
+                exdates = ?16, recurrence_of = ?17, recurrence_id = ?18, updated_at = ?19
+         WHERE id = ?1",
+        values,
+    )?;
+    // A series put back takes its moved occurrences back to its calendar.
+    if changed > 0 && e.recurrence_of.is_none() {
+        c.execute(
+            "UPDATE events SET calendar_id = ?2 WHERE recurrence_of = ?1 AND calendar_id != ?2",
+            params![e.id, e.calendar],
+        )?;
+    }
+    if changed == 0 {
+        c.execute(
+            "INSERT INTO events (id, calendar_id, uid, title, all_day, start, end, zone, task, done, tint, place,
+                    notes, reminders, rule, exdates, recurrence_of, recurrence_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)",
+            values,
+        )?;
+    }
+    Ok(())
+}
+
+/// An event from the app, into one of Nuo's own calendars.
+pub fn create_event(c: &Connection, i: EventInput, now: i64) -> Result<Event, CalendarError> {
+    let e = check(i)?;
+    own_calendar(c, e.calendar)?;
+    let id = insert(c, &e, &new_uid(), None, now)?;
+    event(c, id)
+}
+
+/// The event to change, which must be in one of Nuo's own calendars.
+pub fn own_event(c: &Connection, id: i64) -> Result<Event, CalendarError> {
+    let e = event(c, id)?;
+    own_calendar(c, e.calendar)?;
+    Ok(e)
+}
+
+pub fn change_event(
+    c: &Connection,
+    id: i64,
+    p: EventPatch,
+    now: i64,
+) -> Result<Event, CalendarError> {
+    let before = own_event(c, id)?;
+    let after = check(p.onto(&before))?;
+    if after.calendar != before.calendar {
+        own_calendar(c, after.calendar)?;
+    }
+    update(c, id, &after, now)?;
+    event(c, id)
+}
+
+/// A moved occurrence is going: its slot in the series becomes a skipped
+/// day, so the original doesn't come back. The series as it was and is now.
+pub(crate) fn skip_slot_of(
+    c: &Connection,
+    e: &Event,
+    now: i64,
+) -> rusqlite::Result<Option<(Event, Event)>> {
+    let (Some(of), Some(rid)) = (e.recurrence_of, &e.recurrence_id) else {
+        return Ok(None);
+    };
+    let Ok(master) = event(c, of) else {
+        return Ok(None);
+    };
+    if master.exdates.contains(rid) {
+        return Ok(None);
+    }
+    let mut after = master.clone();
+    after.exdates.push(rid.clone());
+    after.updated_at = now;
+    c.execute(
+        "UPDATE events SET exdates = ?2, updated_at = ?3 WHERE id = ?1",
+        params![
+            of,
+            serde_json::to_string(&after.exdates).expect("serializable"),
+            now
+        ],
+    )?;
+    Ok(Some((master, after)))
+}
+
+/// Removes an event, every occurrence of it. A moved occurrence removed
+/// stays gone: its slot in the series becomes a skipped day.
+pub fn delete_event(c: &Connection, id: i64, now: i64) -> Result<(), CalendarError> {
+    let e = own_event(c, id)?;
+    let tx = c.unchecked_transaction()?;
+    skip_slot_of(&tx, &e, now)?;
+    tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
+    tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+
+// --- Reading a range ----------------------------------------------------------
+
+/// One occurrence of an event, in its own time zone: the app places it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Occurrence {
+    /// The event: changing or deleting it changes every occurrence.
+    pub id: i64,
+    pub calendar: i64,
+    pub title: String,
+    pub all_day: bool,
+    pub start: String,
+    pub end: String,
+    pub zone: Option<String>,
+    pub task: bool,
+    pub done: bool,
+    pub tint: Option<String>,
+    pub place: Option<String>,
+    pub notes: Option<String>,
+    pub reminders: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// The event's first start, when this is a later occurrence of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_start: Option<String>,
+    pub read_only: bool,
+}
+
+/// A local time in `zone` (none: the user's), in the user's time zone.
+fn at_home(t: NaiveDateTime, zone: Option<&str>, home: chrono_tz::Tz) -> NaiveDateTime {
+    let Some(z) = zone.and_then(|z| z.parse::<chrono_tz::Tz>().ok()) else {
+        return t;
+    };
+    if z == home {
+        return t;
+    }
+    // A time skipped by a change of clocks is read an hour on.
+    let here = z
+        .from_local_datetime(&t)
+        .earliest()
+        .or_else(|| z.from_local_datetime(&(t + Duration::hours(1))).earliest());
+    here.map_or(t, |d| d.with_timezone(&home).naive_local())
+}
+
+/// Every occurrence that overlaps `from..=to` (days in the user's time zone,
+/// `home`), from the calendars in `only` (all if empty), soonest first.
+pub fn occurrences(
+    c: &Connection,
+    from: NaiveDate,
+    to: NaiveDate,
+    home: chrono_tz::Tz,
+    only: &[i64],
+) -> Result<Vec<Occurrence>, CalendarError> {
+    if to < from {
+        return Err(invalid("to: on or after from"));
+    }
+    if (to - from).num_days() > 3 * 366 {
+        return Err(invalid("a range of up to three years"));
+    }
+    let cals: HashMap<i64, Calendar> = calendars(c)?.into_iter().map(|k| (k.id, k)).collect();
+    let (lo, hi) = (
+        recur::midnight(from),
+        recur::midnight(to + Duration::days(1)),
+    );
+    // Padded by two days for time zones; the exact test is below.
+    let (pad_lo, pad_hi) = (
+        fmt_day(from - Duration::days(2)),
+        fmt_day(to + Duration::days(2)),
+    );
+    let mut stmt = c.prepare(&format!(
+        "{EVENT_SELECT} WHERE (rule IS NOT NULL AND start < ?2 || 'Z') OR (start < ?2 || 'Z' AND end >= ?1)"
+    ))?;
+    let rows: Vec<Event> = stmt
+        .query_map(params![pad_lo, pad_hi], event_row)?
+        .collect::<Result<_, _>>()?;
+    // Occurrences moved elsewhere, by the event they belong to.
+    let mut moved: HashMap<i64, HashSet<String>> = HashMap::new();
+    let all_overrides: Vec<(i64, String)> = c
+        .prepare("SELECT recurrence_of, recurrence_id FROM events WHERE recurrence_of IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (of, rid) in all_overrides {
+        moved.entry(of).or_default().insert(rid);
+    }
+    let mut out = Vec::new();
+    for e in rows {
+        if !only.is_empty() && !only.contains(&e.calendar) {
+            continue;
+        }
+        let Some(cal) = cals.get(&e.calendar) else {
+            continue;
+        };
+        let span = |s: &str, en: &str| -> Option<(NaiveDateTime, NaiveDateTime)> {
+            if e.all_day {
+                Some((
+                    recur::midnight(parse_day(s)?),
+                    recur::midnight(parse_day(en)? + Duration::days(1)),
+                ))
+            } else {
+                let (a, b) = (parse_local(s)?, parse_local(en)?);
+                Some((
+                    at_home(a, e.zone.as_deref(), home),
+                    at_home(b, e.zone.as_deref(), home),
+                ))
+            }
+        };
+        let overlaps =
+            |(a, b): (NaiveDateTime, NaiveDateTime)| a < hi && (b > lo || (a == b && a >= lo));
+        let base = |start: String, end: String, first: Option<String>| Occurrence {
+            id: e.id,
+            calendar: e.calendar,
+            title: e.title.clone(),
+            all_day: e.all_day,
+            start,
+            end,
+            zone: e.zone.clone(),
+            task: e.task,
+            done: e.done,
+            tint: e.tint.clone(),
+            place: e.place.clone(),
+            notes: e.notes.clone(),
+            reminders: e.reminders.clone(),
+            rule: e.rule.clone(),
+            first_start: first,
+            read_only: cal.read_only,
+        };
+        match &e.rule {
+            None => {
+                if span(&e.start, &e.end).is_some_and(overlaps) {
+                    out.push(base(e.start.clone(), e.end.clone(), None));
+                }
+            }
+            Some(rule) => {
+                let (first, last) = if e.all_day {
+                    match (parse_day(&e.start), parse_day(&e.end)) {
+                        (Some(a), Some(b)) => (recur::midnight(a), recur::midnight(b)),
+                        _ => continue,
+                    }
+                } else {
+                    match (parse_local(&e.start), parse_local(&e.end)) {
+                        (Some(a), Some(b)) => (a, b),
+                        _ => continue,
+                    }
+                };
+                let length = last - first;
+                let skipped: HashSet<&str> = e.exdates.iter().map(String::as_str).collect();
+                let gone = moved.get(&e.id);
+                let fmt = |t: NaiveDateTime| {
+                    if e.all_day {
+                        fmt_day(t.date())
+                    } else {
+                        fmt_local(t)
+                    }
+                };
+                let skip = |t: NaiveDateTime| {
+                    let s = fmt(t);
+                    skipped.contains(s.as_str()) || gone.is_some_and(|g| g.contains(&s))
+                };
+                // Up to two days past the range, for time zones.
+                // From two days before the range, less the event's length, so one already under way shows.
+                let after = lo - length - Duration::days(2);
+                for t in rule.starts(first, after, hi + Duration::days(2), &skip) {
+                    let (s, en) = (fmt(t), fmt(t + length));
+                    if span(&s, &en).is_some_and(overlaps) {
+                        let later = (t != first).then(|| e.start.clone());
+                        out.push(base(s, en, later));
+                        if out.len() > MAX_OCCURRENCES {
+                            return Err(invalid(
+                                "too many events in that range: ask for a shorter one",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by_cached_key(|o| {
+        let start = if o.all_day {
+            parse_day(&o.start).map(recur::midnight)
+        } else {
+            parse_local(&o.start).map(|t| at_home(t, o.zone.as_deref(), home))
+        };
+        (start, !o.all_day, o.id)
+    });
+    Ok(out)
+}
+
+/// Events whose title, place or notes hold `text`, newest first.
+pub fn search(c: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<Event>> {
+    let like = format!(
+        "%{}%",
+        text.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    c.prepare(&format!(
+        "{EVENT_SELECT} WHERE title LIKE ?1 ESCAPE '\\' OR place LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\'
+         ORDER BY start DESC LIMIT ?2"
+    ))?
+    .query_map(params![like, limit as i64], event_row)?
+    .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        for m in MIGRATIONS {
+            c.execute_batch(m).unwrap();
+        }
+        c
+    }
+
+    pub fn own(c: &Connection, name: &str) -> i64 {
+        create_calendar(
+            c,
+            NewCalendar {
+                name: name.into(),
+                tint: "pink".into(),
+            },
+            1,
+        )
+        .unwrap()
+        .id
+    }
+
+    pub fn input(cal: i64, title: &str, start: &str) -> EventInput {
+        EventInput {
+            calendar: cal,
+            title: title.into(),
+            start: start.into(),
+            ..Default::default()
+        }
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        parse_day(s).unwrap()
+    }
+
+    #[test]
+    fn events_are_checked_and_get_sensible_ends() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let e = create_event(&c, input(cal, " Dentist ", "2026-12-15T13:30"), 5).unwrap();
+        assert_eq!(
+            (e.title.as_str(), e.end.as_str()),
+            ("Dentist", "2026-12-15T14:30")
+        );
+        let t = create_event(
+            &c,
+            EventInput {
+                task: true,
+                ..input(cal, "Call the bank", "2026-12-15T11:00")
+            },
+            5,
+        )
+        .unwrap();
+        assert_eq!(t.end, t.start);
+        let d = create_event(
+            &c,
+            EventInput {
+                all_day: true,
+                ..input(cal, "Holiday", "2026-12-24")
+            },
+            5,
+        )
+        .unwrap();
+        assert_eq!(d.end, "2026-12-24");
+        for bad in [
+            input(cal, "", "2026-12-15T10:00"),
+            input(cal, "x", "15/12/2026"),
+            EventInput {
+                end: Some("2026-12-15T09:00".into()),
+                ..input(cal, "x", "2026-12-15T10:00")
+            },
+            EventInput {
+                zone: Some("Mars/Base".into()),
+                ..input(cal, "x", "2026-12-15T10:00")
+            },
+            EventInput {
+                tint: Some("red".into()),
+                ..input(cal, "x", "2026-12-15T10:00")
+            },
+            EventInput {
+                all_day: true,
+                ..input(cal, "x", "2026-12-15T10:00")
+            },
+            input(99, "x", "2026-12-15T10:00"),
+        ] {
+            assert!(create_event(&c, bad, 5).is_err());
+        }
+    }
+
+    #[test]
+    fn a_change_keeps_what_it_leaves_out_and_the_length_of_a_moved_event() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let e = create_event(
+            &c,
+            EventInput {
+                end: Some("2026-12-15T15:00".into()),
+                place: Some("Clínica".into()),
+                ..input(cal, "Dentist", "2026-12-15T13:30")
+            },
+            5,
+        )
+        .unwrap();
+        let p: EventPatch =
+            serde_json::from_value(serde_json::json!({"start": "2026-12-16T09:00", "place": null}))
+                .unwrap();
+        let moved = change_event(&c, e.id, p, 6).unwrap();
+        assert_eq!(
+            (
+                moved.start.as_str(),
+                moved.end.as_str(),
+                moved.place.as_deref()
+            ),
+            ("2026-12-16T09:00", "2026-12-16T10:30", None)
+        );
+        let p: EventPatch = serde_json::from_value(serde_json::json!({"all_day": true})).unwrap();
+        let whole = change_event(&c, e.id, p, 7).unwrap();
+        assert_eq!(
+            (whole.start.as_str(), whole.end.as_str()),
+            ("2026-12-16", "2026-12-16")
+        );
+    }
+
+    #[test]
+    fn a_links_calendar_is_read_only() {
+        let c = db();
+        let link = create_link(&c, "Proton", "sky", "https://example.com/a.ics", 1).unwrap();
+        assert!(link.read_only);
+        assert!(matches!(
+            create_event(&c, input(link.id, "x", "2026-12-15T10:00"), 2),
+            Err(CalendarError::ReadOnly(_))
+        ));
+    }
+
+    #[test]
+    fn a_range_holds_repeats_moved_and_skipped_occurrences_and_other_zones() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = create_event(
+            &c,
+            EventInput {
+                rule: Some(
+                    serde_json::from_value(
+                        serde_json::json!({"freq": "weekly", "by_day": ["TU", "TH"]}),
+                    )
+                    .unwrap(),
+                ),
+                ..input(cal, "Gym", "2026-12-01T07:30")
+            },
+            1,
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE events SET exdates = '[\"2026-12-17T07:30\"]' WHERE id = ?1",
+            [gym.id],
+        )
+        .unwrap();
+        // Tuesday the 22nd moved to the evening.
+        let moved = create_event(&c, input(cal, "Gym", "2026-12-22T19:00"), 1).unwrap();
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-22T07:30' WHERE id = ?2",
+            params![gym.id, moved.id],
+        )
+        .unwrap();
+        // 17:00 in Tokyo is 8:00 in Lisbon.
+        create_event(
+            &c,
+            EventInput {
+                zone: Some("Asia/Tokyo".into()),
+                ..input(cal, "Tokyo call", "2026-12-16T17:00")
+            },
+            1,
+        )
+        .unwrap();
+        create_event(
+            &c,
+            EventInput {
+                all_day: true,
+                end: Some("2026-12-18".into()),
+                ..input(cal, "Porto", "2026-12-14")
+            },
+            1,
+        )
+        .unwrap();
+        let got = occurrences(
+            &c,
+            day("2026-12-15"),
+            day("2026-12-22"),
+            chrono_tz::Europe::Lisbon,
+            &[],
+        )
+        .unwrap();
+        let seen: Vec<(String, String)> = got
+            .iter()
+            .map(|o| (o.title.clone(), o.start.clone()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Porto".into(), "2026-12-14".into()),
+                ("Gym".into(), "2026-12-15T07:30".into()),
+                ("Tokyo call".into(), "2026-12-16T17:00".into()),
+                ("Gym".into(), "2026-12-22T19:00".into()),
+            ]
+        );
+        assert_eq!(got[1].first_start.as_deref(), Some("2026-12-01T07:30"));
+        // Seen from Tokyo, the call is on the 16th but Lisbon's Tuesday gym at 7:30 is 16:30 there.
+        let tokyo = occurrences(
+            &c,
+            day("2026-12-16"),
+            day("2026-12-16"),
+            chrono_tz::Asia::Tokyo,
+            &[],
+        )
+        .unwrap();
+        assert!(tokyo.iter().any(|o| o.title == "Tokyo call"));
+
+        // The series moved half an hour later: the skipped Thursday stays skipped, the moved Tuesday moved.
+        let p: EventPatch =
+            serde_json::from_value(serde_json::json!({"start": "2026-12-01T08:00"})).unwrap();
+        change_event(&c, gym.id, p, 2).unwrap();
+        let later: Vec<String> = occurrences(
+            &c,
+            day("2026-12-15"),
+            day("2026-12-22"),
+            chrono_tz::Europe::Lisbon,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.title == "Gym")
+        .map(|o| o.start)
+        .collect();
+        assert_eq!(later, ["2026-12-15T08:00", "2026-12-22T19:00"]);
+        // The moved Tuesday deleted stays gone: its slot doesn't come back.
+        delete_event(&c, moved.id, 3).unwrap();
+        let after: Vec<String> = occurrences(
+            &c,
+            day("2026-12-22"),
+            day("2026-12-22"),
+            chrono_tz::Europe::Lisbon,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.start)
+        .collect();
+        assert!(after.is_empty(), "{after:?}");
+    }
+
+    #[test]
+    fn deleting_a_calendar_takes_its_events() {
+        let c = db();
+        let cal = own(&c, "Work");
+        create_event(&c, input(cal, "Standup", "2026-12-15T09:30"), 1).unwrap();
+        assert_eq!(calendar(&c, cal).unwrap().count, 1);
+        delete_calendar(&c, cal).unwrap();
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}

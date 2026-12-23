@@ -82,6 +82,10 @@ data class ServerSettings(
     val compactionTokens: Long = DefaultCompactionTokens,
     /** Whether the server summarizes long conversations: one from before has no such settings. */
     val compactionSupported: Boolean = false,
+    /** The time zone the server reads the calendar in: the phone's, once it has said. */
+    val timeZone: String? = null,
+    /** Whether the server has a calendar, and so a time zone to set. */
+    val timeZoneSupported: Boolean = false,
 ) {
     /** The model summaries are actually written with, as the server falls back. */
     val compactionModelUsed: String? get() = compactionModel ?: titleModel ?: chatModel
@@ -501,6 +505,66 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/finance/records/$id/revert", slow = true)
     }
 
+    // The calendar.
+
+    suspend fun calendars(): List<com.alayshoo.nuo.ui.calendar.Cal> = CalendarJson.calendars(request("GET", "/v1/calendar/calendars"))
+
+    suspend fun createCalendar(name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(request("POST", "/v1/calendar/calendars", buildJsonObject { put("name", name); put("tint", tint) }).jsonObject)
+
+    /** Changes a calendar's name, colour or whether it's shown; a null field stays as it is. */
+    suspend fun changeCalendar(id: Long, name: String? = null, tint: String? = null, hidden: Boolean? = null): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(
+            request("PATCH", "/v1/calendar/calendars/$id", buildJsonObject {
+                name?.let { put("name", it) }; tint?.let { put("tint", it) }; hidden?.let { put("hidden", it) }
+            }).jsonObject,
+        )
+
+    suspend fun deleteCalendar(id: Long) {
+        request("DELETE", "/v1/calendar/calendars/$id")
+    }
+
+    /** Fetches a link's calendar now; a failed fetch is on the calendar it sends back. */
+    suspend fun refreshCalendar(id: Long): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(request("POST", "/v1/calendar/calendars/$id/refresh", slow = true).jsonObject["calendar"]!!.jsonObject)
+
+    /** Adds a calendar link; an empty [name] takes the calendar's own. */
+    suspend fun subscribeCalendar(url: String, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(
+            request("POST", "/v1/calendar/links", buildJsonObject {
+                put("url", url); if (name.isNotBlank()) put("name", name); put("tint", tint)
+            }, slow = true).jsonObject["calendar"]!!.jsonObject,
+        )
+
+    /** Copies an .ics file's events into calendar [into], or a new one called [name]. */
+    suspend fun importCalendar(text: String, into: Long?, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(
+            request("POST", "/v1/calendar/import", buildJsonObject {
+                put("text", text)
+                if (into != null) put("calendar", into) else { if (name.isNotBlank()) put("name", name); put("tint", tint) }
+            }, slow = true).jsonObject["calendar"]!!.jsonObject,
+        )
+
+    /** Every occurrence from [from] to [to], both included: the server's time zone, and the occurrences as JSON. */
+    suspend fun calendarEvents(from: java.time.LocalDate, to: java.time.LocalDate): Pair<String?, List<JsonObject>> {
+        val o = request("GET", "/v1/calendar/events?from=$from&to=$to").jsonObject
+        return o.strOrNull("time_zone") to (o["events"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    }
+
+    suspend fun createEvent(body: JsonObject): Long = request("POST", "/v1/calendar/events", body).jsonObject.long("id")
+
+    suspend fun changeEvent(id: Long, patch: JsonObject) {
+        request("PATCH", "/v1/calendar/events/$id", patch)
+    }
+
+    suspend fun deleteEvent(id: Long) {
+        request("DELETE", "/v1/calendar/events/$id")
+    }
+
+    suspend fun revertCalendarRecord(id: Long) {
+        request("POST", "/v1/calendar/records/$id/revert", slow = true)
+    }
+
     /** A file's bytes, such as a chart from an earlier turn. */
     suspend fun file(conversationId: Long, fileId: Long): ByteArray = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
@@ -532,6 +596,8 @@ class ServerApi(address: String, var token: String? = null) {
         compactionModel = o.strOrNull("compaction_model"), compactionReasoning = o.strOrNull("compaction_reasoning"),
         compactionTokens = o.longOrNull("compaction_tokens") ?: ServerSettings.DefaultCompactionTokens,
         compactionSupported = "compaction_tokens" in o,
+        timeZone = o.strOrNull("time_zone"),
+        timeZoneSupported = "time_zone" in o,
     )
 
     private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =

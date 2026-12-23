@@ -95,12 +95,37 @@ fun reminderLabel(minutes: Int): String = when {
     else -> "$minutes minute${if (minutes == 1) "" else "s"} before"
 }
 
-/** The calendars events belong to; each can be hidden from the menu. */
-enum class CalendarSource(val label: String, val tint: EventTint) {
-    Personal("Personal", EventTint.Pink),
-    Work("Work", EventTint.Teal),
-    Imported("Imported from Proton", EventTint.Sky),
+/**
+ * A calendar events belong to. Nuo's own are made here or filled from an
+ * .ics file, and can be changed; a link's are fetched from its address now
+ * and then, and only read. Each can be hidden from the menu.
+ */
+data class Cal(
+    val id: Long,
+    val name: String,
+    val tint: EventTint,
+    val kind: Kind = Kind.Own,
+    /** A link's address. */
+    val url: String? = null,
+    /** When a link was last fetched, in Unix milliseconds. */
+    val refreshedAt: Long? = null,
+    /** Why the last fetch failed, when it did. */
+    val error: String? = null,
+    /** How many events it holds. */
+    val count: Int = 0,
+    val hidden: Boolean = false,
+) : java.io.Serializable {
+    enum class Kind { Own, Link }
+
+    /** Its events come from elsewhere and can't be changed here. */
+    val readOnly: Boolean get() = kind == Kind.Link
 }
+
+/** The calendars, for the sheets and form that name one or pick one. */
+val LocalCalendars = androidx.compose.runtime.staticCompositionLocalOf { emptyList<Cal>() }
+
+/** A calendar by id, or a stand-in when it has gone. */
+fun List<Cal>.of(id: Long): Cal = firstOrNull { it.id == id } ?: Cal(id, "Calendar", EventTint.Stone)
 
 /**
  * One event. An all-day event runs from [start]'s date to [end]'s date, both
@@ -114,7 +139,8 @@ data class CalEvent(
     val allDay: Boolean = false,
     val tint: EventTint = EventTint.Pink,
     val place: String? = null,
-    val source: CalendarSource = CalendarSource.Personal,
+    /** The calendar it's in. */
+    val calendar: Long = DemoCalendar.PERSONAL,
     /** The zone its times are in, when it isn't the phone's own. */
     val zone: java.time.ZoneId? = null,
     val repeat: Repeat = Repeat.Never,
@@ -211,13 +237,28 @@ fun LocalDate.weekStart(): LocalDate = with(TemporalAdjusters.previousOrSame(Day
 
 /** A handful of made-up events around [today], so every view has something in it. */
 object DemoCalendar {
+    const val PERSONAL = 1L
+    const val WORK = 2L
+    const val PROTON = 3L
+    const val HOLIDAYS = 4L
+    const val FOOTBALL = 5L
+
+    /** The calendars: two of Nuo's own and three links, one of which failed its last refresh. */
+    fun calendars(now: Long): List<Cal> = listOf(
+        Cal(PERSONAL, "Personal", EventTint.Pink, count = 21),
+        Cal(WORK, "Work", EventTint.Teal, count = 6),
+        Cal(PROTON, "Proton", EventTint.Sky, Cal.Kind.Link, "https://calendar.proton.me/api/calendar/v1/url/Xk2p9Qa/calendar.ics", now - 12 * 60_000L, count = 4),
+        Cal(HOLIDAYS, "Holidays in Portugal", EventTint.Sage, Cal.Kind.Link, "https://calendar.google.com/calendar/ical/pt.portuguese%23holiday/public/basic.ics", now - 3 * 3_600_000L, count = 14, hidden = true),
+        Cal(FOOTBALL, "Benfica fixtures", EventTint.Coral, Cal.Kind.Link, "https://fixtur.es/en/team/sl-benfica.ics", now - 2 * 86_400_000L, "The address answered 404: it may have changed.", count = 0),
+    )
+
     fun events(today: LocalDate): List<CalEvent> {
         var id = 0L
         fun at(day: Long, h: Int, m: Int = 0) = today.plusDays(day).atTime(h, m)
-        fun timed(title: String, day: Long, from: Pair<Int, Int>, to: Pair<Int, Int>, tint: EventTint, place: String? = null, source: CalendarSource = CalendarSource.Personal) =
-            CalEvent(++id, title, at(day, from.first, from.second), at(day, to.first, to.second), tint = tint, place = place, source = source)
-        fun allDay(title: String, from: Long, to: Long, tint: EventTint, place: String? = null, source: CalendarSource = CalendarSource.Personal) =
-            CalEvent(++id, title, at(from, 0), at(to, 0), allDay = true, tint = tint, place = place, source = source)
+        fun timed(title: String, day: Long, from: Pair<Int, Int>, to: Pair<Int, Int>, tint: EventTint, place: String? = null, calendar: Long = PERSONAL) =
+            CalEvent(++id, title, at(day, from.first, from.second), at(day, to.first, to.second), tint = tint, place = place, calendar = calendar)
+        fun allDay(title: String, from: Long, to: Long, tint: EventTint, place: String? = null, calendar: Long = PERSONAL) =
+            CalEvent(++id, title, at(from, 0), at(to, 0), allDay = true, tint = tint, place = place, calendar = calendar)
         fun task(title: String, day: Long, h: Int?, tint: EventTint, done: Boolean = false) =
             if (h == null) CalEvent(++id, title, at(day, 0), at(day, 0), allDay = true, tint = tint, task = true, done = done)
             else CalEvent(++id, title, at(day, h), at(day, h, 30), tint = tint, task = true, done = done)
@@ -231,26 +272,26 @@ object DemoCalendar {
             allDay("Pay rent", -2, -2, EventTint.Amber),
             timed("Haircut", -1, 16 to 0, 16 to 45, EventTint.Stone, "Rua da Rosa"),
             timed("Gym", 0, 7 to 30, 8 to 30, EventTint.Sage, "Fitness Hut").copy(repeat = Repeat.Weekly),
-            timed("Call with the accountant", 0, 10 to 0, 11 to 0, EventTint.Teal, source = CalendarSource.Work),
+            timed("Call with the accountant", 0, 10 to 0, 11 to 0, EventTint.Teal, calendar = WORK),
             timed("Lunch with Marta", 0, 13 to 0, 14 to 0, EventTint.Pink, "Time Out Market").copy(reminders = listOf(30), notes = "Table booked under Marta. She owes me the book back."),
             timed("Dentist", 0, 13 to 30, 14 to 30, EventTint.Coral, "Clínica Sorriso"),
-            timed("Design review", 0, 16 to 0, 17 to 30, EventTint.Teal, source = CalendarSource.Work),
+            timed("Design review", 0, 16 to 0, 17 to 30, EventTint.Teal, calendar = WORK),
             allDay("Mum's birthday", 1, 1, EventTint.Pink),
             timed("Car service", 1, 9 to 0, 10 to 0, EventTint.Sky, "Auto Lumiar"),
-            timed("Team standup", 1, 9 to 30, 9 to 45, EventTint.Teal, source = CalendarSource.Work),
+            timed("Team standup", 1, 9 to 30, 9 to 45, EventTint.Teal, calendar = WORK),
             timed("Yoga", 2, 18 to 0, 19 to 0, EventTint.Lavender, "Yoga Lab"),
-            timed("Sprint planning", 2, 10 to 0, 12 to 0, EventTint.Teal, source = CalendarSource.Work),
-            allDay("Porto trip", 3, 5, EventTint.Sky, "Porto", CalendarSource.Imported),
-            timed("Train to Porto", 3, 7 to 10, 10 to 15, EventTint.Sky, "Santa Apolónia", CalendarSource.Imported),
+            timed("Sprint planning", 2, 10 to 0, 12 to 0, EventTint.Teal, calendar = WORK),
+            allDay("Porto trip", 3, 5, EventTint.Sky, "Porto", PROTON),
+            timed("Train to Porto", 3, 7 to 10, 10 to 15, EventTint.Sky, "Santa Apolónia", PROTON),
             timed("Dinner at Cantina", 4, 20 to 0, 22 to 0, EventTint.Pink, "Porto"),
-            timed("Train home", 5, 17 to 40, 20 to 45, EventTint.Sky, "Campanhã", CalendarSource.Imported),
+            timed("Train home", 5, 17 to 40, 20 to 45, EventTint.Sky, "Campanhã", PROTON),
             timed("Concert", 7, 21 to 0, 23 to 30, EventTint.Coral, "Coliseu"),
             allDay("Electricity bill due", 9, 9, EventTint.Amber),
             timed("Coffee with Rui", 11, 11 to 0, 12 to 0, EventTint.Sage, "Fábrica Coffee"),
-            timed("Call with Tokyo office", 13, 17 to 0, 18 to 0, EventTint.Teal, source = CalendarSource.Work).copy(zone = java.time.ZoneId.of("Asia/Tokyo")),
+            timed("Call with Tokyo office", 13, 17 to 0, 18 to 0, EventTint.Teal, calendar = WORK).copy(zone = java.time.ZoneId.of("Asia/Tokyo")),
             timed("Friends' dinner", 17, 20 to 0, 23 to 0, EventTint.Pink),
             allDay("Holiday", 20, 23, EventTint.Sage),
-            timed("Flight to Berlin", 24, 6 to 55, 10 to 40, EventTint.Sky, "Lisbon airport", CalendarSource.Imported),
+            timed("Flight to Berlin", 24, 6 to 55, 10 to 40, EventTint.Sky, "Lisbon airport", PROTON),
         )
     }
 }

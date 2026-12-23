@@ -62,6 +62,8 @@ pub const MIGRATIONS: &[&str] = &[
     crate::search::MIGRATION,
     // Summaries of the start of long conversations (see `compaction`).
     crate::compaction::MIGRATION,
+    // Proposals for the calendar as well as the ledger.
+    crate::proposals::DOMAIN_MIGRATION,
     // The user's main chat: one conversation that goes on for good, where
     // Nuo acts on its own; the rest are side chats. At most one.
     "ALTER TABLE conversations ADD COLUMN main INTEGER NOT NULL DEFAULT 0;
@@ -1259,7 +1261,7 @@ mod tests {
         t.proposals = vec![crate::proposals::Proposed {
             call_id: "c1".into(),
             summary: "s".into(),
-            changes: vec![],
+            changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
@@ -1310,7 +1312,7 @@ mod tests {
         t.proposals = vec![crate::proposals::Proposed {
             call_id: "c1".into(),
             summary: "s".into(),
-            changes: vec![],
+            changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
         }];
         t.seen = vec![crate::notes::Seen::Wrote {
@@ -1384,7 +1386,7 @@ mod tests {
         t.proposals = vec![crate::proposals::Proposed {
             call_id: "c1".into(),
             summary: "s".into(),
-            changes: vec![],
+            changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain())
