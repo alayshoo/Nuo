@@ -77,6 +77,8 @@ pub struct AppState {
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
     links: Option<Arc<crate::calendar::links::Links>>,
+    /// Pushes notifications to the phone (see `push`).
+    pub push: Arc<crate::push::Pusher>,
 }
 
 /// The agent of the moment. Built at unlock and after every settings
@@ -110,7 +112,14 @@ impl AppState {
             chat_waiting: Arc::default(),
             fx: None,
             links: None,
+            push: Arc::default(),
         }
+    }
+
+    /// Pushes go through `push` (a stand-in for Firebase, in tests).
+    pub fn with_push(mut self, push: Arc<crate::push::Pusher>) -> Self {
+        self.push = push;
+        self
     }
 
     /// Calendar links are fetched by `links`, woken at every unlock.
@@ -226,6 +235,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/checks", get(list_checks))
         .route("/v1/notifications", get(list_notifications))
         .route("/v1/notifications/read", post(read_notifications))
+        .route(
+            "/v1/push/devices",
+            post(register_device).delete(forget_device),
+        )
         .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
         .route("/v1/proposals/{id}", get(get_proposal))
@@ -1615,6 +1628,7 @@ async fn start_turn_for(
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
         ctx.vaults = Some(state.vaults.clone());
+        ctx.push = Some(state.push.clone());
         ctx.conversation_id = body.conversation_id;
         let (memories, user_skills) = chat_db(&state, |c| {
             Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
@@ -1923,6 +1937,8 @@ pub async fn run_checks(state: AppState) {
     loop {
         tick.tick().await;
         run_due_checks(&state).await;
+        // Pushes that failed, tried again.
+        state.push.flush(&state.vaults).await;
     }
 }
 
@@ -2065,6 +2081,40 @@ async fn list_notifications(
 #[serde(deny_unknown_fields)]
 struct ReadNotifications {
     up_to: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Device {
+    /// The phone's FCM registration token.
+    token: String,
+}
+
+/// The phone wants notifications pushed to it: at start, and whenever
+/// Firebase gives it a new token. Notifications from the last hour it hasn't
+/// had are pushed at once.
+async fn register_device(
+    State(state): State<AppState>,
+    body: Result<Json<Device>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    chat_db(&state, move |c| Ok(crate::push::register(c, &token, now)))
+        .await?
+        .map_err(|why| ApiError::InvalidDevice(why.into()))?;
+    let (push, vaults) = (state.push.clone(), state.vaults.clone());
+    tokio::spawn(async move { push.flush(&vaults).await });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The phone wants no more pushes (the user turned them off, or signed out).
+async fn forget_device(
+    State(state): State<AppState>,
+    body: Result<Json<Device>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
+    chat_db(&state, move |c| crate::push::forget(c, &token)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The user has seen every notification up to `up_to`.
@@ -2999,6 +3049,8 @@ pub enum ApiError {
     InvalidKdf(String),
     /// A health upload or query that doesn't make sense: why.
     InvalidHealth(String),
+    /// A push registration that isn't one: why.
+    InvalidDevice(String),
     /// A conversation search that can't be run: why.
     InvalidSearch(String),
     /// A file sent with a chat message that can't be taken: why.
@@ -3125,6 +3177,10 @@ impl ApiError {
             ApiError::InvalidHealth(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
+            }
+            ApiError::InvalidDevice(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_device")
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::InvalidCalendar(why) => {
