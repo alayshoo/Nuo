@@ -944,6 +944,14 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_start: Option<String>,
     pub read_only: bool,
+    /// The starts its event skips; for Nuo, not the app.
+    #[serde(skip)]
+    pub exdates: Vec<String>,
+    /// For a moved occurrence: the event it belongs to, and the start it had. For Nuo, not the app.
+    #[serde(skip)]
+    pub recurrence_of: Option<i64>,
+    #[serde(skip)]
+    pub recurrence_id: Option<String>,
 }
 
 /// A local time in `zone` (none: the user's), in the user's time zone.
@@ -1043,6 +1051,9 @@ pub fn occurrences(
             rule: e.rule.clone(),
             first_start: first,
             read_only: cal.read_only,
+            exdates: e.exdates.clone(),
+            recurrence_of: e.recurrence_of,
+            recurrence_id: e.recurrence_id.clone(),
         };
         match &e.rule {
             None => {

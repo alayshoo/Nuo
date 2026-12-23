@@ -592,7 +592,7 @@ private fun title(entity: String, r: Map<String, kotlinx.serialization.json.Json
 private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.JsonElement>): String? = listOfNotNull(
     *when (entity) {
         "transaction" -> arrayOf(path(r.text("parent_category"), r.text("category")) ?: r.text("kind")?.let(::plainWord), r.text("product"), r.text("date")?.let(::day))
-        "event" -> arrayOf(r.text("calendar"), eventWhen(r), r.text("place"), r.text("repeat")?.replaceFirstChar { it.uppercase() })
+        "event" -> arrayOf(r.text("calendar"), eventWhen(r), r.text("place"), r.text("repeat")?.replaceFirstChar { it.uppercase() }, r.text("colour")?.let(::plainWord))
         "snapshot" -> arrayOf(r.text("institution"), r.text("date")?.let(::day), r.text("quantity")?.let { "$it units" })
         "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (truthy(r.text("is_liability"))) "Liability" else null)
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
@@ -726,6 +726,7 @@ private fun eventEdits(
         val label = when (f) {
             "kind" -> "Kind"
             "done" -> "Done"
+            "colour" -> "Colour"
             "repeat" -> "Repeats"
             "reminders" -> "Notifications"
             else -> fieldName(f)
@@ -733,6 +734,7 @@ private fun eventEdits(
         fun v(r: Map<String, kotlinx.serialization.json.JsonElement>) = when (f) {
             "done" -> if (truthy(r.text(f))) "Done" else "Not done"
             "kind" -> plainWord(r.text(f) ?: "event")
+            "colour" -> r.text(f)?.let(::plainWord) ?: "The calendar's"
             "repeat" -> r.text(f)?.replaceFirstChar { it.uppercase() } ?: "Doesn't repeat"
             else -> r.text(f) ?: "None"
         }

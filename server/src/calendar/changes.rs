@@ -149,6 +149,7 @@ struct View<'a> {
     zone: Option<&'a str>,
     task: bool,
     done: bool,
+    tint: Option<&'a str>,
     place: Option<&'a str>,
     notes: Option<&'a str>,
     reminders: &'a [i64],
@@ -165,6 +166,7 @@ fn event_view(e: &Event) -> View<'_> {
         zone: e.zone.as_deref(),
         task: e.task,
         done: e.done,
+        tint: e.tint.as_deref(),
         place: e.place.as_deref(),
         notes: e.notes.as_deref(),
         reminders: &e.reminders,
@@ -182,6 +184,7 @@ fn checked_view(e: &super::Checked) -> View<'_> {
         zone: e.zone.as_deref(),
         task: e.task,
         done: e.done,
+        tint: e.tint.as_deref(),
         place: e.place.as_deref(),
         notes: e.notes.as_deref(),
         reminders: &e.reminders,
@@ -205,6 +208,8 @@ fn readable(v: &View<'_>, names: &std::collections::HashMap<i64, String>) -> Map
     if v.task {
         m.insert("done".into(), v.done.into());
     }
+    // None: the calendar's own.
+    m.insert("colour".into(), v.tint.map_or(Value::Null, Value::from));
     m.insert("place".into(), v.place.map_or(Value::Null, Value::from));
     m.insert("notes".into(), v.notes.map_or(Value::Null, Value::from));
     m.insert(
@@ -523,6 +528,32 @@ mod tests {
 
     fn changes(v: Value) -> Vec<Change> {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_colour_alone_is_a_change_the_card_shows() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(&c, input(cal, "Gym", "2026-12-15T07:30"), 1).unwrap();
+        let recolour =
+            |tint: Value| changes(json!([{"op": "update", "id": gym.id, "set": {"tint": tint}}]));
+        let (batch, view) = preview(&c, recolour("teal".into())).unwrap();
+        let row = &view["changes"][0];
+        assert_eq!(row["changed"], json!(["colour"]));
+        assert_eq!(
+            (&row["before"]["colour"], &row["after"]["colour"]),
+            (&Value::Null, &json!("teal"))
+        );
+        let record = apply(&c, 7, None, "Gym in teal", &batch, 2).unwrap();
+        let tint = || super::super::event(&c, gym.id).unwrap().tint;
+        assert_eq!(tint().as_deref(), Some("teal"));
+        assert!(preview(&c, recolour("teal".into())).is_err());
+        assert!(preview(&c, recolour("red".into())).is_err());
+        // Null goes back to the calendar's.
+        let (_, view) = preview(&c, recolour(Value::Null)).unwrap();
+        assert_eq!(view["changes"][0]["after"]["colour"], Value::Null);
+        revert(&c, record, 3).unwrap();
+        assert_eq!(tint(), None);
     }
 
     #[test]

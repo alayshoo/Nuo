@@ -468,8 +468,8 @@ class CalendarShots {
     @Test
     fun proposal() {
         fun j(v: String?): kotlinx.serialization.json.JsonElement = v?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull
-        fun ev(title: String, start: String, end: String, calendar: String = "Personal", place: String? = null, repeat: String? = null, kind: String = "event", allDay: Boolean = false, reminders: String? = null) = mapOf(
-            "title" to j(title), "calendar" to j(calendar), "kind" to j(kind), "all_day" to kotlinx.serialization.json.JsonPrimitive(allDay),
+        fun ev(title: String, start: String, end: String, calendar: String = "Personal", place: String? = null, repeat: String? = null, kind: String = "event", allDay: Boolean = false, reminders: String? = null, colour: String? = null) = mapOf(
+            "title" to j(title), "calendar" to j(calendar), "colour" to j(colour), "kind" to j(kind), "all_day" to kotlinx.serialization.json.JsonPrimitive(allDay),
             "start" to j(start), "end" to j(end), "zone" to j(null), "place" to j(place), "notes" to j(null), "repeat" to j(repeat), "reminders" to j(reminders),
         )
         val op = com.alayshoo.nuo.server.ProposedChange.Op.entries
@@ -483,8 +483,8 @@ class CalendarShots {
                     com.alayshoo.nuo.server.ProposedChange(
                         com.alayshoo.nuo.server.ProposedChange.Op.Update, "event", 12,
                         ev("Dentist", "2026-12-17T09:00", "2026-12-17T10:00", place = "Clínica Sousa"),
-                        ev("Dentist", "2026-12-18T15:30", "2026-12-18T16:30", place = "Clínica Sousa"),
-                        listOf("end", "start"),
+                        ev("Dentist", "2026-12-18T15:30", "2026-12-18T16:30", place = "Clínica Sousa", colour = "teal"),
+                        listOf("colour", "end", "start"),
                     ),
                     com.alayshoo.nuo.server.ProposedChange(com.alayshoo.nuo.server.ProposedChange.Op.Delete, "event", 14, ev("Book club", "2026-12-16", "2026-12-16", calendar = "Work", allDay = true), null, emptyList()),
                 ),
