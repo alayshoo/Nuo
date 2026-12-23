@@ -115,12 +115,8 @@ fun ChatDrawer(
     today: LocalDate = LocalDate.now(),
     /** Opens what Nuo remembers. */
     onMemories: () -> Unit = {},
-    /** How many memories there are, once known. */
-    memoryCount: Int? = null,
     /** Opens the user's skills. */
     onSkills: () -> Unit = {},
-    /** How many skills there are, once known. */
-    skillCount: Int? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
@@ -141,14 +137,14 @@ fun ChatDrawer(
     ) {
         TopRow(query, { query = it }, onSettings, onNewChat)
         if (mainShown && main != null) {
-            MainRow(main, main.id == selected, today, { onSelect(main.id) }, Modifier.padding(start = ListInset, end = ListInset, top = 12.dp))
+            MainRow(main, main.id == selected, { onSelect(main.id) }, Modifier.padding(start = ListInset, end = ListInset, top = 12.dp))
         }
         Row(
             Modifier.padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            KeptRow(R.drawable.ic_brain, "Memories", memoryCount, onMemories, Modifier.weight(1f))
-            KeptRow(R.drawable.ic_skill, "Skills", skillCount, onSkills, Modifier.weight(1f))
+            KeptRow(R.drawable.ic_brain, "Memories", onMemories, Modifier.weight(1f))
+            KeptRow(R.drawable.ic_skill, "Skills", onSkills, Modifier.weight(1f))
         }
 
         LazyColumn(
@@ -211,11 +207,11 @@ fun ChatDrawer(
 }
 
 /**
- * The main chat: Nuo's mark, on a taller pill than a side chat's, with when
- * it last moved. On the open chat's colour while it is open.
+ * The main chat: Nuo's mark, on a taller pill than a side chat's. On the
+ * open chat's colour while it is open.
  */
 @Composable
-private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected: Boolean, today: LocalDate, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier
@@ -239,27 +235,12 @@ private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected:
             )
             Text("Main chat", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1)
         }
-        if (chat.turns > 0) {
-            Text(lastMoved(chat.updatedAt, today), style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
-        }
     }
 }
 
-/** When a chat last moved, short: the time today, "Yesterday", the weekday this week, else the day and month. */
-internal fun lastMoved(updatedAt: Long, today: LocalDate): String {
-    val at = Instant.ofEpochMilli(updatedAt).atZone(ZoneId.systemDefault())
-    val day = at.toLocalDate()
-    return when {
-        !day.isBefore(today) -> "%02d:%02d".format(at.hour, at.minute)
-        day == today.minusDays(1) -> "Yesterday"
-        day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(DateStyle.SHORT, Locale.UK)
-        else -> "${day.dayOfMonth} " + day.month.getDisplayName(DateStyle.SHORT, Locale.UK)
-    }
-}
-
-/** What Nuo keeps between chats, above them: memories or skills, each a pill with how many there are. */
+/** What Nuo keeps between chats, above them: memories or skills, each on a pill. */
 @Composable
-private fun KeptRow(icon: Int, label: String, count: Int?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun KeptRow(icon: Int, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier
@@ -277,7 +258,6 @@ private fun KeptRow(icon: Int, label: String, count: Int?, onClick: () -> Unit, 
             style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
             color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false,
         )
-        if (count != null) Text("$count", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
     }
 }
 

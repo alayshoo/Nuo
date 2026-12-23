@@ -680,9 +680,7 @@ private fun Shell(
                         onRename = chats::rename,
                         onDelete = chats::delete,
                         onMemories = { memoriesOpen = true; setMenu(false) },
-                        memoryCount = (chats.memories as? com.alayshoo.nuo.server.MemoriesState.Loaded)?.live?.size,
                         onSkills = { skillsOpen = true; setMenu(false) },
-                        skillCount = (chats.skills as? com.alayshoo.nuo.server.SkillsState.Loaded)?.live?.size,
                         notice = chats.notice,
                         modifier = drawerModifier,
                     )
