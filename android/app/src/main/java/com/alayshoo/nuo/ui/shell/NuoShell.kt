@@ -275,7 +275,9 @@ private fun Shell(
     androidx.compose.runtime.DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> session.chats.visible = false
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    session.chats.visible = current == Destination.Nuo
                     health.refresh(java.time.Duration.ofMinutes(5))
                     // A check may have written in the main chat meanwhile.
                     if (session.chats.mainId != null) session.chats.refreshList()
@@ -344,10 +346,17 @@ private fun Shell(
     BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen && !sideOpen) { current = Destination.Nuo }
 
     fun setSide(open: Boolean, velocity: Float = 0f) {
-        if (open && !sideOpen) session.chats.refreshChecks()
+        if (open && !sideOpen) { session.chats.refreshChecks(); focus.clearFocus() }
         sideOpen = open
         scope.launch { side.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
+    androidx.compose.runtime.LaunchedEffect(current) {
+        session.chats.visible = current == Destination.Nuo
+        // Back on the chat: what a check wrote meanwhile shows, and is read.
+        if (current == Destination.Nuo && session.chats.mainId != null) session.chats.refreshList()
+    }
+    // Nuo's side belongs to the chat: leaving it, however, closes it.
+    androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
     PredictiveBackHandler(enabled = sideOpen) { progress ->
         try {
             progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }

@@ -3623,7 +3623,12 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
 async fn a_message_sent_while_a_check_runs_waits_for_it() {
     use nuo_server::clock::Zone;
     let model = Arc::new(Scripted {
-        replies: std::sync::Mutex::new(vec![answer("Hi."), answer("Checked."), answer("Yes.")]),
+        replies: std::sync::Mutex::new(vec![
+            answer("Hi."),
+            answer("Checked."),
+            answer("Yes."),
+            answer("Checked again."),
+        ]),
         title: Some(answer("Hi")),
         delay: std::time::Duration::from_millis(300),
         ..Default::default()
@@ -3648,19 +3653,18 @@ async fn a_message_sent_while_a_check_runs_waits_for_it() {
         .to_string();
     h.vaults
         .with_conn_try(nuo_server::vault::Domain::Chat, |c| {
-            let check =
-                nuo_server::checks::schedule(c, id, &when, "Look", None, now, Zone::default())
+            // Two checks due at once, as after a night with the vaults locked.
+            for what in ["Look", "Look again"] {
+                nuo_server::checks::schedule(c, id, &when, what, None, now, Zone::default())
                     .map_err(|e| match e {
                         nuo_server::checks::CheckError::Db(e) => {
                             nuo_server::vault::VaultError::Db(e)
                         }
                         e => panic!("{e}"),
                     })?;
-            c.execute(
-                "UPDATE checks SET due_at = ?2 WHERE id = ?1",
-                [check.id, now - 1000],
-            )
-            .map_err(nuo_server::vault::VaultError::Db)
+            }
+            c.execute("UPDATE checks SET due_at = ?1", [now - 1000])
+                .map_err(nuo_server::vault::VaultError::Db)
         })
         .unwrap();
 
@@ -3675,12 +3679,15 @@ async fn a_message_sent_while_a_check_runs_waits_for_it() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // The second check waited for the message rather than the other way round.
     assert_eq!(checks.await.unwrap(), 1);
+    assert_eq!(run_due_checks(&h.state).await, 1);
     let (_, main) = h
         .authed("GET", &format!("/v1/conversations/{id}"), None)
         .await;
     let turns = main["turns"].as_array().unwrap();
-    assert_eq!(turns.len(), 3, "{main}");
+    assert_eq!(turns.len(), 4, "{main}");
     assert_eq!(turns[1]["check_id"], 1, "the check went first");
     assert_eq!(turns[2].get("check_id"), None);
+    assert_eq!(turns[3]["check_id"], 2);
 }

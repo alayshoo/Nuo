@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -326,7 +327,7 @@ class Chats(
             listShown = asked
             list = ChatListState.Loaded(chats)
         }
-        if (written != null && !opening && pending == null) {
+        if (written != null && visible && !opening && pending == null) {
             quietly {
                 val c = backend.conversation(written.id)
                 // Read only what was fetched, and only if it's still what's on screen.
@@ -624,8 +625,22 @@ class Chats(
             if (l.chats.none { it.id == id && it.unread > 0 }) return@let
             list = ChatListState.Loaded(l.chats.map { if (it.id == id) it.copy(unread = 0) else it })
         }
-        launch { backend.markRead(id, through) }
+        // One at a time, and never back: a late call for an older turn would bring the mark back.
+        launch {
+            reading.withLock {
+                val sent = readThrough[id]
+                if (through != null && sent != null && through <= sent) return@withLock
+                backend.markRead(id, through)
+                if (through != null) readThrough[id] = through
+            }
+        }
     }
+
+    private val reading = kotlinx.coroutines.sync.Mutex()
+    private val readThrough = mutableMapOf<Long, Long>()
+
+    /** Whether the chat is on screen (its tab shown, the app in front): only then is what lands in it read. */
+    var visible: Boolean = true
 
     fun refreshMemories() {
         launch({ e -> if (memories !is MemoriesState.Loaded) memories = MemoriesState.Failed(describe(e)) }) { fetchMemories() }
@@ -834,6 +849,7 @@ class Chats(
         memories = MemoriesState.Loading
         checks = ChecksState.Loading
         checksSupported = null
+        readThrough.clear()
         skills = SkillsState.Loading
         files.clear()
     }

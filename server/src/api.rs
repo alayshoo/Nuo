@@ -70,6 +70,9 @@ pub struct AppState {
     chat_compacting: Arc<Mutex<HashSet<i64>>>,
     /// Of those, the ones running a check: a message waits for these too.
     chat_checking: Arc<Mutex<HashSet<i64>>>,
+    /// Messages waiting for their conversation, by conversation: a check
+    /// due there waits for them, so they don't queue behind every check.
+    chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -104,6 +107,7 @@ impl AppState {
             chat_busy: Arc::default(),
             chat_compacting: Arc::default(),
             chat_checking: Arc::default(),
+            chat_waiting: Arc::default(),
             fx: None,
             links: None,
         }
@@ -1185,18 +1189,61 @@ impl Busy {
     /// So is one running a scheduled check: the person's message goes in
     /// after it rather than being refused.
     async fn acquire_after_compaction(state: &AppState, id: i64) -> Result<Self, ApiError> {
-        let start = tokio::time::Instant::now();
+        let _waiting = Waiting::new(state, id);
+        // Each reason to wait has its own limit, counted from when it began.
+        let mut waited: Option<(bool, tokio::time::Instant)> = None;
         loop {
             match Self::acquire(state, id) {
-                Err(ApiError::ConversationBusy)
-                    if (state.chat_compacting.lock().unwrap().contains(&id)
-                        && start.elapsed() < COMPACTION_WAIT)
-                        || (state.chat_checking.lock().unwrap().contains(&id)
-                            && start.elapsed() < CHECK_WAIT) =>
-                {
+                Err(ApiError::ConversationBusy) => {
+                    let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+                    let checking = state.chat_checking.lock().unwrap().contains(&id);
+                    if !compacting && !checking {
+                        return Err(ApiError::ConversationBusy);
+                    }
+                    let since = match waited {
+                        Some((c, since)) if c == compacting => since,
+                        _ => tokio::time::Instant::now(),
+                    };
+                    waited = Some((compacting, since));
+                    let limit = if compacting {
+                        COMPACTION_WAIT
+                    } else {
+                        CHECK_WAIT
+                    };
+                    if since.elapsed() >= limit {
+                        return Err(ApiError::ConversationBusy);
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
                 other => return other,
+            }
+        }
+    }
+}
+
+/// A message waiting for its conversation, while it lives.
+struct Waiting {
+    map: Arc<Mutex<HashMap<i64, usize>>>,
+    id: i64,
+}
+
+impl Waiting {
+    fn new(state: &AppState, id: i64) -> Self {
+        *state.chat_waiting.lock().unwrap().entry(id).or_default() += 1;
+        Self {
+            map: state.chat_waiting.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if let Some(n) = map.get_mut(&self.id) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.id);
             }
         }
     }
@@ -1485,21 +1532,25 @@ async fn start_turn_for(
     }
     let sent = decode_uploads(body.attachments)?;
 
-    let busy = match body.conversation_id {
-        Some(id) => Some(Busy::acquire_after_compaction(&state, id).await?),
-        None => None,
-    };
-    // A message sent meanwhile waits for the check rather than being refused.
+    // A check marks itself first, so a message sent meanwhile waits for it
+    // rather than being refused; it doesn't wait itself: a busy conversation
+    // leaves it for the next look.
     let checking = check
         .as_ref()
         .and(body.conversation_id)
         .map(|id| Compacting::checking(&state, id));
+    let busy = match body.conversation_id {
+        Some(id) if check.is_some() => Some(Busy::acquire(&state, id)?),
+        Some(id) => Some(Busy::acquire_after_compaction(&state, id).await?),
+        None => None,
+    };
     // The turn and its save run in their own task: if the phone disconnects,
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
-        let busy = busy;
+        // Dropped in reverse: free before unmarked, so a message waiting on it goes.
         let _checking = checking;
+        let busy = busy;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1885,6 +1936,15 @@ pub async fn run_due_checks(state: &AppState) -> usize {
             continue;
         };
         if check.due_at > chrono::Utc::now().timestamp_millis() {
+            continue;
+        }
+        // The user is waiting to chat there: they go first.
+        if state
+            .chat_waiting
+            .lock()
+            .unwrap()
+            .contains_key(&check.conversation_id)
+        {
             continue;
         }
         // However checks keep scheduling checks, they run a bounded number

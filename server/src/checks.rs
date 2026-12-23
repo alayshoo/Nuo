@@ -342,9 +342,17 @@ pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64, zone: Zone) -> ru
 /// The first time a check repeating `repeat` from `local_time` comes after `now`.
 fn next_after(repeat: Repeat, local_time: &str, now: i64, zone: Zone) -> Option<i64> {
     let start = NaiveDateTime::parse_from_str(local_time, "%Y-%m-%dT%H:%M").ok()?;
-    // Daily for ten years at most: a check is set at most a year ahead and
-    // runs whenever the vaults are open, so this is never reached.
-    (1..=3700)
+    // Start near now rather than at the first time, however long it has run:
+    // a little before, as clock changes and short months can put it later.
+    let days = zone.local(now).map_or(0, |t| (t - start).num_days().max(0)) as u32;
+    let from = match repeat {
+        Repeat::Daily => days,
+        Repeat::Weekly => days / 7,
+        Repeat::Monthly => days / 31,
+    }
+    .saturating_sub(2)
+    .max(1);
+    (from..from + 400)
         .map_while(|n| repeat.nth(start, n))
         .filter_map(|t| zone.instant(t))
         .find(|&at| at > now)
@@ -683,6 +691,20 @@ mod tests {
         assert!(!failed(&c, check.id, then, z).unwrap());
         let left = get(&c, check.id).unwrap().unwrap();
         assert_eq!(left.due_at, at("2026-12-23 11:00"));
+    }
+
+    #[test]
+    fn a_daily_check_keeps_going_for_decades() {
+        let z = Zone::default();
+        let next = next_after(Repeat::Daily, "2026-12-22T09:00", at("2051-06-01 10:00"), z);
+        assert_eq!(next, Some(at("2051-06-02 09:00")));
+        let next = next_after(
+            Repeat::Monthly,
+            "2026-01-31T09:00",
+            at("2051-02-10 10:00"),
+            z,
+        );
+        assert_eq!(next, Some(at("2051-02-28 09:00")));
     }
 
     #[test]
