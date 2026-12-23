@@ -332,6 +332,7 @@ mod tests {
                 "load_skill",
                 "get_time",
                 "schedule_check",
+                "notify_user",
                 "list_checks",
                 "cancel_check",
             ],

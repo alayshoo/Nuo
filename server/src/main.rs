@@ -186,6 +186,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     search_tools::register(&mut tools);
     check_tools::register(&mut tools);
     time_tool::register(&mut tools);
+    nuo_server::agent::notify_tool::register(&mut tools);
     skill_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
