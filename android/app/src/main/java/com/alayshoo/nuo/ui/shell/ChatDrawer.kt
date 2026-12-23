@@ -74,6 +74,7 @@ private val TopInset = 12.dp
 private val ControlSize = 48.dp
 private val ListInset = 12.dp
 private val RowHeight = 40.dp
+private val MainRowHeight = 64.dp
 
 /** Top right: centred on the new-chat button. */
 private val TopCorner = TopInset + ControlSize / 2
@@ -210,7 +211,7 @@ fun ChatDrawer(
 }
 
 /**
- * The main chat: Nuo itself, on a taller pill than a side chat's, with when
+ * The main chat: Nuo's mark, on a taller pill than a side chat's, with when
  * it last moved. On the open chat's colour while it is open.
  */
 @Composable
@@ -219,15 +220,17 @@ private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected:
     Row(
         modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(MainRowHeight)
             .clip(CircleShape)
             .background(if (selected) colors.secondaryContainer else colors.surfaceContainer)
             .clickable(onClickLabel = "Open the main chat", onClick = onClick)
-            .padding(start = 10.dp, end = 20.dp),
+            .padding(end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        com.alayshoo.nuo.ui.nuo.NuoBall(com.alayshoo.nuo.ui.nuo.NuoMood.Idle, size = 40.dp, seed = chat.id)
-        Spacer(Modifier.width(12.dp))
+        // Nuo as on the dock, still and in one colour, centred in the pill's rounded end.
+        Box(Modifier.size(MainRowHeight), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_tab_nuo), null, tint = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, modifier = Modifier.size(28.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 chat.title,
