@@ -23,7 +23,30 @@ data class ConversationSummary(
     val main: Boolean = false,
     /** Answers Nuo wrote on its own (scheduled checks) since the person last opened it. */
     val unread: Int = 0,
+    /** A thread: Nuo's own side conversation, working on this task of its list. Not one of the person's chats. */
+    val taskId: Long? = null,
 )
+
+/** A task on Nuo's own list, which it keeps in the main chat; [threadId] is its thread, while it has one. */
+data class NuoTask(
+    val id: Long,
+    val title: String,
+    /** open, waiting, done or dropped. */
+    val status: String,
+    val nextStep: String?,
+    val threadId: Long?,
+    /** working (its thread runs a turn), queued (work waits to start), or null. */
+    val threadState: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val closedAt: Long?,
+    val notes: List<TaskNote>,
+) {
+    val active: Boolean get() = status == "open" || status == "waiting"
+}
+
+/** A line in a task's log, by Nuo or by the person. */
+data class TaskNote(val id: Long, val text: String, val byUser: Boolean, val createdAt: Long)
 
 /**
  * A check Nuo scheduled for itself in the main chat: when it falls due, Nuo
@@ -129,6 +152,10 @@ data class Exchange(
     val check: Check? = null,
     /** When the turn started (Unix ms); 0 when unknown. */
     val startedAt: Long = 0,
+    /** What started the turn, if not the person: check, report (threads' reports) or thread (the main chat's request). */
+    val wake: String? = null,
+    /** The check's instruction, the reports, or the request. */
+    val wakeText: String? = null,
 )
 
 /**
@@ -160,6 +187,8 @@ data class Conversation(
     val main: Boolean = false,
     /** Answers checks wrote since the person last opened it. */
     val unread: Int = 0,
+    /** A thread: the task of Nuo's list it works on. */
+    val taskId: Long? = null,
 )
 
 /**
@@ -197,6 +226,21 @@ object ChatJson {
             o.longOrNull("turns")?.toInt() ?: 0, o.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
             unread = o.longOrNull("unread")?.toInt() ?: 0,
+            taskId = o.longOrNull("task_id"),
+        )
+    }
+
+    fun tasks(json: JsonElement): List<NuoTask> = json.jsonArray.map { task(it) }
+
+    fun task(json: JsonElement): NuoTask {
+        val t = json.jsonObject
+        return NuoTask(
+            t.long("id"), t.str("title"), t.strOrNull("status") ?: "open", t.strOrNull("next_step"),
+            t.longOrNull("thread_id"), t.strOrNull("thread_state"),
+            t.longOrNull("created_at") ?: 0L, t.longOrNull("updated_at") ?: 0L, t.longOrNull("closed_at"),
+            (t["notes"] as? JsonArray).orEmpty().map { it.jsonObject }.map { n ->
+                TaskNote(n.long("id"), n.strOrNull("text").orEmpty(), n.strOrNull("author") == "user", n.longOrNull("created_at") ?: 0L)
+            },
         )
     }
 
@@ -237,6 +281,8 @@ object ChatJson {
                 // A server that doesn't list the check still says a check ran the turn.
                 check = turn?.longOrNull("check_id")?.let { id -> checks[id] ?: Check(id, o.long("id"), "", "", null, 0, 0) },
                 startedAt = turn?.longOrNull("started_at") ?: 0L,
+                wake = turn?.strOrNull("wake"),
+                wakeText = turn?.strOrNull("wake_text"),
             )
         }
         val turnOf = messages.mapNotNull { m -> m.longOrNull("id")?.let { it to m.long("turn_id") } }.toMap()
@@ -252,6 +298,7 @@ object ChatJson {
             compacting = (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true,
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
             unread = o.longOrNull("unread")?.toInt() ?: 0,
+            taskId = o.longOrNull("task_id"),
         )
     }
 

@@ -362,8 +362,11 @@ private fun Shell(
     // Back from any other tab returns to the chat before leaving the app.
     BackHandler(enabled = current != Destination.Nuo && !menuOpen && !reviewOpen && !sideOpen) { current = Destination.Nuo }
 
+    // The task open in Nuo's side, if one is; back returns to the list.
+    var taskShown by rememberSaveable { mutableStateOf<Long?>(null) }
+    BackHandler(enabled = sideOpen && taskShown != null) { taskShown = null }
     fun setSide(open: Boolean, velocity: Float = 0f) {
-        if (open && !sideOpen) { session.chats.refreshChecks(); focus.clearFocus() }
+        if (open && !sideOpen) { session.chats.refreshChecks(); session.chats.refreshTasks(); focus.clearFocus() }
         sideOpen = open
         scope.launch { side.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -374,7 +377,7 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
-    PredictiveBackHandler(enabled = sideOpen) { progress ->
+    PredictiveBackHandler(enabled = sideOpen && taskShown == null) { progress ->
         try {
             progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }
             setSide(false)
@@ -508,7 +511,7 @@ private fun Shell(
                                 else if (session.chats.checksSupported == true && session.chats.mainId != null) {
                                     session.chats.refreshList()
                                     // The checks too while they're shown: one that ran has moved on or gone.
-                                    if (sideOpen) session.chats.refreshChecks()
+                                    if (sideOpen) { session.chats.refreshChecks(); session.chats.refreshTasks() }
                                 }
                                 kotlinx.coroutines.delay(if (session.chats.checksSupported == null) 15_000 else 60_000)
                             }
@@ -522,6 +525,7 @@ private fun Shell(
                             voiceInput = voiceInput,
                             // Shown once the server turns out to have checks.
                             onChecks = if (session.chats.checksSupported == true) ({ setSide(true) }) else null,
+                            onTask = { id -> if (session.chats.checksSupported == true) { taskShown = id; setSide(true) } },
                         )
                     },
                     calendar = {
@@ -732,6 +736,9 @@ private fun Shell(
             if (side.value > 0f || sideOpen) {
                 NuoPanel(
                     session.chats,
+                    onOpenThread = { id -> setSide(false); session.chats.open(id) },
+                    taskShown = taskShown,
+                    onTaskShown = { taskShown = it },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .width(menuWidth)

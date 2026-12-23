@@ -986,6 +986,9 @@ class Session(
             override suspend fun main() = server { it.mainConversation() }
             override suspend fun checks() = server { it.checks() }
             override suspend fun cancelCheck(id: Long) = server { it.cancelCheck(id) }
+            override suspend fun tasks(closed: Boolean) = server { it.tasks(closed) }
+            override suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?) =
+                server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }

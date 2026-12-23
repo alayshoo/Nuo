@@ -105,6 +105,8 @@ fun ChatScreen(
     voiceInput: VoiceInput? = null,
     /** Opens Nuo's side panel, with its checks; null on a server without them. */
     onChecks: (() -> Unit)? = null,
+    /** Opens Nuo's side on task [id] (null: on the list). */
+    onTask: (Long?) -> Unit = { onChecks?.invoke() },
 ) {
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
@@ -122,11 +124,14 @@ fun ChatScreen(
     }
 
     val list = rememberLazyListState()
+    // A thread opens with a line saying whose it is: one item before the turns.
+    val thread = chats.openTaskId != null
+    val head = if (thread) 1 else 0
     // Nuo lives under the latest answer, not under the proposals that may follow it.
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
     // As the typing box grows or shrinks, keep the end of the conversation just above it.
     LaunchedEffect(composerHeight) {
-        if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
 
     // The list moves on its own only twice: to the end of a conversation just opened, and to a message just
@@ -134,14 +139,14 @@ fun ChatScreen(
     LaunchedEffect(chats.opened) {
         if (turns.isEmpty()) return@LaunchedEffect
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
-        list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
         // Answers with tables and charts take a moment to reach their full height.
         delay(300)
-        list.scrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
     val sending = chats.pendingHere?.takeIf { it.error == null }?.id
     LaunchedEffect(sending) {
-        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex, scrollOffset = Int.MAX_VALUE)
+        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
 
     fun send(text: String) {
@@ -248,9 +253,13 @@ fun ChatScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
+                if (thread) item(key = "thread") {
+                    ThreadHeader(chats.tasks?.firstOrNull { it.id == chats.openTaskId }, onTask = { onTask(chats.openTaskId) })
+                }
                 items(turns, key = { it.key }) { turn ->
                     when (turn) {
                         is Turn.Check -> CheckLine(turn.check, turn.at)
+                        is Turn.Wake -> WakeLine(turn.report, turn.text, turn.at)
                         is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
                         is Turn.Nuo -> NuoMessage(
                             turn = turn,
@@ -261,6 +270,7 @@ fun ChatScreen(
                             onSkill = { skillShown = it },
                             onProposal = onReview,
                             onChecks = onChecks ?: {},
+                            onTask = onTask,
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -630,6 +640,7 @@ private fun NuoMessage(
     onSkill: (com.alayshoo.nuo.server.SkillChange) -> Unit = {},
     onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
     onChecks: () -> Unit = {},
+    onTask: (Long?) -> Unit = {},
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -640,8 +651,9 @@ private fun NuoMessage(
             Spacer(Modifier.height(8.dp))
         }
         // What the answer did along the way: memories it kept, changes already decided.
-        if (turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty() || turn.decided.isNotEmpty() || turn.checkChanges.isNotEmpty()) {
+        if (turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty() || turn.decided.isNotEmpty() || turn.checkChanges.isNotEmpty() || turn.taskChanges.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.taskChanges.forEach { c -> TaskChip(c, onClick = { onTask(c.taskId) }) }
                 turn.checkChanges.forEach { c -> CheckChip(c, onClick = onChecks) }
                 turn.memoryChanges.forEach { c -> MemoryChip(c, onClick = { onMemory(c) }) }
                 turn.skillChanges.forEach { c -> SkillChip(c, onClick = { onSkill(c) }) }

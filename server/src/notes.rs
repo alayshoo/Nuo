@@ -49,6 +49,14 @@ pub struct Known {
     /// later proposals are replayed as stored.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub proposal_results: BTreeMap<i64, String>,
+    /// The newest note in Nuo's task list it has seen (see `tasks`): the
+    /// user's changes after it are told in a note. The main chat's only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub task_note: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -154,6 +162,7 @@ impl Known {
                 .collect(),
             proposal_results: statuses.clone(),
             proposals: statuses,
+            task_note: 0,
         }
     }
 

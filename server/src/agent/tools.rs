@@ -80,6 +80,9 @@ pub struct TurnContext {
     pub main: bool,
     /// The user's time zone: times the tools show are in it (see `clock`).
     pub zone: crate::clock::Zone,
+    /// The server's background work (threads, reports): to wake it at
+    /// once, or stop a thread's turn.
+    pub background: Option<Arc<crate::tasks::Background>>,
     /// The conversation's system prompt, as its first turn rendered it.
     /// None: render one from `memories`.
     pub system_prompt: Option<String>,
