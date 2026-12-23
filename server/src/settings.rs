@@ -25,6 +25,7 @@ const READING_MODEL: &str = "reading_model";
 const READING_REASONING: &str = "reading_reasoning";
 const TRANSCRIPTION_MODEL: &str = "transcription_model";
 const CURRENCY: &str = "currency";
+const TIME_ZONE: &str = "time_zone";
 const COMPACTION_MODEL: &str = "compaction_model";
 const COMPACTION_REASONING: &str = "compaction_reasoning";
 const COMPACTION_TOKENS: &str = "compaction_tokens";
@@ -81,9 +82,20 @@ pub struct Settings {
     /// How long (in tokens) a conversation gets before its earlier messages
     /// are summarized: [`DEFAULT_COMPACTION_TOKENS`] if unset, 0 for never.
     pub compaction_tokens: Option<u64>,
+    /// The user's time zone (an IANA name, as the phone has it), which the
+    /// dates and times Nuo sees are in; the server's own if unset.
+    pub time_zone: Option<String>,
 }
 
 impl Settings {
+    /// The zone Nuo's clock is in (see `clock`).
+    pub fn zone(&self) -> crate::clock::Zone {
+        self.time_zone
+            .as_deref()
+            .and_then(crate::clock::Zone::parse)
+            .unwrap_or_default()
+    }
+
     /// The main currency: the one set, or EUR.
     pub fn currency(&self) -> &str {
         self.currency.as_deref().unwrap_or(DEFAULT_CURRENCY)
@@ -136,6 +148,8 @@ pub struct SettingsView {
     pub compaction_reasoning: Option<String>,
     /// Always set: the default unless the user chose another; 0 is off.
     pub compaction_tokens: u64,
+    /// Null until the phone sets it: then the server's own zone is used.
+    pub time_zone: Option<String>,
 }
 
 impl Settings {
@@ -155,6 +169,7 @@ impl Settings {
             compaction_model: self.compaction_model.clone(),
             compaction_reasoning: self.compaction_reasoning.clone(),
             compaction_tokens: self.compaction_tokens(),
+            time_zone: self.time_zone.clone(),
         }
     }
 }
@@ -201,6 +216,10 @@ pub struct SettingsChange {
     /// or 0 for never; `null` goes back to the default.
     #[serde(default, deserialize_with = "present")]
     pub compaction_tokens: Option<Option<u64>>,
+    /// An IANA time zone name, such as `Europe/Lisbon`; `null` goes back to
+    /// the server's own.
+    #[serde(default, deserialize_with = "present")]
+    pub time_zone: Option<Option<String>>,
 }
 
 /// Tells a field set to `null` (Some(None)) from one left out (None).
@@ -236,6 +255,7 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
         compaction_reasoning: get(conn, COMPACTION_REASONING)?,
         // Written only by `apply`, as a number; anything else is the default.
         compaction_tokens: get(conn, COMPACTION_TOKENS)?.and_then(|t| t.parse().ok()),
+        time_zone: get(conn, TIME_ZONE)?,
     })
 }
 
@@ -394,6 +414,21 @@ pub fn apply(
         }
         writes.push((CURRENCY, c));
     }
+    if let Some(z) = change.time_zone {
+        // Stored as the zone names itself (`europe/lisbon` is `Europe/Lisbon`).
+        let z = match z {
+            None => None,
+            Some(name) => Some(
+                crate::clock::Zone::parse(&name)
+                    .and_then(|z| z.name())
+                    .ok_or(SettingsError::Invalid(
+                        "time_zone must be an IANA time zone name, such as Europe/Lisbon",
+                    ))?
+                    .to_string(),
+            ),
+        };
+        writes.push((TIME_ZONE, z));
+    }
     if let Some(t) = change.compaction_tokens {
         if t.is_some_and(|t| {
             t != 0 && !(MIN_COMPACTION_TOKENS..=MAX_COMPACTION_TOKENS).contains(&t)
@@ -533,6 +568,26 @@ mod tests {
     }
 
     #[test]
+    fn the_time_zone_is_an_iana_name_or_the_servers() {
+        let c = db();
+        assert_eq!(load(&c).unwrap().zone(), crate::clock::Zone::Server);
+        let s = apply(
+            &c,
+            change(serde_json::json!({"time_zone": " Europe/Lisbon "})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.time_zone.as_deref(), Some("Europe/Lisbon"));
+        assert_eq!(load(&c).unwrap().zone().name(), Some("Europe/Lisbon"));
+        for bad in ["", "Lisbon", "UTC+1", "Mars/Olympus"] {
+            let e = apply(&c, change(serde_json::json!({"time_zone": bad})), 2).unwrap_err();
+            assert!(e.to_string().contains("IANA"), "{bad}: {e}");
+        }
+        let s = apply(&c, change(serde_json::json!({"time_zone": null})), 3).unwrap();
+        assert_eq!((s.zone(), s.time_zone), (crate::clock::Zone::Server, None));
+    }
+
+    #[test]
     fn the_main_currency_defaults_to_euros() {
         let c = db();
         assert_eq!(load(&c).unwrap().view().currency, "EUR");
@@ -580,6 +635,7 @@ mod tests {
                 compaction_model: None,
                 compaction_reasoning: None,
                 compaction_tokens: DEFAULT_COMPACTION_TOKENS,
+                time_zone: None,
             }
         );
         let s = apply(

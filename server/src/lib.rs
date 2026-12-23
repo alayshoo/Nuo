@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth;
 pub mod chat;
 pub mod checks;
+pub mod clock;
 pub mod compaction;
 pub mod config;
 pub mod finance;

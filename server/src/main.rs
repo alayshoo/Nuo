@@ -9,7 +9,7 @@ use nuo_server::{
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
-        search_tools, skill_tools,
+        search_tools, skill_tools, time_tool,
         tools::Registry,
         web_search::{SearchConfig, WebSearch},
     },
@@ -177,6 +177,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     memory_tools::register(&mut tools);
     search_tools::register(&mut tools);
     check_tools::register(&mut tools);
+    time_tool::register(&mut tools);
     skill_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),
@@ -247,6 +248,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 chat_reasoning: settings.chat_reasoning.clone(),
                 title_reasoning: settings.title_reasoning.clone(),
                 currency: settings.currency().to_string(),
+                zone: settings.zone(),
                 compaction_model: settings.compaction_model.clone(),
                 compaction_reasoning: settings.compaction_reasoning.clone(),
                 compaction_tokens: settings.compaction_tokens(),

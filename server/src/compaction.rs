@@ -161,6 +161,7 @@ pub fn plan(
     conn: &Connection,
     conversation_id: i64,
     threshold: u64,
+    zone: crate::clock::Zone,
 ) -> rusqlite::Result<Option<Plan>> {
     let previous = latest(conn, conversation_id)?;
     let previous_through = previous.as_ref().map_or(0, |c| c.through_message_id);
@@ -183,7 +184,7 @@ pub fn plan(
         conversation_id,
         previous_summary: previous.map(|c| c.summary),
         previous_through,
-        transcript: transcript(folded, &times),
+        transcript: transcript(folded, &times, zone),
         through_message_id: folded.last().map_or(previous_through, |(id, _)| *id),
     }))
 }
@@ -220,7 +221,11 @@ pub fn cut(sizes: &[(bool, u64)], threshold: u64) -> Option<usize> {
 }
 
 /// The messages to fold in, as the summarizer reads them.
-fn transcript(messages: &[(i64, Message)], times: &HashMap<i64, i64>) -> String {
+fn transcript(
+    messages: &[(i64, Message)],
+    times: &HashMap<i64, i64>,
+    zone: crate::clock::Zone,
+) -> String {
     let mut out = String::new();
     for (id, m) in messages {
         let text = m.content.as_deref().unwrap_or("").trim();
@@ -228,7 +233,7 @@ fn transcript(messages: &[(i64, Message)], times: &HashMap<i64, i64>) -> String 
             "user" => {
                 let when = times
                     .get(id)
-                    .map(|t| format!(" ({})", local_time(*t)))
+                    .map(|t| format!(" ({})", zone.show(*t)))
                     .unwrap_or_default();
                 out.push_str(&format!(
                     "USER{when}:\n{}\n\n",
@@ -291,15 +296,6 @@ fn ceil(text: &str, mut i: usize) -> usize {
     i
 }
 
-fn local_time(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|t| t.format("%a %Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
-}
-
 /// What a finished summary is stored with.
 #[derive(Debug, Clone)]
 pub struct Summary {
@@ -319,6 +315,8 @@ pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], bool) -> String + 'a;
 pub struct Context<'a> {
     /// Today, as the system prompt writes it.
     pub today: &'a str,
+    /// The user's time zone, which the files' times are shown in.
+    pub zone: crate::clock::Zone,
     /// Nuo's own skills, by name, with their instructions as `load_skill`
     /// gives them: those the conversation loaded are kept word for word.
     pub skills: &'a [(String, String)],
@@ -399,7 +397,7 @@ pub fn finish(
         plan.through_message_id,
         summary.text.trim()
     );
-    let files = files(&tx, id)?;
+    let files = files(&tx, id, cx.zone)?;
     if !files.is_empty() {
         text.push_str(
             "\n\n## Files in this conversation\nPython finds them in /work/data; open one with \
@@ -587,7 +585,7 @@ fn uses(conn: &Connection, id: i64) -> rusqlite::Result<HashMap<Use, i64>> {
 
 /// The newest version of each of the conversation's files, oldest first,
 /// as the checkpoint lists them.
-fn files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
+fn files(conn: &Connection, id: i64, zone: crate::clock::Zone) -> rusqlite::Result<Vec<String>> {
     conn.prepare(
         "SELECT name, length(bytes), uploaded, created_at FROM files WHERE id IN
            (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
@@ -604,7 +602,7 @@ fn files(conn: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
             } else {
                 "made by you"
             },
-            local_time(at)
+            zone.show(at)
         ))
     })?
     .collect()
@@ -871,6 +869,7 @@ mod tests {
     fn cx<'a>(skills: &'a [(String, String)], keep_chars: usize) -> Context<'a> {
         Context {
             today: "Tuesday 2026-12-15",
+            zone: Default::default(),
             skills,
             keep_chars,
             render: &render,
@@ -883,7 +882,7 @@ mod tests {
         let (id, payslip, skill) = long_conversation(&c);
         let before = history(&c, id).unwrap();
         // Tiny turns: a threshold of 40 tokens keeps the last one or two.
-        let plan = plan(&c, id, 40).unwrap().unwrap();
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
         assert_eq!(
             (plan.previous_summary.as_deref(), plan.previous_through),
             (None, 0)
@@ -990,7 +989,9 @@ mod tests {
         ] {
             chat(&c, Some(id), ask, turn(vec![said(answer)], vec![], &[]));
         }
-        let next = super::plan(&c, id, 40).unwrap().unwrap();
+        let next = super::plan(&c, id, 40, Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             next.previous_summary.as_deref(),
             Some("## What the user wants\n- A trip.")
@@ -1023,7 +1024,7 @@ mod tests {
     fn memories_and_skills_past_the_budget_are_listed_to_read_again() {
         let c = db();
         let (id, payslip, skill) = long_conversation(&c);
-        let plan = plan(&c, id, 40).unwrap().unwrap();
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
         // Room for the skill's instructions (used last) but not the memory too.
         let skills = vec![];
         assert!(
@@ -1055,7 +1056,9 @@ mod tests {
         // Nothing kept at all: both listed.
         let c = db();
         let (id, _, _) = long_conversation(&c);
-        let plan = super::plan(&c, id, 40).unwrap().unwrap();
+        let plan = super::plan(&c, id, 40, Default::default())
+            .unwrap()
+            .unwrap();
         assert!(
             finish(
                 &c,
@@ -1100,7 +1103,7 @@ mod tests {
             "Anything else?",
             turn(vec![said("No.")], vec![], &[]),
         );
-        let plan = plan(&c, id, 40).unwrap().unwrap();
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
         assert!(
             finish(
                 &c,
@@ -1131,7 +1134,7 @@ mod tests {
                     (1, 1, 'budget.csv', 'text/csv', x'010203', 0, 0);",
         )
         .unwrap();
-        let lines = files(&c, 1).unwrap();
+        let lines = files(&c, 1, Default::default()).unwrap();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with("receipt.jpg (2 bytes), sent by the user"),

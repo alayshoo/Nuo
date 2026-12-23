@@ -524,13 +524,23 @@ async fn update_settings(
     let now = chrono::Utc::now().timestamp_millis();
     // Written and rebuilt in order with other changes and locks.
     let _one = state.agents.changing.lock().await;
-    let s = vault_db(&state, Domain::Settings, move |c| {
-        settings::apply(c, change, now).map_err(|e| match e {
+    let (before, s) = vault_db(&state, Domain::Settings, move |c| {
+        let before = settings::load(c)?.zone();
+        let after = settings::apply(c, change, now).map_err(|e| match e {
             SettingsError::Invalid(what) => ApiError::InvalidSettings(what.into()),
             SettingsError::Db(e) => e.into(),
-        })
+        })?;
+        Ok((before, after))
     })
     .await?;
+    // A new time zone (the user travelled): waiting checks keep their local time.
+    let after = s.zone();
+    if after != before {
+        match chat_db(&state, move |c| crate::checks::rezone(c, before, after)).await {
+            Ok(moved) => tracing::info!(moved, zone = ?after.name(), "time zone changed"),
+            Err(e) => tracing::warn!(error = ?e, "checks not moved to the new time zone"),
+        }
+    }
     state.rebuild_agent().await;
     Ok(Json(s.view()))
 }
@@ -1180,8 +1190,13 @@ async fn compaction_plan(
     state: &AppState,
     id: i64,
     threshold: u64,
+    zone: crate::clock::Zone,
 ) -> Option<crate::compaction::Plan> {
-    match chat_db(state, move |c| crate::compaction::plan(c, id, threshold)).await {
+    match chat_db(state, move |c| {
+        crate::compaction::plan(c, id, threshold, zone)
+    })
+    .await
+    {
         Ok(Some(plan)) => Some(plan),
         Ok(None) => {
             tracing::info!(conversation = id, "compaction: nothing to fold yet");
@@ -1221,8 +1236,9 @@ async fn compact(
     // A fifth of the threshold, in characters (about four to a token).
     let keep_chars = (threshold as usize).saturating_mul(4) / 5;
     let (prompt_tokens, cost) = (summary.prompt_tokens, summary.cost_usd);
+    let zone = agent.zone();
     let stored = chat_db(&state, move |c| {
-        let today = crate::agent::prompt::today();
+        let today = crate::agent::prompt::today(zone);
         let render =
             |memories: &[crate::memory::Memory],
              user_skills: &[crate::user_skills::UserSkill],
@@ -1233,6 +1249,7 @@ async fn compact(
             &summary,
             &crate::compaction::Context {
                 today: &today,
+                zone,
                 skills: &skills,
                 keep_chars,
                 render: &render,
@@ -1469,7 +1486,9 @@ async fn start_turn_for(
         .await?;
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here.
-        let today = crate::agent::prompt::today();
+        let zone = agent.zone();
+        ctx.zone = zone;
+        let today = crate::agent::prompt::today(zone);
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
@@ -1482,7 +1501,8 @@ async fn start_turn_for(
             // A conversation from before prompts were frozen says when it
             // started, and is told today's date in a note.
             None => {
-                let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                let start = started
+                    .map_or_else(|| today.clone(), |t| crate::agent::prompt::day_of(t, zone));
                 let (note, known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
@@ -1495,13 +1515,13 @@ async fn start_turn_for(
         };
         // A check's run starts with its note, after any note of what changed.
         if let Some(check) = &check {
-            let due = crate::checks::note(check, chrono::Utc::now().timestamp_millis());
+            let due = crate::checks::note(check, chrono::Utc::now().timestamp_millis(), zone);
             frozen.note = Some(match frozen.note.take() {
                 Some(n) => format!("{n}\n\n{due}"),
                 None => due,
             });
         }
-        let check_id = check.as_ref().map(|c| c.id);
+        let check_id = check.as_ref().map(|c| (c.id, zone));
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;
         ctx.user_skills = user_skills;
@@ -1577,7 +1597,7 @@ async fn start_turn_for(
                 Some(busy) => {
                     // Marked before the reply goes, so a message sent next waits.
                     let marked = Compacting::mark(&state, id);
-                    match compaction_plan(&state, id, threshold).await {
+                    match compaction_plan(&state, id, threshold, agent.zone()).await {
                         Some(plan) => {
                             let state = state.clone();
                             tokio::spawn(async move {
@@ -1670,8 +1690,10 @@ async fn search_conversations(
     {
         return Err(ApiError::InvalidSearch("since is after until".into()));
     }
+    let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
     let filter = search::Filter {
         exclude: None,
+        zone,
         since,
         until,
         limit: q.limit.unwrap_or(search::MAX_CONVERSATIONS),

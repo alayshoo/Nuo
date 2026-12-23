@@ -8,12 +8,16 @@
 //! read later. A check due while the vaults are locked (or the server is
 //! down) runs once they are open again, and its note says it is late.
 //!
-//! Times are the server's local time, like the dates in the prompt. A
-//! repeating check keeps its wall-clock time across clock changes: it
-//! counts from the local date and time it was set for, and a monthly one
-//! on the 31st runs on the last day of shorter months.
+//! Times are in the user's time zone (see `clock`), like the dates in the
+//! prompt. A repeating check keeps its wall-clock time across clock
+//! changes: it counts from the local date and time it was set for, and a
+//! monthly one on the 31st runs on the last day of shorter months. When the
+//! user's zone changes (they travel), waiting checks keep their local time
+//! in the new zone, as a phone's alarms do ([`rezone`]).
 
-use chrono::{Datelike, Duration, Local, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDateTime};
+
+use crate::clock::Zone;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -135,33 +139,12 @@ pub fn parse_local(when: &str) -> Result<NaiveDateTime, CheckError> {
         })
 }
 
-/// The instant a local time names. One the clocks skip (spring forward)
-/// is moved to the first that exists after it; one that happens twice
-/// (fall back) is the first.
-fn instant(local: NaiveDateTime) -> Option<i64> {
-    (0..=16).find_map(|step| {
-        Local
-            .from_local_datetime(&(local + Duration::minutes(15 * step)))
-            .earliest()
-            .map(|t| t.timestamp_millis())
-    })
-}
-
-/// A time in Unix milliseconds, as the model and the user read it.
-pub fn local(ms: i64) -> String {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|t| t.format("%a %Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
-}
-
 fn stored(local: NaiveDateTime) -> String {
     local.format("%Y-%m-%dT%H:%M").to_string()
 }
 
-/// Schedule a check in conversation `conversation_id` for the local time
-/// `when`, once or repeating.
+/// Schedule a check in conversation `conversation_id` for `when`, a local
+/// time in `zone`, once or repeating.
 pub fn schedule(
     conn: &Connection,
     conversation_id: i64,
@@ -169,6 +152,7 @@ pub fn schedule(
     what: &str,
     repeat: Option<Repeat>,
     now: i64,
+    zone: Zone,
 ) -> Result<Check, CheckError> {
     let what = what.trim();
     if what.is_empty() || what.chars().count() > MAX_WHAT_CHARS {
@@ -177,12 +161,14 @@ pub fn schedule(
         )));
     }
     let at = parse_local(when)?;
-    let due_at =
-        instant(at).ok_or_else(|| CheckError::Invalid("that time can't be scheduled".into()))?;
+    let due_at = zone
+        .instant(at)
+        .ok_or_else(|| CheckError::Invalid("that time can't be scheduled".into()))?;
     if due_at < now + MIN_AHEAD.num_milliseconds() {
         return Err(CheckError::Invalid(format!(
-            "when must be at least 5 minutes from now (it is now {})",
-            local(now)
+            "when must be at least 5 minutes from now (it is now {}, {})",
+            zone.show(now),
+            zone.label(now)
         )));
     }
     if due_at > now + MAX_AHEAD.num_milliseconds() {
@@ -273,7 +259,7 @@ pub fn cancel(conn: &Connection, id: i64, now: i64) -> Result<(), CheckError> {
 }
 
 /// The note a check's turn starts with, in place of a user message.
-pub fn note(check: &Check, now: i64) -> String {
+pub fn note(check: &Check, now: i64, zone: Zone) -> String {
     let repeats = match check.repeat {
         Some(r) => format!(", repeating {}", r.as_str()),
         None => String::new(),
@@ -281,7 +267,7 @@ pub fn note(check: &Check, now: i64) -> String {
     let late = if now - check.due_at > LATE.num_milliseconds() {
         format!(
             " It was due {}, so it runs late: judge whether it still makes sense.",
-            local(check.due_at)
+            zone.show(check.due_at)
         )
     } else {
         String::new()
@@ -290,7 +276,7 @@ pub fn note(check: &Check, now: i64) -> String {
         "[System: A check you scheduled on {} (check {}{repeats}) is due: \"{}\".{late} The user \
          isn't here: do what it says now, then write what they should know as a message they'll \
          read later. If nothing is worth telling them, say so in one line.]",
-        local(check.created_at),
+        zone.show(check.created_at),
         check.id,
         check.what
     )
@@ -300,7 +286,7 @@ pub fn note(check: &Check, now: i64) -> String {
 /// transaction: a one-off is done; a repeating one is due at its next
 /// time after `now` (missed ones are skipped, not run in a row). The
 /// conversation gets an unread mark.
-pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64) -> rusqlite::Result<()> {
+pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64, zone: Zone) -> rusqlite::Result<()> {
     let found: Option<(i64, String, Option<String>)> = conn
         .query_row(
             "SELECT conversation_id, local_time, repeat FROM checks WHERE id = ?1",
@@ -322,7 +308,7 @@ pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64) -> rusqlite::Resu
     let next = repeat
         .as_deref()
         .and_then(Repeat::parse)
-        .and_then(|r| next_after(r, &local_time, now));
+        .and_then(|r| next_after(r, &local_time, now, zone));
     match next {
         Some(due_at) => conn.execute(
             "UPDATE checks SET runs = runs + 1, last_run_at = ?2, failures = 0, due_at = ?3
@@ -340,14 +326,37 @@ pub fn ran(conn: &Connection, id: i64, turn_id: i64, now: i64) -> rusqlite::Resu
 }
 
 /// The first time a check repeating `repeat` from `local_time` comes after `now`.
-fn next_after(repeat: Repeat, local_time: &str, now: i64) -> Option<i64> {
+fn next_after(repeat: Repeat, local_time: &str, now: i64, zone: Zone) -> Option<i64> {
     let start = NaiveDateTime::parse_from_str(local_time, "%Y-%m-%dT%H:%M").ok()?;
     // Daily for ten years at most: a check is set at most a year ahead and
     // runs whenever the vaults are open, so this is never reached.
     (1..=3700)
         .map_while(|n| repeat.nth(start, n))
-        .filter_map(instant)
+        .filter_map(|t| zone.instant(t))
         .find(|&at| at > now)
+}
+
+/// The user's time zone changed from `old` to `new`: each waiting check
+/// keeps the local time it was due at, now in `new`. Returns how many moved.
+pub fn rezone(conn: &Connection, old: Zone, new: Zone) -> rusqlite::Result<usize> {
+    let waiting: Vec<(i64, i64)> = conn
+        .prepare("SELECT id, due_at FROM checks WHERE ended_at IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut moved = 0;
+    for (id, due_at) in waiting {
+        let Some(due) = old.local(due_at).and_then(|t| new.instant(t)) else {
+            continue;
+        };
+        if due != due_at {
+            conn.execute(
+                "UPDATE checks SET due_at = ?2 WHERE id = ?1",
+                params![id, due],
+            )?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
 }
 
 /// A check's run failed (the model errored, the vaults locked): it is tried
@@ -394,7 +403,7 @@ mod tests {
     }
 
     fn at(s: &str) -> i64 {
-        instant(parse_local(s).unwrap()).unwrap()
+        Zone::Server.instant(parse_local(s).unwrap()).unwrap()
     }
 
     fn turn(c: &Connection) -> i64 {
@@ -419,25 +428,35 @@ mod tests {
             " Check the flight price ",
             None,
             now,
+            Zone::Server,
         )
         .unwrap();
         assert_eq!(check.what, "Check the flight price");
         assert_eq!(check.local_time, "2026-12-23 09:00");
         assert_eq!(check.due_at, at("2026-12-23 09:00"));
         // Also with a T, as ISO writes it.
-        schedule(&c, 1, "2026-12-23T09:00", "x", Some(Repeat::Weekly), now).unwrap();
+        schedule(
+            &c,
+            1,
+            "2026-12-23T09:00",
+            "x",
+            Some(Repeat::Weekly),
+            now,
+            Zone::Server,
+        )
+        .unwrap();
         for (when, why) in [
             ("2026-12-22 10:04", "at least 5 minutes"),
             ("2028-01-01 09:00", "within a year"),
             ("tomorrow", "YYYY-MM-DD HH:MM"),
             ("2026-13-01 09:00", "YYYY-MM-DD HH:MM"),
         ] {
-            let e = schedule(&c, 1, when, "x", None, now)
+            let e = schedule(&c, 1, when, "x", None, now, Zone::Server)
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(why), "{when}: {e}");
         }
-        assert!(schedule(&c, 1, "2026-12-23 09:00", " ", None, now).is_err());
+        assert!(schedule(&c, 1, "2026-12-23 09:00", " ", None, now, Zone::Server).is_err());
         assert_eq!(active(&c).unwrap().len(), 2);
     }
 
@@ -446,21 +465,21 @@ mod tests {
         let c = db();
         let now = at("2026-12-22 10:00");
         for _ in 0..MAX_ACTIVE {
-            schedule(&c, 1, "2026-12-23 09:00", "x", None, now).unwrap();
+            schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap();
         }
-        let e = schedule(&c, 1, "2026-12-23 09:00", "x", None, now).unwrap_err();
+        let e = schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap_err();
         assert!(e.to_string().contains("cancel"), "{e}");
         let first = active(&c).unwrap()[0].id;
         cancel(&c, first, now).unwrap();
         assert!(matches!(cancel(&c, first, now), Err(CheckError::NotFound)));
-        schedule(&c, 1, "2026-12-23 09:00", "x", None, now).unwrap();
+        schedule(&c, 1, "2026-12-23 09:00", "x", None, now, Zone::Server).unwrap();
     }
 
     #[test]
     fn a_one_off_is_done_after_it_runs_and_a_repeat_moves_on() {
         let c = db();
         let now = at("2026-12-22 10:00");
-        let once = schedule(&c, 1, "2026-12-23 09:00", "once", None, now).unwrap();
+        let once = schedule(&c, 1, "2026-12-23 09:00", "once", None, now, Zone::Server).unwrap();
         let weekly = schedule(
             &c,
             1,
@@ -468,14 +487,15 @@ mod tests {
             "weekly",
             Some(Repeat::Weekly),
             now,
+            Zone::Server,
         )
         .unwrap();
         assert!(due(&c, now).unwrap().is_empty());
         let then = at("2026-12-23 09:00");
         assert_eq!(due(&c, then).unwrap().len(), 2);
         let t = turn(&c);
-        ran(&c, once.id, t, then).unwrap();
-        ran(&c, weekly.id, turn(&c), then).unwrap();
+        ran(&c, once.id, t, then, Zone::Server).unwrap();
+        ran(&c, weekly.id, turn(&c), then, Zone::Server).unwrap();
         assert_eq!(get(&c, once.id).unwrap(), None);
         let w = get(&c, weekly.id).unwrap().unwrap();
         assert_eq!(
@@ -492,7 +512,14 @@ mod tests {
         assert_eq!((check_id, unread), (Some(once.id), 2));
         assert!(mark_read(&c, 1).unwrap());
         // Missed weeks (the vaults were locked) are skipped, not run in a row.
-        ran(&c, weekly.id, turn(&c), at("2027-01-20 12:00")).unwrap();
+        ran(
+            &c,
+            weekly.id,
+            turn(&c),
+            at("2027-01-20 12:00"),
+            Zone::Server,
+        )
+        .unwrap();
         assert_eq!(
             get(&c, weekly.id).unwrap().unwrap().due_at,
             at("2027-01-27 09:00")
@@ -523,10 +550,40 @@ mod tests {
     }
 
     #[test]
+    fn checks_keep_their_local_time_in_the_users_zone_and_when_it_changes() {
+        let c = db();
+        let lisbon = Zone::parse("Europe/Lisbon").unwrap();
+        let tokyo = Zone::parse("Asia/Tokyo").unwrap();
+        let now = lisbon
+            .instant(parse_local("2026-12-22 10:00").unwrap())
+            .unwrap();
+        let check = schedule(
+            &c,
+            1,
+            "2026-12-23 09:00",
+            "x",
+            Some(Repeat::Daily),
+            now,
+            lisbon,
+        )
+        .unwrap();
+        assert_eq!(lisbon.show(check.due_at), "Wed 2026-12-23 09:00");
+        // The user flies to Tokyo: still 09:00, Tokyo's.
+        assert_eq!(rezone(&c, lisbon, tokyo).unwrap(), 1);
+        let due = get(&c, check.id).unwrap().unwrap().due_at;
+        assert_eq!(tokyo.show(due), "Wed 2026-12-23 09:00");
+        assert_eq!(rezone(&c, tokyo, tokyo).unwrap(), 0);
+        // Repeats count on in the zone the run happens in.
+        ran(&c, check.id, turn(&c), due, tokyo).unwrap();
+        let next = get(&c, check.id).unwrap().unwrap().due_at;
+        assert_eq!(tokyo.show(next), "Thu 2026-12-24 09:00");
+    }
+
+    #[test]
     fn failing_runs_back_off_then_stop() {
         let c = db();
         let now = at("2026-12-22 10:00");
-        let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now).unwrap();
+        let check = schedule(&c, 1, "2026-12-22 11:00", "x", None, now, Zone::Server).unwrap();
         let then = at("2026-12-22 11:00");
         assert!(!failed(&c, check.id, then).unwrap());
         assert_eq!(get(&c, check.id).unwrap().unwrap().due_at, then + 600_000);
@@ -547,9 +604,10 @@ mod tests {
             "See if AAPL fell below 180",
             Some(Repeat::Daily),
             now,
+            Zone::Server,
         )
         .unwrap();
-        let on_time = note(&check, check.due_at + 60_000);
+        let on_time = note(&check, check.due_at + 60_000, Zone::Server);
         assert!(
             on_time.starts_with("[System: A check you scheduled on Tue 2026-12-22 10:00"),
             "{on_time}"
@@ -557,7 +615,7 @@ mod tests {
         assert!(on_time.contains("repeating daily"));
         assert!(on_time.contains("\"See if AAPL fell below 180\""));
         assert!(!on_time.contains("runs late"), "{on_time}");
-        let late = note(&check, check.due_at + 3_600_000);
+        let late = note(&check, check.due_at + 3_600_000, Zone::Server);
         assert!(
             late.contains("It was due Wed 2026-12-23 09:00, so it runs late"),
             "{late}"

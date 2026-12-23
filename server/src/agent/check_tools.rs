@@ -10,6 +10,7 @@ use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::{
     checks::{self, Check, CheckError, Repeat},
+    clock::{self, Zone},
     vault::{Domain, VaultError, Vaults},
 };
 
@@ -62,12 +63,14 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// A check as the model reads it.
-fn shown(c: &Check) -> serde_json::Value {
+/// A check as the model reads it: when it runs next in the user's time
+/// zone, and how far off that is.
+fn shown(c: &Check, zone: Zone, now: i64) -> serde_json::Value {
     json!({
         "check_id": c.id,
         "what": c.what,
-        "next": checks::local(c.due_at),
+        "next": zone.show(c.due_at),
+        "next_in": clock::ahead(now, c.due_at),
         "repeat": c.repeat,
     })
 }
@@ -92,8 +95,9 @@ impl Tool for ScheduleCheck {
          reply for the user to read later. Write `what` so it makes sense on its own then: what \
          to look at, why, and what the user wants to hear about. Optionally `repeat` it daily, \
          weekly or monthly from that first time, until cancelled. At least 5 minutes and at \
-         most a year ahead. For a time relative to now (\"in two hours\"), call list_checks \
-         first: it says what time it is."
+         most a year ahead. For a time relative to now (\"in two hours\"), call get_time \
+         first. The result says when it runs, in the user's time zone, and how far off that is: \
+         check it is what you meant."
             .into()
     }
 
@@ -125,11 +129,15 @@ impl Tool for ScheduleCheck {
                 })?),
             };
             let conversation = ctx.conversation_id.ok_or_else(unavailable)?;
+            let (zone, now) = (ctx.zone, now());
             let check = with_chat(ctx.vaults.clone(), move |c| {
-                checks::schedule(c, conversation, &a.when, &a.what, repeat, now())
+                checks::schedule(c, conversation, &a.when, &a.what, repeat, now, zone)
             })
             .await?;
-            Ok(json!({"scheduled": shown(&check)}))
+            Ok(json!({
+                "scheduled": shown(&check, zone, now),
+                "time_zone": zone.label(check.due_at),
+            }))
         })
     }
 
@@ -144,9 +152,7 @@ impl Tool for ListChecks {
     }
 
     fn description(&self) -> String {
-        "The checks you have scheduled that are still waiting, soonest first, and the time \
-         now."
-            .into()
+        "The checks you have scheduled that are still waiting, soonest first.".into()
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -160,9 +166,11 @@ impl Tool for ListChecks {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
             let all = with_chat(ctx.vaults.clone(), |c| Ok(checks::active(c)?)).await?;
+            let (zone, now) = (ctx.zone, now());
             Ok(json!({
-                "now": checks::local(now()),
-                "checks": all.iter().map(shown).collect::<Vec<_>>(),
+                "now": zone.show(now),
+                "time_zone": zone.label(now),
+                "checks": all.iter().map(|c| shown(c, zone, now)).collect::<Vec<_>>(),
             }))
         })
     }

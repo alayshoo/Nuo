@@ -17,7 +17,7 @@ use nuo_server::{
         memory_tools,
         python_tool::RunPython,
         read_file::{ReadConfig, ReadFile},
-        search_tools, skill_tools,
+        search_tools, skill_tools, time_tool,
         title::TITLE_INSTRUCTIONS,
         tools::{BoxFuture, Registry},
     },
@@ -1482,7 +1482,8 @@ async fn the_phone_sets_the_key_and_models() {
         json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
                "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR",
-               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000})
+               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
+               "time_zone": null})
     );
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1502,7 +1503,8 @@ async fn the_phone_sets_the_key_and_models() {
         json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
                "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP",
-               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000})
+               "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
+               "time_zone": null})
     );
     let (_, st) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(st["agent"]["model"], "provider/big");
@@ -1524,6 +1526,7 @@ async fn the_phone_sets_the_key_and_models() {
         json!({"chat_model": "has spaces"}),
         json!({"chat_reasoning": "very high"}),
         json!({"compaction_tokens": 100}),
+        json!({"time_zone": "Lisbon"}),
         json!({"model": "provider/x"}),
     ] {
         let (status, b) = h.authed("PATCH", "/v1/settings", Some(bad.clone())).await;
@@ -3190,11 +3193,14 @@ async fn the_main_chat_is_opened_once_and_kept() {
 /// aren't offered the tools. The app lists and cancels waiting checks.
 #[tokio::test]
 async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
-    let tomorrow = (chrono::Local::now() + chrono::Duration::days(1))
+    use nuo_server::clock::Zone;
+    let tokyo = Zone::parse("Asia/Tokyo").unwrap();
+    let tomorrow = (tokyo.now() + chrono::Duration::days(1))
         .format("%Y-%m-%d %H:%M")
         .to_string();
     let model = scripted(vec![
         answer("Sure."),
+        tool_call("t1", "get_time", json!({})),
         tool_call(
             "c1",
             "schedule_check",
@@ -3203,10 +3209,35 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
         answer("I'll look tomorrow morning."),
         answer("AAPL is at 175, below your 180."),
     ]);
-    let mut tools = Registry::new();
-    check_tools::register(&mut tools);
-    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    // Built as the server builds it: in the user's time zone.
+    let scripted_model = model.clone();
+    let h = harness_built(
+        true,
+        Arc::new(move |s: &Settings| {
+            let mut tools = Registry::new();
+            check_tools::register(&mut tools);
+            time_tool::register(&mut tools);
+            let cfg = AgentConfig {
+                zone: s.zone(),
+                ..AgentConfig::default()
+            };
+            Some(Arc::new(Agent::new(
+                scripted_model.clone(),
+                "test/model".into(),
+                tools,
+                cfg,
+            )))
+        }),
+    );
     h.unlock().await;
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Asia/Tokyo"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
 
     let (status, _) = h.authed("POST", "/v1/chat", Some(say("Hi"))).await;
     assert_eq!(status, StatusCode::OK);
@@ -3234,10 +3265,32 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
             "a side chat: {:?}",
             tools(0)
         );
+        assert!(tools(0).contains(&"get_time".to_string()), "{:?}", tools(0));
         assert!(
             tools(1).contains(&"schedule_check".to_string()),
             "{:?}",
             tools(1)
+        );
+        // The time, and when the check runs, are in the user's zone.
+        let result = |i: usize| -> Value {
+            let m = seen[i].messages.last().unwrap();
+            serde_json::from_str(m.content.as_deref().unwrap()).unwrap()
+        };
+        let time = result(2);
+        assert_eq!(time["time_zone"], "Asia/Tokyo (UTC+09:00)", "{time}");
+        let scheduled = result(3);
+        let local = chrono::NaiveDateTime::parse_from_str(&tomorrow, "%Y-%m-%d %H:%M").unwrap();
+        let due = tokyo.instant(local).unwrap();
+        assert_eq!(
+            scheduled["scheduled"]["next"],
+            tokyo.show(due),
+            "{scheduled}"
+        );
+        assert_eq!(scheduled["time_zone"], "Asia/Tokyo (UTC+09:00)");
+        let next_in = scheduled["scheduled"]["next_in"].as_str().unwrap();
+        assert!(
+            next_in == "in 1 day" || next_in.starts_with("in 23 hours"),
+            "{next_in}"
         );
     }
 
@@ -3246,6 +3299,21 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
     assert_eq!(checks[0]["conversation_id"], id);
     assert_eq!(checks[0]["local_time"], tomorrow);
     assert_eq!(checks[0]["repeat"], Value::Null);
+    // The user flies to Lisbon: the check keeps its local time there, 9 hours later.
+    let tokyo_due = checks[0]["due_at"].as_i64().unwrap();
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Europe/Lisbon"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, checks) = h.authed("GET", "/v1/checks", None).await;
+    assert_eq!(
+        checks[0]["due_at"].as_i64().unwrap() - tokyo_due,
+        9 * 3_600_000
+    );
     // Not due yet: nothing runs.
     assert_eq!(run_due_checks(&h.state).await, 0);
 
@@ -3315,6 +3383,7 @@ async fn a_check_scheduled_in_the_main_chat_runs_there_when_due() {
                 "Weekly spending look",
                 Some(nuo_server::checks::Repeat::Weekly),
                 now,
+                Zone::Server,
             )
             .map_err(|e| {
                 nuo_server::vault::VaultError::Db(match e {

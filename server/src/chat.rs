@@ -620,7 +620,8 @@ pub struct SavedTurn {
 /// one, the message's first line. With it, the conversation's system prompt
 /// (kept from its first turn) and what the model knows now: what it knew
 /// as the turn started, its own reads and writes, the proposals it made.
-/// With `check_id`, the turn was that scheduled check's run (`checks::ran`).
+/// With `check`, the turn was that scheduled check's run, in the user's
+/// time zone (`checks::ran`).
 /// One transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn save_turn(
@@ -634,7 +635,7 @@ pub fn save_turn(
     started_at: i64,
     turn: &Turn,
     frozen: &Frozen,
-    check_id: Option<i64>,
+    check: Option<(i64, crate::clock::Zone)>,
 ) -> rusqlite::Result<SavedTurn> {
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
@@ -693,8 +694,8 @@ pub fn save_turn(
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
-    if let Some(check) = check_id {
-        crate::checks::ran(&tx, check, turn_id, now)?;
+    if let Some((check, zone)) = check {
+        crate::checks::ran(&tx, check, turn_id, now, zone)?;
     }
 
     let mut insert = tx.prepare(

@@ -47,19 +47,17 @@ pub fn system_prompt(
     )
 }
 
-/// Today, as the system prompt and Nuo's notes write it: `Saturday 2026-12-05`.
-pub fn today() -> String {
-    chrono::Local::now().format("%A %Y-%m-%d").to_string()
+/// Today in the user's time zone, as the system prompt and Nuo's notes
+/// write it: `Saturday 2026-12-05`.
+pub fn today(zone: crate::clock::Zone) -> String {
+    zone.today().format("%A %Y-%m-%d").to_string()
 }
 
 /// The day of a time in Unix milliseconds, written as [`today`] writes it.
-pub fn day_of(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ms)
-        .single()
+pub fn day_of(ms: i64, zone: crate::clock::Zone) -> String {
+    zone.local(ms)
         .map(|t| t.format("%A %Y-%m-%d").to_string())
-        .unwrap_or_else(today)
+        .unwrap_or_else(|| today(zone))
 }
 
 fn render(
@@ -196,14 +194,17 @@ mod tests {
     #[test]
     fn a_day_is_written_as_today_is() {
         let now = chrono::Utc::now().timestamp_millis();
-        assert_eq!(day_of(now), today());
+        assert_eq!(day_of(now, Default::default()), today(Default::default()));
         // 2026-12-05 12:00 UTC: a Saturday wherever the server is.
-        assert_eq!(day_of(1_796_472_000_000), "Saturday 2026-12-05");
+        assert_eq!(
+            day_of(1_796_472_000_000, Default::default()),
+            "Saturday 2026-12-05"
+        );
     }
 
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&today(), &[], &[], &[], &[], false);
+        let p = system_prompt(&today(Default::default()), &[], &[], &[], &[], false);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
@@ -329,6 +330,7 @@ mod tests {
                 "write_skill",
                 "delete_skill",
                 "load_skill",
+                "get_time",
                 "schedule_check",
                 "list_checks",
                 "cancel_check",
