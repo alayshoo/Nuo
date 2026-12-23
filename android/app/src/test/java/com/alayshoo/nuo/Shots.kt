@@ -93,6 +93,7 @@ class Shots {
      * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
     private val kept = setOf(
+        "copy_light_answer", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
@@ -321,6 +322,48 @@ class Shots {
             advance(1_500)
             compose.onNodeWithContentDescription("New chat").performClick()
             advance(1_500)
+        }
+    }
+
+    /** Holding a message of one's own to copy it, and the copy button under Nuo's answers. */
+    @Test
+    fun copying() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo() }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        fun clip() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        val question = "What's my savings rate this year?"
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(2_000)
+            compose.onNodeWithContentDescription("Menu").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("New chat").performClick()
+            advance(1_500)
+            compose.onNodeWithTag("composer").performTextInput(question)
+            advance(500)
+            compose.onNodeWithContentDescription("Send").performClick()
+            advance(4_000)
+            advance(3_000)
+            save("copy_${theme}_answer")
+            compose.onNodeWithText(question).performTouchInput { longClick() }
+            advance(800)
+            save("copy_${theme}_menu")
+            compose.onNodeWithTag("copy-message").performClick()
+            advance(500)
+            compose.onNodeWithTag("copy-message").assertDoesNotExist()
+            org.junit.Assert.assertEquals(question, clip())
+            compose.onNodeWithContentDescription("Copy answer").performClick()
+            advance(300)
+            save("copy_${theme}_copied")
+            compose.onNodeWithContentDescription("Copied").assertExists()
+            org.junit.Assert.assertNotEquals(question, clip())
+            org.junit.Assert.assertFalse(clip().isNullOrBlank())
+            advance(2_000)
+            compose.onNodeWithContentDescription("Copy answer").assertExists()
         }
     }
 
