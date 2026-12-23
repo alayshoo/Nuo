@@ -34,8 +34,17 @@ pub fn system_prompt(
     skills: &[&Skill],
     memories: &[Memory],
     user_skills: &[UserSkill],
+    main: bool,
 ) -> String {
-    render(SYSTEM_PROMPT, today, tools, skills, memories, user_skills)
+    render(
+        SYSTEM_PROMPT,
+        today,
+        tools,
+        skills,
+        memories,
+        user_skills,
+        main,
+    )
 }
 
 /// Today, as the system prompt and Nuo's notes write it: `Saturday 2026-12-05`.
@@ -60,6 +69,7 @@ fn render(
     skills: &[&Skill],
     memories: &[Memory],
     user_skills: &[UserSkill],
+    main: bool,
 ) -> String {
     let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
     let mut out = String::with_capacity(template.len());
@@ -74,6 +84,9 @@ fn render(
         {
             keep = match cond.trim() {
                 "no_tools" => tools.is_empty(),
+                // The user's main chat with Nuo, or one of their side chats.
+                "main" => main,
+                "side" => !main,
                 "skills" => !skills.is_empty(),
                 "memories" => !listed.is_empty(),
                 "pinned" => !pinned.is_empty(),
@@ -190,14 +203,23 @@ mod tests {
 
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&today(), &[], &[], &[], &[]);
+        let p = system_prompt(&today(), &[], &[], &[], &[], false);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
     #[test]
     fn keeps_only_the_blocks_for_the_tools_there_are() {
-        let none = render(SYSTEM_PROMPT, "Saturday 2026-12-05", &[], &[], &[], &[]);
-        assert!(none.contains("This conversation started on Saturday 2026-12-05.\n"));
+        let none = render(
+            SYSTEM_PROMPT,
+            "Saturday 2026-12-05",
+            &[],
+            &[],
+            &[],
+            &[],
+            false,
+        );
+        assert!(none.contains("These instructions were written on Saturday 2026-12-05.\n"));
+        assert!(!none.contains("main chat"), "a side chat: {none}");
         assert!(none.contains("no tools"));
         assert!(!none.contains("run_python"));
         assert!(!none.contains("{{"), "{none}");
@@ -210,6 +232,7 @@ mod tests {
             &[&s],
             &[memory(4, false), memory(5, true)],
             &[user_skill()],
+            false,
         );
         assert!(
             with.contains("- monthly_review: Use when reviewing the month.\n"),
@@ -229,15 +252,15 @@ mod tests {
     fn leaves_no_runs_of_blank_lines() {
         let template = "Today is {{today}}.\n\n{{#if skills}}\nSkills:\n{{skills}}\n{{/if}}\n\n{{#if memories}}\nM\n{{/if}}\n";
         assert_eq!(
-            render(template, "Monday", &[], &[], &[], &[]),
+            render(template, "Monday", &[], &[], &[], &[], false),
             "Today is Monday.\n"
         );
         assert_eq!(
-            render(template, "Monday", &[], &[&skill()], &[], &[]),
+            render(template, "Monday", &[], &[&skill()], &[], &[], false),
             "Today is Monday.\n\nSkills:\n- finance: Money.\n"
         );
         // The real prompt, with nothing to add.
-        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[], &[]);
+        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[], &[], false);
         assert!(
             !text.contains("\n\n\n") && !text.ends_with("\n\n"),
             "{text}"
@@ -270,17 +293,18 @@ mod tests {
                 &["run_python"],
                 &[&s],
                 &[],
-                &[]
+                &[],
+                false
             ),
             "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nSkills:\n- finance: Money.\nBye.\n"
         );
         assert_eq!(
-            render(template, "x", &[], &[], &[], &[]),
+            render(template, "x", &[], &[], &[], &[], false),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
 
-    /// The prompt a conversation gets with every tool and skill and a pinned
+    /// The prompt the main chat gets with every tool and skill and a pinned
     /// and a listed memory, committed in `tests/fixtures/system_prompt.txt`
     /// so that a change to it shows up in review as the text the model
     /// reads. After changing the prompt or how it is rendered, regenerate
@@ -315,6 +339,7 @@ mod tests {
                 },
             ],
             &[user_skill()],
+            true,
         );
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -344,6 +369,7 @@ mod tests {
             &[],
             &[memory(1, true), memory(2, false)],
             &[user_skill()],
+            false,
         );
     }
 }

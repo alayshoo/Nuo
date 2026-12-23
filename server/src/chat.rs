@@ -64,6 +64,10 @@ pub const MIGRATIONS: &[&str] = &[
     crate::compaction::MIGRATION,
     // Proposals for the calendar as well as the ledger.
     crate::proposals::DOMAIN_MIGRATION,
+    // The user's main chat: one conversation that goes on for good, where
+    // Nuo acts on its own; the rest are side chats. At most one.
+    "ALTER TABLE conversations ADD COLUMN main INTEGER NOT NULL DEFAULT 0;
+     CREATE UNIQUE INDEX conversations_main ON conversations(main) WHERE main = 1",
 ];
 
 const CONVERSATIONS: &str = "
@@ -270,6 +274,34 @@ pub fn created_at(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
         [id],
         |r| r.get(0),
     )
+}
+
+/// The main chat's title until the user renames it.
+pub const MAIN_TITLE: &str = "Nuo";
+
+/// The user's main chat, if it has been opened.
+pub fn main_id(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row("SELECT id FROM conversations WHERE main = 1", [], |r| {
+        r.get(0)
+    })
+    .optional()
+}
+
+/// The main chat, created (with no messages) the first time it's asked for.
+pub fn open_main(conn: &Connection) -> rusqlite::Result<i64> {
+    if let Some(id) = main_id(conn)? {
+        return Ok(id);
+    }
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO conversations (title, created_at, updated_at, main) VALUES (?1, ?2, ?2, 1)",
+        params![MAIN_TITLE, now],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn is_main(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(main_id(conn)? == Some(id))
 }
 
 pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
@@ -784,6 +816,8 @@ pub struct ConversationSummary {
     pub updated_at: i64,
     pub turns: i64,
     pub cost_usd: f64,
+    /// The user's main chat (see [`main_id`]); the rest are side chats.
+    pub main: bool,
 }
 
 /// Every conversation, most recently active first.
@@ -791,7 +825,8 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.title, c.created_at, c.updated_at,
                 COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
-                  + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id)
+                  + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
+                c.main
          FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
          GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
     )?;
@@ -803,6 +838,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
             updated_at: r.get(3)?,
             turns: r.get(4)?,
             cost_usd: r.get(5)?,
+            main: r.get(6)?,
         })
     })?
     .collect()
@@ -852,6 +888,8 @@ pub struct StoredFile {
 pub struct Conversation {
     pub id: i64,
     pub title: String,
+    /// The user's main chat (see [`main_id`]).
+    pub main: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: Vec<StoredMessage>,
@@ -870,11 +908,11 @@ pub struct Conversation {
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
-    let Some((title, created_at, updated_at)) = conn
+    let Some((title, created_at, updated_at, main)) = conn
         .query_row(
-            "SELECT title, created_at, updated_at FROM conversations WHERE id = ?1",
+            "SELECT title, created_at, updated_at, main FROM conversations WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
     else {
@@ -952,6 +990,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
     Ok(Some(Conversation {
         id,
         title,
+        main,
         created_at,
         updated_at,
         messages,
@@ -988,9 +1027,10 @@ pub fn rename(conn: &Connection, id: i64, title: &str) -> rusqlite::Result<bool>
 /// Delete a conversation and everything in it. The vault runs with
 /// `secure_delete`, so the freed pages are overwritten, not just unlinked;
 /// a checkpoint then moves the change out of the write-ahead log, which
-/// `secure_delete` doesn't reach, and truncates the log.
+/// `secure_delete` doesn't reach, and truncates the log. The main chat
+/// isn't deleted (false).
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    let deleted = conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0;
+    let deleted = conn.execute("DELETE FROM conversations WHERE id = ?1 AND main = 0", [id])? > 0;
     if deleted {
         // Best effort: (busy, log pages, checkpointed pages).
         let (busy, log, done): (i64, i64, i64) =
@@ -1021,6 +1061,48 @@ mod tests {
             c.execute_batch(m).unwrap();
         }
         c
+    }
+
+    #[test]
+    fn there_is_one_main_chat_and_it_isnt_deleted() {
+        let c = db();
+        assert_eq!(main_id(&c).unwrap(), None);
+        let side = save_turn(
+            &c,
+            None,
+            "hi",
+            false,
+            &[],
+            None,
+            "m",
+            0,
+            &turn("hello", vec![]),
+            &plain(),
+        )
+        .unwrap()
+        .conversation_id;
+        let main = open_main(&c).unwrap();
+        assert_eq!(open_main(&c).unwrap(), main, "opened once");
+        assert!(is_main(&c, main).unwrap() && !is_main(&c, side).unwrap());
+        // The database itself allows one.
+        assert!(
+            c.execute(
+                "INSERT INTO conversations (title, created_at, updated_at, main) VALUES ('x', 0, 0, 1)",
+                [],
+            )
+            .is_err()
+        );
+        let listed = list(&c).unwrap();
+        assert_eq!(
+            listed.iter().map(|s| (s.id, s.main)).collect::<Vec<_>>(),
+            [(main, true), (side, false)]
+        );
+        let shown = get(&c, main).unwrap().unwrap();
+        assert!(shown.main && shown.messages.is_empty());
+        assert_eq!(shown.title, MAIN_TITLE);
+        assert!(!delete(&c, main).unwrap());
+        assert!(exists(&c, main).unwrap());
+        assert!(delete(&c, side).unwrap());
     }
 
     #[test]

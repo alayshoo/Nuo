@@ -399,8 +399,12 @@ impl Agent {
             .map(|s| s.name)
     }
 
-    /// Whether the model may call `tool` now, with `loaded` skills.
-    fn offered(&self, tool: &str, loaded: &std::collections::BTreeSet<String>) -> bool {
+    /// Whether the model may call `tool` now, with `loaded` skills, in the
+    /// main chat or not.
+    fn offered(&self, tool: &str, loaded: &std::collections::BTreeSet<String>, main: bool) -> bool {
+        if !main && self.tools.get(tool).is_some_and(|t| t.main_only()) {
+            return false;
+        }
         match Self::skill_of(tool) {
             None => true,
             Some(skill) => loaded.contains(skill),
@@ -452,21 +456,24 @@ impl Agent {
     }
 
     /// The system prompt a conversation starting `today` gets, with these
-    /// memories and user's skills: rendered once, on its first turn, and
-    /// replayed as it was (see `notes`).
+    /// memories and user's skills, as the main chat or a side chat:
+    /// rendered on its first turn and replayed as it was (see `notes`)
+    /// until a compaction renders it again.
     pub fn system_prompt(
         &self,
         today: &str,
         memories: &[crate::memory::Memory],
         user_skills: &[crate::user_skills::UserSkill],
+        main: bool,
     ) -> String {
         let base: Vec<&str> = self
             .tools
             .names()
             .into_iter()
             .filter(|t| Self::skill_of(t).is_none())
+            .filter(|t| main || !self.tools.get(t).is_some_and(|t| t.main_only()))
             .collect();
-        prompt::system_prompt(today, &base, &self.skills, memories, user_skills)
+        prompt::system_prompt(today, &base, &self.skills, memories, user_skills, main)
     }
 
     /// The skills the model can load here.
@@ -509,10 +516,10 @@ impl Agent {
         let mut messages = Vec::with_capacity(history.len() + 8);
         let system = match ctx.system_prompt.take() {
             Some(p) => p,
-            None => self.system_prompt(&prompt::today(), &ctx.memories, &ctx.user_skills),
+            None => self.system_prompt(&prompt::today(), &ctx.memories, &ctx.user_skills, ctx.main),
         };
         messages.push(Message::system(system));
-        messages.extend(self.replayable(history, &ctx.skills));
+        messages.extend(self.replayable(history, &ctx.skills, ctx.main));
         let first_new = messages.len();
 
         let mut trace = Vec::new();
@@ -528,7 +535,7 @@ impl Agent {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
                 // Again each round: a skill loaded in the last one adds its tools.
-                tools: self.tools.specs(|t| self.offered(t, &ctx.skills)),
+                tools: self.tools.specs(|t| self.offered(t, &ctx.skills, ctx.main)),
                 max_tokens: Some(self.max_tokens()),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
@@ -688,13 +695,14 @@ impl Agent {
         &self,
         history: Vec<Message>,
         loaded: &std::collections::BTreeSet<String>,
+        main: bool,
     ) -> Vec<Message> {
         let missing = history
             .iter()
             .flat_map(|m| m.tool_calls.iter().flatten())
             .any(|c| {
                 self.tools.get(&c.function.name).is_none()
-                    || !self.offered(&c.function.name, loaded)
+                    || !self.offered(&c.function.name, loaded, main)
             });
         if !missing {
             return history;
@@ -755,16 +763,21 @@ impl Agent {
         let parsed = lenient::raw_arguments(raw);
         let name = call.function.name.as_str();
         let outcome = match (self.tools.get(name), &parsed) {
-            (Some(_), _) if !self.offered(name, &ctx.skills) => Err(ToolError::Failed(format!(
-                "{name} belongs to the {} skill: call load_skill first",
-                Self::skill_of(name).unwrap_or_default()
+            (Some(t), _) if t.main_only() && !ctx.main => Err(ToolError::Failed(format!(
+                "{name} works only in the user's main chat with you"
             ))),
+            (Some(_), _) if !self.offered(name, &ctx.skills, ctx.main) => {
+                Err(ToolError::Failed(format!(
+                    "{name} belongs to the {} skill: call load_skill first",
+                    Self::skill_of(name).unwrap_or_default()
+                )))
+            }
             (None, _) => Err(ToolError::Failed(format!(
                 "unknown tool {name:?}; available: {}",
                 self.tools
                     .names()
                     .into_iter()
-                    .filter(|t| self.offered(t, &ctx.skills))
+                    .filter(|t| self.offered(t, &ctx.skills, ctx.main))
                     .collect::<Vec<_>>()
                     .join(", ")
             ))),
@@ -1081,6 +1094,67 @@ mod tests {
         tools.register(Arc::new(finance_tools::FinanceQuery));
         tools.register(Arc::new(finance_tools::ProposeChanges));
         Agent::new(model, "m".into(), tools, AgentConfig::default())
+    }
+
+    /// A tool offered only in the main chat.
+    struct FollowUp;
+
+    impl Tool for FollowUp {
+        fn name(&self) -> &'static str {
+            "follow_up"
+        }
+        fn description(&self) -> String {
+            "Follow up later.".into()
+        }
+        fn parameters(&self) -> Value {
+            json!({"type": "object", "properties": {}})
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a mut TurnContext,
+            _: Value,
+        ) -> BoxFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async { Ok(json!({"scheduled": true})) })
+        }
+        fn main_only(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn main_only_tools_are_offered_and_run_only_in_the_main_chat() {
+        for main in [false, true] {
+            let model = Scripted::new(vec![calls(&[("c1", "follow_up", "{}")]), answer("done")]);
+            let mut tools = Registry::new();
+            tools.register(Arc::new(Add));
+            tools.register(Arc::new(FollowUp));
+            let agent = Agent::new(model.clone(), "m".into(), tools, AgentConfig::default());
+            let prompt = agent.system_prompt("Monday", &[], &[], main);
+            assert_eq!(prompt.contains("main chat with the user"), main, "{prompt}");
+            agent
+                .run_turn(
+                    vec![Message::user("remind me")],
+                    TurnContext {
+                        main,
+                        ..TurnContext::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let seen = model.seen.lock().unwrap();
+            let offered = tool_names(&seen[0]);
+            assert_eq!(
+                offered.contains(&"follow_up".to_string()),
+                main,
+                "{offered:?}"
+            );
+            let result = seen[1].messages.last().unwrap().content.clone().unwrap();
+            if main {
+                assert!(result.contains("scheduled"), "{result}");
+            } else {
+                assert!(result.contains("only in the user's main chat"), "{result}");
+            }
+        }
     }
 
     #[tokio::test]

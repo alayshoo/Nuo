@@ -371,6 +371,13 @@ class ServerApi(address: String, var token: String? = null) {
 
     suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
 
+    /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
+    suspend fun mainConversation(): Conversation? = try {
+        ChatJson.conversation(request("GET", "/v1/main"))
+    } catch (e: ServerError) {
+        if (e.status == 404) null else throw e
+    }
+
     /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply {
         val body = chatBody(conversationId, message, attachments, dictated)

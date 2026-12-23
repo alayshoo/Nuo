@@ -43,6 +43,11 @@ pub trait Tool: Send + Sync {
         ctx: &'a mut TurnContext,
         args: serde_json::Value,
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>>;
+    /// Offered only in the user's main chat (see `chat::main_id`): what Nuo
+    /// does on its own, which reports there.
+    fn main_only(&self) -> bool {
+        false
+    }
 }
 
 /// Parse a tool's arguments: `null` is none, a key set to `null` is left
@@ -71,6 +76,8 @@ pub struct TurnContext {
     pub proposals: Vec<crate::proposals::Proposed>,
     /// The conversation, unless this turn starts it.
     pub conversation_id: Option<i64>,
+    /// It is the user's main chat: tools that are [`Tool::main_only`] are offered.
+    pub main: bool,
     /// The conversation's system prompt, as its first turn rendered it.
     /// None: render one from `memories`.
     pub system_prompt: Option<String>,

@@ -732,6 +732,7 @@ class Session(
         scope.launch { showCached() }
         scope.launch { loadFinance() }
         chats.refreshList()
+        chats.openMain()
     }
 
     /** Shows the ledger kept on the phone, unless the server's came first. */
@@ -901,6 +902,7 @@ class Session(
         object : ChatBackend {
             override suspend fun conversations() = server { it.conversations() }
             override suspend fun conversation(id: Long) = server { it.conversation(id) }
+            override suspend fun main() = server { it.mainConversation() }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
@@ -973,6 +975,7 @@ class Session(
             if (chats != null) {
                 this.chats = Chats(chats, scope)
                 this.chats.refreshList()
+                this.chats.openMain()
             } else {
                 this.chats = Chats(NoChats, scope)
                 this.chats.refreshList()

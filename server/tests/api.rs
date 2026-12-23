@@ -3111,6 +3111,74 @@ async fn one_long_turn_starts_no_compaction() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The main chat is opened once and kept: the app finds it at `/v1/main`,
+/// chats in it like any conversation, and can't delete it. Its system
+/// prompt says it is the main chat; a side chat's doesn't.
+#[tokio::test]
+async fn the_main_chat_is_opened_once_and_kept() {
+    let model = scripted(vec![answer("Hi, I'm here.")]);
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    h.unlock().await;
+
+    let (status, main) = h.authed("GET", "/v1/main", None).await;
+    assert_eq!(status, StatusCode::OK, "{main}");
+    assert_eq!(main["main"], true);
+    assert_eq!(main["title"], "Nuo");
+    assert_eq!(main["messages"], json!([]));
+    let id = main["id"].clone();
+    let (_, again) = h.authed("GET", "/v1/main", None).await;
+    assert_eq!(again["id"], id);
+
+    let (status, turn) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Morning!"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    assert_eq!(turn["conversation_id"], id);
+    let (status, side) = h
+        .authed("POST", "/v1/chat", Some(say("A quick question")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{side}");
+    {
+        let seen = model.seen.lock().unwrap();
+        let prompt = |i: usize| seen[i].messages[0].content.clone().unwrap();
+        assert!(
+            prompt(0).contains("This is your main chat with the user"),
+            "{}",
+            prompt(0)
+        );
+        assert!(!prompt(1).contains("main chat"), "{}", prompt(1));
+    }
+
+    let (_, list) = h.authed("GET", "/v1/conversations", None).await;
+    let flags: Vec<(Value, Value)> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].clone(), c["main"].clone()))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (side["conversation_id"].clone(), json!(false)),
+            (id.clone(), json!(true))
+        ]
+    );
+
+    let (status, body) = h
+        .authed("DELETE", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "main_conversation");
+    let (status, _) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 fn calendar_tools() -> Registry {
     let mut tools = Registry::new();
     nuo_server::agent::calendar_tools::register(&mut tools);

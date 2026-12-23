@@ -206,6 +206,7 @@ pub fn router(state: AppState) -> Router {
             post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
         )
         .route("/v1/conversations", get(list_conversations))
+        .route("/v1/main", get(get_main))
         .route("/v1/conversations/search", get(search_conversations))
         .route(
             "/v1/conversations/{id}",
@@ -1254,6 +1255,10 @@ async fn compact(
     let (prompt_tokens, cost) = (summary.prompt_tokens, summary.cost_usd);
     let stored = chat_db(&state, move |c| {
         let today = crate::agent::prompt::today();
+        let render =
+            |memories: &[crate::memory::Memory],
+             user_skills: &[crate::user_skills::UserSkill],
+             main: bool| { agent.system_prompt(&today, memories, user_skills, main) };
         crate::compaction::finish(
             c,
             &plan,
@@ -1262,6 +1267,7 @@ async fn compact(
                 today: &today,
                 skills: &skills,
                 keep_chars,
+                render: &render,
             },
         )
     })
@@ -1450,6 +1456,7 @@ async fn start_turn(
                             workspace: Workspace::seeded(files, left_out),
                             skills: chat::loaded_skills(c, id)?,
                             file_texts: chat::file_texts(c, id)?,
+                            main: chat::is_main(c, id)?,
                             ..TurnContext::default()
                         },
                         chat::file_names(c, id)?,
@@ -1493,14 +1500,18 @@ async fn start_turn(
                 }
             }
             // A conversation from before prompts were frozen says when it
-            // started, and is told today's date in a note.
+            // started, and is told today's date in a note. One with no
+            // messages yet (the main chat, made empty when the app first
+            // asks for it) starts today, whenever it was made.
             None => {
-                let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                let start = started
+                    .filter(|_| !history.is_empty())
+                    .map_or_else(|| today.clone(), crate::agent::prompt::day_of);
                 let (note, known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
-                    system_prompt: agent.system_prompt(&start, &memories, &user_skills),
+                    system_prompt: agent.system_prompt(&start, &memories, &user_skills, ctx.main),
                     known,
                     note,
                 }
@@ -1739,10 +1750,38 @@ async fn delete_conversation(
 ) -> Result<StatusCode, ApiError> {
     // A compaction under way is waited for, as a message is.
     let _busy = Busy::acquire_after_compaction(&state, id).await?;
-    match chat_db(&state, move |c| chat::delete(c, id)).await? {
-        true => Ok(StatusCode::NO_CONTENT),
-        false => Err(ApiError::ConversationNotFound),
+    let (main, deleted) = chat_db(&state, move |c| {
+        if chat::is_main(c, id)? {
+            return Ok((true, false));
+        }
+        Ok((false, chat::delete(c, id)?))
+    })
+    .await?;
+    match (main, deleted) {
+        (true, _) => Err(ApiError::MainConversation),
+        (_, true) => Ok(StatusCode::NO_CONTENT),
+        _ => Err(ApiError::ConversationNotFound),
     }
+}
+
+/// The user's main chat, created (empty) the first time it's asked for.
+/// Chat in it with `/v1/chat` and its id, as in any conversation.
+async fn get_main(State(state): State<AppState>) -> Result<Json<ConversationView>, ApiError> {
+    let conversation = chat_db(&state, |c| {
+        let id = chat::open_main(c)?;
+        chat::get(c, id)
+    })
+    .await?
+    .ok_or(ApiError::Internal)?;
+    let compacting = state
+        .chat_compacting
+        .lock()
+        .unwrap()
+        .contains(&conversation.id);
+    Ok(Json(ConversationView {
+        conversation,
+        compacting,
+    }))
 }
 
 async fn get_file(
@@ -2573,6 +2612,8 @@ pub enum ApiError {
     Agent(AgentError),
     ConversationNotFound,
     ConversationBusy,
+    /// The main chat can't be deleted.
+    MainConversation,
     FileNotFound,
     GoalNotFound,
     ProposalNotFound,
@@ -2695,6 +2736,7 @@ impl ApiError {
             ApiError::AgentUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "agent_unavailable"),
             ApiError::ConversationNotFound => (StatusCode::NOT_FOUND, "conversation_not_found"),
             ApiError::ConversationBusy => (StatusCode::CONFLICT, "conversation_busy"),
+            ApiError::MainConversation => (StatusCode::CONFLICT, "main_conversation"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
             ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),

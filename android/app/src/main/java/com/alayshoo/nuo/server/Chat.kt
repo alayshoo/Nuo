@@ -12,7 +12,16 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.Base64
 
 /** A past conversation, as the menu lists it. Times are epoch milliseconds. */
-data class ConversationSummary(val id: Long, val title: String, val createdAt: Long, val updatedAt: Long, val turns: Int, val costUsd: Double)
+data class ConversationSummary(
+    val id: Long,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val turns: Int,
+    val costUsd: Double,
+    /** The main chat: the one that goes on for good. Every other conversation is a side chat. */
+    val main: Boolean = false,
+)
 
 /** A file a turn wrote, such as a chart or a CSV, or one the person sent with their message. [data] is there when the server sent the bytes along. */
 data class ChatFile(
@@ -121,6 +130,8 @@ data class Conversation(
     val exchanges: List<Exchange>,
     val compactions: List<Compaction> = emptyList(),
     val compacting: Boolean = false,
+    /** The main chat: the one that goes on for good. */
+    val main: Boolean = false,
 )
 
 /**
@@ -154,6 +165,7 @@ object ChatJson {
         ConversationSummary(
             o.long("id"), o.str("title"), o.long("created_at"), o.long("updated_at"),
             o.longOrNull("turns")?.toInt() ?: 0, o.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
+            main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
         )
     }
 
@@ -192,7 +204,11 @@ object ChatJson {
                 c.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0, c.longOrNull("created_at") ?: 0L,
             )
         }
-        return Conversation(o.long("id"), o.str("title"), exchanges, compactions, (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true)
+        return Conversation(
+            o.long("id"), o.str("title"), exchanges, compactions,
+            compacting = (o["compacting"] as? JsonPrimitive)?.booleanOrNull == true,
+            main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
+        )
     }
 
     fun reply(json: JsonElement, message: String, dictated: Boolean = false): ChatReply {

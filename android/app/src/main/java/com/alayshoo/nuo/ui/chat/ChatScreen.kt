@@ -232,8 +232,9 @@ fun ChatScreen(
         when {
             chats.opening -> Notice(NuoMood.Working, "Opening the conversation", null, ballSeed)
             chats.openError != null -> Notice(NuoMood.Idle, "Couldn't open this conversation", chats.openError, ballSeed, "Try again") {
-                chats.openId?.let { chats.open(it) }
+                chats.retryOpen()
             }
+            turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true)
             turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
             else -> LazyColumn(
                 state = list,
@@ -271,7 +272,14 @@ fun ChatScreen(
                 }
             }
         }
-        NuoTopBar(title = chats.title ?: if (chats.openId == null) "New chat" else "Chat", onOpenMenu = onOpenMenu)
+        NuoTopBar(
+            title = chats.title ?: when {
+                chats.opening && chats.openId == null -> "Nuo"
+                chats.openId == null -> "New chat"
+                else -> "Chat"
+            },
+            onOpenMenu = onOpenMenu,
+        )
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
         val surface = MaterialTheme.colorScheme.surface
@@ -344,9 +352,12 @@ fun ChatScreen(
     }
 }
 
-/** A new conversation: Nuo, a line to start from, and a few things it can be asked. */
+/**
+ * A new conversation: Nuo, a line to start from, and a few things it can be
+ * asked. The main chat, before its first message, says what it is for.
+ */
 @Composable
-private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit) {
+private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.fillMaxSize().padding(horizontal = 28.dp).padding(top = 180.dp),
@@ -354,16 +365,20 @@ private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit) {
     ) {
         NuoBall(NuoMood.Idle, size = 56.dp, seed = ballSeed ?: remember { Random.nextLong() })
         Spacer(Modifier.height(28.dp))
-        Text("What would you like to know?", style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center)
+        Text(
+            if (main) "Your chat with Nuo" else "What would you like to know?",
+            style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center,
+        )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Nuo reads your finances on your server and works the numbers out there.",
+            if (main) "One chat that goes on for good. Nuo keeps up with your days here and follows up on things. For a one-off question, start a side chat from the menu."
+            else "Nuo reads your finances on your server and works the numbers out there.",
             style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 320.dp),
         )
         Spacer(Modifier.height(24.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Suggestions.forEach { s ->
+            (if (main) MainSuggestions else Suggestions).forEach { s ->
                 Text(
                     s,
                     style = MaterialTheme.typography.bodyMedium,
@@ -378,6 +393,12 @@ private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit) {
         }
     }
 }
+
+private val MainSuggestions = listOf(
+    "What's coming up this week?",
+    "How am I doing on my goals?",
+    "Where did my money go last month?",
+)
 
 private val Suggestions = listOf(
     "Where did my money go last month?",

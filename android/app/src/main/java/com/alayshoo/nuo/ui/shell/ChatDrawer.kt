@@ -74,6 +74,7 @@ private val TopInset = 12.dp
 private val ControlSize = 48.dp
 private val ListInset = 12.dp
 private val RowHeight = 40.dp
+private val MainRowHeight = 64.dp
 
 /** Top right: centred on the new-chat button. */
 private val TopCorner = TopInset + ControlSize / 2
@@ -94,8 +95,9 @@ private val GroupLabelStyle = TextStyle(
 
 /**
  * The menu behind the burger: settings, search and a new chat across the
- * top, then past chats grouped by when they last moved. Holding a chat
- * offers to rename or delete it.
+ * top, the main chat pinned under them, then side chats grouped by when they
+ * last moved. Holding a side chat offers to rename or delete it; the main
+ * chat goes on for good, so it offers neither.
  */
 @Composable
 fun ChatDrawer(
@@ -113,19 +115,18 @@ fun ChatDrawer(
     today: LocalDate = LocalDate.now(),
     /** Opens what Nuo remembers. */
     onMemories: () -> Unit = {},
-    /** How many memories there are, once known. */
-    memoryCount: Int? = null,
     /** Opens the user's skills. */
     onSkills: () -> Unit = {},
-    /** How many skills there are, once known. */
-    skillCount: Int? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
-    val chats = (state as? ChatListState.Loaded)?.chats.orEmpty()
+    val all = (state as? ChatListState.Loaded)?.chats.orEmpty()
+    val main = all.firstOrNull { it.main }
+    val chats = remember(all) { all.filterNot { it.main } }
     val shown = remember(chats, query) {
         if (query.isBlank()) chats else chats.filter { it.title.contains(query.trim(), ignoreCase = true) }
     }
+    val mainShown = main != null && (query.isBlank() || main.title.contains(query.trim(), ignoreCase = true))
     var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
 
     Column(
@@ -135,12 +136,15 @@ fun ChatDrawer(
             .imePadding(),
     ) {
         TopRow(query, { query = it }, onSettings, onNewChat)
+        if (mainShown && main != null) {
+            MainRow(main, main.id == selected, { onSelect(main.id) }, Modifier.padding(start = ListInset, end = ListInset, top = 12.dp))
+        }
         Row(
             Modifier.padding(start = ListInset, end = ListInset, top = 12.dp, bottom = 4.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            KeptRow(R.drawable.ic_brain, "Memories", memoryCount, onMemories, Modifier.weight(1f))
-            KeptRow(R.drawable.ic_skill, "Skills", skillCount, onSkills, Modifier.weight(1f))
+            KeptRow(R.drawable.ic_brain, "Memories", onMemories, Modifier.weight(1f))
+            KeptRow(R.drawable.ic_skill, "Skills", onSkills, Modifier.weight(1f))
         }
 
         LazyColumn(
@@ -150,8 +154,10 @@ fun ChatDrawer(
             val empty = when {
                 state is ChatListState.Failed -> state.message
                 state is ChatListState.Loading -> "Loading chats"
+                state is ChatListState.Loaded && chats.isEmpty() && main != null ->
+                    if (query.isBlank()) "Side chats go here: one-off conversations about a single thing. Start one with the plus." else if (mainShown) null else "No chats match"
                 state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
-                state is ChatListState.Loaded && shown.isEmpty() -> "No chats match"
+                state is ChatListState.Loaded && shown.isEmpty() -> if (mainShown) null else "No chats match"
                 else -> null
             }
             if (notice != null) {
@@ -200,9 +206,41 @@ fun ChatDrawer(
     }
 }
 
-/** What Nuo keeps between chats, above them: memories or skills, each a pill with how many there are. */
+/**
+ * The main chat: Nuo's mark, on a taller pill than a side chat's. On the
+ * open chat's colour while it is open.
+ */
 @Composable
-private fun KeptRow(icon: Int, label: String, count: Int?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun MainRow(chat: com.alayshoo.nuo.server.ConversationSummary, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(MainRowHeight)
+            .clip(CircleShape)
+            .background(if (selected) colors.secondaryContainer else colors.surfaceContainer)
+            .clickable(onClickLabel = "Open the main chat", onClick = onClick)
+            .padding(end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Nuo as on the dock, still and in one colour, centred in the pill's rounded end.
+        Box(Modifier.size(MainRowHeight), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_tab_nuo), null, tint = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, modifier = Modifier.size(28.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                chat.title,
+                style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+                color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text("Main chat", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1)
+        }
+    }
+}
+
+/** What Nuo keeps between chats, above them: memories or skills, each on a pill. */
+@Composable
+private fun KeptRow(icon: Int, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier
@@ -220,7 +258,6 @@ private fun KeptRow(icon: Int, label: String, count: Int?, onClick: () -> Unit, 
             style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
             color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false,
         )
-        if (count != null) Text("$count", style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
     }
 }
 
