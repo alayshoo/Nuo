@@ -346,10 +346,13 @@ class Shots {
             compose.onNodeWithTag("composer").performTextInput(question)
             advance(500)
             compose.onNodeWithContentDescription("Send").performClick()
-            advance(4_000)
-            advance(3_000)
+            advance(7_000)
             save("copy_${theme}_answer")
-            compose.onNodeWithText(question).performTouchInput { longClick() }
+            // The chat takes its title from the message, so the text alone is on screen twice.
+            compose.onNode(
+                androidx.compose.ui.test.hasText(question) and
+                    androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick),
+            ).performTouchInput { longClick() }
             advance(800)
             save("copy_${theme}_menu")
             compose.onNodeWithTag("copy-message").performClick()
