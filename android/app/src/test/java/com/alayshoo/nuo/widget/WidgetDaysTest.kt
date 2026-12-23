@@ -98,4 +98,18 @@ class WidgetDaysTest {
         assertTrue(rows.size <= 82)
         assertEquals(WidgetRow.Note("There's more in Nuo."), rows.last())
     }
+
+    /** Written again without a sync, as when titles are hidden with the server away, it still says how old it is. */
+    @Test
+    fun writtenAgainItIsNoFresherThanItsSync() {
+        val home = java.time.ZoneId.of("Europe/Lisbon")
+        val synced = java.time.LocalDate.of(2026, 12, 20)
+        val kept = com.alayshoo.nuo.server.CalendarSnapshot(emptyList(), emptyList(), synced.atTime(9, 0).atZone(home).toInstant().toEpochMilli())
+        val days = WidgetDays.of(kept, synced.plusDays(3), home, false)
+        assertEquals(synced, days.from)
+        assertEquals(synced.plusDays(3 + WidgetDays.Ahead), days.through)
+        assertTrue(widgetRows(days, synced.plusDays(3), home, true).last() is WidgetRow.Note)
+        // Long after, it covers no more than the sync did.
+        assertTrue(widgetRows(WidgetDays.of(kept, synced.plusDays(200), home, false), synced.plusDays(200), home, true).isEmpty())
+    }
 }

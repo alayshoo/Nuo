@@ -24,7 +24,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 /**
- * The days the widget can show, [from] the day they were written [through]
+ * The days the widget can show, [from] the day they came from the server [through]
  * the last one covered. An event here is only its title, times, colour and
  * whether it's a task and done: no place, notes, calendar or link.
  */
@@ -59,7 +59,9 @@ class WidgetDays(val from: LocalDate, val through: LocalDate, val events: List<C
         /** What the widget may have of [snapshot]: hidden calendars stay out, and with [hideTitles] so do the titles. */
         fun of(snapshot: CalendarSnapshot, today: LocalDate, home: ZoneId, hideTitles: Boolean): WidgetDays {
             val shown = snapshot.calendars.filter { !it.hidden }.map { it.id }.toSet()
-            val through = today.plusDays(Ahead)
+            // Written again from what was kept, it's still only as fresh as its sync, and covers no more than that did.
+            val synced = snapshot.savedAt.takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).atZone(home).toLocalDate() }?.coerceAtMost(today) ?: today
+            val through = minOf(today.plusDays(Ahead), synced.plusDays(com.alayshoo.nuo.server.CalendarStore.After))
             val events = snapshot.occurrences.map { it.event }.filter { e ->
                 val at = e.local(home)
                 e.calendar in shown && (at.lastDay >= today && at.firstDay <= through || at.overdue(today))
@@ -67,7 +69,7 @@ class WidgetDays(val from: LocalDate, val through: LocalDate, val events: List<C
                 val title = if (!hideTitles) e.title else if (e.task) "Task" else "Busy"
                 CalEvent(0, title, e.start, e.end, e.allDay, e.tint, zone = e.zone, task = e.task, done = e.done)
             }
-            return WidgetDays(today, through, events)
+            return WidgetDays(synced, through, events)
         }
 
         fun parse(plain: ByteArray): WidgetDays? = runCatching {

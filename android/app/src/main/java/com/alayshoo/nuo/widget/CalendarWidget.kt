@@ -103,7 +103,8 @@ class CalendarWidget : AppWidgetProvider() {
             val days = try {
                 WidgetCalendar.orNull(context)?.read()
             } catch (e: BucketLocked) {
-                redrawAt(context, System.currentTimeMillis() + RetryAfterMs)
+                context.getSystemService(AlarmManager::class.java)
+                    .set(AlarmManager.RTC, System.currentTimeMillis() + RetryAfterMs, redrawIntent(context))
                 return
             }
             val home = ZoneId.systemDefault()
@@ -114,17 +115,17 @@ class CalendarWidget : AppWidgetProvider() {
                 @Suppress("DEPRECATION")
                 if (Build.VERSION.SDK_INT < 31) manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
             }
-            redrawAt(context, today.plusDays(1).atStartOfDay(home).toInstant().toEpochMilli() + 1_000)
+            // Not a wake-up: due while the phone sleeps, it comes when the phone next wakes. A window, as a plain
+            // alarm set this far ahead may come an hour or more late; ten minutes is the least Android gives.
+            context.getSystemService(AlarmManager::class.java).setWindow(
+                AlarmManager.RTC, today.plusDays(1).atStartOfDay(home).toInstant().toEpochMilli() + 1_000, 10 * 60_000L, redrawIntent(context),
+            )
         }
 
         /** Room for a column of days beside the cards. */
         fun isWide(options: Bundle?) = (options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) ?: 0) >= WideFrom
 
         private const val WideFrom = 250
-
-        /** Not a wake-up: due while the phone sleeps, it comes when the phone next wakes. */
-        private fun redrawAt(context: Context, at: Long) =
-            context.getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, at, redrawIntent(context))
 
         private fun redrawIntent(context: Context) = PendingIntent.getBroadcast(
             context, 0, Intent(context, CalendarWidget::class.java).setAction(ActionRedraw),

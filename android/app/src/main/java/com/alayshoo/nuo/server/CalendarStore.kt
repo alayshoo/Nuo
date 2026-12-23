@@ -37,12 +37,14 @@ interface CalendarBackend {
 }
 
 /** The calendars and the events around today, as the server sent them at [savedAt] (epoch ms). */
-class CalendarSnapshot(val calendars: List<Cal>, val occurrences: List<Occurrence>, val savedAt: Long)
+data class CalendarSnapshot(val calendars: List<Cal>, val occurrences: List<Occurrence>, val savedAt: Long)
 
 /** Keeps the last snapshot on the phone, sealed, for the next time the app opens. */
 interface CalendarKeeper {
     suspend fun read(): CalendarSnapshot?
     fun keep(snapshot: CalendarSnapshot)
+    /** A calendar was hidden or removed on the server: what is kept shows it no more, even if the fetch after it fails. */
+    fun leaveOut(calendar: Long) {}
 }
 
 /**
@@ -64,6 +66,8 @@ class CalendarStore(
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> String = { it.message ?: "Something went wrong." },
     private val keeper: CalendarKeeper? = null,
+    /** Whether the app is unlocked: until then nothing is fetched or shown. */
+    private val unlocked: () -> Boolean = { true },
 ) : CalendarActions {
     val calendars = mutableStateListOf<Cal>()
     var events: List<CalEvent> by mutableStateOf(emptyList())
@@ -112,6 +116,7 @@ class CalendarStore(
      * the calendars and the events around it. Called again when the day turns.
      */
     fun open(today: LocalDate, now: Long) {
+        if (!unlocked()) return
         (backend as? MemoryCalendarBackend)?.open(today, now)
         val was = this.today
         this.today = today
@@ -140,6 +145,7 @@ class CalendarStore(
 
     /** Fetches the calendars and the events around [day]. */
     fun load(day: LocalDate) {
+        if (!unlocked()) return
         range = around(day)
         reload()
     }
@@ -155,6 +161,7 @@ class CalendarStore(
     /** Fetches again what is on screen, as after Nuo changed it. */
     fun reload() {
         val r = range ?: return
+        if (!unlocked()) return
         val gen = generation
         fetch?.cancel()
         sync = LedgerSync.Syncing
@@ -271,7 +278,8 @@ class CalendarStore(
 
     /**
      * Saves [e]: a new event, or the one with its id changed. [opened] is what
-     * the form was opened with: only what was changed on it since is sent, so
+     * the form would have saved had nothing been changed on it, so its times
+     * are in the same zone as [e]'s: only what was changed on it since is sent, so
      * a fetch that came meanwhile isn't undone.
      */
     fun save(e: CalEvent, opened: CalEvent? = null) {
@@ -315,7 +323,7 @@ class CalendarStore(
         val i = calendars.indexOfFirst { it.id == c.id }.takeIf { it >= 0 } ?: return
         val hidden = !calendars[i].hidden
         calendars[i] = calendars[i].copy(hidden = hidden)
-        write { backend.changeCalendar(c.id, null, null, hidden) }
+        write { backend.changeCalendar(c.id, null, null, hidden); if (hidden) keeper?.leaveOut(c.id) }
     }
 
     // Calendars, from the calendars page.
@@ -333,6 +341,7 @@ class CalendarStore(
         val was = calendars.firstOrNull { it.id == cal.id }
         act(done) {
             backend.changeCalendar(cal.id, cal.name.takeIf { it != was?.name }, cal.tint.takeIf { it != was?.tint }, cal.hidden.takeIf { it != was?.hidden })
+            if (cal.hidden) keeper?.leaveOut(cal.id)
         }
     }
 
@@ -341,14 +350,14 @@ class CalendarStore(
         backend.refreshCalendar(id).error?.let { throw IllegalStateException(it) }
     }
 
-    override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id) }
+    override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id); keeper?.leaveOut(id) }
 
     override fun chooseFile(picked: (PickedIcs?) -> Unit) = chooser(picked)
 
     companion object {
         /** The window fetched: from this many days before the day in view to this many after. */
         private const val Before = 60L
-        private const val After = 120L
+        internal const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
         private const val StaleAfterMs = 5 * 60_000L

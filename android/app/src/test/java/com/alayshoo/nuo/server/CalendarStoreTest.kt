@@ -2,10 +2,12 @@ package com.alayshoo.nuo.server
 
 import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.EventForm
 import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.calendar.Repeat
 import com.alayshoo.nuo.ui.calendar.RepeatRule
 import com.alayshoo.nuo.ui.calendar.RepeatUnit
+import com.alayshoo.nuo.ui.calendar.local
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -204,6 +206,52 @@ class CalendarStoreTest {
         assertEquals(setOf("title"), patches.single().second.keys)
         scope.cancel()
         pool.close()
+    }
+
+    /** The form works in the event's own zone, the screen on the phone's clock: renaming a series mustn't move it. */
+    @Test
+    fun renamingAnEventFromAnotherZoneLeavesItsTimes() {
+        val home = ZoneId.of("Europe/Lisbon")
+        val at = LocalDate.of(2027, 3, 8).atTime(17, 0)
+        val patches = mutableListOf<JsonObject>()
+        val event = CalEvent(0, "Call", at, at.plusHours(1), calendar = 1, zone = ZoneId.of("Asia/Tokyo"), repeat = Repeat.Weekly)
+        val backend = object : CalendarBackend by MemoryCalendarBackend() {
+            override suspend fun calendars() = listOf(Cal(1, "Personal", EventTint.Pink))
+            override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) = listOf(Occurrence(event, 7, at.minusDays(7)))
+            override suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?) { patches += CalendarJson.patch(was, now, calendarTint) }
+        }
+        val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)).also { it.open(at.toLocalDate(), 0) }
+        val opened = store.events.single().local(home)
+        fun form(change: EventForm.() -> Unit) = EventForm.of(opened, home).apply(change).event(home).copy(id = opened.id)
+        store.save(form { title = "Call Ana" }, form {})
+        assertEquals(setOf("title"), patches.last().keys)
+        // Moved an hour on the form: the series starts an hour later, in its own zone.
+        store.save(form { moveStart(start.plusHours(1)) }, form {})
+        assertEquals("2027-03-01T18:00", patches.last().str("start"))
+        assertEquals(setOf("start", "end"), patches.last().keys)
+    }
+
+    /** Hidden on the server, a calendar leaves what is kept even if the fetch after it fails. */
+    @Test
+    fun aHiddenCalendarIsLeftOutThoughTheNextFetchFails() = runBlocking {
+        val inner = MemoryCalendarBackend { _, _ -> listOf(Cal(1, "Personal", EventTint.Pink), Cal(2, "Work", EventTint.Sky)) to emptyList() }
+        inner.open(day, 0)
+        val left = mutableListOf<Long>()
+        val keeper = object : CalendarKeeper {
+            override suspend fun read(): CalendarSnapshot? = null
+            override fun keep(snapshot: CalendarSnapshot) {}
+            override fun leaveOut(calendar: Long) { left += calendar }
+        }
+        val backend = Flaky(inner)
+        val store = CalendarStore(backend, CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), keeper = keeper).also { it.open(day, 0) }
+        backend.away = true
+        store.toggleHidden(store.calendars.first { it.id == 1L })
+        assertEquals(LedgerSync.Failed, store.sync)
+        store.remove(2) {}
+        assertEquals(listOf(1L, 2L), left)
+        // Shown again: that waits for the fetch.
+        store.toggleHidden(store.calendars.first { it.id == 1L })
+        assertEquals(listOf(1L, 2L), left)
     }
 
     @Test

@@ -46,7 +46,7 @@ class LedgerCacheTest {
         val store = MemoryCredentialStore("http://127.0.0.1:9", Credentials("token", key.copyOf()))
         val session = Session(store, JvmArgon2, scope, cache = cache)
         kotlinx.coroutines.withContext(one) { session.start(); session.unlock() }
-        kotlinx.coroutines.withTimeout(30_000) { while (session.sync != LedgerSync.Failed) kotlinx.coroutines.delay(20) }
+        kotlinx.coroutines.withTimeout(30_000) { while (session.sync != LedgerSync.Failed || session.finance !is FinanceState.Loaded) kotlinx.coroutines.delay(20) }
         val finance = session.finance
         assertTrue(finance.toString().take(200), finance is FinanceState.Loaded)
         assertEquals("Current", (finance as FinanceState.Loaded).ledger.products.single().name)

@@ -202,7 +202,10 @@ private fun Shell(
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
-    androidx.compose.runtime.LaunchedEffect(calendars, today) { calendars.open(today, clock.millis()) }
+    // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
+    val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
+    val asked = request.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
     // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
     var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
@@ -313,8 +316,8 @@ private fun Shell(
     }
 
     // From the widget: whatever covers the sheet makes way for the calendar, which takes it from there.
-    androidx.compose.runtime.LaunchedEffect(request) {
-        if (request == null) return@LaunchedEffect
+    androidx.compose.runtime.LaunchedEffect(asked) {
+        if (asked == null) return@LaunchedEffect
         settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
         if (menuOpen) setMenu(false)
         current = Destination.Calendar
@@ -481,7 +484,7 @@ private fun Shell(
                             asOf = calendars.asOf,
                             unsaved = calendars.unsaved,
                             onUnsavedRead = calendars::clearUnsaved,
-                            request = request,
+                            request = asked,
                             onRequestShown = onRequestShown,
                         )
                     },

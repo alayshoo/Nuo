@@ -179,7 +179,7 @@ fun CalendarTab(
     events: List<CalEvent>,
     /** The calendars events are in, to name them and choose one. */
     calendars: List<Cal>,
-    /** Saves an event or task: a new one, or a changed one with what the form was opened with. */
+    /** Saves an event or task: a new one, or a changed one with what the form would have saved unchanged. */
     onSave: (CalEvent, CalEvent?) -> Unit,
     onDelete: (CalEvent) -> Unit,
     /** A task ticked or unticked. */
@@ -225,10 +225,11 @@ fun CalendarTab(
     androidx.compose.runtime.LaunchedEffect(request) {
         if (request == null) return@LaunchedEffect
         val day = request.day ?: today
-        opened = null; editing = null
+        opened = null
         anchor = day.toEpochDay(); focus = anchor
         openings++
-        draft = if (request.add) today.atTime(now.hour, 0).plusHours(1) else null
+        // A form already open stays, with what was typed in it.
+        if (request.add && draft == null) { editing = null; draft = today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
     // Why the sync failed, opened from the warning.
@@ -287,7 +288,7 @@ fun CalendarTab(
         EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
-            onSave = { onSave(it, editing); draft = null; editing = null; focus = it.local(home).firstDay.toEpochDay(); anchor = focus },
+            onSave = { e, was -> onSave(e, was); draft = null; editing = null; focus = e.local(home).firstDay.toEpochDay(); anchor = focus },
             onDismiss = { draft = null; editing = null },
             editing = editing,
             onDelete = { onDelete(it); draft = null; editing = null },

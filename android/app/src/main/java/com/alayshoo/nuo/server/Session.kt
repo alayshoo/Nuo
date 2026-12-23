@@ -788,6 +788,9 @@ class Session(
             return withContext(Dispatchers.IO) { readCalendar(key) }
         }
 
+        override fun leaveOut(calendar: Long) =
+            rewriteCalendar { s -> s.copy(calendars = s.calendars.map { if (it.id == calendar) it.copy(hidden = true) else it }) }
+
         override fun keep(snapshot: CalendarSnapshot) {
             val key = masterKey?.copyOf() ?: return
             val gen = generation
@@ -799,6 +802,21 @@ class Session(
                 } finally {
                     key.fill(0)
                 }
+            }
+        }
+    }
+
+    /** Changes the calendar kept on the phone, and with it what the widget shows. */
+    private fun rewriteCalendar(change: (CalendarSnapshot) -> CalendarSnapshot) {
+        val key = masterKey?.copyOf() ?: return
+        val gen = generation
+        scope.launch(cacheWriter) {
+            try {
+                val now = readCalendar(key.copyOf())?.let(change) ?: return@launch
+                if (gen == generation) runCatching { calendarFile.write(CalendarSeal.seal(key, now)) }
+                if (gen == generation) runCatching { shared?.publish(now) }
+            } finally {
+                key.fill(0)
             }
         }
     }
@@ -1006,6 +1024,7 @@ class Session(
         scope,
         { describe(it) },
         calendarKeeper,
+        unlocked = { masterKey != null },
     )
         private set
 
