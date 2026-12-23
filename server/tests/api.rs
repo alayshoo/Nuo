@@ -3691,3 +3691,94 @@ async fn a_message_sent_while_a_check_runs_waits_for_it() {
     assert_eq!(turns[2].get("check_id"), None);
     assert_eq!(turns[3]["check_id"], 2);
 }
+
+/// In the main chat Nuo sends a notification; the phone lists it, waits
+/// for the next one (which arrives while it waits), and marks them read.
+/// Side chats aren't offered the tool.
+#[tokio::test]
+async fn nuo_notifies_the_phone_from_the_main_chat() {
+    let model = scripted(vec![
+        answer("Hi."),
+        tool_call(
+            "n1",
+            "notify_user",
+            json!({"title": "AAPL fell below 180", "body": "It's at 175."}),
+        ),
+        answer("Sent."),
+    ]);
+    let mut tools = Registry::new();
+    nuo_server::agent::notify_tool::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, side) = h.authed("POST", "/v1/chat", Some(say("Hi"))).await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].as_i64().unwrap();
+    let (status, turn) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Ping me"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    {
+        let seen = model.seen.lock().unwrap();
+        let offered = |i: usize| seen[i].tools.iter().any(|t| t.name() == "notify_user");
+        assert!(!offered(0), "a side chat: {side}");
+        assert!(offered(1));
+    }
+
+    let (status, list) = h.authed("GET", "/v1/notifications", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["unread"], 1);
+    let n = &list["notifications"][0];
+    assert_eq!(
+        (&n["title"], &n["body"], &n["conversation_id"]),
+        (
+            &json!("AAPL fell below 180"),
+            &json!("It's at 175."),
+            &json!(id)
+        )
+    );
+    let first = n["id"].as_i64().unwrap();
+
+    // Nothing newer: an answer after the wait, empty.
+    let (_, list) = h
+        .authed(
+            "GET",
+            &format!("/v1/notifications?after={first}&wait=1"),
+            None,
+        )
+        .await;
+    assert_eq!(list["notifications"], json!([]));
+    // One sent while the phone waits comes back at once.
+    let vaults = h.vaults.clone();
+    let send = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        vaults
+            .with_conn_try(nuo_server::vault::Domain::Chat, |c| {
+                nuo_server::notifications::send(c, Some(id), "Passport", "", 1)
+                    .map_err(|_| nuo_server::vault::VaultError::Locked)
+            })
+            .unwrap();
+    };
+    let started = std::time::Instant::now();
+    let path = format!("/v1/notifications?after={first}&wait=30");
+    let ((_, list), ()) = tokio::join!(h.authed("GET", &path, None), send);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(list["notifications"][0]["title"], "Passport");
+    assert_eq!(list["unread"], 2);
+
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/notifications/read",
+            Some(json!({"up_to": first})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = h.authed("GET", "/v1/notifications", None).await;
+    assert_eq!(list["unread"], 1);
+    let (status, _) = h.authed("GET", "/v1/notifications?wait=51", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -224,6 +224,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
         .route("/v1/checks", get(list_checks))
+        .route("/v1/notifications", get(list_notifications))
+        .route("/v1/notifications/read", post(read_notifications))
         .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
         .route("/v1/proposals/{id}", get(get_proposal))
@@ -2000,6 +2002,83 @@ pub async fn run_due_checks(state: &AppState) -> usize {
         }
     }
     ran
+}
+
+/// Longest a phone can wait for the next notification.
+// Under the phone's 60 s read timeout (and a proxy's idle one), so an empty
+// poll answers rather than times out.
+const MAX_NOTIFICATION_WAIT_SECS: u64 = 50;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationsQuery {
+    /// Only those after this id (the last the phone has).
+    after: Option<i64>,
+    /// With none after `after` yet, wait this many seconds for one.
+    #[serde(default)]
+    wait: u64,
+}
+
+#[derive(Serialize)]
+struct NotificationsView {
+    notifications: Vec<crate::notifications::Notification>,
+    unread: i64,
+}
+
+/// Notifications, oldest first: those after `after`, or the latest. With
+/// `wait`, an empty answer waits (up to a minute) for the next one, so the
+/// phone can keep asking without a busy loop.
+async fn list_notifications(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<NotificationsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<NotificationsView>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|_| ApiError::BadRequest)?;
+    if q.wait > MAX_NOTIFICATION_WAIT_SECS {
+        return Err(ApiError::BadRequest);
+    }
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(q.wait);
+    loop {
+        let after = q.after;
+        let (notifications, unread) = chat_db(&state, move |c| {
+            Ok((
+                crate::notifications::list(c, after)?,
+                crate::notifications::unread(c)?,
+            ))
+        })
+        .await?;
+        if !notifications.is_empty() || tokio::time::Instant::now() >= until {
+            return Ok(Json(NotificationsView {
+                notifications,
+                unread,
+            }));
+        }
+        // A local read every second is cheap, and simpler than a signal
+        // from every place a notification is sent.
+        tokio::time::sleep_until(
+            until.min(tokio::time::Instant::now() + std::time::Duration::from_secs(1)),
+        )
+        .await;
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadNotifications {
+    up_to: i64,
+}
+
+/// The user has seen every notification up to `up_to`.
+async fn read_notifications(
+    State(state): State<AppState>,
+    body: Result<Json<ReadNotifications>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(ReadNotifications { up_to }) = body.map_err(|_| ApiError::BadRequest)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    chat_db(&state, move |c| {
+        crate::notifications::mark_read(c, up_to, now)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The checks waiting, soonest first.

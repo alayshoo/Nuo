@@ -17,6 +17,7 @@ pub mod health;
 pub mod keys;
 pub mod memory;
 pub mod notes;
+pub mod notifications;
 pub mod proposals;
 pub mod python;
 pub mod readonly;

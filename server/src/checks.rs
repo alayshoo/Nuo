@@ -289,7 +289,8 @@ pub fn note(check: &Check, now: i64, zone: Zone) -> String {
     format!(
         "[System: A check you scheduled on {} (check {}{repeats}) is due: \"{}\".{late} The user \
          isn't here: do what it says now, then write what they should know as a message they'll \
-         read later. If nothing is worth telling them, say so in one line.]",
+         read later; if it can't wait, also send them a notification. If nothing is worth telling \
+         them, say so in one line.]",
         zone.show(check.created_at),
         check.id,
         check.what

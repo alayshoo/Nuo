@@ -70,6 +70,8 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE UNIQUE INDEX conversations_main ON conversations(main) WHERE main = 1",
     // Checks Nuo schedules for itself in the main chat (see `checks`).
     crate::checks::MIGRATION,
+    // Notifications Nuo sends to the user's phone (see `notifications`).
+    crate::notifications::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
