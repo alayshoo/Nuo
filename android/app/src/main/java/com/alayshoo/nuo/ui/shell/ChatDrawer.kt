@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.alayshoo.nuo.ui.components.NuoMenu
 import com.alayshoo.nuo.ui.theme.Poppins
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -53,7 +54,6 @@ import com.alayshoo.nuo.R
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
@@ -393,12 +393,7 @@ private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRen
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        DropdownMenu(
-            expanded = menu,
-            onDismissRequest = { menu = false },
-            shape = RoundedCornerShape(20.dp),
-            containerColor = colors.surfaceContainerHigh,
-        ) {
+        NuoMenu(menu, onDismiss = { menu = false }) {
             if (!confirming) {
                 DropdownMenuItem(text = { Text("Rename", style = MaterialTheme.typography.bodyLarge) }, onClick = { menu = false; onRename() })
                 DropdownMenuItem(text = { Text("Delete", style = MaterialTheme.typography.bodyLarge, color = colors.error) }, onClick = { confirming = true })
