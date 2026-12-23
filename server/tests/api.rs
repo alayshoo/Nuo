@@ -3779,6 +3779,6 @@ async fn nuo_notifies_the_phone_from_the_main_chat() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, list) = h.authed("GET", "/v1/notifications", None).await;
     assert_eq!(list["unread"], 1);
-    let (status, _) = h.authed("GET", "/v1/notifications?wait=61", None).await;
+    let (status, _) = h.authed("GET", "/v1/notifications?wait=51", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }

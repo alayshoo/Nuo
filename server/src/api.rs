@@ -2005,7 +2005,9 @@ pub async fn run_due_checks(state: &AppState) -> usize {
 }
 
 /// Longest a phone can wait for the next notification.
-const MAX_NOTIFICATION_WAIT_SECS: u64 = 60;
+// Under the phone's 60 s read timeout (and a proxy's idle one), so an empty
+// poll answers rather than times out.
+const MAX_NOTIFICATION_WAIT_SECS: u64 = 50;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
