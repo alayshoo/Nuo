@@ -72,6 +72,11 @@ pub struct AppState {
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
     links: Option<Arc<crate::calendar::links::Links>>,
+    /// Wakes the background loop (see [`run_background`]) before its next
+    /// look: work was handed to a thread, or a thread reported back.
+    pub background: Arc<tokio::sync::Notify>,
+    /// Threads running at once.
+    threads: Arc<tokio::sync::Semaphore>,
 }
 
 /// The agent of the moment. Built at unlock and after every settings
@@ -103,6 +108,8 @@ impl AppState {
             chat_compacting: Arc::default(),
             fx: None,
             links: None,
+            background: Arc::default(),
+            threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
         }
     }
 
@@ -217,6 +224,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
         .route("/v1/checks", get(list_checks))
+        .route("/v1/tasks", get(list_tasks))
+        .route("/v1/tasks/{id}", get(get_task).patch(update_task))
         .route("/v1/notifications", get(list_notifications))
         .route("/v1/notifications/read", post(read_notifications))
         .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
@@ -1425,14 +1434,24 @@ async fn start_turn(
     start_turn_for(state, body, events, None).await
 }
 
-/// As [`start_turn`]; with `check`, the turn is that scheduled check's run:
-/// it starts with the check's note instead of a message from the user
-/// (`body.message` is empty), and stores that it ran.
+/// What starts a turn other than a message from the user.
+enum Wake {
+    /// A scheduled check is due (see `checks`).
+    Check(crate::checks::Check),
+    /// Threads reported back to the main chat (see `tasks`).
+    Reports(Vec<crate::tasks::Report>),
+    /// The main chat handed a task's thread work.
+    Thread(crate::tasks::Run),
+}
+
+/// As [`start_turn`]; with `wake`, the turn was started by that: it starts
+/// with a note saying so instead of a message from the user (`body.message`
+/// is empty), and stores what it was.
 async fn start_turn_for(
     state: AppState,
     body: ChatBody,
     events: Option<EventSink>,
-    check: Option<crate::checks::Check>,
+    wake: Option<Wake>,
 ) -> Result<TurnTask, ApiError> {
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
@@ -1452,7 +1471,7 @@ async fn start_turn_for(
     }
     .ok_or(ApiError::AgentUnavailable)?;
     let message = body.message.trim().to_string();
-    if (message.is_empty() && body.attachments.is_empty() && check.is_none())
+    if (message.is_empty() && body.attachments.is_empty() && wake.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
     {
         return Err(ApiError::BadRequest);
@@ -1516,6 +1535,7 @@ async fn start_turn_for(
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
         ctx.vaults = Some(state.vaults.clone());
+        ctx.background = Some(state.background.clone());
         ctx.conversation_id = body.conversation_id;
         let (memories, user_skills) = chat_db(&state, |c| {
             Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
@@ -1526,6 +1546,7 @@ async fn start_turn_for(
         let zone = agent.zone();
         ctx.zone = zone;
         let today = crate::agent::prompt::today(zone);
+        let fresh = frozen.is_none();
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
@@ -1553,15 +1574,68 @@ async fn start_turn_for(
                 }
             }
         };
-        // A check's run starts with its note, after any note of what changed.
-        if let Some(check) = &check {
-            let due = crate::checks::note(check, chrono::Utc::now().timestamp_millis(), zone);
+        let mut add_note = |more: String| {
             frozen.note = Some(match frozen.note.take() {
-                Some(n) => format!("{n}\n\n{due}"),
-                None => due,
+                Some(n) => format!("{n}\n\n{more}"),
+                None => more,
             });
+        };
+        // The main chat is told what the user changed in its task list (a
+        // conversation starting now knows the list as it is).
+        let mut task_note = None;
+        if ctx.main {
+            let after = frozen.known.task_note;
+            let (changes, last) = chat_db(&state, move |c| {
+                Ok((
+                    crate::tasks::user_notes_after(c, after)?,
+                    crate::tasks::last_note_id(c)?,
+                ))
+            })
+            .await?;
+            if !fresh && let Some(n) = crate::tasks::user_changes_note(&changes) {
+                add_note(n);
+            }
+            task_note = Some(last);
         }
-        let check_id = check.as_ref().map(|c| (c.id, zone));
+        // What woke the turn comes last, after any note of what changed.
+        let woken = wake.as_ref().map(|w| match w {
+            Wake::Check(check) => {
+                add_note(crate::checks::note(
+                    check,
+                    chrono::Utc::now().timestamp_millis(),
+                    zone,
+                ));
+                chat::Woken::Check {
+                    id: check.id,
+                    zone,
+                    what: check.what.clone(),
+                }
+            }
+            Wake::Reports(reports) => {
+                let notes: Vec<&str> = reports.iter().map(|r| r.note.as_str()).collect();
+                let text = notes.join("\n\n");
+                add_note(text.clone());
+                chat::Woken::Reports {
+                    ids: reports.iter().map(|r| r.id).collect(),
+                    text,
+                }
+            }
+            Wake::Thread(run) => {
+                add_note(crate::tasks::thread_note(run));
+                chat::Woken::Thread {
+                    run: run.id,
+                    text: run.message.clone(),
+                }
+            }
+        });
+        if let Some(last) = task_note {
+            frozen.known.task_note = last;
+        }
+        // A thread is named after its task.
+        let thread_title = match &wake {
+            Some(Wake::Thread(run)) if body.conversation_id.is_none() => Some(run.title.clone()),
+            _ => None,
+        };
         ctx.system_prompt = Some(frozen.system_prompt.clone());
         ctx.memories = memories;
         ctx.user_skills = user_skills;
@@ -1575,6 +1649,9 @@ async fn start_turn_for(
         let started_at = chrono::Utc::now().timestamp_millis();
         // A new conversation is named by a model, in parallel with its first turn.
         let (turn, title) = match body.conversation_id {
+            None if thread_title.is_some() => {
+                (agent.run_turn_live(history, ctx, events).await?, None)
+            }
             None => {
                 // A message that is only files is named from them.
                 let about = if message.is_empty() {
@@ -1600,11 +1677,13 @@ async fn start_turn_for(
             Some(_) => (agent.run_turn_live(history, ctx, events).await?, None),
         };
         let mut turn = turn;
-        let title = title.and_then(|t| {
-            // Billed whether or not the answer was usable.
-            turn.usage.add(t.usage.as_ref());
-            t.text
-        });
+        let title = title
+            .and_then(|t| {
+                // Billed whether or not the answer was usable.
+                turn.usage.add(t.usage.as_ref());
+                t.text
+            })
+            .or(thread_title);
         let turn = Arc::new(turn);
 
         let model = agent.model_id().to_string();
@@ -1622,7 +1701,7 @@ async fn start_turn_for(
                     started_at,
                     &turn,
                     &frozen,
-                    check_id,
+                    woken.as_ref(),
                 )
             })
             .await?
@@ -1812,18 +1891,171 @@ async fn delete_conversation(
     }
 }
 
-/// How often due checks are looked for.
+/// How often due checks, queued thread work and reports are looked for.
 const CHECK_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Threads (see `tasks`) running at once.
+const MAX_THREADS: usize = 3;
 
-/// Runs scheduled checks as they fall due (see `checks`), for as long as
-/// the server runs. Nothing runs while the vaults are locked: checks due
-/// meanwhile run once they are open again.
-pub async fn run_checks(state: AppState) {
+/// What Nuo does on its own, for as long as the server runs: scheduled
+/// checks as they fall due (see `checks`), work the main chat handed its
+/// tasks' threads, and the threads' reports back to the main chat (see
+/// `tasks`). Nothing runs while the vaults are locked: what falls due
+/// meanwhile runs once they are open again.
+pub async fn run_background(state: AppState) {
     let mut tick = tokio::time::interval(CHECK_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut requeued = false;
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = state.background.notified() => {}
+        }
+        if !open(&state) {
+            continue;
+        }
+        // Thread work going when the server stopped runs again.
+        if !requeued {
+            requeued = chat_db(&state, crate::tasks::unclaim_all).await.is_ok();
+        }
         run_due_checks(&state).await;
+        let threads = state.clone();
+        tokio::spawn(async move { run_threads(&threads).await });
+        run_reports(&state).await;
+    }
+}
+
+/// The vaults are open and chat is on.
+fn open(state: &AppState) -> bool {
+    state.vaults.is_initialized()
+        && Domain::ALL
+            .into_iter()
+            .all(|d| state.vaults.state(d) == VaultState::Unlocked)
+        && state.agent().is_some()
+}
+
+/// Start the thread work queued, as many as may run at once, each as a turn
+/// in its task's thread (started by this run if the task has none yet);
+/// returns how many ran, once all have. Each one's answer goes back to the
+/// main chat as a report; work that can't start now (the user is chatting
+/// in the thread, the vaults locked) waits for the next look.
+pub async fn run_threads(state: &AppState) -> usize {
+    let free = state.threads.available_permits();
+    if free == 0 || !open(state) {
+        return 0;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let Ok(runs) = chat_db(state, move |c| crate::tasks::claim_runs(c, free, now)).await else {
+        return 0;
+    };
+    let mut running = Vec::new();
+    for run in runs {
+        let Ok(permit) = state.threads.clone().acquire_owned().await else {
+            break;
+        };
+        let state = state.clone();
+        running.push(tokio::spawn(async move {
+            let _permit = permit;
+            run_thread(&state, run).await
+        }));
+    }
+    let n = running.len();
+    for r in running {
+        let _ = r.await;
+    }
+    n
+}
+
+async fn run_thread(state: &AppState, run: crate::tasks::Run) {
+    let body = ChatBody {
+        conversation_id: run.thread_id,
+        message: String::new(),
+        attachments: Vec::new(),
+        dictated: false,
+    };
+    let outcome =
+        match start_turn_for(state.clone(), body, None, Some(Wake::Thread(run.clone()))).await {
+            Ok(task) => finished(task).await,
+            Err(e) => Err(e),
+        };
+    let now = chrono::Utc::now().timestamp_millis();
+    let stored = match outcome {
+        Ok(done) => {
+            let mut answer = done.reply.unwrap_or_default();
+            if !matches!(done.stop, StopReason::Done) {
+                answer.push_str(&format!(
+                    "\n\n(The turn stopped before finishing: {:?}.)",
+                    done.stop
+                ));
+            }
+            let thread = done.conversation_id;
+            chat_db(state, move |c| {
+                crate::tasks::run_finished(c, &run, Some(thread), Ok(&answer), now)
+            })
+            .await
+        }
+        Err(ApiError::ConversationBusy | ApiError::Vault(_) | ApiError::AgentUnavailable) => {
+            let id = run.id;
+            return chat_db(state, move |c| crate::tasks::unclaim(c, id))
+                .await
+                .unwrap_or_else(|e| tracing::warn!(error = ?e, "thread work not requeued"));
+        }
+        Err(e) => {
+            let (_, code, _) = e.parts();
+            tracing::warn!(task = run.task_id, code, "thread run failed");
+            chat_db(state, move |c| {
+                crate::tasks::run_finished(c, &run, run.thread_id, Err(code), now)
+            })
+            .await
+        }
+    };
+    if let Err(e) = stored {
+        tracing::warn!(error = ?e, "thread report not stored");
+    }
+    // The report goes to the main chat now, not at the next look.
+    state.background.notify_one();
+}
+
+/// Run the threads' reports waiting for the main chat as one turn there;
+/// returns whether one ran. Reports wait while the user is chatting there,
+/// and are dropped after a few failed turns.
+pub async fn run_reports(state: &AppState) -> bool {
+    if !open(state) {
+        return false;
+    }
+    let Ok((reports, main)) = chat_db(state, |c| {
+        Ok((crate::tasks::inbox(c)?, chat::open_main(c)?))
+    })
+    .await
+    else {
+        return false;
+    };
+    if reports.is_empty() {
+        return false;
+    }
+    let ids: Vec<i64> = reports.iter().map(|r| r.id).collect();
+    let body = ChatBody {
+        conversation_id: Some(main),
+        message: String::new(),
+        attachments: Vec::new(),
+        dictated: false,
+    };
+    let outcome =
+        match start_turn_for(state.clone(), body, None, Some(Wake::Reports(reports))).await {
+            Ok(task) => finished(task).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+    match outcome {
+        Ok(()) => true,
+        Err(ApiError::ConversationBusy | ApiError::Vault(_) | ApiError::AgentUnavailable) => false,
+        Err(e) => {
+            let (_, code, _) = e.parts();
+            let now = chrono::Utc::now().timestamp_millis();
+            let dropped = chat_db(state, move |c| crate::tasks::reports_failed(c, &ids, now))
+                .await
+                .unwrap_or(0);
+            tracing::warn!(code, dropped, "main chat turn for reports failed");
+            false
+        }
     }
 }
 
@@ -1834,11 +2066,7 @@ pub async fn run_checks(state: AppState) {
 /// failures; a lock in the middle isn't a failure, the check just runs
 /// again once the vaults are open.
 pub async fn run_due_checks(state: &AppState) -> usize {
-    let open = state.vaults.is_initialized()
-        && Domain::ALL
-            .into_iter()
-            .all(|d| state.vaults.state(d) == VaultState::Unlocked);
-    if !open || state.agent().is_none() {
+    if !open(state) {
         return 0;
     }
     let now = chrono::Utc::now().timestamp_millis();
@@ -1854,10 +2082,11 @@ pub async fn run_due_checks(state: &AppState) -> usize {
             attachments: Vec::new(),
             dictated: false,
         };
-        let outcome = match start_turn_for(state.clone(), body, None, Some(check)).await {
-            Ok(task) => finished(task).await.map(|_| ()),
-            Err(e) => Err(e),
-        };
+        let outcome =
+            match start_turn_for(state.clone(), body, None, Some(Wake::Check(check))).await {
+                Ok(task) => finished(task).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
         match outcome {
             Ok(()) => ran += 1,
             Err(ApiError::ConversationBusy) => {}
@@ -1948,6 +2177,70 @@ async fn read_notifications(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TasksQuery {
+    #[serde(default)]
+    closed: bool,
+}
+
+/// Nuo's task list: open and waiting tasks (with `closed`, all), most
+/// recently changed first, each with its whole log.
+async fn list_tasks(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<TasksQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<crate::tasks::Task>>, ApiError> {
+    let axum::extract::Query(q) = q.map_err(|_| ApiError::BadRequest)?;
+    chat_db(&state, move |c| crate::tasks::list(c, q.closed, false))
+        .await
+        .map(Json)
+}
+
+async fn get_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<crate::tasks::Task>, ApiError> {
+    chat_db(&state, move |c| crate::tasks::get(c, id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::TaskNotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskChange {
+    title: Option<String>,
+    status: Option<String>,
+    next_step: Option<String>,
+    note: Option<String>,
+}
+
+/// The user changes a task on Nuo's list (marks it done or dropped, adds a
+/// note): logged as theirs, and told to the main chat before its next turn.
+async fn update_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    body: Result<Json<TaskChange>, JsonRejection>,
+) -> Result<Json<crate::tasks::Task>, ApiError> {
+    let Json(b) = body.map_err(|_| ApiError::BadRequest)?;
+    let change = crate::tasks::Change {
+        title: b.title,
+        status: b.status,
+        next_step: b.next_step,
+        note: b.note,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    vault_db(&state, Domain::Chat, move |c| {
+        crate::tasks::update(c, id, change, crate::tasks::Author::User, now).map_err(|e| match e {
+            crate::tasks::TaskError::Invalid(why) => ApiError::InvalidTask(why),
+            crate::tasks::TaskError::NotFound => ApiError::TaskNotFound,
+            crate::tasks::TaskError::Db(e) => e.into(),
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// The checks waiting, soonest first.
@@ -2839,6 +3132,8 @@ pub enum ApiError {
     MainConversation,
     FileNotFound,
     CheckNotFound,
+    TaskNotFound,
+    InvalidTask(String),
     GoalNotFound,
     ProposalNotFound,
     /// The proposal was already decided: its status.
@@ -2963,6 +3258,11 @@ impl ApiError {
             ApiError::MainConversation => (StatusCode::CONFLICT, "main_conversation"),
             ApiError::FileNotFound => (StatusCode::NOT_FOUND, "file_not_found"),
             ApiError::CheckNotFound => (StatusCode::NOT_FOUND, "check_not_found"),
+            ApiError::TaskNotFound => (StatusCode::NOT_FOUND, "task_not_found"),
+            ApiError::InvalidTask(what) => {
+                detail = Some(what.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_task")
+            }
             ApiError::GoalNotFound => (StatusCode::NOT_FOUND, "goal_not_found"),
             ApiError::ProposalNotFound => (StatusCode::NOT_FOUND, "proposal_not_found"),
             ApiError::ProposalDecided(status) => {

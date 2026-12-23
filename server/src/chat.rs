@@ -72,6 +72,8 @@ pub const MIGRATIONS: &[&str] = &[
     crate::checks::MIGRATION,
     // Notifications Nuo sends to the user's phone (see `notifications`).
     crate::notifications::MIGRATION,
+    // Nuo's own task list, its threads and their reports (see `tasks`).
+    crate::tasks::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -619,13 +621,46 @@ pub struct SavedTurn {
     pub skill_changes: Vec<crate::user_skills::Change>,
 }
 
+/// What started a turn other than a message from the user. Its user
+/// message is empty; the turn started with a note saying this instead.
+#[derive(Debug, Clone)]
+pub enum Woken {
+    /// A check due (see `checks`), its run in the user's time zone.
+    Check {
+        id: i64,
+        zone: crate::clock::Zone,
+        what: String,
+    },
+    /// Threads' reports, in the main chat (see `tasks`).
+    Reports { ids: Vec<i64>, text: String },
+    /// The main chat's request, in a task's thread.
+    Thread { run: i64, text: String },
+}
+
+impl Woken {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Check { .. } => "check",
+            Self::Reports { .. } => "report",
+            Self::Thread { .. } => "thread",
+        }
+    }
+
+    /// What the app shows for it: the check's instruction, the reports, the request.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Check { what, .. } => what,
+            Self::Reports { text, .. } | Self::Thread { text, .. } => text,
+        }
+    }
+}
+
 /// Save a finished turn and the user message that started it, creating the
 /// conversation when `conversation_id` is None, named `title` or, without
 /// one, the message's first line. With it, the conversation's system prompt
 /// (kept from its first turn) and what the model knows now: what it knew
 /// as the turn started, its own reads and writes, the proposals it made.
-/// With `check`, the turn was that scheduled check's run, in the user's
-/// time zone (`checks::ran`).
+/// With `wake`, the turn was started by that rather than the user.
 /// One transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn save_turn(
@@ -639,7 +674,7 @@ pub fn save_turn(
     started_at: i64,
     turn: &Turn,
     frozen: &Frozen,
-    check: Option<(i64, crate::clock::Zone)>,
+    wake: Option<&Woken>,
 ) -> rusqlite::Result<SavedTurn> {
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
@@ -698,8 +733,16 @@ pub fn save_turn(
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
-    if let Some((check, zone)) = check {
-        crate::checks::ran(&tx, check, turn_id, now, zone)?;
+    if let Some(w) = wake {
+        tx.execute(
+            "UPDATE turns SET wake = ?2, wake_text = ?3 WHERE id = ?1",
+            params![turn_id, w.kind(), w.text()],
+        )?;
+        match w {
+            Woken::Check { id, zone, .. } => crate::checks::ran(&tx, *id, turn_id, now, *zone)?,
+            Woken::Reports { ids, .. } => crate::tasks::handled(&tx, ids, now)?,
+            Woken::Thread { run, .. } => crate::tasks::thread_saved(&tx, *run, conversation_id)?,
+        }
     }
 
     let mut insert = tx.prepare(
@@ -830,6 +873,8 @@ pub struct ConversationSummary {
     pub main: bool,
     /// Turns that scheduled checks ran since the user last read it.
     pub unread: i64,
+    /// A thread: the task on Nuo's list it works on (see `tasks`).
+    pub task_id: Option<i64>,
 }
 
 /// Every conversation, most recently active first.
@@ -838,7 +883,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
         "SELECT c.id, c.title, c.created_at, c.updated_at,
                 COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
                   + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
-                c.main, c.unread
+                c.main, c.unread, c.task_id
          FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
          GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
     )?;
@@ -852,6 +897,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
             cost_usd: r.get(5)?,
             main: r.get(6)?,
             unread: r.get(7)?,
+            task_id: r.get(8)?,
         })
     })?
     .collect()
@@ -888,6 +934,13 @@ pub struct StoredTurn {
     /// check's note, not a message from the user, whose message is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_id: Option<i64>,
+    /// What started it, if not the user: `check`, `report` (threads'
+    /// reports, in the main chat) or `thread` (the main chat's request, in a
+    /// task's thread); and that, as text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_text: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -909,6 +962,8 @@ pub struct Conversation {
     pub main: bool,
     /// Turns that scheduled checks ran since the user last read it.
     pub unread: i64,
+    /// A thread: the task on Nuo's list it works on (see `tasks`).
+    pub task_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: Vec<StoredMessage>,
@@ -927,11 +982,21 @@ pub struct Conversation {
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
-    let Some((title, created_at, updated_at, main, unread)) = conn
+    let Some((title, created_at, updated_at, main, unread, task_id)) = conn
         .query_row(
-            "SELECT title, created_at, updated_at, main, unread FROM conversations WHERE id = ?1",
+            "SELECT title, created_at, updated_at, main, unread, task_id FROM conversations
+             WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?
     else {
@@ -967,7 +1032,8 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
     let turns = conn
         .prepare(
             "SELECT id, model, stop, started_at, finished_at, model_calls, prompt_tokens,
-                    completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id
+                    completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id,
+                    wake, wake_text
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
@@ -986,6 +1052,8 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                 cache_write_tokens: r.get(11)?,
                 trace: serde_json::from_str(&trace).unwrap_or_default(),
                 check_id: r.get(12)?,
+                wake: r.get(13)?,
+                wake_text: r.get(14)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -1012,6 +1080,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         title,
         main,
         unread,
+        task_id,
         created_at,
         updated_at,
         messages,

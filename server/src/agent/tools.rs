@@ -80,6 +80,8 @@ pub struct TurnContext {
     pub main: bool,
     /// The user's time zone: times the tools show are in it (see `clock`).
     pub zone: crate::clock::Zone,
+    /// Wakes the server's background work (threads, reports) at once.
+    pub background: Option<Arc<tokio::sync::Notify>>,
     /// The conversation's system prompt, as its first turn rendered it.
     /// None: render one from `memories`.
     pub system_prompt: Option<String>,

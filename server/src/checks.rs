@@ -115,6 +115,8 @@ pub struct Check {
     pub created_at: i64,
     pub runs: i64,
     pub last_run_at: Option<i64>,
+    /// The task on Nuo's list it is for, if any (see `tasks`).
+    pub task_id: Option<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -202,7 +204,7 @@ pub fn schedule(
 }
 
 const SELECT: &str = "SELECT id, conversation_id, what, local_time, repeat, due_at, created_at,
-                             runs, last_run_at FROM checks";
+                             runs, last_run_at, task_id FROM checks";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Check> {
     let repeat: Option<String> = r.get(4)?;
@@ -216,6 +218,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Check> {
         created_at: r.get(6)?,
         runs: r.get(7)?,
         last_run_at: r.get(8)?,
+        task_id: r.get(9)?,
     })
 }
 
@@ -247,6 +250,23 @@ pub fn due(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Check>> {
     .collect()
 }
 
+/// Tie check `id` to task `task` on Nuo's list, which must exist.
+pub fn for_task(conn: &Connection, id: i64, task: i64) -> Result<Check, CheckError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1)",
+        [task],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err(CheckError::Invalid(format!("there is no task {task}")));
+    }
+    conn.execute(
+        "UPDATE checks SET task_id = ?2 WHERE id = ?1",
+        params![id, task],
+    )?;
+    get(conn, id)?.ok_or(CheckError::NotFound)
+}
+
 pub fn cancel(conn: &Connection, id: i64, now: i64) -> Result<(), CheckError> {
     let changed = conn.execute(
         "UPDATE checks SET ended_at = ?2, ended = 'cancelled' WHERE id = ?1 AND ended_at IS NULL",
@@ -260,10 +280,13 @@ pub fn cancel(conn: &Connection, id: i64, now: i64) -> Result<(), CheckError> {
 
 /// The note a check's turn starts with, in place of a user message.
 pub fn note(check: &Check, now: i64, zone: Zone) -> String {
-    let repeats = match check.repeat {
+    let mut repeats = match check.repeat {
         Some(r) => format!(", repeating {}", r.as_str()),
         None => String::new(),
     };
+    if let Some(t) = check.task_id {
+        repeats.push_str(&format!(", for task {t} on your list"));
+    }
     let late = if now - check.due_at > LATE.num_milliseconds() {
         format!(
             " It was due {}, so it runs late: judge whether it still makes sense.",

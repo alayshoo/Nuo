@@ -3701,3 +3701,147 @@ async fn nuo_notifies_the_phone_from_the_main_chat() {
     let (status, _) = h.authed("GET", "/v1/notifications?wait=61", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// The orchestrator, end to end: in the main chat Nuo adds a task and hands
+/// it to a thread; the thread runs in its own conversation and reports;
+/// the report runs as a main chat turn, which updates the task; the user
+/// closes the task in the app, and the main chat is told on its next turn.
+#[tokio::test]
+async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
+    let model = scripted(vec![
+        // The user asks, in the main chat.
+        tool_call(
+            "a1",
+            "add_task",
+            json!({"title": "Find a cheaper energy plan", "next_step": "Compare suppliers"}),
+        ),
+        tool_call(
+            "d1",
+            "delegate_task",
+            json!({"task_id": 1, "instructions": "Compare three suppliers' prices for 3000 kWh a year"}),
+        ),
+        answer("I'm on it."),
+        // The thread works on it.
+        answer("Supplier B is 12% cheaper than the current plan."),
+        // The report, in the main chat.
+        tool_call(
+            "u1",
+            "update_task",
+            json!({"task_id": 1, "status": "waiting", "next_step": "The user decides", "note": "B is 12% cheaper"}),
+        ),
+        answer("Supplier B would save you 12%. Switch?"),
+        // The user's next message.
+        answer("Great, I've closed it."),
+    ]);
+    let mut tools = Registry::new();
+    nuo_server::agent::task_tools::register(&mut tools);
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let main_id = main["id"].as_i64().unwrap();
+    let (status, turn) = h
+        .authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": main_id, "message": "Find me a cheaper energy plan"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    let (_, tasks) = h.authed("GET", "/v1/tasks", None).await;
+    assert_eq!(tasks[0]["title"], "Find a cheaper energy plan");
+    assert_eq!(tasks[0]["thread_id"], Value::Null);
+
+    // The thread runs: a new conversation, named after the task.
+    assert_eq!(nuo_server::api::run_threads(&h.state).await, 1);
+    let (_, tasks) = h.authed("GET", "/v1/tasks", None).await;
+    let thread_id = tasks[0]["thread_id"]
+        .as_i64()
+        .expect("the task has its thread");
+    let (_, thread) = h
+        .authed("GET", &format!("/v1/conversations/{thread_id}"), None)
+        .await;
+    assert_eq!(thread["title"], "Find a cheaper energy plan");
+    assert_eq!(thread["task_id"], 1);
+    assert_eq!(thread["main"], false);
+    assert_eq!(thread["turns"][0]["wake"], "thread");
+    assert_eq!(
+        thread["turns"][0]["wake_text"],
+        "Compare three suppliers' prices for 3000 kWh a year"
+    );
+    {
+        let seen = model.seen.lock().unwrap();
+        let req = &seen[3];
+        let asked = req.messages.last().unwrap().content.clone().unwrap();
+        assert!(
+            asked.contains("for its task 1 \"Find a cheaper energy plan\""),
+            "{asked}"
+        );
+        assert!(
+            !req.tools.iter().any(|t| t.name() == "add_task"),
+            "a thread is a side chat"
+        );
+    }
+
+    // Its report runs as a main chat turn.
+    assert!(nuo_server::api::run_reports(&h.state).await);
+    assert!(
+        !nuo_server::api::run_reports(&h.state).await,
+        "handled once"
+    );
+    {
+        let seen = model.seen.lock().unwrap();
+        let note = seen[4].messages.last().unwrap().content.clone().unwrap();
+        assert!(
+            note.contains(&format!(
+                "(conversation {thread_id}) reports:\n\nSupplier B is 12% cheaper"
+            )),
+            "{note}"
+        );
+    }
+    let (_, main) = h
+        .authed("GET", &format!("/v1/conversations/{main_id}"), None)
+        .await;
+    assert_eq!(main["turns"][1]["wake"], "report");
+    let (_, task) = h.authed("GET", "/v1/tasks/1", None).await;
+    assert_eq!(task["status"], "waiting");
+    assert_eq!(task["notes"][0]["text"], "Marked waiting. B is 12% cheaper");
+    assert_eq!(task["notes"][0]["author"], "nuo");
+
+    // The user closes it in the app; the main chat hears of it.
+    for (bad, code) in [
+        (json!({"status": "finished"}), "invalid_task"),
+        (json!({"nope": 1}), "bad_request"),
+    ] {
+        let (_, b) = h.authed("PATCH", "/v1/tasks/1", Some(bad)).await;
+        assert_eq!(b["error"], code);
+    }
+    let (status, _) = h
+        .authed("PATCH", "/v1/tasks/9", Some(json!({"status": "done"})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, task) = h
+        .authed(
+            "PATCH",
+            "/v1/tasks/1",
+            Some(json!({"status": "done", "note": "Switched myself"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["notes"][1]["author"], "user");
+    let (_, open) = h.authed("GET", "/v1/tasks", None).await;
+    assert_eq!(open, json!([]));
+    let (_, all) = h.authed("GET", "/v1/tasks?closed=true", None).await;
+    assert_eq!(all[0]["status"], "done");
+    h.authed(
+        "POST",
+        "/v1/chat",
+        Some(json!({"conversation_id": main_id, "message": "Thanks"})),
+    )
+    .await;
+    let seen = model.seen.lock().unwrap();
+    let sent = seen[6].messages.last().unwrap().content.clone().unwrap();
+    assert!(
+        sent.contains("The user changed your task list in the app:\n- Task 1 \"Find a cheaper energy plan\": Marked done. Switched myself"),
+        "{sent}"
+    );
+}
