@@ -171,7 +171,11 @@ class VoiceShots {
             demoChats.transcribing!!.complete(Unit)
             advance(500)
             save("${theme}_revealing")
+            // Still growing line by line, not swapped for the finished message at once.
+            fun height() = compose.onNodeWithTag("voice-message").fetchSemanticsNode().size.height
+            val revealing = height()
             advance(1_500)
+            assertTrue("the words should write themselves in", revealing < height())
             save("${theme}_working")
             demoChats.hold!!.complete(Unit)
             advance(3_000)

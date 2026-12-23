@@ -59,17 +59,17 @@ private fun rememberCopy(): (String) -> Unit {
  */
 @Composable
 internal fun Copyable(text: String?, message: @Composable (held: Boolean, hold: Modifier) -> Unit) {
-    if (text.isNullOrBlank()) return message(false, Modifier)
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val copy = rememberCopy()
     var menu by remember { mutableStateOf(false) }
     Box {
+        // One call, whether or not there is text yet: a dictated message keeps its state as its words arrive.
         message(
-            menu,
+            menu && !text.isNullOrBlank(),
             // Not a clickable: a tap does nothing, so it shouldn't be announced or ripple as if it did.
-            Modifier
+            if (text.isNullOrBlank()) Modifier else Modifier
                 .pointerInput(Unit) {
                     detectTapGestures(onLongPress = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -79,7 +79,7 @@ internal fun Copyable(text: String?, message: @Composable (held: Boolean, hold: 
                 .semantics(mergeDescendants = true) { onLongClick("Message options") { menu = true; true } },
         )
         // Under the message's right corner, where the person's messages line up.
-        NuoMenu(menu, onDismiss = { menu = false }, alignEnd = true) {
+        if (!text.isNullOrBlank()) NuoMenu(menu, onDismiss = { menu = false }, alignEnd = true) {
             DropdownMenuItem(
                 text = { Text("Copy", style = MaterialTheme.typography.bodyLarge) },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null, tint = colors.onSurfaceVariant) },

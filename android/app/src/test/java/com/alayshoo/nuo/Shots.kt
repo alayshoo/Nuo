@@ -23,6 +23,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
@@ -336,6 +337,14 @@ class Shots {
             .getSystemService(android.content.ClipboardManager::class.java)
         fun clip() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
         val question = "What's my savings rate this year?"
+        fun hold() {
+            // The chat takes its title from the message, so the text alone is on screen twice.
+            compose.onNode(
+                androidx.compose.ui.test.hasText(question) and
+                    androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick),
+            ).performTouchInput { longClick() }
+            advance(800)
+        }
         for (theme in listOf("light", "dark")) {
             dark = theme == "dark"
             advance(2_000)
@@ -351,17 +360,18 @@ class Shots {
             advance(3_000)
             compose.onNodeWithContentDescription("Copy answer").assertExists()
             save("copy_${theme}_answer")
-            // The chat takes its title from the message, so the text alone is on screen twice.
-            compose.onNode(
-                androidx.compose.ui.test.hasText(question) and
-                    androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick),
-            ).performTouchInput { longClick() }
-            advance(800)
+            hold()
             save("copy_${theme}_menu")
+            // A tap just beside the card, in the room its shadow fades out in, closes it.
+            compose.onNodeWithTag("copy-message").performTouchInput { click(Offset(-6.dp.toPx(), centerY)) }
+            advance(800)
+            compose.onNodeWithTag("copy-message").assertDoesNotExist()
+            hold()
             compose.onNodeWithTag("copy-message").performClick()
             advance(500)
             compose.onNodeWithTag("copy-message").assertDoesNotExist()
             org.junit.Assert.assertEquals(question, clip())
+            org.junit.Assert.assertTrue(clipboard.primaryClipDescription!!.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
             compose.onNodeWithContentDescription("Copy answer").performClick()
             advance(300)
             save("copy_${theme}_copied")

@@ -7,23 +7,28 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -35,8 +40,12 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 
-/** Room around the card, inside the popup's own window, for its shadow to fade out in. */
-private val ShadowRoom = 20.dp
+/**
+ * Room around the card, inside the popup's own window, for its shadow to fade out in. No wider at the sides than
+ * the closest anything with a menu sits to the screen's edge, or the window would be pushed back in and the card with it.
+ */
+private val ShadowRoomX = 12.dp
+private val ShadowRoomY = 20.dp
 
 /** How close the card may come to the top and bottom of the screen, clear of the system's bars. */
 private val ScreenMargin = 48.dp
@@ -62,10 +71,11 @@ fun NuoMenu(
     shown.targetState = open
     // Kept until it has faded out.
     if (!shown.currentState && !shown.targetState) return
+    val dismiss by rememberUpdatedState(onDismiss)
     val motion = MaterialTheme.motionScheme
     val density = LocalDensity.current
     val position = remember(density, alignEnd, gap) {
-        with(density) { BesideAnchor(alignEnd, gap.roundToPx(), ShadowRoom.roundToPx(), ScreenMargin.roundToPx()) }
+        with(density) { BesideAnchor(alignEnd, gap.roundToPx(), ShadowRoomX.roundToPx(), ShadowRoomY.roundToPx(), ScreenMargin.roundToPx()) }
     }
     Popup(position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         AnimatedVisibility(
@@ -76,23 +86,29 @@ fun NuoMenu(
             val shape = RoundedCornerShape(20.dp)
             Column(
                 modifier
-                    .padding(ShadowRoom)
+                    // The room for the shadow looks like the screen behind it, so a tap there closes the menu too.
+                    .pointerInput(Unit) { detectTapGestures { dismiss() } }
+                    .padding(horizontal = ShadowRoomX, vertical = ShadowRoomY)
                     .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.16f))
                     .clip(shape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(vertical = 8.dp)
-                    .width(IntrinsicSize.Max),
+                    // Taps on the card itself, between its items, stay there.
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .width(IntrinsicSize.Max)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
                 content = content,
             )
         }
     }
 }
 
-/** Places the card, not the window around it, whose [room] on every side only holds the shadow. */
+/** Places the card, not the window around it, whose room on every side ([roomX], [roomY]) only holds the shadow. */
 internal class BesideAnchor(
     private val alignEnd: Boolean,
     private val gap: Int,
-    private val room: Int,
+    private val roomX: Int,
+    private val roomY: Int,
     private val margin: Int,
 ) : PopupPositionProvider {
     /** The corner nearest the anchor, which the menu grows out of. */
@@ -100,8 +116,8 @@ internal class BesideAnchor(
         private set
 
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-        val width = popupContentSize.width - room * 2
-        val height = popupContentSize.height - room * 2
+        val width = popupContentSize.width - roomX * 2
+        val height = popupContentSize.height - roomY * 2
         val right = alignEnd == (layoutDirection == LayoutDirection.Ltr)
         val x = (if (right) anchorBounds.right - width else anchorBounds.left).coerceIn(0, (windowSize.width - width).coerceAtLeast(0))
         val below = anchorBounds.bottom + gap
@@ -114,6 +130,6 @@ internal class BesideAnchor(
             else -> lowest
         }
         origin = TransformOrigin(if (right) 1f else 0f, if (y == above) 1f else 0f)
-        return IntOffset(x - room, y - room)
+        return IntOffset(x - roomX, y - roomY)
     }
 }
