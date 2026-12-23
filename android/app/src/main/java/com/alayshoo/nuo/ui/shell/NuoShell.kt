@@ -488,7 +488,11 @@ private fun Shell(
                         androidx.compose.runtime.LaunchedEffect(Unit) {
                             while (true) {
                                 if (session.chats.checksSupported == null) session.chats.refreshChecks()
-                                else if (session.chats.checksSupported == true && session.chats.mainId != null) session.chats.refreshList()
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null) {
+                                    session.chats.refreshList()
+                                    // The checks too while they're shown: one that ran has moved on or gone.
+                                    if (sideOpen) session.chats.refreshChecks()
+                                }
                                 kotlinx.coroutines.delay(if (session.chats.checksSupported == null) 15_000 else 60_000)
                             }
                         }

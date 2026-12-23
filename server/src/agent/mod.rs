@@ -425,6 +425,11 @@ impl Agent {
     }
 
     /// The user's time zone (see `clock`).
+    /// The longest a turn may run.
+    pub fn max_turn(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.cfg.max_turn_secs)
+    }
+
     pub fn zone(&self) -> crate::clock::Zone {
         self.cfg.zone
     }

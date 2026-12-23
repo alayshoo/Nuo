@@ -1182,6 +1182,7 @@ const COMPACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(300)
 /// How long a message waits for a check running in its conversation: past
 /// the longest a turn may run.
 const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(960);
+const CHECK_MARGIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Busy {
     /// As [`Busy::acquire`], but a conversation being compacted is waited
@@ -1208,7 +1209,10 @@ impl Busy {
                     let limit = if compacting {
                         COMPACTION_WAIT
                     } else {
-                        CHECK_WAIT
+                        // Past the longest a turn may run, however that is set.
+                        state.agent().map_or(CHECK_WAIT, |a| {
+                            (a.max_turn() + CHECK_MARGIN).max(CHECK_WAIT)
+                        })
                     };
                     if since.elapsed() >= limit {
                         return Err(ApiError::ConversationBusy);
@@ -1394,47 +1398,57 @@ async fn chat_stream(
         let tx = tx.clone();
         Arc::new(move |e| send_line(&tx, &serde_json::to_value(e).unwrap_or_default()))
     };
-    let compacting = body
-        .conversation_id
-        .is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
-    let checking = body
-        .conversation_id
-        .is_some_and(|id| state.chat_checking.lock().unwrap().contains(&id));
-    if compacting || checking {
-        let wait = if compacting {
-            "compacting"
-        } else {
-            "check_running"
-        };
-        send_line(&tx, &json!({ "type": wait }));
-        tokio::spawn(async move {
-            let started = start_turn(state, body, Some(events));
-            tokio::pin!(started);
-            let mut ping = tokio::time::interval(STREAM_PING);
-            ping.tick().await;
-            let started = loop {
-                tokio::select! {
-                    r = &mut started => break r,
-                    _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
-                }
-            };
-            match started {
-                Ok(task) => stream_turn(tx, task).await,
-                Err(e) => send_error(&tx, e),
-            }
-        });
-    } else {
-        let task = start_turn(state, body, Some(events)).await?;
-        tokio::spawn(stream_turn(tx, task));
+    let id = body.conversation_id;
+    let compacting =
+        |state: &AppState| id.is_some_and(|id| state.chat_compacting.lock().unwrap().contains(&id));
+    let checking =
+        |state: &AppState| id.is_some_and(|id| state.chat_checking.lock().unwrap().contains(&id));
+    let waiting = compacting(&state) || checking(&state);
+    let mut started = Box::pin(start_turn(state.clone(), body, Some(events)));
+    // Not waiting when asked, the turn starts at once, or is refused. A check
+    // may take the conversation in the meantime: then, as when it was
+    // already waiting, the stream starts with why, and pings.
+    if !waiting && let Ok(r) = tokio::time::timeout(START_WAIT, &mut started).await {
+        tokio::spawn(stream_turn(tx, r?));
+        return Ok(ndjson(rx));
     }
-    Ok((
+    let wait = if compacting(&state) {
+        "compacting"
+    } else {
+        "check_running"
+    };
+    send_line(&tx, &json!({ "type": wait }));
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(STREAM_PING);
+        ping.tick().await;
+        let started = loop {
+            tokio::select! {
+                r = &mut started => break r,
+                _ = ping.tick() => send_line(&tx, &json!({ "type": "ping" })),
+            }
+        };
+        match started {
+            Ok(task) => stream_turn(tx, task).await,
+            Err(e) => send_error(&tx, e),
+        }
+    });
+    Ok(ndjson(rx))
+}
+
+/// How long a streamed message may take to start before the stream starts
+/// anyway, saying it waits; well under the phone's read timeout.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A streamed body of JSON lines.
+fn ndjson(rx: tokio::sync::mpsc::UnboundedReceiver<bytes::Bytes>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
             (header::CACHE_CONTROL, "no-store"),
         ],
         axum::body::Body::from_stream(Lines(rx)),
     )
-        .into_response())
+        .into_response()
 }
 
 /// One line of a streamed turn. A phone that went away just stops reading;
