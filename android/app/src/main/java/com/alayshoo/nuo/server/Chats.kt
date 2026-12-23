@@ -268,7 +268,7 @@ class Chats(
     val answering: Boolean get() = pending?.let { it.error == null || it.lost } == true
 
     /** The pending message if it belongs to what is on screen. */
-    val pendingHere: Pending? get() = pending?.takeIf { it.conversationId == openId }
+    val pendingHere: Pending? get() = pending?.takeIf { it.conversationId == openId && !(openId == null && opening) }
 
     /** [live], if it belongs to the message being answered on screen. */
     val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
@@ -303,6 +303,8 @@ class Chats(
     private suspend fun fetchList(): List<ConversationSummary> {
         val asked = ++listAsked
         val chats = backend.conversations()
+        // The main chat's id, known from the list too: a first openMain() that failed or was cut short leaves it unknown.
+        if (mainId == null) chats.firstOrNull { it.main }?.let { mainId = it.id }
         if (asked > listShown) {
             listShown = asked
             list = ChatListState.Loaded(chats)
@@ -328,6 +330,7 @@ class Chats(
         openJob = launch({ e -> if (openId == id) { openError = describe(e); opening = false } }) {
             val c = backend.conversation(id)
             if (openId != id) return@launch
+            if (c.main) mainId = c.id
             title = c.title
             // An answer that landed while this was on its way may be newer than what the server sent.
             exchanges = merge(c.exchanges, exchanges)
@@ -854,7 +857,8 @@ class Chats(
             files[reply.conversationId to f.id] = a.bytes
         }
         // Still looking at that conversation (or the new one it became): show the answer there, once.
-        if (openId == to && exchanges.none { it.turnId == reply.exchange.turnId }) {
+        // A new chat's answer doesn't land on the main chat while it is still loading.
+        if (openId == to && !(to == null && opening) && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
             exchanges = exchanges + reply.exchange
         }

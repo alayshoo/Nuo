@@ -1500,9 +1500,13 @@ async fn start_turn(
                 }
             }
             // A conversation from before prompts were frozen says when it
-            // started, and is told today's date in a note.
+            // started, and is told today's date in a note. One with no
+            // messages yet (the main chat, made empty when the app first
+            // asks for it) starts today, whenever it was made.
             None => {
-                let start = started.map_or_else(|| today.clone(), crate::agent::prompt::day_of);
+                let start = started
+                    .filter(|_| !history.is_empty())
+                    .map_or_else(|| today.clone(), crate::agent::prompt::day_of);
                 let (note, known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);

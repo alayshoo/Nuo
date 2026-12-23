@@ -43,7 +43,7 @@ class ChatsTest {
         }
 
         override suspend fun conversations() = convos.values.map {
-            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0)
+            ConversationSummary(it.id, it.title, created.getValue(it.id), created.getValue(it.id), it.exchanges.size, 0.0, main = it.main)
         }
         override suspend fun conversation(id: Long) = convos[id] ?: throw ServerError(404, "conversation_not_found", null)
         /** The files sent with each message, in order. */
@@ -142,6 +142,15 @@ class ChatsTest {
         chats.delete(99); settle()
         assertEquals("The main chat goes on for good, so it can't be deleted.", chats.notice)
         assertTrue(99L in fake.convos)
+    }
+
+    @Test
+    fun theMainChatIsKnownFromTheListWhenOpeningItWasCutShort() = test { fake, chats ->
+        fake.main()
+        chats.refreshList(); settle()
+        assertEquals(99L, chats.mainId)
+        chats.open(99); settle()
+        assertTrue(chats.onMain)
     }
 
     @Test
