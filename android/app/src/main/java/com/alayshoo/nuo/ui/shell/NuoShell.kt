@@ -262,7 +262,7 @@ private fun Shell(
     // Health: read from Health Connect into a store on the phone while the app is open, and backed up to the server as it's read.
     val healthScope = rememberCoroutineScope()
     val backupServer = healthBackup ?: session.healthBackup
-    val healthKept = remember { if (healthSource == null) com.alayshoo.nuo.health.SqliteHealthStore(context) else com.alayshoo.nuo.health.MemoryHealthStore() }
+    val healthKept = remember { if (healthSource == null) session.healthStore() else com.alayshoo.nuo.health.MemoryHealthStore() }
     // The stand-ins keep their own calendar, so the screenshots look the same whatever day they're taken.
     val healthToday: () -> java.time.LocalDate = remember { healthSource?.today?.let { d -> { d } } ?: java.time.LocalDate::now }
     val healthSync = remember { com.alayshoo.nuo.health.HealthSync(backupServer, healthKept, healthScope, healthToday) }
