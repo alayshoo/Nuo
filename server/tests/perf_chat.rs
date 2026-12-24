@@ -175,6 +175,9 @@ fn chat_vault_timings() {
         chat::history(c, main + 1 + i as i64)
     });
     time(&vaults, "history, main chat", |c, _| chat::history(c, main));
+    time(&vaults, "earlier files, main chat", |c, _| {
+        chat::earlier_files(c, main, nuo_server::agent::tools::WORKSPACE_MAX_BYTES)
+    });
     time(&vaults, "compaction plan, main chat", |c, _| {
         compaction::plan(c, main, 150_000, Default::default())
     });
@@ -198,4 +201,35 @@ fn chat_vault_timings() {
     time(&vaults, "delete side chat", |c, i| {
         chat::delete(c, main + 100 + i as i64)
     });
+}
+
+/// A long answer as OpenRouter streams it, a few characters a chunk.
+#[test]
+#[ignore = "a benchmark"]
+fn stream_parsing_timings() {
+    use nuo_server::gateway::StreamAssembler;
+    let mut w = Words(7);
+    let lines: Vec<String> = (0..20_000)
+        .map(|_| {
+            format!(
+                r#"data: {{"id":"g","provider":"p","model":"m","choices":[{{"index":0,"delta":{{"role":"assistant","content":"{}"}},"finish_reason":null}}]}}"#,
+                w.text(1)
+            )
+        })
+        .collect();
+    let mut us: Vec<f64> = (0..RUNS)
+        .map(|_| {
+            let mut a = StreamAssembler::default();
+            let start = Instant::now();
+            for l in &lines {
+                std::hint::black_box(a.line(l).unwrap());
+            }
+            start.elapsed().as_secs_f64() * 1e6 / lines.len() as f64
+        })
+        .collect();
+    us.sort_by(f64::total_cmp);
+    println!(
+        "stream, per chunk                median {:.2} us",
+        us[RUNS / 2]
+    );
 }
