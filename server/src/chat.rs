@@ -78,6 +78,16 @@ pub const MIGRATIONS: &[&str] = &[
     crate::push::MIGRATION,
     // Calendar reminders as they fall due, to push (see `reminders`).
     crate::reminders::MIGRATION,
+    // Deleting a conversation deletes its turns, and each turn what points
+    // to it: found by index rather than by reading the whole table each time.
+    "CREATE INDEX messages_turn ON messages(turn_id);
+     CREATE INDEX files_turn ON files(turn_id);
+     CREATE INDEX conversation_skills_turn ON conversation_skills(turn_id);
+     CREATE INDEX proposals_turn ON proposals(turn_id)",
+    // The list of conversations adds up every turn's cost: from the index
+    // alone, as a turn's row is large (its trace).
+    "DROP INDEX turns_conversation;
+     CREATE INDEX turns_conversation ON turns(conversation_id, id, cost_usd)",
 ];
 
 const CONVERSATIONS: &str = "
@@ -595,6 +605,31 @@ pub fn earlier_files(
     id: i64,
     budget: usize,
 ) -> rusqlite::Result<(Vec<File>, Vec<String>)> {
+    let (stored, left_out) = earlier_file_ids(conn, id, budget)?;
+    let files = stored
+        .into_iter()
+        .map(|(name, file_id)| {
+            let bytes = file_bytes(conn, file_id)?;
+            Ok(File { name, bytes })
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((files, left_out))
+}
+
+/// A stored file's bytes.
+pub fn file_bytes(conn: &Connection, file_id: i64) -> rusqlite::Result<Vec<u8>> {
+    conn.query_row("SELECT bytes FROM files WHERE id = ?1", [file_id], |r| {
+        r.get(0)
+    })
+}
+
+/// The files [`earlier_files`] gives, as names and ids, none of them read.
+#[allow(clippy::type_complexity)]
+pub fn earlier_file_ids(
+    conn: &Connection,
+    id: i64,
+    budget: usize,
+) -> rusqlite::Result<(Vec<(String, i64)>, Vec<String>)> {
     let mut stmt = conn.prepare(
         "SELECT id, name, length(bytes) FROM files WHERE id IN
            (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
@@ -613,10 +648,7 @@ pub fn earlier_files(
             continue;
         }
         used += size;
-        let bytes = conn.query_row("SELECT bytes FROM files WHERE id = ?1", [file_id], |r| {
-            r.get(0)
-        })?;
-        files.push(File { name, bytes });
+        files.push((name, file_id));
     }
     Ok((files, left_out))
 }
@@ -900,16 +932,16 @@ pub struct ConversationSummary {
     pub task_id: Option<i64>,
 }
 
+const LIST: &str = "SELECT c.id, c.title, c.created_at, c.updated_at,
+        COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
+          + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
+        c.main, c.unread, c.task_id
+     FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
+     GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC";
+
 /// Every conversation, most recently active first.
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.title, c.created_at, c.updated_at,
-                COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
-                  + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
-                c.main, c.unread, c.task_id
-         FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
-         GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
-    )?;
+    let mut stmt = conn.prepare(LIST)?;
     stmt.query_map([], |r| {
         Ok(ConversationSummary {
             id: r.get(0)?,
@@ -1178,6 +1210,51 @@ mod tests {
             c.execute_batch(m).unwrap();
         }
         c
+    }
+
+    /// Without one, deleting a conversation reads the whole table per turn.
+    #[test]
+    fn whatever_points_to_a_turn_is_indexed_by_it() {
+        let c = db();
+        let columns: Vec<(String, String)> = c
+            .prepare(
+                "SELECT m.name, f.\"from\" FROM sqlite_schema m, pragma_foreign_key_list(m.name) f
+                 WHERE m.type = 'table' AND f.\"table\" = 'turns'",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(columns.len() >= 6, "{columns:?}");
+        for (table, column) in columns {
+            let indexed: bool = c
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1) l, pragma_index_info(l.name) i
+                     WHERE i.seqno = 0 AND i.name = ?2 AND l.partial = 0)",
+                    [&table, &column],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(indexed, "{table}.{column} has no index");
+        }
+    }
+
+    #[test]
+    fn the_list_adds_up_turns_from_the_index() {
+        let c = db();
+        let plan: Vec<String> = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {LIST}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("t USING COVERING INDEX turns_conversation")),
+            "{plan:?}"
+        );
     }
 
     #[test]
