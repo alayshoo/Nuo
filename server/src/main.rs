@@ -55,12 +55,20 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
+    /// Internal: a web page's HTML on stdin, its text on stdout. The server
+    /// runs itself this way, with limits, to read pages (see `web_read`).
+    #[command(name = "html-to-text", hide = true)]
+    HtmlToText { url: String },
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     hardening::harden_process();
     let cli = Cli::parse();
+    if let Command::HtmlToText { url } = &cli.command {
+        nuo_server::agent::web_read::child_main(url)?;
+        return Ok(());
+    }
     // The server logs its activity; one-off commands only warnings.
     let default_level = if matches!(cli.command, Command::Serve) {
         "info"
@@ -78,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
             serve(config, auth).await
         }
         Command::ImportStrata { file, replace } => import_strata(&config, &file, replace),
+        Command::HtmlToText { .. } => unreachable!("handled before config"),
     }
 }
 
@@ -252,10 +261,15 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         ));
         tools.register(reader.clone());
         // Web pages: PDFs and pictures at a link are read like a sent file.
-        tools.register(Arc::new(nuo_server::agent::web_read::WebRead::new(
+        let mut web_read = nuo_server::agent::web_read::WebRead::new(
             nuo_server::web_fetch::Fetcher::new(),
             Some(reader),
-        )));
+        );
+        // Pages are turned into text by this same binary, in a child with limits.
+        if let Ok(exe) = std::env::current_exe() {
+            web_read = web_read.with_converter(nuo_server::agent::web_read::Converter::Child(exe));
+        }
+        tools.register(Arc::new(web_read));
         let agent = Agent::new(
             gateway,
             model,

@@ -38,14 +38,117 @@ const MAX_DEPTH: usize = 256;
 /// it the page isn't parsed at all, which keeps parsing (slower the deeper
 /// it nests) quick.
 const MAX_SCAN_DEPTH: usize = 2_000;
+/// How deep the Markdown converter goes; deeper elements are left out.
+const MARKDOWN_DEPTH: usize = 48;
 /// The converters' thread: a deep stack, as a backstop to the depth limits.
 const CONVERT_STACK: usize = 64 * 1024 * 1024;
 /// The most HTML parsed for its article: the rest of a huge page is
 /// mostly scripts and markup.
 const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
 
+/// Where HTML is turned into text. Parsers and converters can be driven to
+/// spend minutes or gigabytes by a crafted page, in ways no check before
+/// parsing catches; the server does it in a child process with hard limits
+/// ([`Converter::Child`]), and falls back to bare text if it fails.
+#[derive(Debug, Clone)]
+pub enum Converter {
+    /// In this process, on a thread with a deep stack: for tests.
+    InProcess,
+    /// In a child: this server's own binary, run as `html-to-text`.
+    Child(std::path::PathBuf),
+}
+
+/// The hidden command a child converter runs (see `main.rs`).
+pub const CHILD_COMMAND: &str = "html-to-text";
+/// The child's limits: wall time, CPU time and memory.
+const CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const CHILD_CPU_SECS: u64 = 15;
+const CHILD_MEMORY: u64 = 1024 * 1024 * 1024;
+/// The most text kept from one page: far past any article.
+pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+/// `html` as text in a child process with hard limits; None if it failed,
+/// ran out of time or memory, or crashed.
+pub async fn convert_in_child(exe: &std::path::Path, html: String, url: &str) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg(CHILD_COMMAND)
+        .arg(url)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    // SAFETY: only setrlimit, which is async-signal-safe, between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            let set = |resource, limit: u64| {
+                let lim = libc::rlimit {
+                    rlim_cur: limit as libc::rlim_t,
+                    rlim_max: limit as libc::rlim_t,
+                };
+                if libc::setrlimit(resource, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            };
+            set(libc::RLIMIT_AS, CHILD_MEMORY)?;
+            set(libc::RLIMIT_CPU, CHILD_CPU_SECS)?;
+            set(libc::RLIMIT_CORE, 0)?;
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let mut stdout = child.stdout.take()?;
+    let run = async move {
+        let feed = async move {
+            let _ = stdin.write_all(html.as_bytes()).await;
+            drop(stdin);
+        };
+        let mut out = Vec::new();
+        let mut limited = (&mut stdout).take(MAX_TEXT_BYTES as u64 + 1);
+        let read = limited.read_to_end(&mut out);
+        let (_, read) = tokio::join!(feed, read);
+        read.ok()?;
+        Some(out)
+    };
+    let out = tokio::time::timeout(CHILD_TIMEOUT, run)
+        .await
+        .ok()
+        .flatten();
+    let Some(out) = out else {
+        let _ = child.kill().await;
+        return None;
+    };
+    if out.len() > MAX_TEXT_BYTES {
+        // More than any page's text: something went wrong in there.
+        let _ = child.kill().await;
+        return None;
+    }
+    let status = tokio::time::timeout(CHILD_TIMEOUT, child.wait())
+        .await
+        .ok()?
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// What the child runs: HTML on stdin, its text on stdout.
+pub fn child_main(url: &str) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut html = String::new();
+    std::io::stdin()
+        .take(MAX_HTML_BYTES as u64 * 2)
+        .read_to_string(&mut html)?;
+    let text = html_text(&html, url);
+    std::io::stdout().write_all(text.as_bytes())
+}
+
 pub struct WebRead {
     fetcher: Fetcher,
+    converter: Converter,
     /// For PDFs and pictures; without it, only HTML and text are read.
     reader: Option<Arc<ReadFile>>,
 }
@@ -54,7 +157,17 @@ impl WebRead {
     pub const NAME: &'static str = "web_read";
 
     pub fn new(fetcher: Fetcher, reader: Option<Arc<ReadFile>>) -> Self {
-        Self { fetcher, reader }
+        Self {
+            fetcher,
+            converter: Converter::InProcess,
+            reader,
+        }
+    }
+
+    /// Where HTML is turned into text: the server uses a child process.
+    pub fn with_converter(mut self, converter: Converter) -> Self {
+        self.converter = converter;
+        self
     }
 
     /// The page's whole text, and how it was read.
@@ -78,19 +191,36 @@ impl WebRead {
             || (media.is_empty() && looks_html)
         {
             let (html, url) = (decode(page, true), page.url.clone());
-            // Seconds of work on a big page: off the async threads, on a
-            // thread of its own with a deep stack.
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            std::thread::Builder::new()
-                .name("web_read".into())
-                .stack_size(CONVERT_STACK)
-                .spawn(move || {
-                    let _ = tx.send(html_text(&html, &url));
-                })
-                .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
-            let text = rx
-                .await
-                .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
+            let converted = match &self.converter {
+                Converter::Child(exe) => convert_in_child(exe, html.clone(), &url).await,
+                Converter::InProcess => {
+                    // Off the async threads, on a thread with a deep stack.
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let (h, u) = (html.clone(), url.clone());
+                    std::thread::Builder::new()
+                        .name("web_read".into())
+                        .stack_size(CONVERT_STACK)
+                        .spawn(move || {
+                            let _ = tx.send(html_text(&h, &u));
+                        })
+                        .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
+                    tokio::time::timeout(CHILD_TIMEOUT, rx)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                }
+            };
+            // Converting failed (a page built to make it): its bare text,
+            // read in one pass.
+            let text = match converted {
+                Some(t) => t,
+                None => {
+                    tracing::warn!(url, "page conversion failed; reading its bare text");
+                    tokio::task::spawn_blocking(move || bare_text(&html))
+                        .await
+                        .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?
+                }
+            };
             return Ok(("web".into(), text));
         }
         if media == "application/pdf"
@@ -192,9 +322,10 @@ const RAW_TEXT: &[&[u8]] = &[
     b"iframe",
     b"noembed",
     b"noframes",
-    b"noscript",
     b"plaintext",
 ];
+/// Skipped by [`bare_text`] too, though parsed as markup (no scripting).
+const BARE_SKIPPED: &[&[u8]] = &[b"noscript"];
 /// Elements that never hold others.
 const VOID: &[&[u8]] = &[
     b"area", b"base", b"br", b"col", b"embed", b"hr", b"img", b"input", b"link", b"meta",
@@ -271,6 +402,20 @@ fn scan_depth(html: &str) -> usize {
             continue;
         }
         if is(SIBLINGS) && open.last().is_some_and(|o| o.eq_ignore_ascii_case(name)) {
+            open.pop();
+        }
+        // A new row closes the open cell and row; a new cell the open cell.
+        let cell = |o: &&[u8]| o.eq_ignore_ascii_case(b"td") || o.eq_ignore_ascii_case(b"th");
+        if name.eq_ignore_ascii_case(b"tr") {
+            if open.last().is_some_and(cell) {
+                open.pop();
+            }
+            if open.last().is_some_and(|o| o.eq_ignore_ascii_case(b"tr")) {
+                open.pop();
+            }
+        } else if (name.eq_ignore_ascii_case(b"td") || name.eq_ignore_ascii_case(b"th"))
+            && open.last().is_some_and(cell)
+        {
             open.pop();
         }
         open.push(name);
@@ -356,7 +501,12 @@ fn bare_text(html: &str) -> String {
             .count();
         let name = &b[lt + 1..lt + 1 + name_len];
         i = tag_end(b, lt);
-        if name_len > 0 && RAW_TEXT.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+        if name_len > 0
+            && RAW_TEXT
+                .iter()
+                .chain(BARE_SKIPPED)
+                .any(|t| t.eq_ignore_ascii_case(name))
+        {
             let mut close = b"</".to_vec();
             close.extend(name.iter().map(u8::to_ascii_lowercase));
             i = find_ci(b, i, &close).map_or(b.len(), |c| tag_end(b, c));
@@ -386,7 +536,16 @@ pub fn html_text(html: &str, url: &str) -> String {
         return bare_text(html);
     }
     let markdown = |html: &str| {
+        // No padding of table cells (a table could be made to pad to its
+        // size squared), and elements past a modest depth left out (each
+        // level re-prefixes every line under it).
+        let options = htmd::options::Options {
+            pad_table_cells: false,
+            nesting_depth_limit: htmd::options::NestingDepthLimit::Omit(MARKDOWN_DEPTH),
+            ..Default::default()
+        };
         htmd::HtmlToMarkdown::builder()
+            .options(options)
             .skip_tags(vec![
                 "head", "script", "style", "noscript", "svg", "nav", "footer", "form", "iframe",
                 "template",
@@ -711,7 +870,14 @@ mod tests {
             "<b><i>".repeat(MAX_DEPTH / 2 - 4),
             "</i></b>".repeat(MAX_DEPTH / 2 - 4)
         );
-        assert!(html_text(&near, "https://example.com/").contains("near the limit"));
+        // Converted without overflowing; text past the Markdown's depth is left out.
+        html_text(&near, "https://example.com/");
+        let nested = format!(
+            "<html><body>{}nested text{}</body></html>",
+            "<div><span>".repeat(10),
+            "</span></div>".repeat(10)
+        );
+        assert!(html_text(&nested, "https://example.com/").contains("nested text"));
         // Unclosed list items and scripts full of `<` don't count as nesting.
         let flat = format!(
             "<html><body><script>for(i=0;i<n;i++){{a<b}}</script><ul>{}</ul></body></html>",
@@ -720,6 +886,54 @@ mod tests {
         assert!(scan_depth(&flat) < 10, "{}", scan_depth(&flat));
         let scripted = "<html><body><script>if (a<b) {}</script><style>p{}</style>text<!-- x --></body></html>";
         assert_eq!(bare_text(scripted), "text");
+    }
+
+    #[test]
+    fn crafted_pages_dont_blow_up_the_markdown() {
+        // A table a cell wide and many rows long, with one wide cell: padded,
+        // its Markdown grew as its size squared.
+        let n = 20_000;
+        let table = format!(
+            "<html><body><table><caption>c</caption><thead><tr><th>{}</th></tr></thead><tbody>{}</tbody></table></body></html>",
+            "x".repeat(n),
+            "<tr><td>y</td></tr>".repeat(n)
+        );
+        let text = html_text(&table, "https://example.com/");
+        assert!(
+            text.len() < table.len() * 2,
+            "{} from {}",
+            text.len(),
+            table.len()
+        );
+        // Deep quotes re-prefix every line under them at each level.
+        let quotes = format!(
+            "<html><body>{}{}</body></html>",
+            "<blockquote>".repeat(250),
+            "a<br>".repeat(50_000)
+        );
+        let text = html_text(&quotes, "https://example.com/");
+        assert!(
+            text.len() < quotes.len() * 2,
+            "{} from {}",
+            text.len(),
+            quotes.len()
+        );
+    }
+
+    #[test]
+    fn the_first_look_follows_the_parser() {
+        // Without scripting, <noscript> holds markup: its tags count.
+        let noscript = format!(
+            "<html><body><noscript>{}</noscript></body></html>",
+            "<div>".repeat(3_000)
+        );
+        assert!(scan_depth(&noscript) > MAX_SCAN_DEPTH);
+        // Rows and cells close the open ones, end tags or not.
+        let rows = format!(
+            "<html><body><table>{}</table></body></html>",
+            "<tr><td>y<td>z".repeat(3_000)
+        );
+        assert!(scan_depth(&rows) < 10, "{}", scan_depth(&rows));
     }
 
     #[test]
