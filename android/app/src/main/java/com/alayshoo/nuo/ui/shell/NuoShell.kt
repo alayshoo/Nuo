@@ -165,7 +165,7 @@ fun NuoShell(
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
     /** The microphone for dictation: the phone's own, unless the screenshots bring their own. */
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput? = null,
-    /** What a tap on the Home Screen widget asked for, until it's shown. */
+    /** What a tap on the Home Screen widget, or another app, asked for, until it's shown. */
     request: com.alayshoo.nuo.widget.CalendarRequest? = null,
     onRequestShown: () -> Unit = {},
     /** The conversation a tapped notification came from, until it's open. */
@@ -337,7 +337,7 @@ private fun Shell(
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
 
-    // From the widget: whatever covers the sheet makes way for the calendar, which takes it from there.
+    // From the widget or another app: whatever covers the sheet makes way for the calendar, which takes it from there.
     androidx.compose.runtime.LaunchedEffect(asked) {
         if (asked == null) return@LaunchedEffect
         settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false

@@ -10,15 +10,17 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import com.alayshoo.nuo.MainActivity
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.CalendarSnapshot
 import com.alayshoo.nuo.server.SharedCalendar
+import com.alayshoo.nuo.ui.calendar.EventFill
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.concurrent.thread
 
-/** What a tap on the widget asks the app for: a day, or a new event on it. */
-data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
+/** What a tap on the widget, or another app, asks for: a day, or a new event, filled in with [event] when there's one to add. */
+data class CalendarRequest(val day: LocalDate?, val add: Boolean, val event: EventFill? = null) {
     companion object {
         const val ExtraAsk = "com.alayshoo.nuo.CALENDAR"
         const val AskDay = "day"
@@ -30,9 +32,23 @@ data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
                 intent.getLongExtra(ExtraDay, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() },
                 add = false,
             )
-            AskAdd -> CalendarRequest(null, add = true)
+            AskAdd -> {
+                val home = ZoneId.systemDefault()
+                val event = EventFill.of(intent, home)
+                CalendarRequest(event?.day(home), add = true, event)
+            }
             else -> null
         }
+
+        /**
+         * Opens the app with a request. The same intent as the launcher icon's but for its extras, and back to
+         * the app if it's open: an action of its own would make the icon start a second Nuo on top of the
+         * first, with its own session.
+         */
+        fun intent(context: Context, ask: String): Intent =
+            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .putExtra(ExtraAsk, ask)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }
 

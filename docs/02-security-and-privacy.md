@@ -43,6 +43,8 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 
 - **Copies of the server's data** (the ledger, the calendar from 60 days back to 120 ahead, and the last 30 turns of the main chat and of the 5 side chats written in last, with the chat list; files in chats are not kept) are sealed with AES-256-GCM, each under its own key derived from the master key (`Seal`), so they open only while the app is unlocked. They let a tab open at once and be read with the server away; they are not backups, and changes still need the server. Forgetting the server deletes them.
 
+- **Events from other apps** ("Add to calendar") come in one way: any app can ask Nuo to add one, and the form opens filled in, after the fingerprint as usual. Only the fields the form has are read, nothing is saved until the user taps Save, and nothing goes back to the app that asked. Nuo's events aren't put in Android's shared calendar, where every app with the calendar permission could read them.
+
 ### The open bucket
 
 Some things have to work while Nuo is locked and can't ask for a fingerprint, such as the Home Screen widget. What they need goes in a second, separate store, `OpenBucket`. **Nothing may be put in it that isn't listed here.**

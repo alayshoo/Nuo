@@ -67,6 +67,23 @@ builds cannot update the installed app.
 | `app/src/main/res/font/` | Poppins ExtraBold, Figtree, Crimson Pro (SIL OFL, licences in `assets/licenses/`) |
 | `app/src/androidTest/` | Frame-by-frame captures for design review (shell and chat) |
 
+## As a calendar app
+
+Android offers Nuo wherever it offers calendars (`CalendarIntentActivity`):
+
+| From | Opens |
+|---|---|
+| Another app's "Add to calendar" (`ACTION_INSERT` of an event) | The new-event form, filled in with the title, times, zone, place, description and repeat it sent. Nothing is saved until Save |
+| A tap on a date (`content://com.android.calendar/time/…`) | The calendar, on that day |
+| "Open the calendar" (`CATEGORY_APP_CALENDAR`) | The calendar, on today |
+
+A repeat the form can't show (such as "the second Tuesday of the month") is
+left out rather than half kept. To try it:
+
+```bash
+adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/event --es title Dentist --es eventLocation Lisbon
+```
+
 ## Design review captures
 
 With a device or emulator connected:

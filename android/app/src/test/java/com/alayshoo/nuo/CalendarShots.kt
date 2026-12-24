@@ -359,6 +359,38 @@ class CalendarShots {
         save("light_41_widget_add")
     }
 
+    /** Another app's "Add to calendar": the form filled in, and a second one waiting for it to close. */
+    @Test
+    fun fromAnotherApp() {
+        compose.mainClock.autoAdvance = false
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        compose.setContent { NuoTheme(dark = false) { NuoShell(session, initial = Destination.Finance, clock = clock, request = request, onRequestShown = { request = null }) } }
+        advance(2_000)
+        val day = java.time.LocalDate.of(2026, 12, 18)
+        fun ask(title: String) = com.alayshoo.nuo.widget.CalendarRequest(
+            day, add = true,
+            com.alayshoo.nuo.ui.calendar.EventFill(title, day.atTime(19, 30), day.atTime(21, 45), place = "Cinema Ideal", notes = "Row F, seats 7 and 8"),
+        )
+        request = ask("Film night")
+        advance(2_500)
+        org.junit.Assert.assertNull(request)
+        compose.onNodeWithText("Film night").assertExists()
+        compose.onNodeWithText("Cinema Ideal").assertExists()
+        compose.onNodeWithText("19:30").assertExists()
+        compose.onNodeWithText("21:45").assertExists()
+        save("light_42_from_another_app")
+        request = ask("Second film")
+        advance(2_500)
+        compose.onNodeWithText("Film night").assertExists()
+        compose.onNodeWithText("Second film").assertDoesNotExist()
+        compose.onNodeWithText("Save").performClick()
+        advance(2_500)
+        org.junit.Assert.assertNull(request)
+        compose.onNodeWithText("Second film").assertExists()
+        org.junit.Assert.assertEquals(1, session.calendar.events.count { it.title == "Film night" && it.start == day.atTime(19, 30) && it.end == day.atTime(21, 45) })
+    }
+
     /** The widget's setting, at the foot of the calendars page. */
     @Test
     fun widgetSetting() {
