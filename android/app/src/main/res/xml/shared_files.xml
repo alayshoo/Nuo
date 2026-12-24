@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The one folder whose files other apps may be handed: copies of Nuo's files, cleared as new ones go in. -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+</paths>

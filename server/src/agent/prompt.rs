@@ -322,6 +322,8 @@ mod tests {
             &[
                 "run_python",
                 "read_file",
+                "show_chart",
+                "ask_user",
                 "read_memory",
                 "write_memory",
                 "delete_memory",
