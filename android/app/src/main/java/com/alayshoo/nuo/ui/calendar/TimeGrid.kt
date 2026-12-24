@@ -99,6 +99,8 @@ internal fun TimeGridView(
     onFocus: (LocalDate) -> Unit,
     onOpen: (CalEvent) -> Unit,
     onCreate: (LocalDateTime) -> Unit,
+    /** An event was saved: the view slides to its day, unless that's on screen already. */
+    follow: Follow? = null,
 ) {
     val density = LocalDensity.current
     // The height of an hour, kept across views and pinches while the calendar is open.
@@ -128,6 +130,12 @@ internal fun TimeGridView(
         // And down (or up) to an hour before now.
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
+    }
+    val followed = remember { follow }
+    LaunchedEffect(follow) {
+        if (follow == null || follow === followed) return@LaunchedEffect
+        val from = start(first)
+        if (follow.day < from || follow.day >= from.plusDays(days.toLong())) pager.animateScrollToPage(pageOf(follow.day), animationSpec = spring(stiffness = Spring.StiffnessLow))
     }
     // Three days share one stack of all-day bars across the days in and around view, so a bar keeps its row from day to day.
     val shared = remember(first, events, base, days) {

@@ -115,7 +115,8 @@ internal fun AgendaView(
         onDispose { }
     }
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress && !gliding }.collect { byHand -> if (byHand) held = null }
+        // A finger on a list too short to scroll moves nothing, so it doesn't count.
+        snapshotFlow { list.isScrollInProgress && !gliding && (list.canScrollForward || list.canScrollBackward) }.collect { byHand -> if (byHand) held = null }
     }
     LaunchedEffect(list, rows) {
         snapshotFlow { list.firstVisibleItemIndex }.collect { i -> rows.drop(i).firstOrNull { it is AgendaRow.Day }?.let { onFocus(it.date) } }
