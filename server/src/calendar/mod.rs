@@ -955,7 +955,7 @@ pub struct Occurrence {
 }
 
 /// A local time in `zone` (none: the user's), in the user's time zone.
-fn at_home(t: NaiveDateTime, zone: Option<&str>, home: chrono_tz::Tz) -> NaiveDateTime {
+pub fn at_home(t: NaiveDateTime, zone: Option<&str>, home: chrono_tz::Tz) -> NaiveDateTime {
     let Some(z) = zone.and_then(|z| z.parse::<chrono_tz::Tz>().ok()) else {
         return t;
     };

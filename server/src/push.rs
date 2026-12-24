@@ -10,6 +10,9 @@
 //!   Google, and sends the notification to each registered phone. Android
 //!   shows it even with the app closed; tapping it opens the app, which
 //!   finds the conversation in the push's data.
+//! - Calendar reminders go the same way when they fall due (see
+//!   `reminders`). Each kind has its own Android channel, Nuo and Calendar,
+//!   so the user can set them apart.
 //! - A push that fails is tried again by the background loop (3 times, for
 //!   an hour); a phone Firebase says is gone (the app was uninstalled) is
 //!   forgotten. The app still fetches notifications itself
@@ -26,10 +29,80 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{
-    notifications::Notification,
-    vault::{Domain, VaultError, Vaults},
-};
+use crate::vault::{Domain, VaultError, Vaults};
+
+/// Where a push comes from: each has its own rows, and its own channel on
+/// the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    /// Nuo's notifications (`notify_user`).
+    Nuo,
+    /// Calendar reminders.
+    Calendar,
+}
+
+impl Queue {
+    fn items(self) -> &'static str {
+        match self {
+            Queue::Nuo => "notifications",
+            Queue::Calendar => "calendar_reminders",
+        }
+    }
+    fn deliveries(self) -> &'static str {
+        match self {
+            Queue::Nuo => "push_deliveries",
+            Queue::Calendar => "calendar_reminder_deliveries",
+        }
+    }
+    fn column(self) -> &'static str {
+        match self {
+            Queue::Nuo => "notification_id",
+            Queue::Calendar => "reminder_id",
+        }
+    }
+    /// The Android channel it's shown in, as the app names it.
+    pub fn channel(self) -> &'static str {
+        match self {
+            Queue::Nuo => "nuo",
+            Queue::Calendar => "calendar",
+        }
+    }
+}
+
+/// One push: its queue and row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub queue: Queue,
+    pub id: i64,
+}
+
+impl Key {
+    pub fn nuo(id: i64) -> Self {
+        Key {
+            queue: Queue::Nuo,
+            id,
+        }
+    }
+    pub fn calendar(id: i64) -> Self {
+        Key {
+            queue: Queue::Calendar,
+            id,
+        }
+    }
+    /// The phone shows one notification per tag: a retry replaces, not repeats.
+    fn tag(self) -> String {
+        format!("{}-{}", self.queue.channel(), self.id)
+    }
+}
+
+/// What a push says, and what the app needs when it's tapped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing {
+    pub key: Key,
+    pub title: String,
+    pub body: String,
+    pub data: Vec<(&'static str, String)>,
+}
 
 /// Kept with the notifications, in the chat vault.
 pub const MIGRATION: &str = "
@@ -211,61 +284,77 @@ pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<String>> {
         .collect()
 }
 
-/// Notifications still to push: not pushed, tried fewer than
-/// [`MAX_ATTEMPTS`] times, sent within [`PUSH_WITHIN_MS`], not read.
-pub fn pending(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Notification>> {
-    conn.prepare(
-        "SELECT id, conversation_id, title, body, created_at, read_at FROM notifications
-         WHERE pushed_at IS NULL AND read_at IS NULL AND push_attempts < ?1 AND created_at > ?2
-           AND (push_next_at IS NULL OR push_next_at <= ?3)
-         ORDER BY id",
-    )?
-    .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS, now], |r| {
-        Ok(Notification {
-            id: r.get(0)?,
-            conversation_id: r.get(1)?,
-            title: r.get(2)?,
-            body: r.get(3)?,
-            created_at: r.get(4)?,
-            read_at: r.get(5)?,
-        })
-    })?
-    .collect()
+/// Pushes still to send: calendar reminders (see `reminders::pending`),
+/// then notifications not pushed, tried fewer than [`MAX_ATTEMPTS`] times,
+/// sent within [`PUSH_WITHIN_MS`], not read.
+pub fn pending(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Outgoing>> {
+    let mut out = crate::reminders::pending(conn, now)?;
+    let nuo = conn
+        .prepare(
+            "SELECT id, conversation_id, title, body FROM notifications
+             WHERE pushed_at IS NULL AND read_at IS NULL AND push_attempts < ?1 AND created_at > ?2
+               AND (push_next_at IS NULL OR push_next_at <= ?3)
+             ORDER BY id",
+        )?
+        .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS, now], |r| {
+            let id: i64 = r.get(0)?;
+            let mut data = vec![("notification_id", id.to_string())];
+            if let Some(c) = r.get::<_, Option<i64>>(1)? {
+                data.push(("conversation_id", c.to_string()));
+            }
+            Ok(Outgoing {
+                key: Key::nuo(id),
+                title: r.get(2)?,
+                body: r.get(3)?,
+                data,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    out.extend(nuo);
+    Ok(out)
 }
 
-/// The phones of `devices` notification `id` hasn't reached yet.
+/// The phones of `devices` push `key` hasn't reached yet.
 pub fn undelivered(
     conn: &Connection,
-    id: i64,
+    key: Key,
     devices: &[String],
 ) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT EXISTS (SELECT 1 FROM push_deliveries WHERE notification_id = ?1 AND token = ?2)",
-    )?;
+    let q = key.queue;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = ?1 AND token = ?2)",
+        q.deliveries(),
+        q.column()
+    ))?;
     let mut left = Vec::new();
     for d in devices {
-        if !stmt.query_row(params![id, d], |r| r.get::<_, bool>(0))? {
+        if !stmt.query_row(params![key.id, d], |r| r.get::<_, bool>(0))? {
             left.push(d.clone());
         }
     }
     Ok(left)
 }
 
-/// One round's results for notification `id`: the phones it reached, those
+/// One round's results for push `key`: the phones it reached, those
 /// Firebase says are gone (forgotten), and whether any failed (tried again
 /// later, for those only). Reached by every phone: it is pushed.
 pub fn pushed(
     conn: &Connection,
-    id: i64,
+    key: Key,
     reached: &[String],
     gone: &[String],
     failed: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
+    let (q, id) = (key.queue, key.id);
     let tx = conn.unchecked_transaction()?;
     for d in reached {
         tx.execute(
-            "INSERT OR IGNORE INTO push_deliveries (notification_id, token) VALUES (?1, ?2)",
+            &format!(
+                "INSERT OR IGNORE INTO {} ({}, token) VALUES (?1, ?2)",
+                q.deliveries(),
+                q.column()
+            ),
             params![id, d],
         )?;
     }
@@ -274,19 +363,21 @@ pub fn pushed(
     }
     if failed {
         let tried: i64 = tx.query_row(
-            "SELECT push_attempts FROM notifications WHERE id = ?1",
+            &format!("SELECT push_attempts FROM {} WHERE id = ?1", q.items()),
             [id],
             |r| r.get(0),
         )?;
         let wait = RETRY_AFTER_MS[(tried.max(0) as usize).min(RETRY_AFTER_MS.len() - 1)];
         tx.execute(
-            "UPDATE notifications SET push_attempts = push_attempts + 1, push_next_at = ?2
-             WHERE id = ?1",
+            &format!(
+                "UPDATE {} SET push_attempts = push_attempts + 1, push_next_at = ?2 WHERE id = ?1",
+                q.items()
+            ),
             params![id, now + wait],
         )?;
     } else {
         tx.execute(
-            "UPDATE notifications SET pushed_at = ?2 WHERE id = ?1",
+            &format!("UPDATE {} SET pushed_at = ?2 WHERE id = ?1", q.items()),
             params![id, now],
         )?;
     }
@@ -427,11 +518,11 @@ impl Pusher {
         account: &ServiceAccount,
         access: &str,
         device: &str,
-        n: &Notification,
+        n: &Outgoing,
     ) -> Result<(), PushError> {
-        let mut data = json!({"notification_id": n.id.to_string()});
-        if let Some(c) = n.conversation_id {
-            data["conversation_id"] = json!(c.to_string());
+        let mut data = json!({"kind": n.key.queue.channel()});
+        for (k, v) in &n.data {
+            data[*k] = json!(v);
         }
         let mut notification = json!({"title": n.title});
         if !n.body.is_empty() {
@@ -443,8 +534,9 @@ impl Pusher {
             "data": data,
             "android": {
                 "priority": "high",
-                // One per notification, so a retry replaces rather than repeats it.
-                "notification": {"tag": format!("nuo-{}", n.id)},
+                // One per push, so a retry replaces rather than repeats it;
+                // in its kind's channel.
+                "notification": {"tag": n.key.tag(), "channel_id": n.key.queue.channel()},
             },
         }});
         let url = format!(
@@ -515,7 +607,7 @@ impl Pusher {
                 let devices = devices(c)?;
                 let mut todo = Vec::new();
                 for n in pending(c, now)? {
-                    let left = undelivered(c, n.id, &devices)?;
+                    let left = undelivered(c, n.key, &devices)?;
                     // Some phone already has it: the key worked for it.
                     let reached_before = left.len() < devices.len();
                     todo.push((n, left, reached_before));
@@ -561,7 +653,7 @@ impl Pusher {
                     Err(PushError::Gone) => gone_now.push(d.clone()),
                     Err(PushError::Mismatch) => mismatched.push(d.clone()),
                     Err(PushError::Failed(why)) => {
-                        tracing::warn!(notification = n.id, why, "push failed");
+                        tracing::warn!(push = n.key.id, why, "push failed");
                         failed = true;
                     }
                     // Every send would fail the same way: the round stops here.
@@ -603,12 +695,12 @@ impl Pusher {
             let v = vaults.clone();
             let saved = tokio::task::spawn_blocking(move || {
                 v.with_conn(Domain::Chat, |c| {
-                    pushed(c, n.id, &reached, &gone_now, failed, now)
+                    pushed(c, n.key, &reached, &gone_now, failed, now)
                 })
             })
             .await;
             if !matches!(saved, Ok(Ok(()))) {
-                tracing::warn!(notification = n.id, "push results not saved");
+                tracing::warn!(push = n.key.id, "push results not saved");
             }
         }
         sent
@@ -639,6 +731,7 @@ mod tests {
             .unwrap();
         c.execute_batch(crate::notifications::MIGRATION).unwrap();
         c.execute_batch(MIGRATION).unwrap();
+        c.execute_batch(crate::reminders::MIGRATION).unwrap();
         c
     }
 
@@ -756,15 +849,26 @@ mod tests {
         for p in &phones {
             register(&c, p, 0).unwrap();
         }
-        pushed(&c, n.id, &["a".into()], &["c".into()], true, 2_000).unwrap();
+        pushed(
+            &c,
+            Key::nuo(n.id),
+            &["a".into()],
+            &["c".into()],
+            true,
+            2_000,
+        )
+        .unwrap();
         assert_eq!(devices(&c).unwrap().len(), 2, "c forgotten");
-        assert_eq!(undelivered(&c, n.id, &devices(&c).unwrap()).unwrap(), ["b"]);
+        assert_eq!(
+            undelivered(&c, Key::nuo(n.id), &devices(&c).unwrap()).unwrap(),
+            ["b"]
+        );
         assert!(pending(&c, 2_000).unwrap().is_empty(), "not again at once");
         let retry = 2_000 + RETRY_AFTER_MS[0];
         assert_eq!(pending(&c, retry).unwrap().len(), 1);
-        pushed(&c, n.id, &["b".into()], &[], false, retry).unwrap();
+        pushed(&c, Key::nuo(n.id), &["b".into()], &[], false, retry).unwrap();
         assert!(pending(&c, retry).unwrap().is_empty());
-        assert!(undelivered(&c, n.id, &phones).unwrap() == ["c"]);
+        assert!(undelivered(&c, Key::nuo(n.id), &phones).unwrap() == ["c"]);
     }
 
     #[test]
@@ -792,7 +896,7 @@ mod tests {
         let mut at = 2_000;
         for wait in RETRY_AFTER_MS {
             assert_eq!(pending(&c, at).unwrap().len(), 1);
-            pushed(&c, n.id, &[], &[], true, at).unwrap();
+            pushed(&c, Key::nuo(n.id), &[], &[], true, at).unwrap();
             assert!(
                 pending(&c, at + wait - 1).unwrap().is_empty(),
                 "waits {wait}"
@@ -805,7 +909,7 @@ mod tests {
             pending(&c, at + PUSH_WITHIN_MS).unwrap().is_empty(),
             "too old"
         );
-        pushed(&c, m.id, &[], &[], false, at).unwrap();
+        pushed(&c, Key::nuo(m.id), &[], &[], false, at).unwrap();
         assert!(pending(&c, at).unwrap().is_empty(), "sent");
         let r = crate::notifications::send(&c, None, "Read already", "", at).unwrap();
         crate::notifications::mark_read(&c, r.id, at).unwrap();
