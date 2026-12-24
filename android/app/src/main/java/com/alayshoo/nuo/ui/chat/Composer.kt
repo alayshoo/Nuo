@@ -55,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -197,7 +199,8 @@ fun Composer(
                                 R.drawable.ic_arrow_up, if (recording) "Send recording" else "Send",
                                 { if (recording) onSendVoice() else onSend() },
                                 tint = colors.onPrimary,
-                                modifier = Modifier.size(40.dp).clip(CircleShape).graphicsLayer { alpha = arrow }.background(colors.primary).testTag("send"),
+                                modifier = Modifier.size(40.dp).clip(CircleShape).graphicsLayer { alpha = arrow }.background(colors.primary)
+                                    .semantics { if (!canSend) stateDescription = "Not available yet" }.testTag("send"),
                             )
                         }
                     } else {

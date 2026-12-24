@@ -61,7 +61,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import androidx.compose.foundation.clickable
@@ -138,6 +141,8 @@ fun ChatScreen(
     var asked by remember { mutableStateOf<String?>(null) }
     // Known while composing, not a frame later: without that room the list would be too short for a moment, and jump.
     val holder = if (pendingHere != null) groups.lastOrNull()?.first()?.key else asked
+    // Rows from before that one, whose room goes only once they are out of sight: what is below them would jump.
+    var kept by remember { mutableStateOf(emptySet<String>()) }
     // On its way to a message just sent: no need to offer the way down meanwhile.
     var gliding by remember { mutableStateOf(false) }
 
@@ -147,6 +152,7 @@ fun ChatScreen(
     LaunchedEffect(chats.opened) {
         if (groups.isEmpty() || pendingHere != null) return@LaunchedEffect
         asked = null
+        kept = emptySet()
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
         // Answers with tables and charts take a moment to reach their full height.
@@ -157,9 +163,12 @@ fun ChatScreen(
     // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
     LaunchedEffect(holder, chats.opening) {
         if (pendingHere == null || chats.opening || groups.isEmpty()) return@LaunchedEffect
+        asked?.let { kept = kept + it }
         asked = groups.last().first().key
+        kept = kept - setOfNotNull(asked)
         gliding = true
         try { list.glideTo(groups.lastIndex + head) { it.offset + tail.lead } } finally { gliding = false }
+        if (list.layoutInfo.visibleItemsInfo.none { it.key in kept }) kept = emptySet()
     }
     // A dictated message's length is only known once its words are written in: if it turns out too long to show
     // whole, go on to its end, unless the reader has moved since.
@@ -295,7 +304,7 @@ fun ChatScreen(
                         val last = group === groups.last()
                         ExchangeRow(
                             // Kept even if Nuo writes something of its own after it: nothing moves for that either.
-                            room = if (group.first().key == holder) room else 0,
+                            room = if (group.first().key.let { it == holder || it == asked || it in kept }) room else 0,
                             last = last,
                             tail = tail,
                         ) {
@@ -324,7 +333,12 @@ fun ChatScreen(
                                     is Turn.Failed -> FailedMessage(
                                         turn,
                                         onRetry = chats::retry,
-                                        onEdit = chats::discard,
+                                        onEdit = {
+                                            asked = null
+                                            // Its row goes: back to the end of what is left, not the start of a long answer.
+                                            if (groups.size > 1) list.requestScrollToItem(groups.lastIndex - 1 + head, Int.MAX_VALUE)
+                                            chats.discard()
+                                        },
                                         onSettings = onOpenSettings,
                                     )
                                     }
@@ -396,7 +410,8 @@ fun ChatScreen(
                         wait,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                        // Read out as it appears: it is the answer to a tap on Send.
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                     )
                 }
                 Composer(

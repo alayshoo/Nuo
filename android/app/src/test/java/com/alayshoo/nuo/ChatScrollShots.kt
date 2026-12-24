@@ -389,4 +389,92 @@ class ChatScrollShots {
         compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
         finish()
     }
+
+    /** A failed message taken back to edit leaves the end of the answer before it in view, however long that is. */
+    @Test
+    fun editingAFailedMessage() {
+        start()
+        hold()
+        type(question)
+        send()
+        advance(1_000)
+        repeat(60) { pieces.trySend("Paragraph $it, with a few words of its own.\n\n") }
+        advance(2_000)
+        finish()
+        demo.writing = null
+        server.fail = true
+        type("And last year?")
+        send()
+        advance(2_000)
+        compose.onNodeWithText("Edit message").performClick()
+        val end = "$0.013 in this chat"
+        repeat(40) {
+            advance(16)
+            if (compose.onAllNodesWithText("Edit message").fetchSemanticsNodes().isEmpty()) {
+                val y = top(end)
+                assertTrue("The end is at $y", y != null && y in 200f..2_100f)
+            }
+        }
+        advance(1_000)
+        assertTrue("Covered: ${top(end)}", top(end)!! < composerTop())
+    }
+
+    /** Answering something Nuo wrote on its own glides too, with a short answer's room still above it. */
+    @Test
+    fun replyingToNuo() {
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        val report = "The insurance quotes are in."
+        server.report = Exchange(9_000, "", emptyList(), emptyList(), report, Stop.Done, emptyList(), 0.001, null, wake = "report")
+        chats.refreshList()
+        advance(1_000)
+        compose.onNodeWithTag("jump-to-latest").performClick()
+        advance(1_000)
+        hold()
+        type("Thanks, which is cheapest?")
+        var last = top(report)!!
+        send()
+        repeat(60) {
+            advance(16)
+            val now = top(report) ?: return@repeat
+            assertTrue("Went from $last to $now", now <= last + 1f && last - now < 250f)
+            last = now
+        }
+        advance(1_000)
+        assertTrue(top("Thanks, which is cheapest?")!! < 300f)
+        finish()
+    }
+
+    /** A message too long to show whole stays put as the keyboard goes, too. */
+    @Test
+    fun keyboardGoingAfterALongMessage() {
+        start()
+        keyboard = 300
+        advance(500)
+        hold()
+        type((1..60).joinToString("\n") { "Line $it of a long message" })
+        send()
+        advance(1_500)
+        val working = top("Working on it")!!
+        repeat(20) { keyboard -= 15; advance(16); assertEquals(working, top("Working on it")!!, 1f) }
+        repeat(20) { advance(16); assertEquals(working, top("Working on it")!!, 1f) }
+        finish()
+    }
+
+    /** A last exchange short enough for the keyboard to cover whole still comes up with it. */
+    @Test
+    fun keyboardOverAShortExchange() {
+        start()
+        server.report = Exchange(9_000, "Thanks a lot", emptyList(), emptyList(), "You are welcome.", Stop.Done, emptyList(), 0.001, null)
+        chats.open(20)
+        advance(2_000)
+        chats.open(1)
+        advance(2_000)
+        assertTrue(top("You are welcome.")!! < composerTop())
+        keyboard = 300
+        advance(500)
+        assertTrue("Covered: ${top("You are welcome.")}", (top("You are welcome.") ?: 9_999f) < composerTop())
+    }
 }

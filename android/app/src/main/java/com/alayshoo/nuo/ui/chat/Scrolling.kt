@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -76,11 +77,13 @@ internal class ConversationTail {
  */
 @Composable
 internal fun ExchangeRow(room: Int, last: Boolean, tail: ConversationTail, turns: @Composable () -> Unit) {
+    // Settled when the message is sent: the keyboard going must not change how much of a long one shows.
+    val sentRoom = rememberSaveable(room > 0) { room }
     Layout(turns) { measurables, constraints ->
         val rows = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
         val gap = TurnGap.roundToPx()
         val height = rows.sumOf { it.height } + gap * (rows.size - 1).coerceAtLeast(0)
-        val lead = if (room == 0) 0 else ((rows.firstOrNull()?.height ?: 0) - (room * LongMessage).toInt()).coerceAtLeast(0)
+        val lead = if (room == 0) 0 else ((rows.firstOrNull()?.height ?: 0) - (sentRoom * LongMessage).toInt()).coerceAtLeast(0)
         if (last) {
             tail.height = height
             tail.lead = lead
@@ -133,7 +136,8 @@ internal suspend fun LazyListState.keepEndInView(tail: ConversationTail) {
     snapshotFlow { room(tail) to belowEnd(tail) }.collect { (now, below) ->
         if (now < room && inView) {
             // Not a scroll of its own, so one already under way carries on.
-            if (below in 1 until Int.MAX_VALUE) dispatchRawDelta(below.toFloat())
+            if (below == Int.MAX_VALUE) requestScrollToItem(layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) // Wholly covered at once.
+            else if (below > 0) dispatchRawDelta(below.toFloat())
         } else {
             inView = below <= 0
         }
