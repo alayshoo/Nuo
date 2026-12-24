@@ -112,6 +112,8 @@ fun Composer(
     /** The microphone; recording while [VoiceInput.recording]. */
     voice: VoiceInput? = null,
     onMic: () -> Unit = {},
+    /** False until the chat is synced: the microphone is dimmed. */
+    canDictate: Boolean = true,
     onCancelVoice: () -> Unit = {},
     onSendVoice: () -> Unit = {},
 ) {
@@ -132,6 +134,7 @@ fun Composer(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val arrow by animateFloatAsState(if (canSend) 1f else 0.4f, fadeSpec, label = "arrow")
+    val mic by animateFloatAsState(if (canDictate) 1f else 0.4f, fadeSpec, label = "mic")
 
     Layout(
         modifier = modifier
@@ -204,7 +207,8 @@ fun Composer(
                             )
                         }
                     } else {
-                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.testTag("mic"))
+                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.graphicsLayer { alpha = mic }
+                            .semantics { if (!canDictate) stateDescription = "Not available yet" }.testTag("mic"))
                     }
                 }
             },
