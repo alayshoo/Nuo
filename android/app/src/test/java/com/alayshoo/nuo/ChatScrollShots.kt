@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -49,6 +50,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -102,6 +104,120 @@ class ChatScrollShots {
         File(outDir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     private fun top(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
+
+    /** Chat 2, 201 turns long: the phone kept the last 30 as they were before the newest was written. */
+    private fun turn(i: Int) = Exchange(1_000L + i, "Question $i.", emptyList(), emptyList(), "Answer $i.", Stop.Done, emptyList(), 0.01, null)
+    private var gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private var stored = (1..201).map(::turn)
+    /** How often the microphone was started. */
+    private var recordings = 0
+    private val microphone = object : com.alayshoo.nuo.ui.chat.VoiceInput {
+        override val recording = false
+        override val levels = emptyList<Float>()
+        override val elapsedMs = 0L
+        override fun start(): Boolean { recordings++; return true }
+        override fun stop(): ByteArray? = null
+        override fun cancel() {}
+    }
+
+    private fun startKept() {
+        shadowOf(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>())
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val slow = object : ChatBackend by demo {
+            override suspend fun conversation(id: Long): Conversation {
+                gate.await()
+                return Conversation(2, "A long one", stored)
+            }
+
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
+                stored = stored + turn(202).copy(message = message)
+                throw com.alayshoo.nuo.server.Unreachable(java.net.SocketException("Connection reset"))
+            }
+        }
+        val keeper = object : com.alayshoo.nuo.server.ChatKeeper {
+            override suspend fun list() = null
+            override suspend fun chat(id: Long?) = Conversation(2, "A long one", (171..200).map(::turn), earlierCostUsd = 1.7) to 1L
+            override suspend fun behind() = emptyList<Long>()
+            override fun forget(id: Long) {}
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val chats = androidx.compose.runtime.remember { Chats(slow, scope, keeper = keeper).also { this.chats = it } }
+            androidx.compose.runtime.LaunchedEffect(Unit) { chats.open(2) }
+            NuoTheme(dark = false) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) { ChatScreen(chats, ballSeed = 7L, voiceInput = microphone) }
+            }
+        }
+        advance(2_000)
+    }
+
+    /** A chat opened on the messages kept on the phone is still at its end once the server's are in. */
+    @Test
+    fun keptMessagesCatchUpAtTheEnd() {
+        startKept()
+        assertTrue(top("Answer 200.") != null)
+        save("chat-sync-1-syncing")
+        // A message waits for the sync in the box, with the arrow dimmed.
+        val waiting = androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Not available yet")
+        compose.onNodeWithTag("mic").assert(waiting).performClick()
+        advance(500)
+        assertEquals(0, recordings)
+        type("Hello")
+        send(); advance(500)
+        compose.onNodeWithTag("send").assert(waiting)
+        assertNull(chats.pending)
+        assertEquals("Hello", chats.draft)
+        save("chat-sync-1-waiting")
+        gate.complete(Unit)
+        advance(1_000)
+        compose.onNodeWithTag("send").assert(waiting.not())
+        compose.onNodeWithTag("composer").performTextClearance()
+        advance(1_000)
+        compose.onNodeWithTag("mic").assert(waiting.not()).performClick()
+        advance(500)
+        assertEquals(1, recordings)
+        assertTrue(chats.canSend)
+        assertTrue("the newest answer shows", top("Answer 201.") != null)
+        save("chat-sync-2-synced")
+    }
+
+    /** A message whose answer got lost, found by the sync: it stays where it was, with its answer. */
+    @Test
+    fun aLostMessageKeepsItsPlaceWhenTheSyncFindsIt() {
+        startKept()
+        gate.complete(Unit)
+        advance(1_000)
+        gate = kotlinx.coroutines.CompletableDeferred()
+        type("Did it arrive?")
+        send(); advance(300)
+        assertTrue(chats.pending!!.lost)
+        compose.runOnIdle { chats.newChat() }
+        advance(300)
+        compose.runOnIdle { chats.open(2) }
+        advance(1_500)
+        assertEquals(30, chats.exchanges.size)
+        gate.complete(Unit)
+        advance(1_000)
+        assertEquals(202, chats.exchanges.size)
+        assertNull(chats.pending)
+        assertTrue("the message shows", top("Did it arrive?") != null)
+        assertTrue("its answer shows", top("Answer 202.") != null)
+    }
+
+    /** A reader further up keeps their place as 170 earlier turns come in above. */
+    @Test
+    fun keptMessagesCatchUpWithoutMovingTheReader() {
+        startKept()
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = centerY, endY = centerY + 700f, durationMillis = 400) }
+        advance(2_000)
+        assertNull(top("Answer 200."))
+        val (mark, was) = (180..199).firstNotNullOf { i -> top("Question $i.")?.let { "Question $i." to it } }
+        gate.complete(Unit)
+        advance(1_000)
+        assertEquals(201, chats.exchanges.size)
+        assertEquals(was, top(mark)!!, 1f)
+    }
 
     private fun start() {
         compose.mainClock.autoAdvance = false
