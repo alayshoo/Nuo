@@ -50,6 +50,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
 
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
+        chatFile = PrivateSealedFile(app, "chats.sealed"),
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
         pushToken = { com.alayshoo.nuo.push.Push.token() },
     ).apply {

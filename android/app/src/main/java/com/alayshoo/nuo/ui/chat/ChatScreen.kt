@@ -74,6 +74,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import com.alayshoo.nuo.server.ChatFile
 import com.alayshoo.nuo.server.Chats
+import com.alayshoo.nuo.server.LedgerSync
+import com.alayshoo.nuo.ui.finance.SyncBadge
+import com.alayshoo.nuo.ui.finance.SyncProblem
 import com.alayshoo.nuo.ui.components.NuoButton
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
@@ -116,6 +119,9 @@ fun ChatScreen(
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
     var summaryShown by remember { mutableStateOf<com.alayshoo.nuo.server.Compaction?>(null) }
+    // Why the sync failed, opened from the warning.
+    var explaining by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(chats.syncProblem) { if (chats.syncProblem == null) explaining = false }
     var composerHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
@@ -124,8 +130,9 @@ fun ChatScreen(
     val landed = chats.landed
     val compactions = chats.compactions
     val summarizing = chats.compactingHere
-    val turns = remember(exchanges, pendingHere, liveHere, landed, compactions, summarizing) {
-        turns(exchanges, pendingHere, liveHere, landed, modelName, compactions, summarizing)
+    val earlierCost = chats.earlierCostUsd
+    val turns = remember(exchanges, pendingHere, liveHere, landed, compactions, summarizing, earlierCost) {
+        turns(exchanges, pendingHere, liveHere, landed, modelName, compactions, summarizing, earlierCost)
     }
 
     val list = rememberLazyListState()
@@ -146,6 +153,29 @@ fun ChatScreen(
     // On its way to a message just sent: no need to offer the way down meanwhile.
     var gliding by remember { mutableStateOf(false) }
 
+    // Goes up when the server's messages, coming in before the ones shown, cut a glide short: it starts over.
+    var glides by remember { mutableIntStateOf(0) }
+    // The last messages, kept on the phone, were on screen, and the server's took over: earlier ones may now come
+    // before them. Settled before they are laid out, so a reader at the end is still there, on anything new, and
+    // one further up still sees the same messages. The list alone only finds its place again among nearby rows.
+    val caughtUp = chats.caughtUp
+    val met = remember { intArrayOf(caughtUp) }
+    androidx.compose.runtime.SideEffect {
+        if (met[0] == caughtUp) return@SideEffect
+        met[0] = caughtUp
+        // Still as it was laid out before the server's came.
+        val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex } ?: return@SideEffect
+        val now = groups.indexOfFirst { it.first().key == top.key } + head
+        when {
+            gliding -> { list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE); glides++ }
+            pendingHere == null && asked == null && list.belowEnd(tail) <= 0 -> list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE)
+            now >= head && now != top.index -> list.requestScrollToItem(now, list.firstVisibleItemScrollOffset)
+            // What was at the top is gone: the end, rather than wherever the old place now is.
+            now < head && top.key != "thread" -> list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE)
+        }
+    }
+    val end by androidx.compose.runtime.rememberUpdatedState(groups.lastIndex + head)
+
     // The list moves on its own only three times: to the end of a conversation just opened, to bring a message
     // just sent to the top, and to keep the end in view when the keyboard or the typing box would cover it.
     // Never as an answer streams in or lands: the reader stays where they are.
@@ -157,11 +187,12 @@ fun ChatScreen(
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
         // Answers with tables and charts take a moment to reach their full height.
         delay(300)
-        if (asked == null) list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+        // The server's messages may have come in since, so the end is where it is now.
+        if (asked == null) list.scrollToItem(end, scrollOffset = Int.MAX_VALUE)
     }
     // Going back to a chat Nuo is still answering in, the message is there before the rest: wait for it all.
     // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
-    LaunchedEffect(holder, chats.opening) {
+    LaunchedEffect(holder, chats.opening, glides) {
         if (pendingHere == null || chats.opening || groups.isEmpty()) return@LaunchedEffect
         asked?.let { kept = kept + it }
         asked = groups.last().first().key
@@ -243,10 +274,12 @@ fun ChatScreen(
     }
     fun micProblem(): String? = when {
         dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
-        !chats.canSend -> "One message at a time: you can talk to Nuo once it has answered."
+        chats.answering -> "One message at a time: you can talk to Nuo once it has answered."
         else -> null
     }
     fun listen() {
+        // Not until the chat is synced: the microphone is dimmed meanwhile.
+        if (chats.unsynced) return
         // Checked again: a message may have gone out while the permission was asked for.
         attachProblem = micProblem() ?: if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
     }
@@ -256,6 +289,7 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
+        if (chats.unsynced) return
         attachProblem = micProblem()
         if (attachProblem != null) return
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
@@ -332,6 +366,7 @@ fun ChatScreen(
                                     }
                                     is Turn.Failed -> FailedMessage(
                                         turn,
+                                        canRetry = !chats.unsynced,
                                         onRetry = chats::retry,
                                         onEdit = {
                                             asked = null
@@ -359,6 +394,10 @@ fun ChatScreen(
             // Nuo wrote in the main chat on its own, and it isn't this one.
             badge = chats.mainUnread,
             actions = {
+                // A new chat has nothing to sync yet, and one that didn't open says so on the screen.
+                if (chats.openError == null && (chats.opening || chats.openId != null)) {
+                    SyncBadge(chats.sync, { if (chats.sync == LedgerSync.Failed && chats.syncProblem != null) explaining = true else chats.resync() })
+                }
                 if (onChecks != null) {
                     com.alayshoo.nuo.ui.components.NuoIconButton(
                         icon = com.alayshoo.nuo.R.drawable.ic_panel_right, contentDescription = "Nuo's side", onClick = onChecks,
@@ -417,7 +456,8 @@ fun ChatScreen(
                 Composer(
                     text = chats.draft,
                     onText = { chats.draft = it; attachProblem = null },
-                    // One message at a time: while Nuo answers, what is typed waits in the box, and the arrow looks it.
+                    // One message at a time, and only once the chat is synced: until then what is typed waits in the
+                    // box, and the arrow looks it.
                     canSend = chats.canSend,
                     onSend = {
                         sentEarly = chats.answering
@@ -432,9 +472,11 @@ fun ChatScreen(
                     onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
                     voice = voice,
                     onMic = ::mic,
+                    canDictate = !chats.unsynced,
                     onCancelVoice = { voice.cancel() },
                     onSendVoice = send@{
                         // Kept recording until it can go, so a busy moment doesn't throw it away.
+                        if (chats.unsynced && !chats.answering) return@send
                         if (!chats.canSend) {
                             attachProblem = "One message at a time: you can send this once Nuo is ready."
                             return@send
@@ -460,6 +502,7 @@ fun ChatScreen(
         SheetLayer(skillShown, onDismiss = { skillShown = null }) { change ->
             SkillChangeDetails(change, chats, onDone = { skillShown = null })
         }
+        SyncProblem(explaining && chats.syncProblem != null, chats.syncProblem, chats.asOf, onRetry = chats::resync, onDismiss = { explaining = false })
     }
 }
 
@@ -542,7 +585,7 @@ private fun Notice(mood: NuoMood, title: String, body: String?, ballSeed: Long?,
 
 /** A message that didn't go through: why, and what to do about it. */
 @Composable
-private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> Unit, onSettings: () -> Unit) {
+private fun FailedMessage(turn: Turn.Failed, canRetry: Boolean, onRetry: () -> Unit, onEdit: () -> Unit, onSettings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().testTag("failed")) {
         Text(turn.message, style = MaterialTheme.typography.bodyMedium, color = colors.error)
@@ -552,7 +595,8 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
                 turn.needsSetup -> Pill("Open settings", primary = true, onClick = onSettings)
                 // Sending it again could have it answered twice: only look for the answer.
                 turn.waiting -> Pill("Check again", primary = true, onClick = onRetry)
-                else -> Pill("Try again", primary = true, onClick = onRetry)
+                // Dimmed until the chat is synced, like Send.
+                else -> Pill("Try again", primary = true, enabled = canRetry, onClick = onRetry)
             }
             if (!turn.waiting) Pill(if (turn.unwritten) "Discard" else "Edit message", primary = false, onClick = onEdit)
         }
@@ -560,7 +604,7 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
 }
 
 @Composable
-private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
+private fun Pill(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Text(
         label,
@@ -568,9 +612,10 @@ private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
         color = if (primary) colors.onPrimary else colors.onSurface,
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .clip(CircleShape)
             .background(if (primary) colors.primary else colors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
 }

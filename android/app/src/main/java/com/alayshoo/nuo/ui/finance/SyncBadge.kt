@@ -70,7 +70,7 @@ import com.alayshoo.nuo.ui.theme.NuoPalette
 private val Disc = 28.dp
 
 /**
- * Where the ledger or calendar on screen stands, opposite the title. While a fresh one
+ * Where the ledger, calendar or chat on screen stands, opposite the title. While a fresh one
  * comes, a pink pill reads "Syncing…" beside a turning arc; once it has,
  * the pill collapses into a disc and a tick draws itself over it. If the
  * server couldn't be reached, the disc shows a warning instead. A tap syncs

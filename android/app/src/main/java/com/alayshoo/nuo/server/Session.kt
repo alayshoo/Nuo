@@ -58,7 +58,7 @@ sealed interface FinanceState {
     data class Failed(val message: String) : FinanceState
 }
 
-/** How what is on screen, the ledger or the calendar, stands against the server's. */
+/** How what is on screen, the ledger, the calendar or a chat, stands against the server's. */
 enum class LedgerSync {
     /** A fresh one is on its way; what is on screen may be the one kept on the phone. */
     Syncing,
@@ -83,6 +83,8 @@ class Session(
     private val cache: LedgerCache = MemoryLedgerCache(),
     /** The same for the calendar, so its tab opens on the days around today. */
     private val calendarFile: SealedFile = MemorySealedFile(),
+    /** And for the last messages of the main chat and the latest side chats. */
+    chatFile: SealedFile = MemorySealedFile(),
     /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
     val shared: SharedCalendar? = null,
     /** The phone's time zone, as an IANA name. */
@@ -133,6 +135,7 @@ class Session(
     private var api: ServerApi? = null
     /** Held only while the app is unlocked, to unlock the server again after it restarts. */
     private var masterKey: ByteArray? = null
+    private val chatCache = ChatCache(chatFile, scope) { masterKey?.copyOf() }
     /**
      * Goes up whenever the app locks, signs out or forgets the server. Work
      * started before checks it before writing anything back, so a load still
@@ -243,6 +246,7 @@ class Session(
         if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
         if (phase == Phase.Ready && !demoMode) {
             calendar.refreshIfStale()
+            chats.refreshIfStale()
             if (shared?.owed == true) republish()
         }
     }
@@ -288,9 +292,10 @@ class Session(
         // No more pushes to a phone signed out: best effort, on its way out.
         api?.let { old -> scope.launch { runCatching { pushToken()?.let { old.forgetPushDevice(it) } } } }
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
-        // The ledger and calendar kept on the phone go too, after any write already on its way.
+        // The ledger, calendar and chats kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
         scope.launch(cacheWriter) { runCatching { calendarFile.clear() } }
+        chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
@@ -317,6 +322,7 @@ class Session(
         settingsError = null
         busy = false
         chats.reset()
+        chatCache.close()
         calendar.reset()
     }
 
@@ -1002,9 +1008,14 @@ class Session(
     /** Conversations with Nuo, through this session's server. */
     var chats: Chats = Chats(
         object : ChatBackend {
-            override suspend fun conversations() = server { it.conversations() }
-            override suspend fun conversation(id: Long) = server { it.conversation(id) }
-            override suspend fun main() = server { it.mainConversation() }
+            // What comes from the server is kept on the phone as it comes, unless the app locked meanwhile.
+            override suspend fun conversations() = keeping({ it.conversationsJson() }, chatCache::keepList).let(ChatJson::summaries)
+            override suspend fun conversation(id: Long) = keeping({ it.conversationJson(id) }, chatCache::keep).let(ChatJson::conversation)
+            override suspend fun main() = keeping({ it.mainConversationJson() }) { json -> json?.let(chatCache::keep) }?.let(ChatJson::conversation)
+            private suspend fun <T> keeping(fetch: suspend (ServerApi) -> T, keep: (T) -> Unit): T {
+                val gen = generation
+                return server(fetch).also { if (gen == generation) keep(it) }
+            }
             override suspend fun checks() = server { it.checks() }
             override suspend fun cancelCheck(id: Long) = server { it.cancelCheck(id) }
             override suspend fun tasks(closed: Boolean) = server { it.tasks(closed) }
@@ -1040,6 +1051,7 @@ class Session(
         scope,
         onLedgerChanged = { refresh() },
         onCalendarChanged = { calendar.reload() },
+        keeper = chatCache,
     )
         private set
 
