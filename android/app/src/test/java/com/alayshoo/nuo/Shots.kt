@@ -1317,8 +1317,10 @@ class Shots {
         compose.onNodeWithText("Euro bonds").assertExists()
     }
 
-    /** Whether a node tagged [tag] is in view, clear of the top bar and the typing box. */
-    private fun inView(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { it.boundsInRoot.top > 250f && it.boundsInRoot.bottom < 1950f }
+    /** Whether a node tagged [tag] is in view, clear of the top bar and the typing box, and none of it cut off by the list's edge. */
+    private fun inView(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any {
+        it.boundsInRoot.top > 250f && it.boundsInRoot.bottom < 1950f && it.boundsInRoot.height >= it.size.height - 1f
+    }
 
     /** Swipes the conversation down (towards its start) until [tag] is on screen. */
     private fun findUp(tag: String) {
@@ -1402,11 +1404,10 @@ class Shots {
         advance(1_500)
 
         // Reviewing it: the chat slides left and the review comes in beside it.
-        repeat(6) {
-            if (inView("proposal-card")) return@repeat
-            compose.onNodeWithTag("conversation").performTouchInput { swipeUp(startY = bottom - 300f, endY = top + 100f, durationMillis = 300) }
-            advance(1_200)
-        }
+        // From further up, the arrow goes back down to it.
+        compose.onNodeWithTag("jump-to-latest").performClick()
+        advance(1_500)
+        compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
         compose.onNodeWithTag("proposal-card").performClick()
         advance(2_000)
         save("proposal_review")
