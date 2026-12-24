@@ -214,6 +214,13 @@ private fun Shell(
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
+    // What the views show of it. The same list as long as it says the same, so a sync that changes nothing leaves them alone.
+    val shownEvents by remember(calendars, clock) {
+        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            val shown = calendarList.filterNot { it.hidden }.map { it.id }.toSet()
+            calendars.events.filter { it.calendar in shown }.map { it.local(clock.zone) }.joinHolidays(calendarList)
+        }
+    }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
     val asked = request.takeIf { ready }
@@ -426,6 +433,11 @@ private fun Shell(
     val dimmed = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.Black else NuoPalette.DockDimmed
     val progress = { maxOf(menu.value, review.value, side.value).coerceIn(0f, 1f) }
 
+    // Whether each is on screen at all. Composing reads only these, not how far along they are, which changes every frame.
+    val menuSeen by remember { androidx.compose.runtime.derivedStateOf { menu.value > 0f } }
+    val reviewSeen by remember { androidx.compose.runtime.derivedStateOf { review.value > 0f } }
+    val sideSeen by remember { androidx.compose.runtime.derivedStateOf { side.value > 0f } }
+
     // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
@@ -555,7 +567,7 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) }.joinHolidays(calendarList),
+                            events = shownEvents,
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
                             onSave = calendars::save,
@@ -707,7 +719,7 @@ private fun Shell(
                         widgetHides = widgetHides,
                         onWidgetHides = { session.shared?.hideTitles = it; widgetHides = it; session.republish() })
                 }
-                if (reviewing != null && (reviewOpen || review.value > 0f)) {
+                if (reviewing != null && (reviewOpen || reviewSeen)) {
                     // The strip of chat beside the review: tapping or dragging it brings the chat back.
                     Box(
                         Modifier
@@ -737,7 +749,7 @@ private fun Shell(
             }
 
             // The review: on the right edge, the menu's mirror, as tall as the inset sheet.
-            if (reviewing != null && (review.value > 0f || reviewOpen)) {
+            if (reviewing != null && (reviewSeen || reviewOpen)) {
                 // What it last showed, so it slides away with its content.
                 var last by remember { mutableStateOf(reviewed) }
                 if (reviewed != null) last = reviewed
@@ -756,7 +768,7 @@ private fun Shell(
             }
 
             // Nuo's side: on the right edge, as wide and tall as the menu.
-            if (side.value > 0f || sideOpen) {
+            if (sideSeen || sideOpen) {
                 NuoPanel(
                     session.chats,
                     onOpenThread = { id -> setSide(false); session.chats.open(id) },
@@ -772,7 +784,7 @@ private fun Shell(
             }
 
             // The menu: on the left edge, as tall as the inset sheet and level with it.
-            if (menu.value > 0f || menuOpen) {
+            if (menuSeen || menuOpen) {
                 val drawerModifier = Modifier
                     .align(Alignment.BottomStart)
                     .width(menuWidth)
