@@ -38,10 +38,10 @@ class TaskTurnTest {
         )
         assertEquals(
             listOf(
-                TaskChange(TaskChange.Kind.Added, 3, "Car insurance"),
-                TaskChange(TaskChange.Kind.Done, 3, "Car insurance"),
-                TaskChange(TaskChange.Kind.Updated, 3, "Car insurance"),
-                TaskChange(TaskChange.Kind.Handed, 3, null),
+                TaskChange(TaskChange.Kind.Added, 3),
+                TaskChange(TaskChange.Kind.Done, 3),
+                TaskChange(TaskChange.Kind.Updated, 3),
+                TaskChange(TaskChange.Kind.Handed, 3),
             ),
             changes,
         )

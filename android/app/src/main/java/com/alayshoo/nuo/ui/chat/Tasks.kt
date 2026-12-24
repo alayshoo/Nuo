@@ -34,14 +34,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.Chats
@@ -60,7 +57,8 @@ private fun local(ms: Long) = LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), 
 /**
  * In place of the person's message, when Nuo started the turn itself: in the
  * main chat its threads reported back; in a thread the main chat handed it
- * work. A branch mark, when, and what came in.
+ * work. A branch mark, when, and what it was handed; what threads report, the
+ * answer below tells.
  */
 @Composable
 internal fun WakeLine(report: Boolean, text: String, at: Long, today: LocalDate = LocalDate.now()) {
@@ -77,50 +75,36 @@ internal fun WakeLine(report: Boolean, text: String, at: Long, today: LocalDate 
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(heading, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-            if (text.isNotBlank()) {
+            if (!report && text.isNotBlank()) {
                 Text(
                     text.trim(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    maxLines = if (report) 4 else 6, overflow = TextOverflow.Ellipsis,
+                    maxLines = 6, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
 
-/** At the top of a thread: whose it is and what it works on, so it isn't taken for one of the person's chats. */
+/** At the top of a thread: whose it is, so it isn't taken for one of the person's chats. Opens its task. */
 @Composable
 internal fun ThreadHeader(task: NuoTask?, onTask: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(CircleShape)
             .background(colors.surfaceContainer.copy(alpha = 0.7f))
-            .clickable(enabled = task != null, onClickLabel = "Show the task", onClick = onTask)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .clickable(enabled = task != null, role = Role.Button, onClickLabel = "Show the task", onClick = onTask)
+            .padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp)
             .testTag("thread-header"),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_thread), null, tint = colors.onSecondaryContainer, modifier = Modifier.padding(top = 1.dp).size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Nuo's thread", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-            Text(
-                buildAnnotatedString {
-                    append("Nuo works here on its own")
-                    if (task != null) {
-                        append(" on ")
-                        withStyle(SpanStyle(color = colors.onSurface, fontWeight = FontWeight.Medium)) { append(task.title) }
-                    }
-                    append(", and reports back in the main chat. You can step in.")
-                },
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-            )
-        }
+        Icon(painterResource(R.drawable.ic_thread), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Nuo's thread", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
     }
 }
 
-/** Under an answer: what it did to a task or its thread. Opens Nuo's side. */
+/** Under an answer: what it did to a task or its thread. Opens the task, which says the rest. */
 @Composable
 internal fun TaskChip(change: TaskChange, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -157,13 +141,8 @@ internal fun TaskChip(change: TaskChange, onClick: () -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) { append(label) }
-                change.title?.takeIf { it.isNotBlank() }?.let {
-                    withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  $it") }
-                }
-            },
-            style = MaterialTheme.typography.labelLarge,
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSecondaryContainer,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }

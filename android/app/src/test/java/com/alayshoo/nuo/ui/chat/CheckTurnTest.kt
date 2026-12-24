@@ -31,7 +31,7 @@ class CheckTurnTest {
         val failed = set.copy(ok = false, error = "too_soon")
         val cancelled = ToolUse("cancel_check", buildJsonObject { put("check_id", JsonPrimitive(2)) }, "{}", true, null, 1)
         assertEquals(
-            listOf(CheckChange(false, "Look at AAPL", "2026-12-24 09:00", "weekly"), CheckChange(true, "", null, null)),
+            listOf(CheckChange(false, "2026-12-24 09:00", "weekly"), CheckChange(true, null, null)),
             checkChanges(listOf(set, failed, cancelled)),
         )
     }

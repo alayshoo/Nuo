@@ -95,7 +95,7 @@ class Shots {
      * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
     private val kept = setOf(
-        "copy_light_answer", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
+        "copy_light_answer", "copy_light_details", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
@@ -478,6 +478,20 @@ class Shots {
             advance(3_000)
             compose.onNodeWithContentDescription("Copy answer").assertExists()
             save("copy_${theme}_answer")
+            // What the answer cost stays behind the i until it is asked for.
+            compose.onNodeWithText("This answer").assertDoesNotExist()
+            compose.onNodeWithTag("answer-details").performClick()
+            // In two steps: the tap opens it on the first, and it fades in on the next.
+            advance(100)
+            advance(800)
+            compose.onNodeWithText("This answer").assertExists()
+            compose.onNodeWithText("This chat so far").assertExists()
+            save("copy_${theme}_details")
+            // Beside the card, in the room its shadow fades out in.
+            compose.onNodeWithText("This answer").performTouchInput { click(Offset(-22.dp.toPx(), centerY)) }
+            advance(100)
+            advance(800)
+            compose.onNodeWithText("This answer").assertDoesNotExist()
             hold()
             save("copy_${theme}_menu")
             // A tap just beside the card, in the room its shadow fades out in, closes it.
@@ -795,7 +809,7 @@ class Shots {
         demoChats.writing = null
         demoChats.hold?.complete(Unit)
         advance(3_000)
-        compose.onNodeWithTag("footer").assertExists()
+        compose.onNodeWithTag("answer-details").assertExists()
         // The answer landed as it was written, and the list never moved under the reader.
         compose.onAllNodesWithText("the emergency fund goal by November.", substring = true)[0].assertExists()
         org.junit.Assert.assertEquals(before, question(), 1f)

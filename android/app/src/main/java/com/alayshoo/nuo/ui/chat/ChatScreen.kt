@@ -523,13 +523,14 @@ private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = fa
             if (main) "Your chat with Nuo" else "What would you like to know?",
             style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (main) "One chat that goes on for good. Nuo keeps up with your days here and follows up on things. For a one-off question, start a side chat from the menu."
-            else "Nuo reads your finances on your server and works the numbers out there.",
-            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 320.dp),
-        )
+        if (main) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "One chat that goes on for good. Nuo keeps up with your days here and follows up on things. For a one-off question, start a side chat from the menu.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 320.dp),
+            )
+        }
         Spacer(Modifier.height(24.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             (if (main) MainSuggestions else Suggestions).forEach { s ->
@@ -814,17 +815,13 @@ private fun NuoMessage(
             Text(turn.note, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
         val copyable = turn.answer?.takeIf { it.isNotBlank() }
-        if (!turn.working && (copyable != null || turn.footer != null)) {
-            // The copy button's touch target brings its own space above and below.
-            if (copyable == null) Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!turn.working && (copyable != null || turn.details != null)) {
+            // The touch targets are wider than their icons, and bring their own space above and below;
+            // this lines the first icon itself up with the text above.
+            Row(Modifier.offset(x = -(48.dp - AnswerIcon) / 2)) {
                 if (copyable != null) CopyAnswer(copyable)
-                if (turn.footer != null) Text(
-                    turn.footer,
-                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    // Closes the gap the button leaves by sitting over to the left.
-                    modifier = Modifier.offset(x = if (copyable != null) (-20).dp else 0.dp).testTag("footer"),
-                )
+                // Pulled in a little, so the two icons sit together.
+                if (turn.details != null) AnswerDetailsButton(turn.details, Modifier.offset(x = if (copyable != null) (-10).dp else 0.dp))
             }
         }
         // Nuo lives under the latest answer: hopping while it works, idling after.
