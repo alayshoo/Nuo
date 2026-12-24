@@ -99,6 +99,7 @@ class Shots {
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
+        "passphrase_light_open", "passphrase_light_wrong", "passphrase_light_right",
         "pages_light_menu", "pages_light_transactions",
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
         "touch_stacked_picked", "rate_capped_detail",
@@ -1136,6 +1137,48 @@ class Shots {
             show("models_${theme}_loading") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
             session.models = com.alayshoo.nuo.server.ModelsState.Failed("Couldn't reach OpenRouter for its list of models.")
             show("models_${theme}_failed") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
+        }
+    }
+
+    /** Testing the passphrase, beside locking the server: a wrong one, then the right one, with nothing else changed. */
+    @Test
+    fun passphraseTest() {
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        val session = demo()
+        compose.setContent {
+            NuoTheme(dark = dark) { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Server) }
+        }
+        val field = { compose.onNode(androidx.compose.ui.test.hasSetTextAction()) }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_500)
+            save("passphrase_${theme}_closed")
+            compose.onNodeWithText("Test your passphrase").performClick()
+            advance(1_500)
+            save("passphrase_${theme}_open")
+            field().performTextInput("four random words")
+            advance(300)
+            compose.onNodeWithText("Check").performClick()
+            advance(300)
+            save("passphrase_${theme}_checking")
+            advance(1_500)
+            compose.onNodeWithText("That's not it").assertExists()
+            // The taps' ripples fade in real time, on neither test clock.
+            Thread.sleep(1_000)
+            advance(100)
+            save("passphrase_${theme}_wrong")
+            field().performTextReplacement(com.alayshoo.nuo.server.Session.DemoPassphrase)
+            advance(300)
+            compose.onNodeWithText("That's not it").assertDoesNotExist()
+            compose.onNodeWithText("Check").performClick()
+            advance(2_500)
+            compose.onNodeWithText("That's your passphrase").assertExists()
+            save("passphrase_${theme}_right")
+            compose.onNodeWithText("Done").performClick()
+            advance(1_500)
+            compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
+            org.junit.Assert.assertEquals(com.alayshoo.nuo.server.Phase.Ready, session.phase)
         }
     }
 

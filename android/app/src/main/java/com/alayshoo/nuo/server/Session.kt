@@ -51,6 +51,14 @@ sealed interface ModelsState {
     data class Failed(val message: String) : ModelsState
 }
 
+/** How a passphrase typed only to see if it's remembered compares with the real one. */
+sealed interface PassphraseCheck {
+    data object Right : PassphraseCheck
+    data object Wrong : PassphraseCheck
+    /** It couldn't be compared, so this says nothing about the passphrase. */
+    data class Failed(val message: String) : PassphraseCheck
+}
+
 /** The Finance tab's data. */
 sealed interface FinanceState {
     data object Loading : FinanceState
@@ -280,6 +288,38 @@ class Session(
             } catch (e: Exception) {
                 throw IllegalStateException("Locked on this phone, but the server couldn't be reached to lock it there.")
             }
+        }
+    }
+
+    /**
+     * Whether [passphrase] is the one this server was set up with. Only a check:
+     * the key it makes is compared here, on the phone, with the one that opened
+     * the app. The server is asked only for its salt and costs, so a wrong try is
+     * never counted, and nothing is locked, signed out or kept.
+     */
+    suspend fun checkPassphrase(passphrase: String): PassphraseCheck {
+        if (demoMode) {
+            kotlinx.coroutines.delay(600)
+            return if (passphrase == DemoPassphrase) PassphraseCheck.Right else PassphraseCheck.Wrong
+        }
+        // A copy: a lock meanwhile wipes the original.
+        val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
+        return try {
+            val params = ServerApi(address).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
+            withContext(Dispatchers.Default) {
+                val typed = params.masterKey(passphrase, argon2)
+                val same = java.security.MessageDigest.isEqual(typed, real)
+                typed.fill(0)
+                if (same) PassphraseCheck.Right else PassphraseCheck.Wrong
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Unreachable) {
+            PassphraseCheck.Failed("Couldn't reach the server, which the check needs. Make sure Tailscale is on, then try again.")
+        } catch (e: Exception) {
+            PassphraseCheck.Failed(describe(e))
+        } finally {
+            real.fill(0)
         }
     }
 
@@ -1064,6 +1104,8 @@ class Session(
 
     companion object {
         const val MinPassphrase = 12
+        /** The passphrase a [demo] session takes as the right one. */
+        const val DemoPassphrase = "four random words here"
         /** How long after the last change made here the ledger is fetched again. */
         private const val ResyncAfterMs = 3_000L
 

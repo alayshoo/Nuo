@@ -36,6 +36,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import com.alayshoo.nuo.server.PassphraseCheck
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -359,6 +376,7 @@ private fun ServerPage(session: Session) {
                     "Lock now", "Locks every vault on the server. Your fingerprint opens them again.",
                     leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() },
                 )
+                PassphraseTest(session::checkPassphrase)
             }
         }
         item { Section("This phone") }
@@ -371,6 +389,113 @@ private fun ServerPage(session: Session) {
                     onClick = { if (forgetting) session.forget() else forgetting = true },
                 )
             }
+        }
+    }
+}
+
+/**
+ * A row that opens to a field for the passphrase, to see if it's still
+ * remembered. Only a check: right or wrong, nothing else happens.
+ */
+@Composable
+private fun PassphraseTest(check: suspend (String) -> PassphraseCheck) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val focus = remember { FocusRequester() }
+    var open by remember { mutableStateOf(false) }
+    // Plain remember: a passphrase never goes into saved instance state.
+    var typed by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf<Job?>(null) }
+    var result by remember { mutableStateOf<PassphraseCheck?>(null) }
+
+    fun toggle() {
+        checking?.cancel()
+        checking = null
+        typed = ""
+        result = null
+        open = !open
+    }
+    fun test() {
+        if (typed.isEmpty() || checking != null) return
+        result = null
+        checking = scope.launch {
+            val r = check(typed)
+            result = r
+            checking = null
+            if (r == PassphraseCheck.Right) {
+                typed = ""
+                keyboard?.hide()
+                focusManager.clearFocus()
+            }
+        }
+    }
+
+    Line(
+        "Test your passphrase", "See if you still remember it",
+        leading = { IconBadge(R.drawable.ic_key) },
+        onClick = ::toggle, onClickLabel = if (open) "Close the test" else "Open the test",
+    )
+    AnimatedVisibility(
+        open,
+        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)) {
+            if (result == PassphraseCheck.Right) {
+                PassphraseResult(R.drawable.ic_check, "That's your passphrase", "You still remember it.", good = true)
+                Spacer(Modifier.height(12.dp))
+                NuoButton("Done", onClick = ::toggle)
+            } else {
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                NuoField(
+                    // Held still while checking, rather than disabled: that would drop the focus and the keyboard.
+                    typed, { if (checking == null) { typed = it; result = null } }, "Passphrase",
+                    modifier = Modifier.focusRequester(focus),
+                    keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    actions = KeyboardActions(onDone = { test() }),
+                    secret = true, background = colors.surfaceContainer,
+                )
+                Spacer(Modifier.height(12.dp))
+                when (val r = result) {
+                    PassphraseCheck.Wrong -> PassphraseResult(R.drawable.ic_close, "That's not it", "Nothing has changed. Try as often as you like.", good = false)
+                    is PassphraseCheck.Failed -> PassphraseResult(R.drawable.ic_warning, "Couldn't check", r.message, good = false)
+                    else -> Text(
+                        "Just a check: right or wrong, nothing gets locked, changed or saved.",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                NuoButton(if (checking != null) "Checking…" else "Check", onClick = ::test, enabled = typed.isNotEmpty() && checking == null)
+            }
+        }
+    }
+}
+
+/** What the passphrase test found, read out by TalkBack as it appears. */
+@Composable
+private fun PassphraseResult(icon: Int, title: String, body: String, good: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(if (good) colors.primary else colors.surfaceContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(icon), null, tint = if (good) colors.onPrimary else colors.onSecondaryContainer, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
         }
     }
 }
