@@ -117,13 +117,30 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
                 occurrence: o.start.clone(),
                 minutes: m,
                 title: o.title.clone(),
-                body: body(m, o.task, start, end, here, o.place.as_deref()),
+                body: body(
+                    lead(m, fire_at, starts_at, now),
+                    o.task,
+                    start,
+                    end,
+                    here,
+                    o.place.as_deref(),
+                ),
                 day: calendar::fmt_day(start.date()),
                 fire_at,
             });
         }
     }
     Ok(out)
+}
+
+/// How long before the start the reminder says it is: its own minutes, or,
+/// sent late (the server was busy, or the event was just added), the time
+/// actually left.
+fn lead(minutes: i64, fire_at: i64, starts_at: i64, now: i64) -> i64 {
+    if now - fire_at <= 60_000 {
+        return minutes;
+    }
+    ((starts_at - now) as f64 / 60_000.0).round().max(0.0) as i64
 }
 
 /// A local time in `home`, in ms; one skipped by a change of clocks is read an hour on.
@@ -302,6 +319,11 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].key.queue, crate::push::Queue::Calendar);
         assert!(p[0].data.contains(&("calendar_day", "2026-03-10".into())));
+        let behind = due(&cal, home, at(home, "2026-03-10T13:40")).unwrap();
+        assert_eq!(
+            behind[0].body, "In 20 minutes · 14:00–15:00 · Rua Augusta",
+            "the time actually left"
+        );
         let late = at(home, "2026-03-10T13:50");
         assert!(
             due(&cal, home, late).unwrap().is_empty(),

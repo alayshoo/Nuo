@@ -4358,7 +4358,11 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
     assert_eq!(m["token"], "phone-1");
     assert_eq!(m["notification"]["title"], "Dentist");
     let body = m["notification"]["body"].as_str().unwrap();
-    assert!(body.starts_with("In 10 minutes · "), "{body}");
+    // Five minutes away: it says so, not the ten it was set for.
+    assert!(
+        body.starts_with("In 5 minutes · ") || body.starts_with("In 4 minutes · "),
+        "{body}"
+    );
     assert_eq!(m["data"]["kind"], "calendar");
     assert_eq!(
         m["data"]["calendar_day"],
