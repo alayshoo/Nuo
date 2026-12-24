@@ -10,6 +10,7 @@ import com.alayshoo.nuo.ui.calendar.CalendarActions
 import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.calendar.HolidayCountry
+import com.alayshoo.nuo.ui.calendar.IcsImport
 import com.alayshoo.nuo.ui.calendar.PickedIcs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -98,6 +99,9 @@ class CalendarStore(
 
     /** Opens the phone's file picker; set by the screen, which has one. */
     var chooser: ((PickedIcs?) -> Unit) -> Unit = { it(null) }
+
+    /** An .ics file another app opened, while its import page is up: here, so a rotation loses none of it. */
+    var openedIcs: IcsImport? by mutableStateOf(null)
 
     private var today: LocalDate? = null
     private var range: ClosedRange<LocalDate>? = null
@@ -230,6 +234,7 @@ class CalendarStore(
 
     /** Forgets everything, as when the app locks. */
     fun reset() {
+        openedIcs = null
         generation++
         fetch?.cancel()
         events = emptyList()
