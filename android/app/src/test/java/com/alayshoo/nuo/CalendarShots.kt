@@ -733,16 +733,32 @@ class CalendarShots {
             org.junit.Assert.assertEquals("$v, swiped $swiped", today, focus)
         }
 
-        // An event saved in the week, then Today, then the day.
-        view = com.alayshoo.nuo.ui.calendar.CalendarView.Week
+        // An event saved in the week, or in three days, then Today, then the day.
+        for (v in listOf(com.alayshoo.nuo.ui.calendar.CalendarView.Week, com.alayshoo.nuo.ui.calendar.CalendarView.ThreeDays)) {
+            view = v
+            advance(2_000)
+            compose.onNode(hasText("Sprint planning") and hasAnyAncestor(hasTestTag("grid"))).performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            button("Save").performClick()
+            advance(2_000)
+            org.junit.Assert.assertEquals("$v", thursday, focus)
+            tapToday()
+            view = com.alayshoo.nuo.ui.calendar.CalendarView.Day
+            advance(2_000)
+            org.junit.Assert.assertEquals("$v", today, focus)
+        }
+
+        // Nothing planned after today: the agenda can't bring it to the top, but is on it all the same.
+        events = (1L..12L).map { com.alayshoo.nuo.ui.calendar.CalEvent(500 + it, "Past $it", today.minusDays(it * 2).atTime(10, 0), today.minusDays(it * 2).atTime(11, 0)) }
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda
         advance(2_000)
-        compose.onNode(hasText("Sprint planning") and hasAnyAncestor(hasTestTag("grid"))).performClick()
+        org.junit.Assert.assertEquals(today, focus)
+        // Scrolled by hand, it's on what is in view again.
+        compose.onNodeWithTag("agenda").performTouchInput { swipeDown(startY = top + 500f, endY = bottom * 0.85f, durationMillis = 600) }
         advance(1_500)
-        compose.onNodeWithContentDescription("Edit").performClick()
-        advance(1_500)
-        button("Save").performClick()
-        advance(2_000)
-        org.junit.Assert.assertEquals(thursday, focus)
+        org.junit.Assert.assertTrue("$focus", focus < today)
         tapToday()
         view = com.alayshoo.nuo.ui.calendar.CalendarView.Day
         advance(2_000)

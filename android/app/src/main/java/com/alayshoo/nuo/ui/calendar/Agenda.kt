@@ -54,7 +54,8 @@ private sealed interface AgendaRow {
     val date: LocalDate
     val key: String
     data class Month(override val date: LocalDate) : AgendaRow { override val key get() = "m-$date" }
-    data class Day(override val date: LocalDate, val events: List<CalEvent>) : AgendaRow { override val key get() = "d-$date" }
+    data class Day(override val date: LocalDate, val events: List<CalEvent>) : AgendaRow { override val key get() = dayKey(date) }
+    companion object { fun dayKey(day: LocalDate) = "d-$day" }
 }
 
 /** How far back and ahead the list reaches from where it opens. */
@@ -119,7 +120,11 @@ internal fun AgendaView(
         snapshotFlow { list.isScrollInProgress && !gliding && (list.canScrollForward || list.canScrollBackward) }.collect { byHand -> if (byHand) held = null }
     }
     LaunchedEffect(list, rows) {
-        snapshotFlow { list.firstVisibleItemIndex }.collect { i -> rows.drop(i).firstOrNull { it is AgendaRow.Day }?.let { onFocus(it.date) } }
+        snapshotFlow {
+            // The day it's held on, even when too little comes after it to bring it to the top; else the first in view.
+            held?.takeIf { d -> list.layoutInfo.visibleItemsInfo.any { it.key == AgendaRow.dayKey(d) } }
+                ?: rows.drop(list.firstVisibleItemIndex).firstOrNull { it is AgendaRow.Day }?.date
+        }.collect { day -> day?.let(onFocus) }
     }
     val seen = remember { jumps }
     LaunchedEffect(jumps) {
