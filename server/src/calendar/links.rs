@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::ics::{self, Item};
 use super::{Calendar, CalendarError, Event, holidays};
 use crate::vault::{Domain, VaultError, Vaults};
+use crate::web_fetch::public;
 
 /// How often a link is fetched.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(3600);
@@ -252,6 +253,51 @@ pub fn fetchable(url: &str) -> Result<String, CalendarError> {
     Ok(fixed)
 }
 
+/// A link led somewhere only this server can reach.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the address leads to a private network or this server: if it's yours, use its IP address \
+     instead of its name"
+)]
+struct Private;
+
+/// Looks names up, refusing those that lead to anything but the public
+/// internet: whoever runs a link's host could point its name at this server
+/// or its network. The connection goes to the addresses checked here.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if found.iter().any(|a| !public(a.ip())) {
+                return Err(Private.into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Up to five redirects, never to a private IP address other than the
+/// link's own (names are checked by [`PublicOnly`], but IP addresses aren't looked up).
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|to| {
+        let private = match to.url().host() {
+            Some(url::Host::Ipv4(ip)) => !public(ip.into()),
+            Some(url::Host::Ipv6(ip)) => !public(ip.into()),
+            _ => false,
+        };
+        let from = to.previous().first();
+        if private && from.is_none_or(|f| f.origin() != to.url().origin()) {
+            to.error(Private)
+        } else if to.previous().len() > 5 {
+            to.error("too many redirects")
+        } else {
+            to.follow()
+        }
+    })
+}
+
 /// Fetches calendar links and keeps them current while the vault is open.
 pub struct Links {
     http: reqwest::Client,
@@ -295,7 +341,12 @@ impl Links {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
                 .connect_timeout(Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::limited(5))
+                .redirect(redirects())
+                .dns_resolver(PublicOnly)
+                // A proxy would look names up itself, unchecked.
+                .no_proxy()
+                // A link's address can work like a password: not for the host it redirects to.
+                .referer(false)
                 .user_agent("Nuo calendar")
                 .build()?,
             failed: Mutex::default(),
@@ -466,6 +517,13 @@ impl Links {
             req = req.header("If-None-Match", t);
         }
         let mut res = req.send().await.map_err(|e| {
+            let mut why: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+            while let Some(w) = why {
+                if let Some(p) = w.downcast_ref::<Private>() {
+                    return p.to_string();
+                }
+                why = w.source();
+            }
             if e.is_timeout() {
                 "the address took too long to answer".to_string()
             } else {
@@ -686,5 +744,83 @@ mod tests {
         .unwrap();
         assert_eq!(got.len(), 364);
         assert!(std::sync::Arc::ptr_eq(&got[0].exdates, &got[363].exdates));
+    }
+
+    /// Answers every request on this machine with `answer`, handing back what was asked.
+    async fn serve(answer: String) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 4096];
+                let n = s.read(&mut buf).await.unwrap();
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn links_dont_lead_to_this_server_or_its_network() {
+        let body = file("");
+        let (inside, mut asked) = serve(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let links = Links::new().unwrap();
+        // A name that leads here, as one could be made to after it was added.
+        let why = links
+            .fetch(&format!("http://localhost:{inside}/a.ics"), None)
+            .await
+            .unwrap_err();
+        assert!(why.contains("private network"), "{why}");
+        // A redirect here, by address or by name.
+        for host in ["127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]"] {
+            let (outside, _) = serve(format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{host}:{inside}/a.ics\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            let why = links
+                .fetch(&format!("http://127.0.0.1:{outside}/secret.ics"), None)
+                .await
+                .unwrap_err();
+            assert!(why.contains("private network"), "{host}: {why}");
+        }
+        assert!(asked.try_recv().is_err());
+        // The user's own server, by the address they gave.
+        let (text, _) = links
+            .fetch(&format!("http://127.0.0.1:{inside}/a.ics"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, body);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_doesnt_pass_the_links_address_on() {
+        let (port, mut asked) = serve(
+            "HTTP/1.1 302 Found\r\nLocation: /next.ics\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        let links = Links::new().unwrap();
+        links
+            .fetch(&format!("http://127.0.0.1:{port}/secret.ics"), None)
+            .await
+            .unwrap_err();
+        let mut requests = Vec::new();
+        while let Ok(r) = asked.try_recv() {
+            requests.push(r);
+        }
+        // The first, and five redirects.
+        assert_eq!(requests.len(), 6);
+        assert!(requests[1..].iter().all(|r| !r.contains("secret")));
     }
 }
