@@ -392,6 +392,24 @@ class ServerApi(address: String, var token: String? = null) {
         request("DELETE", "/v1/checks/$id")
     }
 
+    /** Nuo's own task list; with [closed], done and dropped ones too. */
+    suspend fun tasks(closed: Boolean): List<NuoTask> =
+        ChatJson.tasks(request("GET", "/v1/tasks" + if (closed) "?closed=true" else ""))
+
+    /** Changes a task of Nuo's, as the person: Nuo is told before its next turn. [nextStep] "" clears it. */
+    suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?): NuoTask =
+        ChatJson.task(
+            request(
+                "PATCH", "/v1/tasks/$id",
+                kotlinx.serialization.json.buildJsonObject {
+                    status?.let { put("status", JsonPrimitive(it)) }
+                    note?.let { put("note", JsonPrimitive(it)) }
+                    nextStep?.let { put("next_step", JsonPrimitive(it)) }
+                    title?.let { put("title", JsonPrimitive(it)) }
+                },
+            ),
+        )
+
     /** What checks wrote in conversation [id] is read now. */
     suspend fun markRead(id: Long, through: Long?) {
         request("POST", "/v1/conversations/$id/read" + (through?.let { "?through=$it" } ?: ""))

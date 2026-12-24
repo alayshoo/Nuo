@@ -247,9 +247,9 @@ fun CalendarTab(
                 title = monthName(focused) + if (focused.year != today.year) " ${focused.year}" else "",
                 onOpenMenu = onOpenMenu,
                 actions = {
-                    TodayButton(today) { jumps++ }
-                    Spacer(Modifier.width(4.dp))
                     SyncBadge(sync, { if (sync == LedgerSync.Failed && syncProblem != null) explaining = true else onSync() })
+                    Spacer(Modifier.width(4.dp))
+                    TodayButton(today) { jumps++ }
                 },
             )
         }

@@ -154,7 +154,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
         }
         Err(e) => tracing::warn!(error = %e, "calendar links off: client could not start"),
     }
-    tokio::spawn(api::run_checks(state.clone()));
+    tokio::spawn(api::run_background(state.clone()));
     let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)
@@ -187,6 +187,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     check_tools::register(&mut tools);
     time_tool::register(&mut tools);
     nuo_server::agent::notify_tool::register(&mut tools);
+    nuo_server::agent::task_tools::register(&mut tools);
     skill_tools::register(&mut tools);
     match Sandbox::new(config.python.clone()) {
         Err(e) => tracing::warn!("run_python disabled: {e}"),

@@ -24,5 +24,6 @@ pub mod python;
 pub mod readonly;
 pub mod search;
 pub mod settings;
+pub mod tasks;
 pub mod user_skills;
 pub mod vault;

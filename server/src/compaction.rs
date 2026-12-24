@@ -408,6 +408,11 @@ pub fn finish(
         }
     }
     text.push_str(&proposals_section(&proposals));
+    // The main chat's task list, as it stands: its notes start from here.
+    let main = crate::chat::is_main(&tx, id)?;
+    if main && let Some(tasks) = crate::tasks::checkpoint_section(&tx)? {
+        text.push_str(&format!("\n\n{tasks}"));
+    }
     let system: Vec<&(String, String)> = cx
         .skills
         .iter()
@@ -467,13 +472,16 @@ pub fn finish(
 
     // The system prompt, rendered again: the instructions, the date and
     // the lists of memories and skills in it are current from here on.
-    let system_prompt = (cx.render)(&memories, &user_skills, crate::chat::is_main(&tx, id)?);
+    let system_prompt = (cx.render)(&memories, &user_skills, main);
 
     // What it knows now is what the new prompt and the checkpoint say,
     // plus what it read in the turns kept: notes from here on say what
     // changed since.
     let mut next = known.clone();
     next.date = cx.today.to_string();
+    if main {
+        next.task_note = crate::tasks::last_note_id(&tx)?;
+    }
     next.memories = memories
         .iter()
         .map(|m| {

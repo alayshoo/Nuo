@@ -118,6 +118,8 @@ class Shots {
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
+        "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
+        "thread", "thread_dark", "tasks_menu",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -336,6 +338,52 @@ class Shots {
         save("checks_badge")
     }
 
+    /** Nuo's tasks and threads: the hand-off and report in the main chat, the sidebar, a task, a thread. */
+    @Test
+    fun tasks() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val chats = com.alayshoo.nuo.server.DemoChats(orchestrator = true)
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(4_000)
+            save(if (theme == "light") "tasks_chat" else "tasks_chat_dark")
+        }
+        dark = false
+        advance(1_000)
+        compose.onNodeWithContentDescription("Nuo's side").performClick()
+        advance(2_000)
+        save("tasks_panel")
+        dark = true
+        advance(1_000)
+        save("tasks_panel_dark")
+        dark = false
+        compose.onNodeWithTag("tasks-closed").performClick()
+        advance(1_000)
+        save("tasks_closed")
+        compose.onNodeWithTag("task-1").performClick()
+        advance(1_500)
+        save("task_detail")
+        dark = true
+        advance(1_000)
+        save("task_detail_dark")
+        dark = false
+        // Its thread opens in the chat, saying whose it is.
+        compose.onNodeWithTag("task-thread").performScrollTo().performClick()
+        advance(3_000)
+        save("thread")
+        dark = true
+        advance(1_000)
+        save("thread_dark")
+        dark = false
+        // The person's menu keeps to their own chats.
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("tasks_menu")
+    }
+
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */
     @Test
     fun chat() {
@@ -441,7 +489,8 @@ class Shots {
             advance(500)
             compose.onNodeWithTag("copy-message").assertDoesNotExist()
             org.junit.Assert.assertEquals(question, clip())
-            org.junit.Assert.assertTrue(clipboard.primaryClipDescription!!.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
+            // Not marked sensitive: the system would hide it in its preview, like a password.
+            org.junit.Assert.assertNotEquals(true, clipboard.primaryClipDescription!!.extras?.getBoolean("android.content.extra.IS_SENSITIVE"))
             compose.onNodeWithContentDescription("Copy answer").performClick()
             advance(300)
             save("copy_${theme}_copied")

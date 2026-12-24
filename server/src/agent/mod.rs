@@ -21,6 +21,7 @@ pub mod read_file;
 pub mod search_tools;
 pub mod skill_tools;
 pub mod skills;
+pub mod task_tools;
 pub mod time_tool;
 pub mod title;
 pub mod tools;

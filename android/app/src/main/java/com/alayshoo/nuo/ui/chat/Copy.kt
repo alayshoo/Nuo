@@ -2,7 +2,6 @@ package com.alayshoo.nuo.ui.chat
 
 import android.content.ClipData
 import android.os.Build
-import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -37,7 +36,7 @@ import com.alayshoo.nuo.ui.components.NuoMenu
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Puts text on the phone's clipboard, marked private: chats hold health and money, so the system doesn't show it in its preview. */
+/** Puts text on the phone's clipboard, as ordinary text: the system shows it in its preview. */
 @Composable
 private fun rememberCopy(): (String) -> Unit {
     val clipboard = LocalClipboard.current
@@ -45,8 +44,6 @@ private fun rememberCopy(): (String) -> Unit {
     return remember(clipboard, scope) {
         { text ->
             val clip = ClipData.newPlainText("Nuo", text)
-            // ClipDescription.EXTRA_IS_SENSITIVE, by its value: the constant is newer than the oldest Android the app runs on.
-            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
             scope.launch { clipboard.setClipEntry(ClipEntry(clip)) }
         }
     }

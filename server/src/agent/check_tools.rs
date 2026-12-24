@@ -72,6 +72,7 @@ fn shown(c: &Check, zone: Zone, now: i64) -> serde_json::Value {
         "next": zone.show(c.due_at),
         "next_in": clock::ahead(now, c.due_at),
         "repeat": c.repeat,
+        "task_id": c.task_id,
     })
 }
 
@@ -82,6 +83,8 @@ struct ScheduleArgs {
     what: String,
     #[serde(default)]
     repeat: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_int")]
+    task_id: Option<i64>,
 }
 
 impl Tool for ScheduleCheck {
@@ -107,7 +110,8 @@ impl Tool for ScheduleCheck {
             "properties": {
                 "when": {"type": "string", "description": "Local date and time, YYYY-MM-DD HH:MM"},
                 "what": {"type": "string"},
-                "repeat": {"type": "string", "enum": ["daily", "weekly", "monthly"]}
+                "repeat": {"type": "string", "enum": ["daily", "weekly", "monthly"]},
+                "task_id": {"type": "integer", "description": "The task on your list it is for, if any."}
             },
             "required": ["when", "what"]
         })
@@ -131,7 +135,16 @@ impl Tool for ScheduleCheck {
             let conversation = ctx.conversation_id.ok_or_else(unavailable)?;
             let (zone, now) = (ctx.zone, now());
             let check = with_chat(ctx.vaults.clone(), move |c| {
-                checks::schedule(c, conversation, &a.when, &a.what, repeat, now, zone)
+                // One transaction: a check for a task that doesn't exist isn't kept.
+                let tx = c.unchecked_transaction()?;
+                let check =
+                    checks::schedule(&tx, conversation, &a.when, &a.what, repeat, now, zone)?;
+                let check = match a.task_id {
+                    Some(task) => checks::for_task(&tx, check.id, task)?,
+                    None => check,
+                };
+                tx.commit()?;
+                Ok(check)
             })
             .await?;
             Ok(json!({
