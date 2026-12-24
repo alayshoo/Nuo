@@ -131,9 +131,11 @@ fun ChatScreen(
     val compactions = chats.compactions
     val summarizing = chats.compactingHere
     val earlierCost = chats.earlierCostUsd
-    val turns = remember(exchanges, pendingHere, liveHere, landed, compactions, summarizing, earlierCost) {
-        turns(exchanges, pendingHere, liveHere, landed, modelName, compactions, summarizing, earlierCost)
+    // Only the answer being written changes with each word that streams in: the rest is worked out once.
+    val settled = remember(exchanges, pendingHere, landed, compactions, summarizing, earlierCost) {
+        turns(exchanges, pendingHere, null, landed, modelName, compactions, summarizing, earlierCost)
     }
+    val turns = remember(settled, liveHere) { withLive(settled, liveHere) }
 
     val list = rememberLazyListState()
     // A thread opens with a line saying whose it is: one item before the turns.
