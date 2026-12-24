@@ -287,6 +287,9 @@ impl Bench {
     }
 
     fn report(&self, name: &str, mut ms: Vec<f64>, answer: &[u8]) {
+        // JSON read back first, so the order of an object's fields doesn't matter.
+        let read = serde_json::from_slice::<Value>(answer).map(|v| v.to_string().into_bytes());
+        let answer = read.as_deref().unwrap_or(answer);
         ms.sort_by(f64::total_cmp);
         println!(
             "{name:<46} {:>9.3} ms  ({:.3} to {:.3})  {:>9} bytes  {}",
