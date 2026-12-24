@@ -55,12 +55,28 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
+    /// Internal: a web page's HTML on stdin, its text on stdout. The server
+    /// runs itself this way, with limits, to read pages (see `web_read`).
+    #[command(name = "html-to-text", hide = true)]
+    HtmlToText { url: String },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    hardening::harden_process();
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    // The page converter child: no runtime, no threads, so its memory
+    // limit is all the converter's (see `web_read`). It holds no keys.
+    if let Command::HtmlToText { url } = &cli.command {
+        nuo_server::agent::web_read::child_main(url)?;
+        return Ok(());
+    }
+    hardening::harden_process();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     // The server logs its activity; one-off commands only warnings.
     let default_level = if matches!(cli.command, Command::Serve) {
         "info"
@@ -78,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
             serve(config, auth).await
         }
         Command::ImportStrata { file, replace } => import_strata(&config, &file, replace),
+        Command::HtmlToText { .. } => unreachable!("handled before config"),
     }
 }
 
@@ -245,13 +262,23 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 max_results: agent_config.search_max_results,
             },
         )));
-        tools.register(Arc::new(ReadFile::new(
+        let reader = Arc::new(ReadFile::new(
             gateway.clone(),
             ReadConfig {
                 model: settings.reading_model_id().unwrap_or(&model).to_string(),
                 reasoning: settings.reading_reasoning.clone(),
             },
-        )));
+        ));
+        tools.register(reader.clone());
+        // Web pages: PDFs and pictures at a link are read like a sent file.
+        let web_read = nuo_server::agent::web_read::WebRead::new(
+            nuo_server::web_fetch::Fetcher::new(),
+            Some(reader),
+        );
+        // Pages are turned into text by this same binary, in a child with limits.
+        let web_read =
+            web_read.with_converter(nuo_server::agent::web_read::Converter::for_server());
+        tools.register(Arc::new(web_read));
         let agent = Agent::new(
             gateway,
             model,

@@ -28,3 +28,4 @@ pub mod settings;
 pub mod tasks;
 pub mod user_skills;
 pub mod vault;
+pub mod web_fetch;
