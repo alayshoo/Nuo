@@ -119,7 +119,7 @@ class ChatsTest {
         override fun forget(id: Long) { kept.remove(id) }
     }
 
-    /** A chat opens on what the phone kept; the server's takes over when it comes, and a message sent meanwhile stays. */
+    /** A chat opens on what the phone kept; the server's takes over when it comes, and nothing can be sent until then. */
     @Test
     fun aKeptChatShowsUntilTheServersComes() = runBlocking {
         val fake = Fake()
@@ -141,9 +141,13 @@ class ChatsTest {
         assertEquals(LedgerSync.Syncing, chats.sync)
         assertEquals(5L, chats.asOf)
         assertEquals(1, chats.opened)
-        assertTrue(chats.send("Four")); settle()
-        assertEquals(listOf("Two", "Three", "Four"), chats.exchanges.map { it.message })
+        assertFalse(chats.canSend)
+        assertFalse(chats.send("Four"))
+        assertFalse(chats.sendVoice(byteArrayOf(1)))
+        assertEquals(0, fake.chats)
         gate.complete(Unit); settle()
+        assertEquals(listOf("One", "Two", "Three"), chats.exchanges.map { it.message })
+        assertTrue(chats.send("Four")); settle()
         assertEquals(listOf("One", "Two", "Three", "Four"), chats.exchanges.map { it.message })
         assertEquals(LedgerSync.Synced, chats.sync)
         assertEquals(0.0, chats.earlierCostUsd, 0.0)
@@ -158,6 +162,11 @@ class ChatsTest {
         assertEquals(LedgerSync.Failed, chats.sync)
         assertNull(chats.openError)
         assertEquals(2, chats.exchanges.size)
+        assertFalse(chats.send("Five"))
+        // A new chat has nothing to sync first.
+        chats.newChat()
+        assertTrue(chats.canSend)
+        chats.open(1); settle()
         fail = null
         chats.refreshList(); settle()
         assertEquals(LedgerSync.Synced, chats.sync)

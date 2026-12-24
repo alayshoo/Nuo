@@ -319,8 +319,11 @@ class Chats(
     /** [live], if it belongs to the message being answered on screen. */
     val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
 
-    /** Whether a message can go now. */
-    val canSend: Boolean get() = !answering && !opening && openError == null
+    /** Whether a message can go now: only to a conversation that is as the server has it. */
+    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced
+
+    /** The conversation on screen may be behind the server's: a fetch is on its way, or the last one failed. */
+    val unsynced: Boolean get() = sync != LedgerSync.Synced
 
     /** Why a message can't go now, when the reason is somewhere else: Nuo is busy in another chat. */
     val busyElsewhere: Boolean get() = answering && pendingHere == null
@@ -403,7 +406,7 @@ class Chats(
         clear(id, known?.title, known?.taskId)
         opening = true
         sync = LedgerSync.Syncing
-        openJob = launch(::unsynced) {
+        openJob = launch(::fetchFailed) {
             showKept(id)
             arrived(backend.conversation(id))
         }
@@ -420,7 +423,7 @@ class Chats(
         clear(null)
         opening = true
         sync = LedgerSync.Syncing
-        openJob = launch(::unsynced) {
+        openJob = launch(::fetchFailed) {
             showKept(null)
             val c = backend.main()
             if (c == null) {
@@ -508,7 +511,7 @@ class Chats(
     }
 
     /** The conversation on screen couldn't be fetched: what the phone kept stays, with a warning; without it, the screen says why. */
-    private fun unsynced(e: Exception) {
+    private fun fetchFailed(e: Exception) {
         val gone = e is ServerError && e.code == "conversation_not_found"
         if (gone) openId?.let { keeper?.forget(it) }
         sync = LedgerSync.Failed
@@ -526,7 +529,7 @@ class Chats(
         if (opening || openError != null || sync == LedgerSync.Syncing) return
         openJob?.cancel()
         sync = LedgerSync.Syncing
-        openJob = launch(::unsynced) { arrived(backend.conversation(id)) }
+        openJob = launch(::fetchFailed) { arrived(backend.conversation(id)) }
     }
 
     /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
@@ -627,6 +630,8 @@ class Chats(
             launch { runCatching { found(p) } }
             return
         }
+        // Like any message, it waits for the conversation to be as the server has it.
+        if (unsynced) return resync()
         pending = null
         val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.

@@ -272,7 +272,8 @@ fun ChatScreen(
     }
     fun micProblem(): String? = when {
         dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
-        !chats.canSend -> "One message at a time: you can talk to Nuo once it has answered."
+        // Not for a sync on its way: the recording waits for it, with the arrow dimmed.
+        chats.answering -> "One message at a time: you can talk to Nuo once it has answered."
         else -> null
     }
     fun listen() {
@@ -450,7 +451,8 @@ fun ChatScreen(
                 Composer(
                     text = chats.draft,
                     onText = { chats.draft = it; attachProblem = null },
-                    // One message at a time: while Nuo answers, what is typed waits in the box, and the arrow looks it.
+                    // One message at a time, and only once the chat is synced: until then what is typed waits in the
+                    // box, and the arrow looks it.
                     canSend = chats.canSend,
                     onSend = {
                         sentEarly = chats.answering
@@ -468,6 +470,7 @@ fun ChatScreen(
                     onCancelVoice = { voice.cancel() },
                     onSendVoice = send@{
                         // Kept recording until it can go, so a busy moment doesn't throw it away.
+                        if (chats.unsynced && !chats.answering) return@send
                         if (!chats.canSend) {
                             attachProblem = "One message at a time: you can send this once Nuo is ready."
                             return@send

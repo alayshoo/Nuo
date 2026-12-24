@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -138,8 +139,18 @@ class ChatScrollShots {
         startKept()
         assertTrue(top("Answer 200.") != null)
         save("chat-sync-1-syncing")
+        // A message waits for the sync in the box, with the arrow dimmed.
+        val waiting = androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Not available yet")
+        type("Hello")
+        send(); advance(500)
+        compose.onNodeWithTag("send").assert(waiting)
+        assertNull(chats.pending)
+        assertEquals("Hello", chats.draft)
+        save("chat-sync-1-waiting")
         gate.complete(Unit)
         advance(1_000)
+        compose.onNodeWithTag("send").assert(waiting.not())
+        assertTrue(chats.canSend)
         assertTrue("the newest answer shows", top("Answer 201.") != null)
         save("chat-sync-2-synced")
     }
