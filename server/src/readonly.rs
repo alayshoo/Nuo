@@ -30,7 +30,7 @@ pub struct Limits {
     pub max_rows: usize,
     /// Longest string or blob a query may build, in bytes.
     pub max_value_bytes: i32,
-    /// Most text and blob bytes a whole result may hold.
+    /// Most bytes a whole result may take: its text and blobs, and each value itself.
     pub max_total_bytes: usize,
 }
 
@@ -153,11 +153,12 @@ fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError>
         let mut values = Vec::with_capacity(n);
         for i in 0..n {
             let v = row.get_ref(i).map_err(sql_error)?;
+            bytes += size_of::<Value>();
             if let ValueRef::Text(b) | ValueRef::Blob(b) = v {
                 bytes += b.len();
-                if bytes > limits.max_total_bytes {
-                    return Err(QueryError::TooLarge(limits.max_total_bytes));
-                }
+            }
+            if bytes > limits.max_total_bytes {
+                return Err(QueryError::TooLarge(limits.max_total_bytes));
             }
             values.push(match v {
                 ValueRef::Null => Value::Null,
@@ -270,6 +271,27 @@ mod tests {
 
     fn q(c: &mut Connection, sql: &str) -> Result<Rows, QueryError> {
         query(c, sql, Limits::default())
+    }
+
+    #[test]
+    fn wide_results_of_numbers_and_nulls_count_too() {
+        let mut c = Connection::open_in_memory().unwrap();
+        let limits = Limits {
+            max_total_bytes: 100_000,
+            ..Limits::default()
+        };
+        for cell in ["1", "NULL", "0.5"] {
+            let sql = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) \
+                 SELECT {} FROM n",
+                vec![cell; 1000].join(", ")
+            );
+            assert_eq!(
+                query(&mut c, &sql, limits).unwrap_err(),
+                QueryError::TooLarge(100_000),
+                "{cell}"
+            );
+        }
     }
 
     #[test]
