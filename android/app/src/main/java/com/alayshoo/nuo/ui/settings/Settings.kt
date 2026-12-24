@@ -257,12 +257,6 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
             }
         }
 
-        // A server from before push has nothing to set here.
-        if (settings?.pushSupported == true) {
-            item { Section("Notifications") }
-            item { FirebaseKeyCard(session, showsError = errorFor == KeyCard.Firebase, onSave = { errorFor = KeyCard.Firebase }) }
-        }
-
         // A server from before compaction has nothing to set here.
         if (settings?.compactionSupported == true) {
             item { Section("Long conversations") }
@@ -296,6 +290,12 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                     }
                 }
             }
+        }
+
+        // A server from before push has nothing to set here.
+        if (settings?.pushSupported == true) {
+            item { Section("Notifications") }
+            item { FirebaseKeyCard(session, showsError = errorFor == KeyCard.Firebase, onSave = { errorFor = KeyCard.Firebase }) }
         }
 
         item { Section("Server") }
@@ -418,6 +418,19 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { allowed = it }
+    // Allowed (or taken away) in the system's settings meanwhile: checked again on the way back.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        allowed = com.alayshoo.nuo.push.Push.allowed(context)
+        onPauseOrDispose {}
+    }
+    // A key just saved: Android 13 and later ask once whether Nuo may show notifications.
+    var justSaved by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(settings.firebaseProjectId) {
+        if (justSaved && settings.firebaseProjectId != null && !allowed && android.os.Build.VERSION.SDK_INT >= 33) {
+            ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        justSaved = false
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
@@ -432,6 +445,7 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
                 unreadable = "That file couldn't be read as a key file."
             } else {
                 unreadable = null
+                justSaved = true
                 session.saveSettings(mapOf("firebase_service_account" to text.trim()))
             }
         }
@@ -442,8 +456,8 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
                 settings.firebaseProjectId?.let {
                     if (allowed) "Notifications reach this phone with the app closed, through the Firebase project $it."
                     else "The server is set up to push through the Firebase project $it, but Android isn't letting Nuo show notifications yet."
-                } ?: ("Notifications reach this phone only while the app is open. To get them with it closed, " +
-                    "choose your Firebase service account key: Firebase console, Project settings, Service accounts, " +
+                } ?: ("Nuo can send you notifications (a check's result, a task's outcome) through Firebase. " +
+                    "Choose your Firebase service account key: Firebase console, Project settings, Service accounts, " +
                     "Generate new private key. It must be the project this app is set up with."),
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
             )

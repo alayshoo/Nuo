@@ -299,10 +299,15 @@ pub enum PushError {
     /// The phone's token is no longer valid: forget it.
     #[error("the device is no longer registered")]
     Gone,
-    /// The key, not the phone: refused, or for another project than the
-    /// app's. Nothing more is sent this round, and no phone is forgotten.
+    /// The key, not the phone: Firebase refused its access token. Nothing
+    /// more is sent this round, and no phone is forgotten.
     #[error("{0}")]
     Key(String),
+    /// The phone's token is another Firebase project's than the key's: a
+    /// phone left from another build of the app if the key reaches other
+    /// phones, or the wrong key if it reaches none.
+    #[error("the token is another Firebase project's")]
+    Mismatch,
     #[error("{0}")]
     Failed(String),
 }
@@ -463,13 +468,16 @@ impl Pusher {
             )));
         }
         if error_codes(&body).contains(&"SENDER_ID_MISMATCH") {
-            return Err(PushError::Key(
-                "the service account key is for another Firebase project than the app's".into(),
-            ));
+            return Err(PushError::Mismatch);
         }
         Err(PushError::Failed(format!(
             "Firebase answered {status}: {why}"
         )))
+    }
+
+    /// A round is going.
+    pub fn busy(&self) -> bool {
+        self.round.try_lock().is_err()
     }
 
     /// Push every notification still to push to every registered phone it
@@ -503,16 +511,18 @@ impl Pusher {
         if todo.iter().all(|(_, left)| left.is_empty()) {
             return 0;
         }
-        // One sign-in for the round; without it, every notification failed this time.
+        // One sign-in for the round. Without it nothing was sent: no try is
+        // counted, and the next round signs in again.
         let access = match self.access_token(&account).await {
-            Ok(a) => Some(a),
+            Ok(a) => a,
             Err(e) => {
                 tracing::warn!(error = %e, "push sign-in failed");
-                None
+                return 0;
             }
         };
         let mut sent = 0;
-        let mut gone: Vec<String> = Vec::new();
+        // Phones not to send to again this round: gone, or another project's.
+        let mut skip: Vec<String> = Vec::new();
         let mut stop = false;
         for (n, left) in todo {
             if left.is_empty() || stop {
@@ -520,30 +530,40 @@ impl Pusher {
             }
             let mut reached = Vec::new();
             let mut gone_now = Vec::new();
-            let mut failed = access.is_none();
-            if let Some(access) = &access {
-                for d in left.iter().filter(|d| !gone.contains(d)) {
-                    match self.send(&account, access, d, &n).await {
-                        Ok(()) => reached.push(d.clone()),
-                        Err(PushError::Gone) => gone_now.push(d.clone()),
-                        Err(PushError::Failed(why)) => {
-                            tracing::warn!(notification = n.id, why, "push failed");
-                            failed = true;
-                        }
-                        // Every send would fail the same way: the round stops here.
-                        Err(PushError::Key(why)) => {
-                            tracing::warn!(why, "push stopped");
-                            failed = true;
-                            stop = true;
-                            break;
-                        }
+            let mut failed = false;
+            let mut mismatched = Vec::new();
+            for d in left.iter().filter(|d| !skip.contains(d)) {
+                match self.send(&account, &access, d, &n).await {
+                    Ok(()) => reached.push(d.clone()),
+                    Err(PushError::Gone) => gone_now.push(d.clone()),
+                    Err(PushError::Mismatch) => mismatched.push(d.clone()),
+                    Err(PushError::Failed(why)) => {
+                        tracing::warn!(notification = n.id, why, "push failed");
+                        failed = true;
+                    }
+                    // Every send would fail the same way: the round stops here.
+                    Err(PushError::Key(why)) => {
+                        tracing::warn!(why, "push stopped");
+                        failed = true;
+                        stop = true;
+                        break;
                     }
                 }
+            }
+            if !mismatched.is_empty() {
+                if reached.is_empty() {
+                    // No phone takes this key: the key is likely the wrong
+                    // project's. Nothing is forgotten or counted; the round stops.
+                    tracing::warn!("push stopped: no phone takes the key's Firebase project");
+                    break;
+                }
+                // The key works for other phones: these are left from another build.
+                gone_now.extend(mismatched);
             }
             if !failed && !reached.is_empty() {
                 sent += 1;
             }
-            gone.extend(gone_now.iter().cloned());
+            skip.extend(gone_now.iter().cloned());
             let v = vaults.clone();
             let saved = tokio::task::spawn_blocking(move || {
                 v.with_conn(Domain::Chat, |c| {

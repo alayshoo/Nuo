@@ -2042,9 +2042,12 @@ pub async fn run_background(state: AppState) {
             drop(all);
         }
         run_due_checks(&state).await;
-        // Pushes that failed, tried again, without holding up the checks.
-        let (push, vaults) = (state.push.clone(), state.vaults.clone());
-        tokio::spawn(async move { push.flush(&vaults).await });
+        // Pushes that failed, tried again, without holding up the checks;
+        // not while a round (Firebase slow to answer) is still going.
+        if !state.push.busy() {
+            let (push, vaults) = (state.push.clone(), state.vaults.clone());
+            tokio::spawn(async move { push.flush(&vaults).await });
+        }
         let threads = state.clone();
         tokio::spawn(async move { run_threads(&threads).await });
         run_reports(&state).await;

@@ -45,6 +45,9 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** What a tap on the widget asked for, until the app is unlocked and has shown it. */
     var request by mutableStateOf<CalendarRequest?>(null)
 
+    /** The conversation a tapped notification came from, until the app is unlocked and has opened it. */
+    var openConversation by mutableStateOf<Long?>(null)
+
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
@@ -137,11 +140,19 @@ class MainActivity : FragmentActivity() {
         val session = model.session
         // A rotation, or opening from the recents list, comes back with the same intent, already answered.
         val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        if (!again) CalendarRequest.of(intent)?.let { model.request = it }
+        if (!again) {
+            CalendarRequest.of(intent)?.let { model.request = it }
+            conversationOf(intent)?.let { model.openConversation = it }
+        }
 
         setContent {
             NuoTheme {
-                ConnectFlow(session) { NuoShell(session, request = model.request, onRequestShown = { model.request = null }) }
+                ConnectFlow(session) {
+                    NuoShell(
+                        session, request = model.request, onRequestShown = { model.request = null },
+                        openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
+                    )
+                }
             }
         }
     }
@@ -149,7 +160,11 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         CalendarRequest.of(intent)?.let { model.request = it }
+        conversationOf(intent)?.let { model.openConversation = it }
     }
+
+    /** A tapped notification's conversation: its push's data, which Android puts in the intent's extras. */
+    private fun conversationOf(intent: Intent?): Long? = intent?.getStringExtra("conversation_id")?.toLongOrNull()
 
     override fun onStart() {
         super.onStart()

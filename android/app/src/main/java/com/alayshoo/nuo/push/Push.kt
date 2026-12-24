@@ -45,13 +45,18 @@ object Push {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** This phone's FCM token; null where Firebase can't give one (no Play services, offline). */
-    suspend fun token(): String? = runCatching {
+    suspend fun token(): String? = try {
         suspendCancellableCoroutine { done ->
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 done.resume(if (task.isSuccessful) task.result else null)
             }
         }
-    }.getOrNull()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Firebase not set up on this phone (no Play services): no pushes.
+        null
+    }
 
     /** Shows a notification while the app is open (with it closed, Android does). */
     fun show(context: Context, id: Long, title: String, body: String?, conversationId: String?) {
