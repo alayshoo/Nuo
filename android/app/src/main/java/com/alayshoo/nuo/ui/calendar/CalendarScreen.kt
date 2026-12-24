@@ -288,7 +288,15 @@ fun CalendarTab(
         EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
-            onSave = { e, was -> onSave(e, was); draft = null; editing = null; focus = e.local(home).firstDay.toEpochDay(); anchor = focus },
+            onSave = { e, was ->
+                onSave(e, was)
+                val day = e.local(home).firstDay
+                // A new event is shown where it landed. A changed one leaves the views where they were: only the
+                // grids and the month follow it, and only to another day; the agenda keeps its place in the list.
+                val stay = editing?.let { view == CalendarView.Agenda || it.firstDay == day } ?: false
+                draft = null; editing = null
+                if (!stay) { focus = day.toEpochDay(); anchor = focus }
+            },
             onDismiss = { draft = null; editing = null },
             editing = editing,
             onDelete = { onDelete(it); draft = null; editing = null },

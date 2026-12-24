@@ -464,6 +464,46 @@ class CalendarShots {
         save("light_28_link_event")
     }
 
+    /** Saving a changed event leaves the agenda where it was, also when the event moved to another day. */
+    @Test
+    fun agendaKeepsItsPlace() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        advance(1_500)
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 500f, durationMillis = 600) }
+        advance(1_500)
+        fun top(title: String) = compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("agenda"))).fetchSemanticsNode().positionInRoot.y
+        fun edit(title: String, change: () -> Unit) {
+            compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("agenda"))).performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            change()
+            advance(500)
+            button("Save").performClick()
+            advance(2_500)
+        }
+        val before = top("Yoga")
+        edit("Yoga") { compose.onNodeWithTag("event-title").performTextReplacement("Pilates") }
+        org.junit.Assert.assertEquals(before, top("Pilates"), 1f)
+
+        // To the 18th, further down: what was above it hasn't moved.
+        val above = top("Sprint planning")
+        edit("Pilates") {
+            inForm("Thursday, 17 December 2026").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Friday, 18 December 2026").performClick()
+            advance(1_500)
+            button("Done").performClick()
+            advance(1_000)
+        }
+        org.junit.Assert.assertEquals(above, top("Sprint planning"), 1f)
+    }
+
     /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
     @Test
     fun proposal() {
