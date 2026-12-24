@@ -3052,17 +3052,21 @@ async fn cal_import(
     let b = cal_body(body)?;
     let home = home_zone(&state).await?;
     let now = chrono::Utc::now().timestamp_millis();
+    // Read before the vault is taken, so a slow file doesn't hold it, and one
+    // that isn't a calendar leaves no empty one behind.
+    let text = b.text;
+    let parsed = tokio::task::spawn_blocking(move || crate::calendar::ics::parse(&text, home))
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
     calendar_db(&state, move |c| {
         let (id, made) = match b.calendar {
             Some(id) => (id, false),
             None => {
-                // Read first, so a file that isn't one leaves no empty calendar behind.
-                let parsed = crate::calendar::ics::parse(&b.text, home)
-                    .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
                 let name = b
                     .name
                     .filter(|n| !n.trim().is_empty())
-                    .or(parsed.name)
+                    .or(parsed.name.clone())
                     .unwrap_or_else(|| "Imported".into());
                 let name: String = name.chars().take(crate::calendar::MAX_NAME_CHARS).collect();
                 let n = crate::calendar::NewCalendar {
@@ -3072,7 +3076,7 @@ async fn cal_import(
                 (crate::calendar::create_calendar(c, n, now)?.id, true)
             }
         };
-        let stored = match crate::calendar::links::import(c, id, &b.text, home, now) {
+        let stored = match crate::calendar::links::import(c, id, parsed, now) {
             Ok(s) => s,
             Err(e) => {
                 if made {
