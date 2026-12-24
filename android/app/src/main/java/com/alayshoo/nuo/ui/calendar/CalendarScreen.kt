@@ -232,6 +232,8 @@ fun CalendarTab(
         if (request.add && draft == null) { editing = null; draft = today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
+    // The days of the event last saved, for the grids to slide to.
+    var follow by remember { mutableStateOf<Follow?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
@@ -273,6 +275,7 @@ fun CalendarTab(
                 else -> TimeGridView(
                     v.days, events, today, now, at, jumps, onFocus, onOpen,
                     onCreate = { draft = it },
+                    follow = follow,
                 )
             }
         }
@@ -288,7 +291,22 @@ fun CalendarTab(
         EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
         AddEventSheet(
             draft, today, home,
-            onSave = { e, was -> onSave(e, was); draft = null; editing = null; focus = e.local(home).firstDay.toEpochDay(); anchor = focus },
+            onSave = { e, was ->
+                onSave(e, was)
+                val at = e.local(home)
+                val day = at.firstDay
+                when {
+                    // The grids slide over to its day if it isn't on screen, keeping their hours and zoom.
+                    view.days > 0 -> follow = Follow(day, at.lastDay)
+                    // The agenda keeps its place in the list through a change.
+                    view == CalendarView.Agenda && editing != null -> {}
+                    // Already the month on screen.
+                    view == CalendarView.Month && java.time.YearMonth.from(day) == java.time.YearMonth.from(focused) -> focus = day.toEpochDay()
+                    // Opened afresh where it landed, even on the day it was last opened on.
+                    else -> { focus = day.toEpochDay(); anchor = focus; openings++ }
+                }
+                draft = null; editing = null
+            },
             onDismiss = { draft = null; editing = null },
             editing = editing,
             onDelete = { onDelete(it); draft = null; editing = null },
@@ -298,6 +316,9 @@ fun CalendarTab(
         SyncProblem(explaining && syncProblem != null && unsaved == null, syncProblem, asOf, onRetry = onSync, onDismiss = { explaining = false })
     }
 }
+
+/** An event's days, for the grids to bring into view: a new one each time, so the same days can be asked for again. */
+internal class Follow(val first: LocalDate, val last: LocalDate)
 
 /** Today's date in a small page outline: tap to come back to it. */
 @Composable

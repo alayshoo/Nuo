@@ -26,8 +26,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,12 +98,26 @@ internal fun AgendaView(
         }
         out
     }
-    // Opens on the anchor, with its month's name above it when it's the first day shown in that month.
-    val start = remember(rows) {
-        val i = rows.indexOfFirst { it is AgendaRow.Day && it.date >= anchor }.coerceAtLeast(0)
-        if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
+    // Where a day sits in the list, with its month's name above it when it's the first day shown in that month.
+    fun startOf(day: LocalDate): Int {
+        val i = rows.indexOfFirst { it is AgendaRow.Day && it.date >= day }.coerceAtLeast(0)
+        return if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
     }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = start)
+    // The day the list is held on: the one it opened on, or today after the button, until it's scrolled by hand.
+    // The events often come after the list has opened. On its own it would then stay on the row at its top, and
+    // when that's a month's name the days filled in under it push the day asked for out of view.
+    var held by rememberSaveable { mutableStateOf<LocalDate?>(anchor) }
+    var gliding by remember { mutableStateOf(false) }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = remember { startOf(anchor) })
+    val placed = remember(rows) { held?.let { startOf(it) } }
+    DisposableEffect(list, placed, rows) {
+        if (placed != null && held != null) list.requestScrollToItem(placed)
+        onDispose { }
+    }
+    LaunchedEffect(list) {
+        // A finger on a list too short to scroll moves nothing, so it doesn't count.
+        snapshotFlow { list.isScrollInProgress && !gliding && (list.canScrollForward || list.canScrollBackward) }.collect { byHand -> if (byHand) held = null }
+    }
     LaunchedEffect(list, rows) {
         snapshotFlow { list.firstVisibleItemIndex }.collect { i -> rows.drop(i).firstOrNull { it is AgendaRow.Day }?.let { onFocus(it.date) } }
     }
@@ -107,22 +126,28 @@ internal fun AgendaView(
         if (jumps == seen) return@LaunchedEffect
         val i = rows.indexOfFirst { it is AgendaRow.Day && it.date == today }
         if (i < 0) { onReanchor(today); return@LaunchedEffect }
-        val at = if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
-        val info = list.layoutInfo
-        val seenNow = info.visibleItemsInfo.firstOrNull { it.index == at }
-        if (seenNow != null) {
-            // In view: one glide straight there.
-            list.animateScrollBy(seenNow.offset.toFloat(), spring(stiffness = Spring.StiffnessMediumLow))
-        } else {
-            // Off screen, the rows between aren't measured, so a glide to it would hop from guess to guess.
-            // It starts a screen short of today instead, on the side it's coming from, and glides that known distance in one go.
-            val run = (info.viewportEndOffset - info.viewportStartOffset) * 0.8f
-            val fromBelow = list.firstVisibleItemIndex > at
-            list.scrollToItem(at, if (fromBelow) run.toInt() else 0)
-            if (!fromBelow) list.scrollBy(-run)
-            val start = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }
-            val left = start?.let { it.offset.toFloat() } ?: if (fromBelow) -run else run
-            list.animateScrollBy(left, spring(stiffness = Spring.StiffnessMediumLow))
+        val at = startOf(today)
+        held = today
+        gliding = true
+        try {
+            val info = list.layoutInfo
+            val seenNow = info.visibleItemsInfo.firstOrNull { it.index == at }
+            if (seenNow != null) {
+                // In view: one glide straight there.
+                list.animateScrollBy(seenNow.offset.toFloat(), spring(stiffness = Spring.StiffnessMediumLow))
+            } else {
+                // Off screen, the rows between aren't measured, so a glide to it would hop from guess to guess.
+                // It starts a screen short of today instead, on the side it's coming from, and glides that known distance in one go.
+                val run = (info.viewportEndOffset - info.viewportStartOffset) * 0.8f
+                val fromBelow = list.firstVisibleItemIndex > at
+                list.scrollToItem(at, if (fromBelow) run.toInt() else 0)
+                if (!fromBelow) list.scrollBy(-run)
+                val start = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }
+                val left = start?.let { it.offset.toFloat() } ?: if (fromBelow) -run else run
+                list.animateScrollBy(left, spring(stiffness = Spring.StiffnessMediumLow))
+            }
+        } finally {
+            gliding = false
         }
     }
     LazyColumn(

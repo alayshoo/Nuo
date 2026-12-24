@@ -197,11 +197,17 @@ private fun Shell(
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
     androidx.compose.runtime.LaunchedEffect(Unit) { if (session.settings == null) session.loadSettings() }
     // The clock ticks on the minute, so the now line moves and today turns over at midnight.
-    val calendarNow by androidx.compose.runtime.produceState(java.time.LocalDateTime.now(clock), clock) {
+    var calendarNow by remember(clock) { mutableStateOf(java.time.LocalDateTime.now(clock)) }
+    androidx.compose.runtime.LaunchedEffect(clock) {
         while (true) {
-            kotlinx.coroutines.delay(60_000L - value.second * 1_000L - value.nano / 1_000_000)
-            value = java.time.LocalDateTime.now(clock)
+            kotlinx.coroutines.delay(60_000L - calendarNow.second * 1_000L - calendarNow.nano / 1_000_000)
+            calendarNow = java.time.LocalDateTime.now(clock)
         }
+    }
+    // The wait stands still while the phone sleeps: read again on coming back, so the widget's today isn't yesterday.
+    androidx.lifecycle.compose.LifecycleResumeEffect(clock) {
+        calendarNow = java.time.LocalDateTime.now(clock)
+        onPauseOrDispose { }
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
