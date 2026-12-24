@@ -62,10 +62,4 @@ class ChartTurnTest {
         assertEquals("7.2 h", chartValue(7.2, "h"))
         assertEquals("−1,204", chartValue(-1204.0, null))
     }
-
-    @Test
-    fun readsACsvWithQuotedCells() {
-        val rows = csvRows("name,amount\n\"Smith, J\",12.5\r\n\"say \"\"hi\"\"\",3\n".toByteArray())
-        assertEquals(listOf(listOf("name", "amount"), listOf("Smith, J", "12.5"), listOf("say \"hi\"", "3")), rows)
-    }
 }

@@ -10,7 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,8 +41,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
@@ -57,29 +52,24 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /*
- * Files Nuo made: a picture shown as itself, a table as its first rows, and
- * anything else as its name. Tapped, a file opens in an app that reads it;
- * beside it, save puts a copy where the person picks and share hands it on.
+ * Files Nuo made: a picture shown as itself, anything else as its name (a
+ * table too: Nuo puts the rows worth reading into its answer). Tapped, a
+ * file opens in an app that reads it; beside it, save puts a copy where the
+ * person picks and share hands it on.
  */
 
 private val CardShape = RoundedCornerShape(24.dp)
-
-/** How many rows and columns of a table show before "and N more". */
-private const val PreviewRows = 5
-private const val PreviewColumns = 4
 
 /** One file Nuo made, as a card in its answer. */
 @Composable
 internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val table = isTable(file)
-    // A picture and a table need their bytes to show; anything else only when it's opened.
+    // A picture needs its bytes to show; anything else only when it's opened.
     val loaded by produceState<ByteArray?>(null, file.id, file.name) {
-        if (file.isImage || table) value = bytes(file)
+        if (file.isImage) value = bytes(file)
     }
     val image = remember(loaded) { if (file.isImage) loaded?.let { b -> decode(b)?.asImageBitmap() } else null }
-    val rows = remember(loaded) { if (table) loaded?.let { csvRows(it) } else null }
 
     fun withBytes(act: (ByteArray) -> Unit) {
         scope.launch {
@@ -98,7 +88,6 @@ internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
 
     when {
         image != null -> PictureCard(file, image, actions)
-        rows != null && rows.isNotEmpty() -> TableCard(file, rows, actions)
         else -> FileRow(file, actions)
     }
 }
@@ -122,68 +111,7 @@ private fun PictureCard(file: ChatFile, image: ImageBitmap, actions: FileActions
     }
 }
 
-/** A table: its name, then its first rows and columns, numbers to the right. */
-@Composable
-private fun TableCard(file: ChatFile, rows: List<List<String>>, actions: FileActions) {
-    val colors = MaterialTheme.colorScheme
-    val header = rows.first()
-    val body = rows.drop(1)
-    val columns = header.size.coerceAtMost(PreviewColumns)
-    val more = listOfNotNull(
-        (body.size - PreviewRows).takeIf { it > 0 }?.let { "$it more ${if (it == 1) "row" else "rows"}" },
-        (header.size - PreviewColumns).takeIf { it > 0 }?.let { "$it more ${if (it == 1) "column" else "columns"}" },
-    )
-    val count = "${body.size} ${if (body.size == 1) "row" else "rows"}"
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(CardShape)
-            .background(colors.surfaceContainer)
-            .clickable(onClickLabel = "Open", onClick = actions.open)
-            .testTag("nuo-file"),
-    ) {
-        Header(file, actions, subtitle = "CSV · $count · ${size(file.size)}", icon = R.drawable.ic_table)
-        // Numbers line up on the right, as in the chat's tables.
-        val numeric = (0 until columns).map { c -> body.take(PreviewRows).all { r -> r.getOrNull(c)?.let(::looksNumeric) ?: true } }
-        Column(
-            Modifier
-                .padding(horizontal = 12.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.surfaceContainerLowest)
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 4.dp),
-        ) {
-            @Composable
-            fun line(cells: List<String>, head: Boolean) {
-                Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    (0 until columns).forEach { c ->
-                        Text(
-                            cells.getOrElse(c) { "" },
-                            style = if (head) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.bodySmall,
-                            color = if (head) colors.onSurface else colors.onSecondaryContainer,
-                            textAlign = if (numeric[c] && c > 0) TextAlign.End else TextAlign.Start,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(if (c == 0) 96.dp else 78.dp).padding(horizontal = 6.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-            }
-            line(header, head = true)
-            body.take(PreviewRows).forEach { r ->
-                HorizontalDivider(Modifier.padding(horizontal = 12.dp), thickness = 1.dp, color = colors.outlineVariant.copy(alpha = 0.5f))
-                line(r, head = false)
-            }
-        }
-        Text(
-            if (more.isEmpty()) "Tap to open it in another app" else "And ${more.joinToString(" and ")}. Tap to open it all",
-            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 14.dp),
-        )
-    }
-}
-
-/** Any other file: its icon, name and size, tapped to open. */
+/** Any other file, tables included: its icon, name and size, tapped to open. */
 @Composable
 private fun FileRow(file: ChatFile, actions: FileActions) {
     val colors = MaterialTheme.colorScheme
@@ -195,7 +123,12 @@ private fun FileRow(file: ChatFile, actions: FileActions) {
             .clickable(onClickLabel = "Open", onClick = actions.open)
             .testTag("nuo-file"),
     ) {
-        Header(file, actions, subtitle = fileLine(file.name, file.mediaType, file.size), icon = if (file.mediaType.startsWith("image/")) R.drawable.ic_image else R.drawable.ic_file)
+        Header(file, actions, subtitle = fileLine(file.name, file.mediaType, file.size), icon = when {
+                file.mediaType.startsWith("image/") -> R.drawable.ic_image
+                isTable(file) -> R.drawable.ic_table
+                else -> R.drawable.ic_file
+            },
+        )
     }
 }
 
@@ -220,52 +153,9 @@ private fun Header(file: ChatFile, actions: FileActions, subtitle: String, icon:
     }
 }
 
-/** A table the card can show: a CSV, by its type or its name. */
+/** A table: a CSV, by its type or its name. */
 internal fun isTable(file: ChatFile) =
     file.mediaType == "text/csv" || file.mediaType == "text/comma-separated-values" || file.name.endsWith(".csv", ignoreCase = true)
-
-/** Whether a cell reads as a number or an amount: "412.60", "−€38", "18%", "1,204". */
-internal fun looksNumeric(cell: String): Boolean {
-    val t = cell.trim()
-    if (t.isEmpty()) return true
-    return Regex("""^[+\-−]?[€$£¥]?\s?[+\-−]?\d[\d,.\s]*(%|k|M)?$""").matches(t)
-}
-
-/**
- * A CSV's rows, the first being its header: commas between cells, quotes
- * around cells that hold commas, quotes or line breaks. Only the start of a
- * large file is read; a preview needs no more.
- */
-internal fun csvRows(bytes: ByteArray, maxRows: Int = 200): List<List<String>> {
-    val text = String(bytes, 0, bytes.size.coerceAtMost(256 * 1024), Charsets.UTF_8).removePrefix("\uFEFF")
-    val rows = mutableListOf<List<String>>()
-    var row = mutableListOf<String>()
-    val cell = StringBuilder()
-    var quoted = false
-    var i = 0
-    fun endCell() { row += cell.toString(); cell.clear() }
-    fun endRow() {
-        endCell()
-        if (row.any { it.isNotEmpty() }) rows += row
-        row = mutableListOf()
-    }
-    while (i < text.length && rows.size < maxRows) {
-        val c = text[i]
-        when {
-            quoted && c == '"' && text.getOrNull(i + 1) == '"' -> { cell.append('"'); i++ }
-            c == '"' && (quoted || cell.isEmpty()) -> quoted = !quoted
-            !quoted && c == ',' -> endCell()
-            !quoted && (c == '\n' || c == '\r') -> {
-                if (c == '\r' && text.getOrNull(i + 1) == '\n') i++
-                endRow()
-            }
-            else -> cell.append(c)
-        }
-        i++
-    }
-    if (rows.size < maxRows && (cell.isNotEmpty() || row.isNotEmpty())) endRow()
-    return rows
-}
 
 /**
  * A copy of [bytes] in the folder other apps may be handed, under the
