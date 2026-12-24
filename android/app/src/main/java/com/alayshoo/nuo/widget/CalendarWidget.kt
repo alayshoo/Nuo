@@ -5,9 +5,11 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import com.alayshoo.nuo.MainActivity
@@ -19,12 +21,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.concurrent.thread
 
-/** What a tap on the widget, or another app, asks for: a day, or a new event, filled in with [event] when there's one to add. */
-data class CalendarRequest(val day: LocalDate?, val add: Boolean, val event: EventFill? = null) {
+/** What a tap on the widget, or another app, asks for: a day; a new event, filled in with [event] when there's one to add; or an .ics [file] to import. */
+data class CalendarRequest(val day: LocalDate?, val add: Boolean, val event: EventFill? = null, val file: Uri? = null) {
     companion object {
         const val ExtraAsk = "com.alayshoo.nuo.CALENDAR"
         const val AskDay = "day"
         const val AskAdd = "add"
+        private const val AskFile = "file"
         const val ExtraDay = "day"
 
         fun of(intent: Intent?): CalendarRequest? = when (intent?.getStringExtra(ExtraAsk)) {
@@ -37,7 +40,19 @@ data class CalendarRequest(val day: LocalDate?, val add: Boolean, val event: Eve
                 val event = EventFill.of(intent, home)
                 CalendarRequest(event?.day(home), add = true, event)
             }
+            // Only what another app hands over, never a path. Empty when there's none to read, which the import page says.
+            AskFile -> CalendarRequest(null, add = false, file = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" } ?: Uri.EMPTY)
             else -> null
+        }
+
+        /**
+         * Opens the app to import an .ics [file]. It goes as clip data, which hands on the leave to read it
+         * while keeping the intent the icon's, as below.
+         */
+        fun intent(context: Context, file: Uri?): Intent = intent(context, AskFile).apply {
+            if (file?.scheme != "content") return@apply
+            clipData = ClipData.newRawUri(null, file)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         /**

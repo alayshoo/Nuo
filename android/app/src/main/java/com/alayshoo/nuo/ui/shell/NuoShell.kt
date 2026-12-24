@@ -225,21 +225,20 @@ private fun Shell(
     val pickContext = LocalContext.current
     var onPicked by remember { mutableStateOf<((com.alayshoo.nuo.ui.calendar.PickedIcs?) -> Unit)?>(null) }
     val icsPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        val picked = uri?.let { u ->
-            runCatching {
-                val name = pickContext.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "calendar.ics"
-                // The server takes up to 10 MB: a bigger file reads as one with no events, not a phone out of memory.
-                val bytes = pickContext.contentResolver.openInputStream(u)?.use { it.readUpTo(MaxIcsBytes + 1) } ?: ByteArray(0)
-                val text = if (bytes.size > MaxIcsBytes) "" else bytes.decodeToString()
-                com.alayshoo.nuo.ui.calendar.PickedIcs(name, text)
-            }.getOrNull()
-        }
-        onPicked?.invoke(picked); onPicked = null
+        onPicked?.invoke(uri?.let { readIcs(pickContext, it) }); onPicked = null
     }
     calendars.chooser = { done ->
         onPicked = done
         icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
+    }
+    // An .ics file from another app: read, then the calendars page opens on importing it. Read again after a rotation.
+    var icsUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var icsOpens by rememberSaveable { mutableIntStateOf(0) }
+    var openedIcs by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.OpenedIcs?>(null) }
+    androidx.compose.runtime.LaunchedEffect(icsUri, icsOpens) {
+        val uri = icsUri ?: return@LaunchedEffect
+        openedIcs = com.alayshoo.nuo.ui.calendar.OpenedIcs(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readIcs(pickContext, uri) })
+        calendarsOpen = true
     }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
@@ -343,6 +342,8 @@ private fun Shell(
         settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
         if (menuOpen) setMenu(false)
         current = Destination.Calendar
+        icsUri = asked.file
+        if (asked.file != null) { icsOpens++; onRequestShown() }
     }
 
     // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
@@ -572,7 +573,7 @@ private fun Shell(
                             asOf = calendars.asOf,
                             unsaved = calendars.unsaved,
                             onUnsavedRead = calendars::clearUnsaved,
-                            request = asked,
+                            request = asked?.takeIf { it.file == null },
                             onRequestShown = onRequestShown,
                         )
                     },
@@ -703,7 +704,7 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false },
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false; icsUri = null }, opened = openedIcs,
                         widgetHides = widgetHides,
                         onWidgetHides = { session.shared?.hideTitles = it; widgetHides = it; session.republish() })
                 }
@@ -797,7 +798,7 @@ private fun Shell(
                         onView = { calendarView = it; setMenu(false) },
                         calendars = calendarList,
                         onToggle = calendars::toggleHidden,
-                        onManage = { calendarsOpen = true; setMenu(false) },
+                        onManage = { openedIcs = null; calendarsOpen = true; setMenu(false) },
                         notice = calendars.notice,
                         modifier = drawerModifier,
                     )
@@ -887,6 +888,18 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
 
 /** The largest .ics file the server imports. */
 private const val MaxIcsBytes = 10 * 1024 * 1024
+
+/** An .ics file from the picker or another app; null when it can't be read. */
+private fun readIcs(context: android.content.Context, uri: android.net.Uri): com.alayshoo.nuo.ui.calendar.PickedIcs? = runCatching {
+    // Not every app that hands over a file will say its name.
+    val name = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull() ?: "calendar.ics"
+    // The server takes up to 10 MB: a bigger file reads as one with no events, not a phone out of memory.
+    val bytes = context.contentResolver.openInputStream(uri)!!.use { it.readUpTo(MaxIcsBytes + 1) }
+    com.alayshoo.nuo.ui.calendar.PickedIcs(name, if (bytes.size > MaxIcsBytes) "" else bytes.decodeToString())
+}.getOrNull()
 
 /** Up to [max] bytes of the stream (readNBytes needs Android 13). */
 private fun java.io.InputStream.readUpTo(max: Int): ByteArray {

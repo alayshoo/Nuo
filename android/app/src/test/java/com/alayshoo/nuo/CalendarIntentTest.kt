@@ -58,7 +58,10 @@ class CalendarIntentTest {
     fun androidOffersNuoForCalendars() {
         val epoch = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://com.android.calendar/time/1"), "time/epoch")
         val open = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
-        for (i in listOf(insert(), Intent(Intent.ACTION_INSERT).setType("vnd.android.cursor.item/event"), epoch, open)) {
+        val files = listOf("text/calendar", "text/x-vcalendar", "application/ics").flatMap {
+            listOf(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://mail/1"), it), Intent(Intent.ACTION_SEND).setType(it))
+        }
+        for (i in files + listOf(insert(), Intent(Intent.ACTION_INSERT).setType("vnd.android.cursor.item/event"), epoch, open)) {
             val names = app.packageManager.queryIntentActivities(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.name }
             assertEquals("$i", listOf(CalendarIntentActivity::class.java.name), names)
         }
@@ -89,6 +92,21 @@ class CalendarIntentTest {
         val uri = ContentUris.withAppendedId(CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build(), at)
         assertEquals(CalendarRequest(LocalDate.of(2027, 1, 5), add = false), CalendarRequest.of(passedOn(Intent(Intent.ACTION_VIEW, uri))))
         assertEquals(CalendarRequest(null, add = false), CalendarRequest.of(passedOn(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR))))
+    }
+
+    @Test
+    fun aFileIsPassedOnWithLeaveToReadIt() {
+        val uri = Uri.parse("content://mail/invite.ics")
+        val icon = app.packageManager.getLaunchIntentForPackage(app.packageName)!!
+        for (i in listOf(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/calendar"), Intent(Intent.ACTION_SEND).setType("text/calendar").putExtra(Intent.EXTRA_STREAM, uri))) {
+            val sent = passedOn(i)
+            assertTrue(icon.filterEquals(sent.cloneFilter().setPackage(icon.`package`)))
+            assertTrue(sent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            assertEquals(CalendarRequest(null, add = false, file = uri), CalendarRequest.of(sent))
+        }
+        // Not a path, which could be one of Nuo's own files.
+        for (i in listOf(Intent(Intent.ACTION_SEND).setType("text/calendar"), Intent(Intent.ACTION_SEND).setType("text/calendar").putExtra(Intent.EXTRA_STREAM, Uri.parse("file:///data/x"))))
+            assertEquals(CalendarRequest(null, add = false, file = Uri.EMPTY), CalendarRequest.of(passedOn(i)))
     }
 
     @Test
