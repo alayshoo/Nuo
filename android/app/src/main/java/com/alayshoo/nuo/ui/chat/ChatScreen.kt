@@ -358,6 +358,13 @@ fun ChatScreen(
                                         onProposal = onReview,
                                         onChecks = onChecks ?: {},
                                         onTask = onTask,
+                                        // Its questions take a tap while they are the last thing said.
+                                        choicesOpen = turn === lastTurn && !turn.working && turn.reply == null,
+                                        onChoice = {
+                                            chats.sendChoice(it).also { sent ->
+                                                if (!sent) attachProblem = "One message at a time: you can answer once Nuo is ready."
+                                            }
+                                        },
                                     )
                                     is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                                     is Turn.Summarizing -> SummarizingDivider()
@@ -523,13 +530,14 @@ private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = fa
             if (main) "Your chat with Nuo" else "What would you like to know?",
             style = MaterialTheme.typography.titleLarge, color = colors.onSurface, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (main) "One chat that goes on for good. Nuo keeps up with your days here and follows up on things. For a one-off question, start a side chat from the menu."
-            else "Nuo reads your finances on your server and works the numbers out there.",
-            style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 320.dp),
-        )
+        if (main) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "One chat that goes on for good. Nuo keeps up with your days here and follows up on things. For a one-off question, start a side chat from the menu.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 320.dp),
+            )
+        }
         Spacer(Modifier.height(24.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             (if (main) MainSuggestions else Suggestions).forEach { s ->
@@ -776,6 +784,8 @@ private fun NuoMessage(
     onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
     onChecks: () -> Unit = {},
     onTask: (Long?) -> Unit = {},
+    choicesOpen: Boolean = false,
+    onChoice: (String) -> Boolean = { false },
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -803,28 +813,42 @@ private fun NuoMessage(
             // Nothing to fade: the text is already gone when the answer empties.
             exit = ExitTransition.None,
         ) {
-            Markdown(turn.answer.orEmpty(), Modifier.revealDown(streaming = turn.working))
+            // The answer, cut where it places its charts; charts it doesn't place come after it.
+            val parts = remember(turn.answer, turn.charts) { answerParts(turn.answer.orEmpty(), turn.charts) }
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                parts.forEach { part ->
+                    when (part) {
+                        is AnswerPart.Text -> Markdown(part.text, Modifier.revealDown(streaming = turn.working))
+                        is AnswerPart.Chart -> ChartCard(part.chart)
+                    }
+                }
+            }
+        }
+        // A chart drawn before any words of the answer: it shows while the answer is written.
+        if (turn.answer == null && turn.charts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { turn.charts.forEach { ChartCard(it) } }
         }
         turn.files.forEach { f ->
             Spacer(Modifier.height(12.dp))
-            FileView(f, files)
+            NuoFile(f, files)
+        }
+        // Once the turn is done: while Nuo still writes, they aren't open yet.
+        if (turn.questions.isNotEmpty() && !turn.working) {
+            Spacer(Modifier.height(16.dp))
+            Choices(turn.key, turn.questions, turn.reply, choicesOpen, onChoice)
         }
         if (turn.note != null) {
             Spacer(Modifier.height(8.dp))
             Text(turn.note, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
         val copyable = turn.answer?.takeIf { it.isNotBlank() }
-        if (!turn.working && (copyable != null || turn.footer != null)) {
-            // The copy button's touch target brings its own space above and below.
-            if (copyable == null) Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!turn.working && (copyable != null || turn.details != null)) {
+            // The touch targets are wider than their icons, and bring their own space above and below;
+            // this lines the first icon itself up with the text above.
+            Row(Modifier.offset(x = -(48.dp - AnswerIcon) / 2)) {
                 if (copyable != null) CopyAnswer(copyable)
-                if (turn.footer != null) Text(
-                    turn.footer,
-                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    // Closes the gap the button leaves by sitting over to the left.
-                    modifier = Modifier.offset(x = if (copyable != null) (-20).dp else 0.dp).testTag("footer"),
-                )
+                // Pulled in a little, so the two icons sit together.
+                if (turn.details != null) AnswerDetailsButton(turn.details, Modifier.offset(x = if (copyable != null) (-10).dp else 0.dp))
             }
         }
         // Nuo lives under the latest answer: hopping while it works, idling after.
@@ -833,40 +857,6 @@ private fun NuoMessage(
             Spacer(Modifier.height(4.dp))
             val seed = ballSeed ?: remember { Random.nextLong() }
             NuoBall(mood, size = 36.dp, seed = seed)
-        }
-    }
-}
-
-/** A file Nuo made: a chart shown as itself, anything else as its name and size. */
-@Composable
-private fun FileView(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
-    val colors = MaterialTheme.colorScheme
-    if (file.isImage) {
-        val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.id) {
-            value = bytes(file)?.let { b -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decode(b)?.asImageBitmap() } }
-        }
-        val img = image
-        if (img != null) {
-            androidx.compose.foundation.Image(
-                img, contentDescription = "Image from Nuo: ${file.name}",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(img.width.toFloat() / img.height.coerceAtLeast(1))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(androidx.compose.ui.graphics.Color.White),
-            )
-            return
-        }
-    }
-    Row(
-        Modifier.clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainer).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_holdings), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(file.name, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(size(file.size), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
     }
 }
