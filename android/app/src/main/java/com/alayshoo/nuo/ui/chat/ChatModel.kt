@@ -180,6 +180,18 @@ fun turns(
 }
 
 /**
+ * [settled], the turns as they are before anything is streamed, with Nuo's
+ * work so far as [live] shows it. Every other turn stays the very same
+ * object, so a word streaming in costs nothing for the messages above it.
+ */
+internal fun withLive(settled: List<Turn>, live: Live?): List<Turn> {
+    if (live == null) return settled
+    val at = settled.indexOfLast { it is Turn.Nuo && it.working }
+    if (at < 0) return settled
+    return settled.toMutableList().also { it[at] = working(live, settled[at].key) }
+}
+
+/**
  * What the person said after the [i]th exchange: the next message they
  * wrote, or the one on its way. Nothing when Nuo spoke next on its own.
  */

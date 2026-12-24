@@ -133,7 +133,7 @@ internal fun answerParts(answer: String, charts: List<NuoChart>): List<AnswerPar
     var fence = false
     answer.lines().forEach { line ->
         if (line.trimStart().startsWith("```")) fence = !fence
-        val mark = if (fence) null else ChartMark.matchEntire(line)
+        val mark = if (fence || '[' !in line) null else ChartMark.matchEntire(line)
         if (mark == null) {
             text.append(line).append('\n')
             return@forEach

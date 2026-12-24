@@ -105,7 +105,7 @@ fun FinanceScreen(
     syncProblem: String? = null,
     ledgerAsOf: Long? = null,
 ) {
-    val data = remember(ledger, period) { Analytics(ledger, period) }
+    val data = ledger.analytics(period)
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var adding by rememberSaveable { mutableStateOf(false) }

@@ -165,7 +165,7 @@ fun WidgetBody(widget: Widget, range: Analytics, modifier: Modifier = Modifier) 
     val ledger = range.ledger
     // Set to last month, a widget reads last month whatever the dashboard's range.
     val pinned = widget.kind.lastMonth && widget.kind.canUseLastMonth
-    val data = if (pinned) remember(ledger) { Analytics(ledger, Period.LastMonth) } else range
+    val data = if (pinned) ledger.analytics(Period.LastMonth) else range
     val colors = MaterialTheme.colorScheme
     val guide = colors.onSurfaceVariant.copy(alpha = 0.25f)
     val small = widget.w == 1

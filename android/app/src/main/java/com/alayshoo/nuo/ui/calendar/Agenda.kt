@@ -88,8 +88,9 @@ internal fun AgendaView(
         var month: LocalDate? = null
         var d = anchor.minusDays(BackDays)
         val until = anchor.plusDays(AheadDays)
+        val days = events.byDay(d, until)
         while (d <= until) {
-            val on = events.on(d)
+            val on = days[d].orEmpty()
             if (on.isNotEmpty() || d == today || d == anchor) {
                 val m = d.withDayOfMonth(1)
                 if (m != month) { out += AgendaRow.Month(m); month = m }
