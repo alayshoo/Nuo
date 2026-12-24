@@ -10,6 +10,7 @@
 use chrono::NaiveDate;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
 /// Rows in one upload: the phone sends a year in a few batches.
@@ -99,17 +100,18 @@ pub struct Forgotten {
 }
 
 /// One row as kept, for the phone to rebuild what it read without reading it again.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize)]
 pub struct Kept {
     pub kind: String,
     pub key: String,
     pub date: String,
     pub digest: String,
-    pub data: serde_json::Value,
+    /// As stored: checked, but not built up only to be written out again.
+    pub data: Box<RawValue>,
 }
 
 /// Everything the server holds between two days, data and all.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize)]
 pub struct Rows {
     pub rows: Vec<Kept>,
 }
@@ -295,7 +297,7 @@ pub fn rows(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Rows, Heal
             date: r.get(2)?,
             digest: r.get(3)?,
             // Written by `store` from a JSON object: a row that no longer parses is left out, not fatal.
-            data: match serde_json::from_str(&data) {
+            data: match RawValue::from_string(data) {
                 Ok(v) => v,
                 Err(_) => continue,
             },
@@ -447,9 +449,18 @@ mod tests {
             parse_date("2026-12-01").unwrap(),
         )
         .unwrap();
-        assert_eq!(back.rows[0].data["value"].as_f64(), Some(7.234567891234567));
-        assert_eq!(back.rows[0].data["low"].as_f64(), Some(0.1));
-        assert_eq!(back.rows[0].data["high"].as_f64(), Some(1.0e-7));
+        // As the phone reads it: the answer's own text.
+        let back: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        let data = &back["rows"][0]["data"];
+        assert_eq!(data["value"].as_f64(), Some(7.234567891234567));
+        assert_eq!(data["low"].as_f64(), Some(0.1));
+        assert_eq!(data["high"].as_f64(), Some(1.0e-7));
+        // A row that no longer reads as JSON is left out, and nothing of it gets into the answer.
+        c.execute("UPDATE backup_row SET data = '{\"a\": 1}, {'", [])
+            .unwrap();
+        let day = parse_date("2026-12-01").unwrap();
+        assert!(rows(&c, day, day).unwrap().rows.is_empty());
     }
 
     #[test]
