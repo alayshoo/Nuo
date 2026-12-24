@@ -272,11 +272,12 @@ fun ChatScreen(
     }
     fun micProblem(): String? = when {
         dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
-        // Not for a sync on its way: the recording waits for it, with the arrow dimmed.
         chats.answering -> "One message at a time: you can talk to Nuo once it has answered."
         else -> null
     }
     fun listen() {
+        // Not until the chat is synced: the microphone is dimmed meanwhile.
+        if (chats.unsynced) return
         // Checked again: a message may have gone out while the permission was asked for.
         attachProblem = micProblem() ?: if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
     }
@@ -286,6 +287,7 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
+        if (chats.unsynced) return
         attachProblem = micProblem()
         if (attachProblem != null) return
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
@@ -467,6 +469,7 @@ fun ChatScreen(
                     onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
                     voice = voice,
                     onMic = ::mic,
+                    canDictate = !chats.unsynced,
                     onCancelVoice = { voice.cancel() },
                     onSendVoice = send@{
                         // Kept recording until it can go, so a busy moment doesn't throw it away.
