@@ -154,13 +154,16 @@ class ChatStreamBench {
         }
         Composer.setTracer(tracer)
         repeat(Words) { tell(TurnEvent.Text(1, words.next())); frame() }
+        val perWord = all; val app = composed.toMap()
+        repeat(Words) { frame() }
         fun List<Double>.said() = sorted().let { "median %.2f (%.2f to %.2f)".format(it[it.size / 2], it.first(), it.last()) }
         println("BENCH chat: $Turns stored turns, answer of ${chats.live!!.rounds.last().text.length} chars, $Batches batches of $Words words")
         println("BENCH frame with a word, ms: ${withWord.said()}")
         println("BENCH frame without one, ms: ${without.said()}")
         println("BENCH allocated per word, KB: ${bytes.said()}")
-        println("BENCH composables run per word: %.1f, of the app's own %.1f".format(all.toDouble() / Words, composed.values.sum().toDouble() / Words))
-        composed.entries.sortedByDescending { it.value }.take(8).forEach { println("BENCH   %.2f %s".format(it.value.toDouble() / Words, it.key)) }
+        println("BENCH composables run per word: %.1f, of the app's own %.1f".format(perWord.toDouble() / Words, app.values.sum().toDouble() / Words))
+        println("BENCH composables run per frame without a word: %.1f".format((all - perWord).toDouble() / Words))
+        app.entries.sortedByDescending { it.value }.take(8).forEach { println("BENCH   %.2f %s".format(it.value.toDouble() / Words, it.key)) }
     }
 
     private companion object {

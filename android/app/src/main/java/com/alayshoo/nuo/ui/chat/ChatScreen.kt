@@ -881,12 +881,13 @@ private fun Steps(turn: Turn.Nuo) {
     val colors = MaterialTheme.colorScheme
     val chevron by animateFloatAsState(if (open) 90f else 0f, motion.fastSpatialSpec(), label = "chevron")
 
-    // While working, the label breathes so it reads as "in progress".
+    // While working, the label breathes so it reads as "in progress". Read only as it is drawn: the row isn't
+    // composed again for each frame of it.
     val pulse = if (turn.working) {
         val t = rememberInfiniteTransition(label = "pulse")
-        t.animateFloat(1f, 0.45f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "alpha").value
+        t.animateFloat(1f, 0.45f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "alpha")
     } else {
-        1f
+        null
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -901,7 +902,7 @@ private fun Steps(turn: Turn.Nuo) {
                 text = summary(turn),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.graphicsLayer { alpha = pulse },
+                modifier = Modifier.graphicsLayer { alpha = pulse?.value ?: 1f },
             )
             if (turn.steps.isNotEmpty()) {
                 Spacer(Modifier.width(4.dp))
