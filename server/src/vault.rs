@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -154,6 +154,15 @@ struct Slot {
     unlocked: AtomicBool,
 }
 
+impl Slot {
+    /// The connection, once no one else is using it. Work that panicked with
+    /// it doesn't matter: its transaction rolled back as it unwound, and a
+    /// vault must stay usable, and above all lockable, afterwards.
+    fn hold(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl Vaults {
     pub fn new(data_dir: &Path) -> Self {
         Self {
@@ -190,7 +199,10 @@ impl Vaults {
         params: KdfParams,
     ) -> Result<(), VaultError> {
         // Two setups at once: one wins, the other sees it initialized.
-        let _one_at_a_time = self.unlocking.lock().unwrap();
+        let _one_at_a_time = self
+            .unlocking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if self.is_initialized() {
             return Err(VaultError::AlreadyInitialized);
         }
@@ -215,7 +227,10 @@ impl Vaults {
     /// vault yet (added in a later version) is created only after the secret
     /// has been checked. Blocking.
     pub fn unlock_all(&self, secret: Secret) -> Result<(), VaultError> {
-        let _one_at_a_time = self.unlocking.lock().unwrap();
+        let _one_at_a_time = self
+            .unlocking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let params = self.kdf_params()?;
         let master = match secret {
             Secret::Passphrase(p) => params.master_key(p)?,
@@ -291,7 +306,7 @@ impl Vaults {
         }
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         let slot = &self.open[&domain];
-        *slot.conn.lock().unwrap() = Some(conn);
+        *slot.hold() = Some(conn);
         slot.unlocked.store(true, Ordering::Release);
         Ok(())
     }
@@ -357,7 +372,7 @@ impl Vaults {
         restrict_file(&path)?;
 
         let slot = &self.open[&domain];
-        let mut held = slot.conn.lock().unwrap();
+        let mut held = slot.hold();
         if held.is_some() {
             // Another unlock got here first; keep its connection.
             return Ok(());
@@ -370,7 +385,7 @@ impl Vaults {
 
     pub fn lock(&self, domain: Domain) {
         let slot = &self.open[&domain];
-        let mut held = slot.conn.lock().unwrap();
+        let mut held = slot.hold();
         slot.unlocked.store(false, Ordering::Release);
         if held.take().is_some() {
             tracing::info!(domain = domain.as_str(), "vault locked");
@@ -389,7 +404,7 @@ impl Vaults {
         domain: Domain,
         f: impl FnOnce(&Connection) -> Result<R, rusqlite::Error>,
     ) -> Result<R, VaultError> {
-        let held = self.open[&domain].conn.lock().unwrap();
+        let held = self.open[&domain].hold();
         let conn = held.as_ref().ok_or(VaultError::Locked)?;
         Ok(f(conn)?)
     }
@@ -402,7 +417,7 @@ impl Vaults {
         domain: Domain,
         f: impl FnOnce(&mut Connection) -> Result<R, E>,
     ) -> Result<R, E> {
-        let mut held = self.open[&domain].conn.lock().unwrap();
+        let mut held = self.open[&domain].hold();
         let conn = held.as_mut().ok_or(VaultError::Locked)?;
         f(conn)
     }
@@ -413,7 +428,7 @@ impl Vaults {
         domain: Domain,
         f: impl FnOnce(&Connection) -> Result<R, E>,
     ) -> Result<R, E> {
-        let held = self.open[&domain].conn.lock().unwrap();
+        let held = self.open[&domain].hold();
         let conn = held.as_ref().ok_or(VaultError::Locked)?;
         f(conn)
     }
@@ -565,6 +580,31 @@ mod tests {
     /// `import-strata` opens the finance vault beside a running server: it
     /// must not migrate it, so a schema version other than this binary's
     /// is refused, and a wrong passphrase is the usual error.
+    #[test]
+    fn a_panic_leaves_the_vault_usable_and_lockable() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.unlock(Domain::Finance, &key(1), true).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            v.with_conn(Domain::Finance, |c| {
+                let tx = c.unchecked_transaction()?;
+                tx.execute("INSERT INTO meta (key, value) VALUES ('half', 'done')", [])?;
+                panic!("a bug");
+                #[allow(unreachable_code)]
+                Ok(())
+            })
+        }));
+        assert!(panicked.is_err());
+        let rows: i64 = v
+            .with_conn(Domain::Finance, |c| {
+                c.query_row("SELECT count(*) FROM meta", [], |r| r.get(0))
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+        v.lock_all();
+        assert_eq!(v.state(Domain::Finance), VaultState::Locked);
+    }
+
     #[test]
     fn opening_beside_the_server_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
