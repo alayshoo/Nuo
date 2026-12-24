@@ -247,7 +247,7 @@ private fun ProductLine(ledger: Ledger, p: Product, value: Double, onClick: () -
 private fun InstitutionPage(ledger: Ledger, id: Long, onProduct: (Long) -> Unit, onForm: (String) -> Unit) {
     val inst = ledger.institutions.firstOrNull { it.id == id } ?: return
     var period by rememberSaveable { mutableStateOf(Period.Year) }
-    val data = remember(ledger, period) { Analytics(ledger, period) }
+    val data = ledger.analytics(period)
     val now = remember(ledger) { ledger.valuator.valuesAt(ledger.today) }
     val classes = ledger.assetClasses.associateBy { it.id }
     val products = ledger.products.filter { it.institutionId == id }.sortedBy { it.archived }
@@ -287,7 +287,7 @@ private fun ProductPage(ledger: Ledger, id: Long, onForm: (String) -> Unit) {
     var period by rememberSaveable { mutableStateOf(Period.Year) }
     var allSnapshots by rememberSaveable { mutableStateOf(false) }
     var allTx by rememberSaveable { mutableStateOf(false) }
-    val data = remember(ledger, period) { Analytics(ledger, period) }
+    val data = ledger.analytics(period)
     val snapshots = remember(ledger, id) { ledger.snapshots.filter { it.productId == id }.sortedByDescending { it.date } }
     val txs = remember(ledger, id) { ledger.transactions.filter { it.productId == id }.sortedWith(compareByDescending<com.alayshoo.nuo.finance.Transaction> { it.date }.thenByDescending { it.id }) }
     val cls = ledger.assetClasses.firstOrNull { it.id == p.assetClassId }

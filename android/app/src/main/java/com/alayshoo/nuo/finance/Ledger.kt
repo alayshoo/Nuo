@@ -215,6 +215,14 @@ data class Ledger(
         Valuator(products, snapshots, transactions, products.filter { it.assetClassId in owed }.map { it.id }.toSet())
     }
 
+    private val analytics = HashMap<Period, Analytics>()
+
+    /**
+     * Every figure for one range, worked out as it is first asked for and kept with the ledger: coming back to
+     * the Finance tab or opening a widget doesn't start over. For the main thread, like the screens that ask.
+     */
+    fun analytics(period: Period): Analytics = analytics.getOrPut(period) { Analytics(this, period) }
+
     fun category(id: Long?): Category? = id?.let { categoryById[it] }
 
     /** The top-level category a category belongs to (itself, if it is top-level). */
