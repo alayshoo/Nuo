@@ -31,14 +31,23 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.alayshoo.nuo.server.Attachment
+import com.alayshoo.nuo.server.ChatBackend
+import com.alayshoo.nuo.server.ChatReply
 import com.alayshoo.nuo.server.Chats
+import com.alayshoo.nuo.server.Conversation
 import com.alayshoo.nuo.server.DemoChats
+import com.alayshoo.nuo.server.Exchange
+import com.alayshoo.nuo.server.ServerError
+import com.alayshoo.nuo.server.Stop
+import com.alayshoo.nuo.server.TurnEvent
 import com.alayshoo.nuo.ui.chat.ChatScreen
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -62,6 +71,26 @@ class ChatScrollShots {
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots").apply { mkdirs() }
     private val demo = DemoChats()
     private var keyboard by mutableStateOf(0)
+    private lateinit var chats: Chats
+
+    /** The demo, with a server's slowness, failures and messages of its own when a test asks for them. */
+    private val server = object : ChatBackend by demo {
+        var openDelay = 0L
+        var fail = false
+        var report: Exchange? = null
+
+        override suspend fun conversation(id: Long): Conversation {
+            delay(openDelay)
+            return demo.conversation(id).let { c -> report?.takeIf { id == 1L }?.let { c.copy(exchanges = c.exchanges + it) } ?: c }
+        }
+
+        override suspend fun conversations() = demo.conversations().map { if (it.id == 1L && report != null) it.copy(main = true, unread = 1) else it }
+
+        override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
+            if (fail) throw ServerError(500, "internal", null)
+            return demo.chatStream(conversationId, message, attachments, dictated, onEvent)
+        }
+    }
 
     private fun advance(ms: Long) {
         shadowOf(Looper.getMainLooper()).idle()
@@ -78,7 +107,7 @@ class ChatScrollShots {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
-            val chats = androidx.compose.runtime.remember { Chats(demo, scope) }
+            val chats = androidx.compose.runtime.remember { Chats(server, scope).also { this.chats = it } }
             androidx.compose.runtime.LaunchedEffect(Unit) { chats.open(1) }
             NuoTheme(dark = false) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(bottom = keyboard.dp)) { ChatScreen(chats, ballSeed = 7L) }
@@ -227,5 +256,137 @@ class ChatScrollShots {
         compose.onRoot().performTouchInput { click(Offset(box.center.x, box.top - 15f)) }
         advance(300)
         field.assertIsFocused()
+    }
+
+    /** Where [text] is over the next [frames], which must only ever take it up, and by no more than a glide does. */
+    private fun glides(text: String, frames: Int = 60): List<Float> {
+        val path = List(frames) { advance(16); top(text)!! }
+        path.zipWithNext { a, b ->
+            assertTrue("Went back from $a to $b: $path", b <= a + 1f)
+            assertTrue("Jumped from $a to $b: $path", a - b < 250f)
+        }
+        return path
+    }
+
+    /** A second message, after an answer too short to fill the screen, glides like the first. */
+    @Test
+    fun sendingAgain() {
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        val first = top(question)!!
+        hold()
+        type("And last year?")
+        send()
+        // The question before goes up and away, never down first.
+        repeat(6) { advance(16); assertTrue("Fell to ${top(question)}", top(question)!! <= first + 1f) }
+        assertTrue(glides("And last year?").last() < 300f)
+        finish()
+    }
+
+    /** Try again leaves the message where it is. */
+    @Test
+    fun tryingAgain() {
+        start()
+        server.fail = true
+        type(question)
+        send()
+        advance(2_000)
+        val sent = top(question)!!
+        assertTrue(sent < 300f)
+        server.fail = false
+        hold()
+        compose.onNodeWithText("Try again").performClick()
+        repeat(40) { advance(16); assertEquals(sent, top(question)!!, 1f) }
+        finish()
+    }
+
+    /** Back in a chat Nuo is still answering in, the question is at the top, not the chat's beginning. */
+    @Test
+    fun comingBackWhileNuoAnswers() {
+        start()
+        server.openDelay = 400
+        hold()
+        type(question)
+        send()
+        advance(1_500)
+        chats.open(20)
+        advance(2_000)
+        chats.open(1)
+        advance(2_000)
+        assertTrue("Not at the top: ${top(question)}", top(question)!! in 100f..300f)
+        finish()
+        assertTrue("Moved as the answer landed: ${top(question)}", top(question)!! in 100f..300f)
+    }
+
+    /** The keyboard going away after a message is sent leaves it at the top, all at once or sliding, and so does its return. */
+    @Test
+    fun keyboardGoingAfterSending() {
+        start()
+        keyboard = 300
+        advance(500)
+        hold()
+        type(question)
+        send()
+        advance(1_500)
+        val sent = top(question)!!
+        assertTrue(sent < 300f)
+        fun still() = assertEquals("Keyboard at $keyboard", sent, top(question)!!, 1f)
+        repeat(20) { keyboard -= 15; advance(16); still() }
+        repeat(20) { keyboard += 15; advance(16); still() }
+        keyboard = 0
+        repeat(10) { advance(16); still() }
+        finish()
+        still()
+    }
+
+    /** Nuo writing something of its own doesn't move a short answer being read. */
+    @Test
+    fun nuoWritesOnItsOwn() {
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        val sent = top(question)!!
+        server.report = Exchange(9_000, "", emptyList(), emptyList(), "The insurance quotes are in.", Stop.Done, emptyList(), 0.001, null, wake = "report")
+        chats.refreshList()
+        repeat(40) { advance(16); assertEquals(sent, top(question)!!, 1f) }
+        assertEquals("The report never arrived", 9_000L, chats.exchanges.last().turnId)
+        compose.onNodeWithTag("jump-to-latest").performClick()
+        advance(1_000)
+        assertTrue(top("The insurance quotes are in.")!! < composerTop())
+    }
+
+    /** A long dictated message, once its words are in, goes on to its end. */
+    @Test
+    fun dictatingALongMessage() {
+        start()
+        hold()
+        demo.heard = (1..400).joinToString(" ") { "word$it" }
+        chats.sendVoice(ByteArray(100))
+        advance(6_000)
+        assertTrue("The answer starts out of sight: ${top("Working on it")}", top("Working on it")!! in 300f..composerTop())
+        finish()
+    }
+
+    /** From many screens up in one long answer, the arrow's way down is at most about a screen. */
+    @Test
+    fun jumpingDownALongAnswer() {
+        start()
+        hold()
+        type(question)
+        send()
+        advance(1_000)
+        repeat(200) { pieces.trySend("Paragraph $it, with a few words of its own.\n\n") }
+        advance(2_000)
+        compose.onNodeWithTag("jump-to-latest").performClick()
+        advance(48)
+        val near = top(question)!!
+        advance(1_000)
+        assertTrue("Not a long way: $near", near < -2_000f)
+        assertTrue("Flew ${near - top(question)!!}", near - top(question)!! <= 2_400f)
+        compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
+        finish()
     }
 }

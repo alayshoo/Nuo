@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +60,12 @@ internal class ConversationTail {
 
     /** How far into the row its top goes: past the start of a message too long to show whole. */
     var lead by mutableIntStateOf(0)
+
+    /** The room the row of the message last sent was last measured with. */
+    var held by mutableIntStateOf(0)
+
+    /** The space kept clear at the bottom for the typing box, without anything the list adds to it. */
+    var below by mutableIntStateOf(0)
 }
 
 /**
@@ -68,14 +75,17 @@ internal class ConversationTail {
  * below it, and nothing moves as that space fills.
  */
 @Composable
-internal fun ExchangeRow(room: Int, tail: ConversationTail?, turns: @Composable () -> Unit) {
+internal fun ExchangeRow(room: Int, last: Boolean, tail: ConversationTail, turns: @Composable () -> Unit) {
     Layout(turns) { measurables, constraints ->
         val rows = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
         val gap = TurnGap.roundToPx()
         val height = rows.sumOf { it.height } + gap * (rows.size - 1).coerceAtLeast(0)
         val lead = if (room == 0) 0 else ((rows.firstOrNull()?.height ?: 0) - (room * LongMessage).toInt()).coerceAtLeast(0)
-        tail?.height = height
-        tail?.lead = lead
+        if (last) {
+            tail.height = height
+            tail.lead = lead
+        }
+        if (room > 0) tail.held = room
         layout(rows.maxOfOrNull { it.width } ?: 0, maxOf(height, if (room == 0) 0 else room + lead)) {
             var y = 0
             rows.forEach { it.place(0, y); y += it.height + gap }
@@ -84,28 +94,32 @@ internal fun ExchangeRow(room: Int, tail: ConversationTail?, turns: @Composable 
 }
 
 /** The space between the top bar and the typing box. */
-internal fun LazyListState.room(): Int = layoutInfo.run { viewportSize.height - beforeContentPadding - afterContentPadding }
+internal fun LazyListState.room(tail: ConversationTail): Int = layoutInfo.run { viewportSize.height - beforeContentPadding } - tail.below
 
 /** How far the end of what is written lies under the typing box; 0 or less when it is in view. */
 internal fun LazyListState.belowEnd(tail: ConversationTail): Int {
     val last = layoutInfo.visibleItemsInfo.lastOrNull() ?: return 0
     if (last.index < layoutInfo.totalItemsCount - 1) return Int.MAX_VALUE
-    return last.offset + tail.height - room()
+    return last.offset + tail.height - room(tail)
 }
 
 /**
  * Moves smoothly to row [index], by the [distance] measured once it is laid
- * out. From far away it first cuts to just before the row, so the way there
- * is never longer than about a screen.
+ * out. From far away it first cuts to nearby, so the way there is never longer
+ * than about a screen.
  */
 internal suspend fun LazyListState.glideTo(index: Int, distance: (LazyListItemInfo) -> Int) {
     // The row, and the room it holds, may only have been asked for in this frame.
     withFrameNanos { }
     snapshotFlow { layoutInfo.totalItemsCount }.first { it > index }
+    val screen = layoutInfo.viewportSize.height
     fun row() = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-    if (row() == null) scrollToItem(index, scrollOffset = -(room() * 0.9f).toInt())
+    if (row() == null) scrollToItem(index, scrollOffset = -(screen * 0.9f).toInt())
     val by = row()?.let(distance) ?: return
-    animateScrollBy(by.toFloat(), tween(380, easing = FastOutSlowInEasing))
+    // A row can be many screens long: all but the last screen of the way is cut too.
+    val glide = by.coerceIn(-screen, screen)
+    if (glide != by) scrollBy((by - glide).toFloat())
+    animateScrollBy(glide.toFloat(), tween(380, easing = FastOutSlowInEasing))
 }
 
 /**
@@ -116,7 +130,7 @@ internal suspend fun LazyListState.glideTo(index: Int, distance: (LazyListItemIn
 internal suspend fun LazyListState.keepEndInView(tail: ConversationTail) {
     var room = 0
     var inView = false
-    snapshotFlow { room() to belowEnd(tail) }.collect { (now, below) ->
+    snapshotFlow { room(tail) to belowEnd(tail) }.collect { (now, below) ->
         if (now < room && inView) {
             // Not a scroll of its own, so one already under way carries on.
             if (below in 1 until Int.MAX_VALUE) dispatchRawDelta(below.toFloat())

@@ -134,9 +134,10 @@ fun ChatScreen(
     // One row per message and what came of it, so a message just sent can hold room for its answer.
     val groups = remember(turns) { exchangeGroups(turns) }
     val tail = remember { ConversationTail() }
-    val sending = chats.pendingHere?.takeIf { it.error == null }?.id
     // The row last sent from here: it takes up the whole screen, however short its answer.
     var asked by remember { mutableStateOf<String?>(null) }
+    // Known while composing, not a frame later: without that room the list would be too short for a moment, and jump.
+    val holder = if (pendingHere != null) groups.lastOrNull()?.first()?.key else asked
     // On its way to a message just sent: no need to offer the way down meanwhile.
     var gliding by remember { mutableStateOf(false) }
 
@@ -144,7 +145,7 @@ fun ChatScreen(
     // just sent to the top, and to keep the end in view when the keyboard or the typing box would cover it.
     // Never as an answer streams in or lands: the reader stays where they are.
     LaunchedEffect(chats.opened) {
-        if (groups.isEmpty() || sending != null) return@LaunchedEffect
+        if (groups.isEmpty() || pendingHere != null) return@LaunchedEffect
         asked = null
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
@@ -152,11 +153,22 @@ fun ChatScreen(
         delay(300)
         if (asked == null) list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
-    LaunchedEffect(sending) {
-        if (sending == null || groups.isEmpty()) return@LaunchedEffect
+    // Going back to a chat Nuo is still answering in, the message is there before the rest: wait for it all.
+    // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
+    LaunchedEffect(holder, chats.opening) {
+        if (pendingHere == null || chats.opening || groups.isEmpty()) return@LaunchedEffect
         asked = groups.last().first().key
         gliding = true
         try { list.glideTo(groups.lastIndex + head) { it.offset + tail.lead } } finally { gliding = false }
+    }
+    // A dictated message's length is only known once its words are written in: if it turns out too long to show
+    // whole, go on to its end, unless the reader has moved since.
+    val spoken = chats.pendingHere?.takeIf { it.dictated && it.error == null && !it.transcribing }?.id
+    LaunchedEffect(spoken) {
+        if (spoken == null) return@LaunchedEffect
+        delay(VoiceRevealMax + 300L)
+        val row = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == asked }
+        if (row != null && row.offset == 0 && tail.lead > 0) list.glideTo(row.index) { it.offset + tail.lead }
     }
     LaunchedEffect(list) { list.keepEndInView(tail) }
 
@@ -258,15 +270,22 @@ fun ChatScreen(
             }
             turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true)
             turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
-            // Measured with the screen, so the room for an answer is right in the same frame the keyboard moves.
             else -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 val above = TopBarBottom + 4.dp
                 val below = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp
                 val room = with(density) { constraints.maxHeight - above.roundToPx() - below.roundToPx() }.coerceAtLeast(0)
+                // As the keyboard goes, the list is measured taller a frame before the row holding the room is. The
+                // list has room to spare itself until then, or it would be too short for that frame and slide down.
+                // Only with the row on screen: elsewhere it isn't measured, and the space would stay.
+                val held = tail.held
+                val missing = if (held == room) 0 else androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                    if (holder != null && list.layoutInfo.visibleItemsInfo.any { it.key == holder }) room else 0
+                }
+                androidx.compose.runtime.SideEffect { tail.below = with(density) { below.roundToPx() } }
                 LazyColumn(
                     state = list,
                     modifier = Modifier.fillMaxSize().testTag("conversation"),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = above, bottom = below),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = above, bottom = below + with(density) { missing.toDp() }),
                     verticalArrangement = Arrangement.spacedBy(TurnGap),
                 ) {
                     if (thread) item(key = "thread") {
@@ -275,8 +294,10 @@ fun ChatScreen(
                     items(groups, key = { it.first().key }) { group ->
                         val last = group === groups.last()
                         ExchangeRow(
-                            room = if (last && group.first().key == asked) room else 0,
-                            tail = tail.takeIf { last },
+                            // Kept even if Nuo writes something of its own after it: nothing moves for that either.
+                            room = if (group.first().key == holder) room else 0,
+                            last = last,
+                            tail = tail,
                         ) {
                             group.forEach { turn ->
                                 androidx.compose.runtime.key(turn.key) {
@@ -343,7 +364,7 @@ fun ChatScreen(
                 exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.8f),
             ) {
                 JumpToLatest(onClick = {
-                    scope.launch { list.glideTo(groups.lastIndex + head) { it.offset + tail.height - list.room() } }
+                    scope.launch { list.glideTo(groups.lastIndex + head) { it.offset + tail.height - list.room(tail) } }
                 })
             }
             val wait = when {
@@ -551,6 +572,9 @@ private val SettleFast = androidx.compose.animation.core.spring<androidx.compose
     stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
 )
 
+/** The longest a dictated message takes to write itself in. */
+private const val VoiceRevealMax = 1400
+
 /** Space around the typing box. */
 private val ComposerMargin = 12.dp
 
@@ -600,7 +624,7 @@ private fun VoiceBubble(text: String, transcribing: Boolean, held: Boolean, hold
     val reveal = remember { androidx.compose.animation.core.Animatable(if (transcribing || text.isEmpty()) 0f else 1f) }
     LaunchedEffect(text.isNotEmpty() && !transcribing) {
         if (text.isNotEmpty() && !transcribing && reveal.value < 1f) {
-            reveal.animateTo(1f, tween((text.length * 14).coerceIn(450, 1400), easing = androidx.compose.animation.core.LinearEasing))
+            reveal.animateTo(1f, tween((text.length * 14).coerceIn(450, VoiceRevealMax), easing = androidx.compose.animation.core.LinearEasing))
         }
     }
     Row(
