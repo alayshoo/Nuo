@@ -13,11 +13,14 @@
 //! snapshot's value over its units, or a trade's amount over its units. A
 //! liability's value is what is owed, so its flows count against it.
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::goals::decimal;
+use crate::calendar::plain_day;
 
 /// What a product holds: its value to the cent, in its own currency, and the
 /// last day on record behind it (its latest snapshot or a later transaction).
@@ -60,7 +63,10 @@ impl Records {
         let Some(liability) = liability else {
             return Ok(None);
         };
-        let date = |s: String| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok();
+        let date = |s: String| {
+            // The stored form directly, any other as chrono reads it.
+            plain_day(s.as_bytes()).or_else(|| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
+        };
         let mut snaps = Vec::new();
         let mut stmt = conn.prepare(
             "SELECT date, value, quantity FROM snapshots WHERE product_id = ?1 ORDER BY date",
@@ -130,6 +136,22 @@ impl Records {
         )
     }
 
+    fn held(&self, day: NaiveDate) -> Option<Held> {
+        let value = self.value_on(day)?;
+        let last = self
+            .snaps
+            .iter()
+            .map(|s| s.date)
+            .chain(self.flows.iter().map(|f| f.date))
+            .filter(|d| *d <= day)
+            .max()
+            .unwrap_or(day);
+        Some(Held {
+            value: value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
+            date: last,
+        })
+    }
+
     fn value_on(&self, day: NaiveDate) -> Option<Decimal> {
         let first = self
             .snaps
@@ -192,42 +214,48 @@ impl Records {
     }
 }
 
-/// What `product_id` holds on `day`; None when nothing on record values it
-/// then (no records yet, a holding with no price, or a sum too large).
-pub fn held(conn: &Connection, product_id: i64, day: NaiveDate) -> rusqlite::Result<Option<Held>> {
-    let Some(r) = Records::load(conn, product_id)? else {
-        return Ok(None);
-    };
-    Ok(r.value_on(day).map(|value| {
-        let last = r
-            .snaps
-            .iter()
-            .map(|s| s.date)
-            .chain(r.flows.iter().map(|f| f.date))
-            .filter(|d| *d <= day)
-            .max()
-            .unwrap_or(day);
-        Held {
-            value: value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
-            date: last,
-        }
-    }))
+/// Values products from their records, read once each however often they're
+/// asked for: for one look at the ledger, as it doesn't see later changes.
+pub struct Valuer<'c> {
+    conn: &'c Connection,
+    products: HashMap<i64, Option<Records>>,
 }
 
-/// What one unit of a holding is worth on `day`, as [`held`] prices it;
-/// None for a product that isn't counted in units or has no price above 0.
-pub fn unit_price(
-    conn: &Connection,
-    product_id: i64,
-    day: NaiveDate,
-) -> rusqlite::Result<Option<Decimal>> {
-    let Some(r) = Records::load(conn, product_id)? else {
-        return Ok(None);
-    };
-    Ok(r.unit_based()
-        .then(|| r.price_on(day))
-        .flatten()
-        .filter(|p| *p > Decimal::ZERO))
+impl<'c> Valuer<'c> {
+    pub fn new(conn: &'c Connection) -> Self {
+        Self {
+            conn,
+            products: HashMap::new(),
+        }
+    }
+
+    fn records(&mut self, product_id: i64) -> rusqlite::Result<Option<&Records>> {
+        Ok(match self.products.entry(product_id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(Records::load(self.conn, product_id)?),
+        }
+        .as_ref())
+    }
+
+    /// What `product_id` holds on `day`; None when nothing on record values it
+    /// then (no records yet, a holding with no price, or a sum too large).
+    pub fn held(&mut self, product_id: i64, day: NaiveDate) -> rusqlite::Result<Option<Held>> {
+        Ok(self.records(product_id)?.and_then(|r| r.held(day)))
+    }
+
+    /// What one unit of a holding is worth on `day`, as [`Self::held`] prices it;
+    /// None for a product that isn't counted in units or has no price above 0.
+    pub fn unit_price(
+        &mut self,
+        product_id: i64,
+        day: NaiveDate,
+    ) -> rusqlite::Result<Option<Decimal>> {
+        Ok(self
+            .records(product_id)?
+            .filter(|r| r.unit_based())
+            .and_then(|r| r.price_on(day))
+            .filter(|p| *p > Decimal::ZERO))
+    }
 }
 
 /// The balance or units on `day`, from the nearest snapshot that measures
@@ -297,7 +325,7 @@ mod tests {
     }
 
     fn held_on(c: &Connection, id: i64, day: &str) -> Option<Held> {
-        held(c, id, d(day)).unwrap()
+        Valuer::new(c).held(id, d(day)).unwrap()
     }
 
     #[test]
@@ -474,7 +502,7 @@ mod tests {
         load(&c, &cases, 0);
         for (i, case) in cases.iter().enumerate() {
             let id = 100 + i as i64;
-            let h = held(&c, id, today).unwrap();
+            let h = Valuer::new(&c).held(id, today).unwrap();
             assert_eq!(
                 h.as_ref().map(|h| h.value),
                 case.held,
@@ -487,7 +515,7 @@ mod tests {
                 "{}: date",
                 case.name
             );
-            let p = unit_price(&c, id, today).unwrap();
+            let p = Valuer::new(&c).unit_price(id, today).unwrap();
             match (p, case.unit_price) {
                 (Some(p), Some(want)) => {
                     assert!(close(p, want), "{}: unit price {p}, not {want}", case.name)

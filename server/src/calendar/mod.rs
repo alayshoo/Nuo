@@ -144,7 +144,7 @@ pub fn parse_day(s: &str) -> Option<NaiveDate> {
 // written directly, and anything else left to chrono.
 
 /// `2026-12-24`, exactly.
-fn plain_day(s: &[u8]) -> Option<NaiveDate> {
+pub(crate) fn plain_day(s: &[u8]) -> Option<NaiveDate> {
     let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = s else {
         return None;
     };
