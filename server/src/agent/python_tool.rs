@@ -45,7 +45,9 @@ impl Tool for RunPython {
              from earlier turns and earlier steps of this one (the newest version of each name); \
              list it before writing so you don't replace a file by accident. \
              Write files you want to keep (CSV, JSON, PNG charts) to /work/out: they are \
-             shown to the user and appear in /work/data for later scripts. \
+             shown to the user, who can open, save or share them, and appear in /work/data for \
+             later scripts. For a chart, prefer show_chart, which the app draws itself; use a \
+             PNG only for what it can't draw (a scatter, a map). \
              Each run starts fresh: no variables survive between runs. \
              Print what you need to see; return values are not captured.",
             libs = python::libraries().join(", "),

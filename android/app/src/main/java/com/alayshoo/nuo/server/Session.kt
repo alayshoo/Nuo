@@ -51,6 +51,14 @@ sealed interface ModelsState {
     data class Failed(val message: String) : ModelsState
 }
 
+/** How a passphrase typed only to see if it's remembered compares with the real one. */
+sealed interface PassphraseCheck {
+    data object Right : PassphraseCheck
+    data object Wrong : PassphraseCheck
+    /** It couldn't be compared, so this says nothing about the passphrase. */
+    data class Failed(val message: String) : PassphraseCheck
+}
+
 /** The Finance tab's data. */
 sealed interface FinanceState {
     data object Loading : FinanceState
@@ -58,7 +66,7 @@ sealed interface FinanceState {
     data class Failed(val message: String) : FinanceState
 }
 
-/** How what is on screen, the ledger or the calendar, stands against the server's. */
+/** How what is on screen, the ledger, the calendar or a chat, stands against the server's. */
 enum class LedgerSync {
     /** A fresh one is on its way; what is on screen may be the one kept on the phone. */
     Syncing,
@@ -83,6 +91,8 @@ class Session(
     private val cache: LedgerCache = MemoryLedgerCache(),
     /** The same for the calendar, so its tab opens on the days around today. */
     private val calendarFile: SealedFile = MemorySealedFile(),
+    /** And for the last messages of the main chat and the latest side chats. */
+    chatFile: SealedFile = MemorySealedFile(),
     /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
     val shared: SharedCalendar? = null,
     /** The phone's time zone, as an IANA name. */
@@ -133,6 +143,7 @@ class Session(
     private var api: ServerApi? = null
     /** Held only while the app is unlocked, to unlock the server again after it restarts. */
     private var masterKey: ByteArray? = null
+    private val chatCache = ChatCache(chatFile, scope) { masterKey?.copyOf() }
     /**
      * Goes up whenever the app locks, signs out or forgets the server. Work
      * started before checks it before writing anything back, so a load still
@@ -243,6 +254,7 @@ class Session(
         if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
         if (phase == Phase.Ready && !demoMode) {
             calendar.refreshIfStale()
+            chats.refreshIfStale()
             if (shared?.owed == true) republish()
         }
     }
@@ -283,14 +295,50 @@ class Session(
         }
     }
 
+    /**
+     * Whether [passphrase] is the one this server was set up with. Only a check:
+     * the key it makes is compared here, on the phone, with the one that opened
+     * the app. The server is asked only for its salt and costs, so a wrong try is
+     * never counted, and nothing is locked, signed out or kept.
+     */
+    suspend fun checkPassphrase(passphrase: String): PassphraseCheck {
+        if (demoMode) {
+            kotlinx.coroutines.delay(600)
+            return if (passphrase == DemoPassphrase) PassphraseCheck.Right else PassphraseCheck.Wrong
+        }
+        if (masterKey == null) return PassphraseCheck.Failed("Nuo is locked.")
+        return try {
+            val params = ServerApi(address).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
+            // Copied only now, so a lock while the server was slow leaves no key behind: a lock wipes the original.
+            val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
+            try {
+                withContext(Dispatchers.Default) {
+                    val typed = params.masterKey(passphrase, argon2)
+                    val same = java.security.MessageDigest.isEqual(typed, real)
+                    typed.fill(0)
+                    if (same) PassphraseCheck.Right else PassphraseCheck.Wrong
+                }
+            } finally {
+                real.fill(0)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Unreachable) {
+            PassphraseCheck.Failed("Couldn't reach the server, which the check needs. Make sure Tailscale is on, then try again.")
+        } catch (e: Exception) {
+            PassphraseCheck.Failed(describe(e))
+        }
+    }
+
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
         // No more pushes to a phone signed out: best effort, on its way out.
         api?.let { old -> scope.launch { runCatching { pushToken()?.let { old.forgetPushDevice(it) } } } }
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
-        // The ledger and calendar kept on the phone go too, after any write already on its way.
+        // The ledger, calendar and chats kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
         scope.launch(cacheWriter) { runCatching { calendarFile.clear() } }
+        chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
@@ -317,6 +365,7 @@ class Session(
         settingsError = null
         busy = false
         chats.reset()
+        chatCache.close()
         calendar.reset()
     }
 
@@ -1002,9 +1051,14 @@ class Session(
     /** Conversations with Nuo, through this session's server. */
     var chats: Chats = Chats(
         object : ChatBackend {
-            override suspend fun conversations() = server { it.conversations() }
-            override suspend fun conversation(id: Long) = server { it.conversation(id) }
-            override suspend fun main() = server { it.mainConversation() }
+            // What comes from the server is kept on the phone as it comes, unless the app locked meanwhile.
+            override suspend fun conversations() = keeping({ it.conversationsJson() }, chatCache::keepList).let(ChatJson::summaries)
+            override suspend fun conversation(id: Long) = keeping({ it.conversationJson(id) }, chatCache::keep).let(ChatJson::conversation)
+            override suspend fun main() = keeping({ it.mainConversationJson() }) { json -> json?.let(chatCache::keep) }?.let(ChatJson::conversation)
+            private suspend fun <T> keeping(fetch: suspend (ServerApi) -> T, keep: (T) -> Unit): T {
+                val gen = generation
+                return server(fetch).also { if (gen == generation) keep(it) }
+            }
             override suspend fun checks() = server { it.checks() }
             override suspend fun cancelCheck(id: Long) = server { it.cancelCheck(id) }
             override suspend fun tasks(closed: Boolean) = server { it.tasks(closed) }
@@ -1040,6 +1094,7 @@ class Session(
         scope,
         onLedgerChanged = { refresh() },
         onCalendarChanged = { calendar.reload() },
+        keeper = chatCache,
     )
         private set
 
@@ -1064,6 +1119,8 @@ class Session(
 
     companion object {
         const val MinPassphrase = 12
+        /** The passphrase a [demo] session takes as the right one. */
+        const val DemoPassphrase = "four random words here"
         /** How long after the last change made here the ledger is fetched again. */
         private const val ResyncAfterMs = 3_000L
 

@@ -95,10 +95,11 @@ class Shots {
      * -Pnuo.allShots to the build to keep every picture while working on a screen.
      */
     private val kept = setOf(
-        "copy_light_answer", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
+        "copy_light_answer", "copy_light_details", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
         "connect_light_address", "connect_light_pair", "settings_light", "models_light",
+        "passphrase_light_open", "passphrase_light_wrong", "passphrase_light_right",
         "pages_light_menu", "pages_light_transactions",
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
         "touch_stacked_picked", "rate_capped_detail",
@@ -120,6 +121,8 @@ class Shots {
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
         "thread", "thread_dark", "tasks_menu",
+        "choices_open", "choices_answered", "choices_picked", "choices_sent", "choices_open_dark", "choices_other", "choices_sent_dark",
+        "charts_line", "charts_line_picked", "charts_donut", "charts_stacked", "charts_file", "charts_sleep", "charts_line_dark", "charts_donut_dark", "charts_file_dark",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -384,6 +387,121 @@ class Shots {
         save("tasks_menu")
     }
 
+    /** Nuo's questions answered with a tap: one already answered, two waiting, picked, sent; and Other. */
+    @Test
+    fun choices() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val chats = com.alayshoo.nuo.server.DemoChats(withChoices = true)
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("January budget")[0].performClick()
+        advance(3_000)
+        save("choices_open")
+        dark = true
+        advance(1_000)
+        save("choices_open_dark")
+        dark = false
+        advance(1_000)
+        // A pick folds its card down to the question and the answer.
+        compose.onNodeWithTag("choice-Day-to-day spending", useUnmergedTree = true).performClick()
+        advance(1_200)
+        save("choices_picked")
+        // Other opens a line to type an answer of one's own; sending it sends both answers.
+        compose.onNodeWithTag("choice-Other", useUnmergedTree = true).performClick()
+        advance(800)
+        compose.onNodeWithTag("choice-own", useUnmergedTree = true).performTextInput("15% less, but keep the gym")
+        advance(800)
+        save("choices_other")
+        compose.onNodeWithTag("choice-own-send", useUnmergedTree = true).performClick()
+        advance(6_000)
+        save("choices_sent")
+        dark = true
+        advance(1_000)
+        save("choices_sent_dark")
+        dark = false
+        advance(1_000)
+        // Further up, the first question as it was answered: the pick filled, the rest faded.
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 1_400f, durationMillis = 1_500) }
+        advance(2_000)
+        save("choices_answered")
+    }
+
+    /** Nuo's charts drawn in the app's own hand, read with a finger, and a table file with its first rows. */
+    @Test
+    fun charts() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val chats = com.alayshoo.nuo.server.DemoChats(withCharts = true)
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Spending this year")[0].performClick()
+        advance(3_000)
+        // Swipes, not performScrollToNode: with the clock held, that waits on a scroll that never lands.
+        fun show(tag: String, earlier: Boolean = false) {
+            repeat(14) {
+                if (compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) return@repeat
+                compose.onNodeWithTag("conversation").performTouchInput {
+                    if (earlier) swipeDown(startY = top + 200f, endY = top + 900f, durationMillis = 300)
+                    else swipeUp(startY = bottom - 200f, endY = bottom - 900f, durationMillis = 300)
+                }
+                advance(1_200)
+            }
+            // Then slow drags, which don't fling, bring its top near the top of the conversation.
+            // Measured unclipped: one just off screen is clipped to nothing, and one only prefetched has no size yet.
+            repeat(12) {
+                val node = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                val list = compose.onNodeWithTag("conversation").fetchSemanticsNode().boundsInRoot
+                val dy = when {
+                    node == null || node.size.height == 0 -> if (earlier) -list.height * 0.5f else list.height * 0.5f
+                    else -> node.positionInRoot.y - (list.top + list.height * 0.16f)
+                }
+                if (kotlin.math.abs(dy) < 24f) return@repeat
+                val d = dy.coerceIn(-list.height * 0.5f, list.height * 0.5f)
+                compose.onNodeWithTag("conversation").performTouchInput {
+                    val y0 = centerY + d / 2
+                    swipe(androidx.compose.ui.geometry.Offset(centerX, y0), androidx.compose.ui.geometry.Offset(centerX, y0 - d), durationMillis = 1_500)
+                }
+                advance(1_500)
+            }
+            advance(1_000)
+        }
+        fun both(name: String, darkToo: Boolean) {
+            save(name)
+            if (darkToo) {
+                dark = true
+                advance(1_000)
+                save("${name}_dark")
+                dark = false
+                advance(1_000)
+            }
+        }
+        // The answers are in order: the year's line, November's donut and ranking, eating out with its file, sleep.
+        show("chart-line-1", earlier = true)
+        both("charts_line", darkToo = true)
+        // A finger on August reads both lines there.
+        val plot = compose.onAllNodesWithTag("chart-plot", useUnmergedTree = true)[0]
+        plot.performTouchInput { down(center.copy(x = left + width * 0.72f)) }
+        advance(600)
+        save("charts_line_picked")
+        plot.performTouchInput { up() }
+        advance(600)
+        show("chart-donut-1")
+        both("charts_donut", darkToo = true)
+        show("chart-stacked-1")
+        save("charts_stacked")
+        show("nuo-file")
+        both("charts_file", darkToo = true)
+        show("chart-line-2")
+        save("charts_sleep")
+    }
+
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */
     @Test
     fun chat() {
@@ -478,6 +596,20 @@ class Shots {
             advance(3_000)
             compose.onNodeWithContentDescription("Copy answer").assertExists()
             save("copy_${theme}_answer")
+            // What the answer cost stays behind the i until it is asked for.
+            compose.onNodeWithText("This answer").assertDoesNotExist()
+            compose.onNodeWithTag("answer-details").performClick()
+            // In two steps: the tap opens it on the first, and it fades in on the next.
+            advance(100)
+            advance(800)
+            compose.onNodeWithText("This answer").assertExists()
+            compose.onNodeWithText("This chat so far").assertExists()
+            save("copy_${theme}_details")
+            // Beside the card, in the room its shadow fades out in.
+            compose.onNodeWithText("This answer").performTouchInput { click(Offset(-22.dp.toPx(), centerY)) }
+            advance(100)
+            advance(800)
+            compose.onNodeWithText("This answer").assertDoesNotExist()
             hold()
             save("copy_${theme}_menu")
             // A tap just beside the card, in the room its shadow fades out in, closes it.
@@ -795,7 +927,7 @@ class Shots {
         demoChats.writing = null
         demoChats.hold?.complete(Unit)
         advance(3_000)
-        compose.onNodeWithTag("footer").assertExists()
+        compose.onNodeWithTag("answer-details").assertExists()
         // The answer landed as it was written, and the list never moved under the reader.
         compose.onAllNodesWithText("the emergency fund goal by November.", substring = true)[0].assertExists()
         org.junit.Assert.assertEquals(before, question(), 1f)
@@ -1136,6 +1268,53 @@ class Shots {
             show("models_${theme}_loading") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
             session.models = com.alayshoo.nuo.server.ModelsState.Failed("Couldn't reach OpenRouter for its list of models.")
             show("models_${theme}_failed") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
+        }
+    }
+
+    /** Testing the passphrase, beside locking the server: a wrong one, then the right one, with nothing else changed. */
+    @Test
+    fun passphraseTest() {
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        val session = demo()
+        compose.setContent {
+            NuoTheme(dark = dark) { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Server) }
+        }
+        val field = { compose.onNode(androidx.compose.ui.test.hasSetTextAction()) }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_500)
+            save("passphrase_${theme}_closed")
+            compose.onNodeWithText("Test your passphrase").performClick()
+            advance(1_500)
+            save("passphrase_${theme}_open")
+            field().performTextInput("four random words")
+            advance(300)
+            compose.onNodeWithText("Check").performClick()
+            advance(300)
+            save("passphrase_${theme}_checking")
+            advance(1_500)
+            compose.onNodeWithText("That's not it").assertExists()
+            // The taps' ripples fade in real time, on neither test clock.
+            Thread.sleep(1_000)
+            advance(100)
+            save("passphrase_${theme}_wrong")
+            field().performTextReplacement(com.alayshoo.nuo.server.Session.DemoPassphrase)
+            advance(300)
+            compose.onNodeWithText("That's not it").assertDoesNotExist()
+            compose.onNodeWithText("Check").performClick()
+            advance(2_500)
+            compose.onNodeWithText("That's your passphrase").assertExists()
+            save("passphrase_${theme}_right")
+            compose.onNodeWithText("Done").performClick()
+            // Folding away, the field doesn't come back and take the focus.
+            advance(64)
+            compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
+            compose.onNodeWithText("That's your passphrase").assertExists()
+            advance(1_500)
+            compose.onNodeWithText("That's your passphrase").assertDoesNotExist()
+            compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
+            org.junit.Assert.assertEquals(com.alayshoo.nuo.server.Phase.Ready, session.phase)
         }
     }
 

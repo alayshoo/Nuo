@@ -5,7 +5,6 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -110,10 +109,9 @@ internal fun CopyAnswer(answer: String) {
         if (copied) "Copied" else "Copy answer",
         onClick = { copy(answer); copies++ },
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        iconSize = CopyIcon,
-        // The touch target is wider than the icon; this lines the icon itself up with the text above.
-        modifier = Modifier.offset(x = -(48.dp - CopyIcon) / 2),
+        iconSize = AnswerIcon,
     )
 }
 
-private val CopyIcon = 18.dp
+/** The size of the icons under an answer. */
+internal val AnswerIcon = 18.dp
