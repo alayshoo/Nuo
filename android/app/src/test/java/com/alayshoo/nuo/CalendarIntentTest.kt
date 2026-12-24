@@ -136,6 +136,9 @@ class CalendarIntentTest {
     @Test
     fun nonsenseIsLeftOut() {
         for (t in listOf(-1L, Long.MIN_VALUE, Long.MAX_VALUE)) assertNull(EventFill.of(insert().times(t).putExtra(Events.TITLE, "X"), lisbon)!!.start)
+        // A birthday long ago isn't nonsense.
+        val born = LocalDate.of(1965, 3, 4).atStartOfDay()
+        assertEquals(born, EventFill.of(insert().times(born.millis(ZoneOffset.UTC)).putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true), lisbon)!!.start)
         val at = LocalDateTime.of(2026, 12, 30, 22, 0)
         assertEquals(at.plusHours(1), EventFill.of(insert().times(at.millis(lisbon), at.minusDays(1).millis(lisbon)), lisbon)!!.end)
         assertEquals(300, EventFill.of(insert().putExtra(Events.TITLE, "x".repeat(5_000)), lisbon)!!.title.length)
@@ -144,7 +147,7 @@ class CalendarIntentTest {
     @Test
     fun repeats() {
         val start = LocalDate.of(2026, 12, 30) // A Wednesday.
-        fun of(r: String) = EventFill.repeat(r, start, lisbon)
+        fun of(r: String) = EventFill.repeat(r, start.atTime(19, 0), lisbon, allDay = false)
         val never = Repeat.Never to null
         assertEquals(Repeat.Daily to null, of("FREQ=DAILY"))
         assertEquals(Repeat.Weekly to null, of("RRULE:FREQ=WEEKLY;WKST=SU;BYDAY=WE"))
@@ -152,7 +155,10 @@ class CalendarIntentTest {
         assertEquals(Repeat.Yearly to null, of("FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=30"))
         assertEquals(Repeat.Custom to RepeatRule(2, RepeatUnit.Week, setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY), times = 10), of("FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE"))
         assertEquals(Repeat.Custom to RepeatRule(1, RepeatUnit.Day, until = LocalDate.of(2027, 1, 9)), of("FREQ=DAILY;UNTIL=20270109T235959Z"))
-        assertEquals(LocalDate.of(2027, 1, 8), EventFill.repeat("FREQ=DAILY;UNTIL=20270109T030000Z", start, newYork).second!!.until)
+        assertEquals(LocalDate.of(2027, 1, 8), EventFill.repeat("FREQ=DAILY;UNTIL=20270109T030000Z", start.atTime(19, 0), newYork, allDay = false).second!!.until)
+        // Ending before that day's would start, the day before is the last; whole days end on the date as written.
+        assertEquals(LocalDate.of(2027, 1, 8), of("FREQ=DAILY;UNTIL=20270109T120000Z").second!!.until)
+        assertEquals(LocalDate.of(2027, 1, 9), EventFill.repeat("FREQ=DAILY;UNTIL=20270109T000000Z", start.atStartOfDay(), newYork, allDay = true).second!!.until)
         // What the form can't show whole isn't half kept.
         for (r in listOf("", "FREQ=HOURLY", "FREQ=MONTHLY;BYDAY=2TU", "FREQ=MONTHLY;BYMONTHDAY=1", "FREQ=YEARLY;BYMONTH=3", "FREQ=DAILY;UNTIL=soon", "FREQ=DAILY;COUNT=0")) assertEquals(r, never, of(r))
     }

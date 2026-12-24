@@ -231,15 +231,8 @@ private fun Shell(
         onPicked = done
         icsPicker.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/ics", "application/octet-stream"))
     }
-    // An .ics file from another app: read, then the calendars page opens on importing it. Read again after a rotation.
-    var icsUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
-    var icsOpens by rememberSaveable { mutableIntStateOf(0) }
-    var openedIcs by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.OpenedIcs?>(null) }
-    androidx.compose.runtime.LaunchedEffect(icsUri, icsOpens) {
-        val uri = icsUri ?: return@LaunchedEffect
-        openedIcs = com.alayshoo.nuo.ui.calendar.OpenedIcs(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readIcs(pickContext, uri) })
-        calendarsOpen = true
-    }
+    // Let go of an .ics file from another app once its page has slid away.
+    androidx.compose.runtime.LaunchedEffect(calendarsOpen) { if (!calendarsOpen) { kotlinx.coroutines.delay(PageSlideMs + 50L); calendars.openedIcs = null } }
     // The ledger once the server has sent it; until then the Finance tab says where things are.
     val ledger: Ledger? = (session.finance as? FinanceState.Loaded)?.ledger
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -342,8 +335,12 @@ private fun Shell(
         settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
         if (menuOpen) setMenu(false)
         current = Destination.Calendar
-        icsUri = asked.file
-        if (asked.file != null) { icsOpens++; onRequestShown() }
+        // An .ics file: read, then the calendars page opens on importing it. Turned meanwhile, it's still asked for, and read again.
+        asked.file?.let { uri ->
+            calendars.openedIcs = com.alayshoo.nuo.ui.calendar.IcsImport.opened(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readIcs(pickContext, uri) })
+            calendarsOpen = true
+            onRequestShown()
+        }
     }
 
     // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
@@ -704,7 +701,7 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false; icsUri = null }, opened = openedIcs,
+                    com.alayshoo.nuo.ui.calendar.CalendarsScreen(calendarList, calendars, clock.millis(), onBack = { calendarsOpen = false }, opened = calendars.openedIcs,
                         widgetHides = widgetHides,
                         onWidgetHides = { session.shared?.hideTitles = it; widgetHides = it; session.republish() })
                 }
@@ -798,7 +795,7 @@ private fun Shell(
                         onView = { calendarView = it; setMenu(false) },
                         calendars = calendarList,
                         onToggle = calendars::toggleHidden,
-                        onManage = { openedIcs = null; calendarsOpen = true; setMenu(false) },
+                        onManage = { calendars.openedIcs = null; calendarsOpen = true; setMenu(false) },
                         notice = calendars.notice,
                         modifier = drawerModifier,
                     )

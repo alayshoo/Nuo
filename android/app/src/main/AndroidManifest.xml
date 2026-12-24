@@ -69,7 +69,7 @@
             </intent-filter>
         </activity>
         <!-- Nuo as a calendar app: other apps' "Add to calendar", a tap on a date, and "open the calendar".
-             It shows nothing, and in a task of its own never ends up inside the app that called. -->
+             It shows nothing, and hands over to the app in its own task, never one inside the app that called. -->
         <activity
             android:name=".CalendarIntentActivity"
             android:excludeFromRecents="true"

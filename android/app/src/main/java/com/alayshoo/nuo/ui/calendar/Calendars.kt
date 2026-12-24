@@ -77,8 +77,29 @@ class PickedIcs(val name: String, val text: String) {
     val title: String get() = name.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim().ifEmpty { "Imported" }
 }
 
-/** An .ics file another app opened or shared with Nuo; [file] is null when it couldn't be read. */
-class OpenedIcs(val file: PickedIcs?)
+/** An import under way: the file, where its events go, and how it's going. */
+class IcsImport {
+    var file by mutableStateOf<PickedIcs?>(null)
+        private set
+    /** Where the events go: null is a new calendar named after the file. */
+    var into by mutableStateOf<Long?>(null)
+    /** Whether [into] was picked by hand, and so stays. */
+    var chosen by mutableStateOf(false)
+    /** A new calendar's colour; null until picked. */
+    var tint by mutableStateOf<EventTint?>(null)
+    var busy by mutableStateOf(false)
+    var done by mutableStateOf(false)
+    var problem by mutableStateOf<String?>(null)
+
+    fun pick(f: PickedIcs) { file = f; problem = if (f.events == 0) "There are no events in that file." else null }
+
+    companion object {
+        /** A file another app opened or shared with Nuo; null when it couldn't be read. */
+        fun opened(f: PickedIcs?) = IcsImport().apply {
+            if (f != null) pick(f) else problem = "Nuo couldn't read that file. Save it to your phone, then choose it here."
+        }
+    }
+}
 
 /**
  * What the calendars page does with the calendars: whoever holds them (the
@@ -111,13 +132,15 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
     widgetHides: Boolean? = null,
     onWidgetHides: (Boolean) -> Unit = {},
     /** A file from another app: the page opens on importing it, and leaves once that's done. */
-    opened: OpenedIcs? = null,
+    opened: IcsImport? = null,
 ) {
     // "" is the list; "new", "link" and "file" add one; "holidays" picks countries; "c<id>" is one calendar.
     var at by rememberSaveable { mutableStateOf(if (opened != null) "file" else "") }
     LaunchedEffect(opened) { if (opened != null) at = "file" }
     val back = { if (at.isEmpty() || (at == "file" && opened != null)) onBack() else at = "" }
     BackHandler { back() }
+    // Something finished: back to the list, if that isn't where the user already went.
+    val done = { at = "" }
     AnimatedContent(
         targetState = at,
         transitionSpec = {
@@ -131,11 +154,11 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             when {
                 page.isEmpty() -> CalendarList(calendars, now, widgetHides, onWidgetHides, onOpen = { at = it })
-                page == "new" -> NewCalendar(calendars, actions, back)
-                page == "link" -> NewLink(calendars, actions, back)
+                page == "new" -> NewCalendar(calendars, actions, done)
+                page == "link" -> NewLink(calendars, actions, done)
                 page == "holidays" -> Holidays(calendars, actions)
-                page == "file" -> ImportFile(calendars, actions, opened, back)
-                else -> calendars.firstOrNull { "c${it.id}" == page }?.let { CalendarPage(it, now, actions, back) }
+                page == "file" -> ImportFile(calendars, actions, opened) { if (opened != null) onBack() else at = "" }
+                else -> calendars.firstOrNull { "c${it.id}" == page }?.let { CalendarPage(it, now, actions, done) }
             }
             NuoTopBar(
                 title = when (page) {
@@ -469,27 +492,22 @@ private fun Where(app: String, how: String) {
     }
 }
 
-private const val NoEvents = "There are no events in that file."
-
 @Composable
-private fun ImportFile(calendars: List<Cal>, actions: CalendarActions, opened: OpenedIcs?, onDone: () -> Unit) {
+private fun ImportFile(calendars: List<Cal>, actions: CalendarActions, opened: IcsImport?, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var file by remember(opened) { mutableStateOf(opened?.file) }
-    // Where the events go: null is a new calendar named after the file.
-    var into by rememberSaveable { mutableStateOf<Long?>(null) }
+    val s = remember(opened) { opened ?: IcsImport() }
     // One event from another app, such as an invitation, belongs with the others rather than in a calendar of its own.
-    // Chosen again once the calendars come, when the file opened the app before them.
-    LaunchedEffect(opened, calendars.any { !it.readOnly }) { if (opened != null) into = if (opened.file?.events == 1) calendars.firstOrNull { !it.readOnly }?.id else null }
-    var tint by rememberSaveable { mutableStateOf(freeTint(calendars)) }
-    var busy by remember { mutableStateOf(false) }
-    var problem by remember(opened) {
-        mutableStateOf(when { opened == null -> null; opened.file == null -> "Nuo couldn't read that file. Save it to your phone, then choose it here."; opened.file.events == 0 -> NoEvents; else -> null })
+    // Decided again once the calendars come, when the file opened the app before them.
+    LaunchedEffect(s, s.file, calendars.any { !it.readOnly }) {
+        if (opened != null && !s.chosen) s.into = if (s.file?.events == 1) calendars.firstOrNull { !it.readOnly }?.id else null
     }
+    LaunchedEffect(s.done) { if (s.done) onDone() }
+    val tint = s.tint ?: remember { freeTint(calendars) }
     Page {
         Intro("Nuo copies the file's events in. They're yours from then on: change them here or ask Nuo to, as with any of Nuo's calendars.")
-        val f = file
+        val f = s.file
         if (f == null) {
-            ActionPill("Choose a file", primary = true, enabled = true) { actions.chooseFile { file = it; problem = if (it != null && it.events == 0) NoEvents else null } }
+            ActionPill("Choose a file", primary = true, enabled = true) { actions.chooseFile { if (it != null) s.pick(it) } }
         } else {
             Card {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -503,21 +521,21 @@ private fun ImportFile(calendars: List<Cal>, actions: CalendarActions, opened: O
                     }
                     Text(
                         "Change", style = MaterialTheme.typography.labelLarge, color = colors.primary,
-                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { actions.chooseFile { if (it != null) { file = it; problem = if (it.events == 0) NoEvents else null } } }.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { actions.chooseFile { if (it != null) s.pick(it) } }.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
             Section("Add them to")
             Card {
-                Choice("A new calendar, ${f.title}", null, into == null, tint) { into = null }
-                calendars.filter { !it.readOnly }.forEach { c -> Choice(c.name, c.id, into == c.id, c.tint) { into = c.id } }
+                Choice("A new calendar, ${f.title}", null, s.into == null, tint) { s.into = null; s.chosen = true }
+                calendars.filter { !it.readOnly }.forEach { c -> Choice(c.name, c.id, s.into == c.id, c.tint) { s.into = c.id; s.chosen = true } }
             }
-            if (into == null) Column { Colours(tint) { tint = it } }
+            if (s.into == null) Column { Colours(tint) { s.tint = it } }
         }
-        Problem(problem)
-        if (f != null) ActionPill(if (busy) "Importing…" else "Import ${events(f.events)}", primary = true, enabled = f.events > 0 && !busy) {
-            busy = true
-            actions.import(f, into, f.title, tint) { busy = false; problem = it; if (it == null) onDone() }
+        Problem(s.problem)
+        if (f != null) ActionPill(if (s.busy) "Importing…" else "Import ${events(f.events)}", primary = true, enabled = f.events > 0 && !s.busy && !s.done) {
+            s.busy = true
+            actions.import(f, s.into, f.title, tint) { s.busy = false; s.problem = it; s.done = it == null }
         }
     }
 }

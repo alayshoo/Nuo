@@ -182,7 +182,8 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
         title = f.title; place = f.place; notes = f.notes
         allDay = f.allDay; repeat = f.repeat; rule = f.rule
         f.zone?.let { zone = it }
-        f.end?.let { end = it }
+        // A whole day with no end is one day, even opened late in the evening, when an hour on is tomorrow.
+        end = f.end ?: if (f.allDay) start else end
     }
 
     // Moving the start carries the end with it; an end before the start pulls the start back.

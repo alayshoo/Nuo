@@ -74,7 +74,7 @@ Android offers Nuo wherever it offers calendars (`CalendarIntentActivity`):
 | From | Opens |
 |---|---|
 | Another app's "Add to calendar" (`ACTION_INSERT` of an event) | The new-event form, filled in with the title, times, zone, place, description and repeat it sent. Nothing is saved until Save |
-| An `.ics` file opened or shared, such as an invitation in a mail | The import page, with the file already chosen. A single event goes to your first calendar unless you pick another |
+| An `.ics` file opened or shared, such as an invitation in a mail | The import page, with the file already chosen. A single event goes to your first calendar unless you pick another. The other app has to say it's a calendar file (`text/calendar`); one sent as a plain or unknown file is imported from the calendar menu |
 | A tap on a date (`content://com.android.calendar/time/…`) | The calendar, on that day |
 | "Open the calendar" (`CATEGORY_APP_CALENDAR`) | The calendar, on today |
 
