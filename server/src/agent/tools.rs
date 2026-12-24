@@ -48,6 +48,11 @@ pub trait Tool: Send + Sync {
     fn main_only(&self) -> bool {
         false
     }
+    /// Offered only where the user reads the replies as they come: not in a
+    /// thread, whose replies go to the main chat as a report.
+    fn needs_user(&self) -> bool {
+        false
+    }
 }
 
 /// Parse a tool's arguments: `null` is none, a key set to `null` is left
@@ -78,6 +83,8 @@ pub struct TurnContext {
     pub conversation_id: Option<i64>,
     /// It is the user's main chat: tools that are [`Tool::main_only`] are offered.
     pub main: bool,
+    /// It is a task's thread: tools that [`Tool::needs_user`] are not offered.
+    pub thread: bool,
     /// The user's time zone: times the tools show are in it (see `clock`).
     pub zone: crate::clock::Zone,
     /// Pushes notifications to the phone (see `push`); None outside the server.

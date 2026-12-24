@@ -448,6 +448,18 @@ class Chats(
     }
 
     /**
+     * Sends the answers tapped on Nuo's questions: as a message of its own,
+     * leaving the composer's text and files for the person's next message.
+     * False if it can't go now.
+     */
+    fun sendChoice(text: String): Boolean {
+        val message = text.trim()
+        if (message.isEmpty() || !canSend) return false
+        sendTo(openId, message, emptyList(), after = exchanges.lastOrNull()?.turnId ?: -1)
+        return true
+    }
+
+    /**
      * Sends a spoken message to the conversation on screen: [audio] (a WAV
      * recording) is written out first, then goes as a message of its own,
      * marked as dictated. False if it can't go now.

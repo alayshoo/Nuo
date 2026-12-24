@@ -272,8 +272,8 @@ fun ChatScreen(
                             onChecks = onChecks ?: {},
                             onTask = onTask,
                             // Its questions take a tap while they are the last thing said and a message can go.
-                            choicesOpen = turn === lastTurn && !turn.working && turn.reply == null && chats.canSend,
-                            onChoice = { chats.send(it) },
+                            choicesOpen = turn === lastTurn && !turn.working && turn.reply == null,
+                            onChoice = { chats.sendChoice(it) },
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -645,7 +645,7 @@ private fun NuoMessage(
     onChecks: () -> Unit = {},
     onTask: (Long?) -> Unit = {},
     choicesOpen: Boolean = false,
-    onChoice: (String) -> Unit = {},
+    onChoice: (String) -> Boolean = { false },
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme

@@ -65,30 +65,41 @@ private val CardShape = RoundedCornerShape(24.dp)
 internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // A picture needs its bytes to show; anything else only when it's opened.
-    val loaded by produceState<ByteArray?>(null, file.id, file.name) {
-        if (file.isImage) value = bytes(file)
+    // A picture is fetched and decoded off the main thread to show; its bytes
+    // aren't kept: opening, saving or sharing fetches them again.
+    val image by produceState<ImageBitmap?>(null, file.id, file.name) {
+        if (file.isImage) value = bytes(file)?.let { b -> withContext(Dispatchers.Default) { decode(b)?.asImageBitmap() } }
     }
-    val image = remember(loaded) { if (file.isImage) loaded?.let { b -> decode(b)?.asImageBitmap() } else null }
 
-    fun withBytes(act: (ByteArray) -> Unit) {
+    fun withBytes(act: suspend (ByteArray) -> Unit) {
         scope.launch {
-            val b = loaded ?: bytes(file)
-            if (b == null) Toast.makeText(context, "Couldn't get ${file.name} from the server.", Toast.LENGTH_SHORT).show() else act(b)
+            val b = bytes(file)
+            if (b == null) {
+                Toast.makeText(context, "Couldn't get ${file.name} from the server.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            // A full disk, say, while the copy is written: say so rather than crash.
+            try {
+                act(b)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "Couldn't hand on ${file.name}.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(file.mediaType.ifEmpty { "application/octet-stream" })) { uri ->
-        if (uri != null) withBytes { b -> scope.launch { saveTo(context, uri, b, file.name) } }
+        if (uri != null) withBytes { b -> saveTo(context, uri, b, file.name) }
     }
     val actions = FileActions(
-        open = { withBytes { b -> scope.launch { open(context, file, b) } } },
+        open = { withBytes { b -> open(context, file, b) } },
         save = { save.launch(file.name) },
-        share = { withBytes { b -> scope.launch { share(context, file, b) } } },
+        share = { withBytes { b -> share(context, file, b) } },
     )
 
-    when {
-        image != null -> PictureCard(file, image, actions)
-        else -> FileRow(file, actions)
+    when (val shown = image) {
+        null -> FileRow(file, actions)
+        else -> PictureCard(file, shown, actions)
     }
 }
 
@@ -167,7 +178,8 @@ private suspend fun shared(context: Context, file: ChatFile, bytes: ByteArray): 
     val now = System.currentTimeMillis()
     dir.listFiles()?.filter { now - it.lastModified() > 10 * 60_000 }?.forEach { it.deleteRecursively() }
     // Its own folder per copy, so the name stays the file's and two of the same name don't meet.
-    val safe = file.name.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120).ifBlank { "file" }
+    val safe = file.name.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
+        .takeUnless { it.isBlank() || it.all { c -> c == '.' } } ?: "file"
     val out = File(File(dir, "${file.id}-$now").apply { mkdirs() }, safe)
     out.writeBytes(bytes)
     androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", out)

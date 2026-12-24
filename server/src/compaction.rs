@@ -308,7 +308,7 @@ pub struct Summary {
 
 /// Renders a system prompt from these memories and user's skills, for the
 /// main chat (true) or a side chat.
-pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], bool) -> String + 'a;
+pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], bool, bool) -> String + 'a;
 
 /// What [`finish`] needs besides the summary.
 #[derive(Clone)]
@@ -472,7 +472,8 @@ pub fn finish(
 
     // The system prompt, rendered again: the instructions, the date and
     // the lists of memories and skills in it are current from here on.
-    let system_prompt = (cx.render)(&memories, &user_skills, main);
+    let thread = crate::chat::is_thread(&tx, id)?;
+    let system_prompt = (cx.render)(&memories, &user_skills, main, thread);
 
     // What it knows now is what the new prompt and the checkpoint say,
     // plus what it read in the turns kept: notes from here on say what
@@ -868,7 +869,7 @@ mod tests {
     }
 
     /// A stand-in for the agent's system prompt: what it was rendered from.
-    fn render(memories: &[Memory], skills: &[UserSkill], main: bool) -> String {
+    fn render(memories: &[Memory], skills: &[UserSkill], main: bool, _thread: bool) -> String {
         let memories: Vec<i64> = memories.iter().map(|m| m.id).collect();
         let skills: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         format!("prompt: main {main}, memories {memories:?}, skills {skills:?}")

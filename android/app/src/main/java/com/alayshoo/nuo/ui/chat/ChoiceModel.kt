@@ -40,7 +40,7 @@ internal fun questionsOf(arguments: JsonElement?): List<NuoQuestion> {
     val list = ((arguments as? JsonObject)?.get("questions") as? JsonArray) ?: return emptyList()
     return list.mapNotNull { e ->
         val o = e as? JsonObject ?: return@mapNotNull null
-        val text = (o["question"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+        val text = (o["question"] as? JsonPrimitive)?.contentOrNull?.replace(Regex("\\s+"), " ")?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
         val choices = (o["choices"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
             .distinct().take(MaxChoices)
@@ -63,13 +63,19 @@ internal fun choiceMessage(questions: List<NuoQuestion>, picked: List<List<Strin
 /**
  * Each question's answer in the person's reply, as the card sent it: the
  * whole reply for a single question (a choice, several, or their own words),
- * or the line that starts with the question. Null where it isn't there.
+ * or the line that starts with the question and a space: the longest
+ * question that fits, so "Category" doesn't take "Category limit"'s line.
+ * Null where it isn't there.
  */
 internal fun answersIn(questions: List<NuoQuestion>, reply: String?): List<String?> {
     if (reply == null) return questions.map { null }
     if (questions.size == 1) return listOf(reply.trim().takeIf(String::isNotEmpty))
-    val lines = reply.lines().map { it.trim() }
-    return questions.map { q ->
-        lines.firstOrNull { it.startsWith(q.question) }?.removePrefix(q.question)?.trim()?.takeIf(String::isNotEmpty)
+    val answers = MutableList<String?>(questions.size) { null }
+    for (line in reply.lines().map { it.trim() }) {
+        val i = questions.indices
+            .filter { answers[it] == null && line.startsWith(questions[it].question + " ") }
+            .maxByOrNull { questions[it].question.length } ?: continue
+        answers[i] = line.removePrefix(questions[i].question).trim()
     }
+    return answers.map { it?.takeIf(String::isNotEmpty) }
 }

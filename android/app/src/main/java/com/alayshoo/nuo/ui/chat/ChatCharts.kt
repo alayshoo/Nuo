@@ -237,7 +237,7 @@ private fun DonutChart(chart: NuoChart) {
 @Composable
 private fun RankedChart(chart: NuoChart) {
     val colors = MaterialTheme.colorScheme
-    val parts = chart.parts
+    val parts = chart.parts.sortedByDescending { it.second }
     val hue = (chart.series.first().color ?: Series.Teal).color
     val top = parts.maxOfOrNull { abs(it.second) }?.takeIf { it > 0 } ?: 1.0
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -264,12 +264,16 @@ private val whole = DecimalFormat("#,##0", symbols)
 
 private val CurrencyCode = Regex("[A-Z]{3}")
 
+/** A unit that is a currency: three capitals the phone knows as one (EUR, not BPM). */
+private fun isCurrency(unit: String) =
+    CurrencyCode.matches(unit) && runCatching { java.util.Currency.getInstance(unit) }.isSuccess
+
 /**
  * A value in its unit: "€2,140", "€12.40", "18.5%", "7.2 h", "1,204".
  * [short] rounds large amounts for a tight spot: "€14.8k".
  */
 internal fun chartValue(v: Double, unit: String?, short: Boolean = false): String {
-    if (unit != null && CurrencyCode.matches(unit)) {
+    if (unit != null && isCurrency(unit)) {
         if (short && abs(v) >= 10_000) return com.alayshoo.nuo.finance.moneyShort(v, unit)
         return money(v, withCents = abs(v) < 100 && v != Math.floor(v), currency = unit)
     }

@@ -33,6 +33,10 @@ class ChoiceTurnTest {
         assertEquals("What should it cover? Everything\nWhich cards? Revolut, Amex", message)
         assertEquals(listOf("Everything", "Revolut, Amex"), answersIn(qs, message))
         assertEquals(listOf("Everything", null), answersIn(qs, "What should it cover? Everything"))
+        // A question that starts another's doesn't take its line.
+        val close = listOf(NuoQuestion("Category", listOf("A", "B"), null, false), NuoQuestion("Category limit", listOf("100", "200"), null, false))
+        assertEquals(listOf("A", "200"), answersIn(close, "Category A\nCategory limit 200"))
+        assertEquals(listOf(null, "200"), answersIn(close, "Category limit 200"))
         val one = qs.take(1)
         assertEquals("Day-to-day", choiceMessage(one, listOf(listOf("Day-to-day"))))
         // One question: whatever came back is its answer, a choice or their own words.

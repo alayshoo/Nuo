@@ -73,21 +73,20 @@ internal fun Choices(
     questions: List<NuoQuestion>,
     /** What the person sent next, if anything: the answers are read from it. */
     reply: String?,
-    /** The questions can still be answered: the latest answer, and a message can go. */
+    /** The questions can still be answered: the latest answer, nothing said since. */
     open: Boolean,
-    onSend: (String) -> Unit,
+    /** Sends the answers; false if no message can go now, and the last pick is undone. */
+    onSend: (String) -> Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    // Each question's answer so far, as the message will carry it, and the one on show.
-    var picked by rememberSaveable(key) { mutableStateOf(questions.map { emptyList<String>() }) }
-    var step by rememberSaveable(key) { mutableStateOf(0) }
-    val done = picked.all { it.isNotEmpty() }
-    if (!open || done) {
-        val answers = if (open) picked.map { it.joinToString(", ") } else answersIn(questions, reply)
-        Answered(questions.map { it.question }.zip(answers))
+    if (!open) {
+        Answered(questions.map { it.question }.zip(answersIn(questions, reply)))
         return
     }
+    // Each question's answer so far, as the message will carry it, and the one on show.
+    var picked by rememberSaveable(key, questions.size) { mutableStateOf(questions.map { emptyList<String>() }) }
+    var step by rememberSaveable(key, questions.size) { mutableStateOf(0) }
     Column(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer).testTag("choices")) {
         if (questions.size > 1) {
             Row(Modifier.padding(start = 6.dp, end = 18.dp, top = 6.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -130,7 +129,8 @@ internal fun Choices(
                     picked = all
                     // The next one still unanswered, after this one first, then any skipped back over.
                     val next = (at + 1 until questions.size).firstOrNull { all[it].isEmpty() } ?: all.indexOfFirst { it.isEmpty() }
-                    if (next >= 0) step = next else onSend(choiceMessage(questions, all))
+                    if (next >= 0) step = next
+                    else if (!onSend(choiceMessage(questions, all))) picked = all.toMutableList().also { it[at] = emptyList() }
                 },
             )
         }

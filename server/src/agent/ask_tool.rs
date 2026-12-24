@@ -28,6 +28,10 @@ impl Tool for AskUser {
         NAME
     }
 
+    fn needs_user(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> String {
         format!(
             "Ask the user something they can answer with a tap. Each question shows its choices \
@@ -99,6 +103,9 @@ pub fn check(args: &Value) -> Result<usize, String> {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .ok_or("each question needs its text in question")?;
+        if text.contains('\n') {
+            return Err(format!("question {text:?} must be on one line"));
+        }
         if text.chars().count() > MAX_QUESTION_CHARS {
             return Err(format!(
                 "question {text:?} is over {MAX_QUESTION_CHARS} characters"
@@ -172,6 +179,10 @@ mod tests {
     #[test]
     fn says_what_is_wrong() {
         bad(json!({"questions": []}), "ask 1 to 5");
+        bad(
+            json!({"questions": [{"question": "Which\nmonth?", "choices": ["A", "B"]}]}),
+            "one line",
+        );
         bad(
             json!({"questions": [{"question": "Q", "choices": ["only"]}]}),
             "2 to 4 choices",

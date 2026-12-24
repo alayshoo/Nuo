@@ -1376,10 +1376,12 @@ async fn compact(
     let zone = agent.zone();
     let stored = chat_db(&state, move |c| {
         let today = crate::agent::prompt::today(zone);
-        let render =
-            |memories: &[crate::memory::Memory],
-             user_skills: &[crate::user_skills::UserSkill],
-             main: bool| { agent.system_prompt(&today, memories, user_skills, main) };
+        let render = |memories: &[crate::memory::Memory],
+                      user_skills: &[crate::user_skills::UserSkill],
+                      main: bool,
+                      thread: bool| {
+            agent.system_prompt(&today, memories, user_skills, main, thread)
+        };
         crate::compaction::finish(
             c,
             &plan,
@@ -1630,6 +1632,7 @@ async fn start_turn_for(
                             skills: chat::loaded_skills(c, id)?,
                             file_texts: chat::file_texts(c, id)?,
                             main: chat::is_main(c, id)?,
+                            thread: chat::is_thread(c, id)?,
                             ..TurnContext::default()
                         },
                         chat::file_names(c, id)?,
@@ -1658,6 +1661,8 @@ async fn start_turn_for(
         ctx.push = Some(state.push.clone());
         ctx.background = Some(state.background.clone());
         ctx.conversation_id = body.conversation_id;
+        // A thread's replies go to the main chat as a report, not to the user.
+        ctx.thread |= matches!(wake, Some(Wake::Thread(_)));
         let (memories, user_skills) = chat_db(&state, |c| {
             Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
         })
@@ -1689,7 +1694,13 @@ async fn start_turn_for(
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
                 chat::Frozen {
-                    system_prompt: agent.system_prompt(&start, &memories, &user_skills, ctx.main),
+                    system_prompt: agent.system_prompt(
+                        &start,
+                        &memories,
+                        &user_skills,
+                        ctx.main,
+                        ctx.thread,
+                    ),
                     known,
                     note,
                 }

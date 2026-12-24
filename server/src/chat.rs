@@ -312,6 +312,18 @@ pub fn is_main(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(main_id(conn)? == Some(id))
 }
 
+/// Whether conversation `id` is a task's thread (see `tasks`).
+pub fn is_thread(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT task_id IS NOT NULL FROM conversations WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM conversations WHERE id = ?1",

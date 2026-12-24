@@ -140,6 +140,9 @@ pub fn check(args: &Value) -> Result<(), String> {
     if labels.is_empty() {
         return Err("labels is empty".into());
     }
+    if kind == "line" && labels.len() < 2 {
+        return Err("a line needs at least two labels: use bars for one".into());
+    }
     for l in labels {
         let l = l.as_str().ok_or("each label must be a string")?;
         if l.chars().count() > MAX_LABEL_CHARS {
@@ -168,11 +171,12 @@ pub fn check(args: &Value) -> Result<(), String> {
         ));
     }
     let mut any = false;
+    let mut above_zero = false;
     for (i, s) in series.iter().enumerate() {
         let s = s
             .as_object()
             .ok_or("each series must be an object with values")?;
-        if let Some(name) = s.get("name") {
+        if let Some(name) = s.get("name").filter(|v| !v.is_null()) {
             let name = name.as_str().ok_or("a series name must be a string")?;
             if name.chars().count() > MAX_LABEL_CHARS {
                 return Err(format!("series name {name:?} is too long"));
@@ -207,6 +211,7 @@ pub fn check(args: &Value) -> Result<(), String> {
                         return Err(format!("a {kind} chart can't show values below zero"));
                     }
                     any = true;
+                    above_zero |= n > 0.0;
                 }
                 _ => return Err("values must be numbers, or null for a missing one".into()),
             }
@@ -214,6 +219,9 @@ pub fn check(args: &Value) -> Result<(), String> {
     }
     if !any {
         return Err("every value is missing".into());
+    }
+    if single && !above_zero {
+        return Err(format!("a {kind} chart needs a value above zero"));
     }
     Ok(())
 }
@@ -248,6 +256,15 @@ mod tests {
     #[test]
     fn says_what_is_wrong() {
         bad(
+            json!({"kind": "line", "labels": ["Jan"], "series": [{"values": [1]}]}),
+            "at least two labels",
+        );
+        bad(
+            json!({"kind": "donut", "labels": ["a", "b"], "series": [{"values": [0, 0]}]}),
+            "above zero",
+        );
+        ok(json!({"kind": "bars", "labels": ["a"], "series": [{"name": null, "values": [1]}]}));
+        bad(
             json!({"kind": "pie3d", "labels": ["a"], "series": [{"values": [1]}]}),
             "kind must be one of",
         );
@@ -278,7 +295,7 @@ mod tests {
             "group the smallest",
         );
         bad(
-            json!({"kind": "line", "labels": ["a"], "series": [{"values": [1], "color": "pink"}]}),
+            json!({"kind": "bars", "labels": ["a"], "series": [{"values": [1], "color": "pink"}]}),
             "color must be one of",
         );
     }
