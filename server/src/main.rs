@@ -61,14 +61,22 @@ enum Command {
     HtmlToText { url: String },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    hardening::harden_process();
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    // The page converter child: no runtime, no threads, so its memory
+    // limit is all the converter's (see `web_read`). It holds no keys.
     if let Command::HtmlToText { url } = &cli.command {
         nuo_server::agent::web_read::child_main(url)?;
         return Ok(());
     }
+    hardening::harden_process();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     // The server logs its activity; one-off commands only warnings.
     let default_level = if matches!(cli.command, Command::Serve) {
         "info"
@@ -263,14 +271,13 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         ));
         tools.register(reader.clone());
         // Web pages: PDFs and pictures at a link are read like a sent file.
-        let mut web_read = nuo_server::agent::web_read::WebRead::new(
+        let web_read = nuo_server::agent::web_read::WebRead::new(
             nuo_server::web_fetch::Fetcher::new(),
             Some(reader),
         );
         // Pages are turned into text by this same binary, in a child with limits.
-        if let Ok(exe) = std::env::current_exe() {
-            web_read = web_read.with_converter(nuo_server::agent::web_read::Converter::Child(exe));
-        }
+        let web_read =
+            web_read.with_converter(nuo_server::agent::web_read::Converter::for_server());
         tools.register(Arc::new(web_read));
         let agent = Agent::new(
             gateway,

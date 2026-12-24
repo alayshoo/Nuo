@@ -56,7 +56,36 @@ pub enum Converter {
     InProcess,
     /// In a child: this server's own binary, run as `html-to-text`.
     Child(std::path::PathBuf),
+    /// Bare text only: where no child can be started, rather than convert
+    /// in the server's own process.
+    BareOnly,
 }
+
+impl Converter {
+    /// The server's converter: a child running this binary. On Linux it's
+    /// started through `/proc/self/exe`, which still works after the binary
+    /// is replaced by an upgrade (and runs the same version).
+    pub fn for_server() -> Self {
+        let proc_exe = std::path::Path::new("/proc/self/exe");
+        if proc_exe.exists() {
+            return Self::Child(proc_exe.to_path_buf());
+        }
+        match std::env::current_exe() {
+            Ok(exe) => Self::Child(exe),
+            Err(e) => {
+                tracing::warn!(%e, "can't find the server's binary; web pages will be read as bare text");
+                Self::BareOnly
+            }
+        }
+    }
+}
+
+/// At most this many pages are converted at once (each child may use up
+/// to [`CHILD_MEMORY`]).
+static CHILDREN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Whether a failure to start a child has been logged.
+static SPAWN_FAILED_LOGGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The hidden command a child converter runs (see `main.rs`).
 pub const CHILD_COMMAND: &str = "html-to-text";
@@ -97,12 +126,23 @@ pub async fn convert_in_child(exe: &std::path::Path, html: String, url: &str) ->
             Ok(())
         });
     }
-    let mut child = cmd.spawn().ok()?;
+    let _slot = CHILDREN.acquire().await.ok()?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if !SPAWN_FAILED_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(%e, exe = %exe.display(), "can't start the page converter; reading bare text");
+            }
+            return None;
+        }
+    };
     let mut stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
     let run = async move {
         let feed = async move {
-            let _ = stdin.write_all(html.as_bytes()).await;
+            // No more than the child keeps (it reads twice that), so it
+            // always takes all of it before writing back.
+            let _ = stdin.write_all(cut(&html, MAX_HTML_BYTES).as_bytes()).await;
             drop(stdin);
         };
         let mut out = Vec::new();
@@ -121,9 +161,9 @@ pub async fn convert_in_child(exe: &std::path::Path, html: String, url: &str) ->
         return None;
     };
     if out.len() > MAX_TEXT_BYTES {
-        // More than any page's text: something went wrong in there.
+        // More text than is kept: the child's done enough.
         let _ = child.kill().await;
-        return None;
+        return Some(truncate(&String::from_utf8_lossy(&out)));
     }
     let status = tokio::time::timeout(CHILD_TIMEOUT, child.wait())
         .await
@@ -138,12 +178,35 @@ pub async fn convert_in_child(exe: &std::path::Path, html: String, url: &str) ->
 /// What the child runs: HTML on stdin, its text on stdout.
 pub fn child_main(url: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
-    let mut html = String::new();
+    // First to go if memory runs short, before the server holding the keys.
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    let mut bytes = Vec::new();
     std::io::stdin()
         .take(MAX_HTML_BYTES as u64 * 2)
-        .read_to_string(&mut html)?;
+        .read_to_end(&mut bytes)?;
+    let html = String::from_utf8_lossy(&bytes);
     let text = html_text(&html, url);
     std::io::stdout().write_all(text.as_bytes())
+}
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// A page's text cut to what's kept, saying so if it was cut.
+fn truncate(text: &str) -> String {
+    if text.len() <= MAX_TEXT_BYTES {
+        return text.to_string();
+    }
+    format!(
+        "{}\n\n[The rest of the page was left out: it was too long.]",
+        cut(text, MAX_TEXT_BYTES)
+    )
 }
 
 pub struct WebRead {
@@ -193,6 +256,7 @@ impl WebRead {
             let (html, url) = (decode(page, true), page.url.clone());
             let converted = match &self.converter {
                 Converter::Child(exe) => convert_in_child(exe, html.clone(), &url).await,
+                Converter::BareOnly => None,
                 Converter::InProcess => {
                     // Off the async threads, on a thread with a deep stack.
                     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -212,15 +276,15 @@ impl WebRead {
             };
             // Converting failed (a page built to make it): its bare text,
             // read in one pass.
-            let text = match converted {
+            let text = truncate(&match converted {
                 Some(t) => t,
                 None => {
                     tracing::warn!(url, "page conversion failed; reading its bare text");
-                    tokio::task::spawn_blocking(move || bare_text(&html))
+                    tokio::task::spawn_blocking(move || bare_text(cut(&html, MAX_HTML_BYTES)))
                         .await
                         .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?
                 }
-            };
+            });
             return Ok(("web".into(), text));
         }
         if media == "application/pdf"
@@ -260,7 +324,7 @@ impl WebRead {
             || media.is_empty();
         let text = decode(page, false);
         if texty && !text.contains('\0') {
-            return Ok(("web".into(), text));
+            return Ok(("web".into(), truncate(&text)));
         }
         Err(ToolError::Failed(format!(
             "this link is a {} file, not a page that can be read",
@@ -300,7 +364,9 @@ fn meta_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect();
-        let found = encoding_rs::Encoding::for_label(label.as_bytes())?;
+        let Some(found) = encoding_rs::Encoding::for_label(label.as_bytes()) else {
+            continue;
+        };
         return Some(
             if found == encoding_rs::UTF_16LE || found == encoding_rs::UTF_16BE {
                 encoding_rs::UTF_8
