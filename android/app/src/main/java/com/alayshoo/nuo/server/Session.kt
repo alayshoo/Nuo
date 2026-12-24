@@ -302,15 +302,20 @@ class Session(
             kotlinx.coroutines.delay(600)
             return if (passphrase == DemoPassphrase) PassphraseCheck.Right else PassphraseCheck.Wrong
         }
-        // A copy: a lock meanwhile wipes the original.
-        val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
+        if (masterKey == null) return PassphraseCheck.Failed("Nuo is locked.")
         return try {
             val params = ServerApi(address).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
-            withContext(Dispatchers.Default) {
-                val typed = params.masterKey(passphrase, argon2)
-                val same = java.security.MessageDigest.isEqual(typed, real)
-                typed.fill(0)
-                if (same) PassphraseCheck.Right else PassphraseCheck.Wrong
+            // Copied only now, so a lock while the server was slow leaves no key behind: a lock wipes the original.
+            val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
+            try {
+                withContext(Dispatchers.Default) {
+                    val typed = params.masterKey(passphrase, argon2)
+                    val same = java.security.MessageDigest.isEqual(typed, real)
+                    typed.fill(0)
+                    if (same) PassphraseCheck.Right else PassphraseCheck.Wrong
+                }
+            } finally {
+                real.fill(0)
             }
         } catch (e: CancellationException) {
             throw e
@@ -318,8 +323,6 @@ class Session(
             PassphraseCheck.Failed("Couldn't reach the server, which the check needs. Make sure Tailscale is on, then try again.")
         } catch (e: Exception) {
             PassphraseCheck.Failed(describe(e))
-        } finally {
-            real.fill(0)
         }
     }
 

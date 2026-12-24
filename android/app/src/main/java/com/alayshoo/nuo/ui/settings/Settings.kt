@@ -415,8 +415,9 @@ private fun PassphraseTest(check: suspend (String) -> PassphraseCheck) {
         checking?.cancel()
         checking = null
         typed = ""
-        result = null
         open = !open
+        // Kept while closing: what was found stays on screen as it folds away, rather than the field coming back.
+        if (open) result = null
     }
     fun test() {
         if (typed.isEmpty() || checking != null) return
@@ -449,7 +450,7 @@ private fun PassphraseTest(check: suspend (String) -> PassphraseCheck) {
                 Spacer(Modifier.height(12.dp))
                 NuoButton("Done", onClick = ::toggle)
             } else {
-                LaunchedEffect(Unit) { focus.requestFocus() }
+                LaunchedEffect(open) { if (open) focus.requestFocus() }
                 NuoField(
                     // Held still while checking, rather than disabled: that would drop the focus and the keyboard.
                     typed, { if (checking == null) { typed = it; result = null } }, "Passphrase",

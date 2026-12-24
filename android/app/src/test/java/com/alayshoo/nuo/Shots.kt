@@ -1176,7 +1176,12 @@ class Shots {
             compose.onNodeWithText("That's your passphrase").assertExists()
             save("passphrase_${theme}_right")
             compose.onNodeWithText("Done").performClick()
+            // Folding away, the field doesn't come back and take the focus.
+            advance(64)
+            compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
+            compose.onNodeWithText("That's your passphrase").assertExists()
             advance(1_500)
+            compose.onNodeWithText("That's your passphrase").assertDoesNotExist()
             compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
             org.junit.Assert.assertEquals(com.alayshoo.nuo.server.Phase.Ready, session.phase)
         }

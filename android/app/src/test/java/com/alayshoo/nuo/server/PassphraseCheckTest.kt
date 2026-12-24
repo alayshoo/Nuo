@@ -2,6 +2,7 @@ package com.alayshoo.nuo.server
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
@@ -22,9 +23,13 @@ class PassphraseCheckTest {
         val key = params.masterKey("four random words here", JvmArgon2)
         val asked = CopyOnWriteArrayList<String>()
         val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        // While set, the salt's answer waits for it.
+        val hold = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+        http.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
         http.createContext("/") { x ->
             asked += "${x.requestMethod} ${x.requestURI.path}"
             val kdf = x.requestURI.path == "/v1/kdf"
+            if (kdf) hold.get()?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             val body = (if (kdf) params.toJson().toString() else """{"error":"unavailable"}""").toByteArray()
             x.responseHeaders.add("Content-Type", "application/json")
             x.sendResponseHeaders(if (kdf) 200 else 503, body.size.toLong())
@@ -55,6 +60,20 @@ class PassphraseCheckTest {
             assertNull(session.error)
             assertNull(session.retryAt)
             assertArrayEquals(key, store.read().masterKey)
+
+            // Locked while the server was answering: no verdict, and the app stays locked.
+            val latch = java.util.concurrent.CountDownLatch(1)
+            hold.set(latch)
+            val before = asked.count { it == "GET /v1/kdf" }
+            val late = scope.async { session.checkPassphrase("four random words here") }
+            kotlinx.coroutines.withTimeout(10_000) { while (asked.count { it == "GET /v1/kdf" } == before) kotlinx.coroutines.delay(10) }
+            withContext(one) { session.lockApp() }
+            latch.countDown()
+            assertEquals(PassphraseCheck.Failed("Nuo is locked."), late.await())
+            assertEquals(Phase.Locked, session.phase)
+            hold.set(null)
+            withContext(one) { session.unlock() }
+            kotlinx.coroutines.withTimeout(30_000) { while (withContext(one) { session.phase } != Phase.Ready) kotlinx.coroutines.delay(20) }
 
             // Out of reach says so, rather than calling the passphrase wrong.
             http.stop(0)
