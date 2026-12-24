@@ -103,8 +103,8 @@ class ChatScrollShots {
     }
     private fun top(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
 
-    /** Where the buttons under the last answer on screen are. */
-    private fun end() = compose.onAllNodesWithTag("answer-details").fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
+    /** The foot of the icons under the last answer on screen, inside their taller touch targets. */
+    private fun end() = compose.onAllNodesWithTag("answer-details").fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y + it.size.height * 33f / 48 }
 
     private fun start() {
         compose.mainClock.autoAdvance = false

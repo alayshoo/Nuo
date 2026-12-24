@@ -353,22 +353,21 @@ private fun note(e: Exchange): String? = when (e.stop) {
 }
 
 /** A check an answer scheduled or cancelled, as a line under it says. */
-data class CheckChange(val cancelled: Boolean, val what: String, val `when`: String?, val repeat: String?)
+data class CheckChange(val cancelled: Boolean, val `when`: String?, val repeat: String?)
 
 /** The checks [tools] scheduled or cancelled, from what each call was given; failed calls did nothing. */
 internal fun checkChanges(tools: List<ToolUse>): List<CheckChange> = tools.filter { it.ok }.mapNotNull { t ->
     val args = t.arguments as? JsonObject
     fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
     when (t.tool) {
-        "schedule_check" -> CheckChange(false, arg("what").orEmpty(), arg("when"), arg("repeat"))
-        // The server answers with the id alone: what it was isn't known here.
-        "cancel_check" -> CheckChange(true, "", null, null)
+        "schedule_check" -> CheckChange(false, arg("when"), arg("repeat"))
+        "cancel_check" -> CheckChange(true, null, null)
         else -> null
     }
 }
 
 /** What an answer did to one of Nuo's tasks or its thread, as a line under it says. */
-data class TaskChange(val kind: Kind, val taskId: Long?, val title: String?) {
+data class TaskChange(val kind: Kind, val taskId: Long?) {
     enum class Kind { Added, Updated, Waiting, Done, Dropped, Reopened, Handed, Messaged, Ended }
 }
 
@@ -377,10 +376,9 @@ internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter 
     val args = t.arguments as? JsonObject
     fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
     val id = (args?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
-    // The answer names the task as it now stands.
+    // A task just added has its id only in the answer.
     val shown = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(t.result.orEmpty()) as? JsonObject }.getOrNull()
         ?.let { (it["added"] ?: it["updated"]) as? JsonObject }
-    val title = (shown?.get("title") as? JsonPrimitive)?.content ?: arg("title")
     val taskId = id ?: (shown?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
     val kind = when (t.tool) {
         "add_task" -> TaskChange.Kind.Added
@@ -396,7 +394,7 @@ internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter 
         "end_thread" -> TaskChange.Kind.Ended
         else -> return@mapNotNull null
     }
-    TaskChange(kind, taskId, title)
+    TaskChange(kind, taskId)
 }
 
 /** When a check runs, as a person reads it: "Today, 09:00", "Tomorrow, 09:00", "Thu 31 Dec, 09:00". */

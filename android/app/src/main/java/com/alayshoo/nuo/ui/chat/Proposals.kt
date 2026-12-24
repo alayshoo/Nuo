@@ -136,7 +136,7 @@ internal fun ProposalCard(p: Proposal, onReview: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
-                Icon(painterResource(if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
+                Icon(painterResource(if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), if (p.domain == "calendar") "Calendar changes" else "Finance changes", tint = colors.onPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(14.dp))
             Text(p.summary, style = CardTitle, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

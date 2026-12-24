@@ -69,7 +69,7 @@ internal fun CheckLine(check: Check, at: Long, today: LocalDate = LocalDate.now(
     }
 }
 
-/** Under an answer, like a memory change: a check it scheduled or cancelled, and when. Opens the checks, which say what for. */
+/** Under an answer, like a memory change: a check it scheduled or cancelled, and when. Opens the checks. */
 @Composable
 internal fun CheckChip(change: CheckChange, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
