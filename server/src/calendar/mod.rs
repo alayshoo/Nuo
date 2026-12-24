@@ -86,6 +86,10 @@ pub const MIGRATIONS: &[&str] = &[
     "INSERT INTO calendars (name, tint, kind, position, created_at, updated_at)
         VALUES ('Personal', 'pink', 'own', 1, CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
     INSERT INTO sqlite_sequence (name, seq) VALUES ('records', 1000000000)",
+    // An event's moved occurrences. Without it, removing or changing an event
+    // reads every other one to find them, and so does its foreign key.
+    "CREATE INDEX events_recurrence ON events (recurrence_of, recurrence_id)
+        WHERE recurrence_of IS NOT NULL",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -848,27 +852,28 @@ pub fn restore(c: &Connection, e: &Event) -> rusqlite::Result<()> {
         e.recurrence_id,
         e.updated_at
     ];
-    let changed = c.execute(
+    let changed = c
+        .prepare_cached(
         "UPDATE events SET calendar_id = ?2, uid = ?3, title = ?4, all_day = ?5, start = ?6, end = ?7, zone = ?8,
                 task = ?9, done = ?10, tint = ?11, place = ?12, notes = ?13, reminders = ?14, rule = ?15,
                 exdates = ?16, recurrence_of = ?17, recurrence_id = ?18, updated_at = ?19
          WHERE id = ?1",
-        values,
-    )?;
+        )?
+        .execute(values)?;
     // A series put back takes its moved occurrences back to its calendar.
     if changed > 0 && e.recurrence_of.is_none() {
-        c.execute(
+        c.prepare_cached(
             "UPDATE events SET calendar_id = ?2 WHERE recurrence_of = ?1 AND calendar_id != ?2",
-            params![e.id, e.calendar],
-        )?;
+        )?
+        .execute(params![e.id, e.calendar])?;
     }
     if changed == 0 {
-        c.execute(
+        c.prepare_cached(
             "INSERT INTO events (id, calendar_id, uid, title, all_day, start, end, zone, task, done, tint, place,
                     notes, reminders, rule, exdates, recurrence_of, recurrence_id, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)",
-            values,
-        )?;
+        )?
+        .execute(values)?;
     }
     Ok(())
 }
@@ -1286,6 +1291,30 @@ pub(crate) mod tests {
             (whole.start.as_str(), whole.end.as_str()),
             ("2026-12-16", "2026-12-16")
         );
+    }
+
+    #[test]
+    fn an_events_moved_occurrences_are_found_by_index() {
+        let c = db();
+        for sql in [
+            "SELECT recurrence_of, recurrence_id FROM events WHERE recurrence_of IS NOT NULL",
+            "DELETE FROM events WHERE recurrence_of = 1",
+            "UPDATE events SET calendar_id = 2 WHERE recurrence_of = 1 AND calendar_id != 2",
+        ] {
+            let plan: String = c
+                .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
+                .unwrap();
+            assert!(plan.contains("events_recurrence"), "{sql}: {plan}");
+        }
+        // The foreign key's own look, on deleting an event, counts as steps of the statement.
+        let cal = own(&c, "Personal");
+        for i in 0..500 {
+            create_event(&c, input(cal, &format!("Event {i}"), "2026-12-15T10:00"), 5).unwrap();
+        }
+        let mut delete = c.prepare("DELETE FROM events WHERE id = ?1").unwrap();
+        delete.execute([1]).unwrap();
+        let steps = delete.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(steps < 200, "{steps} steps to delete one event");
     }
 
     #[test]

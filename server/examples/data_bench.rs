@@ -445,6 +445,27 @@ async fn main() -> anyhow::Result<()> {
         format!("{:?}", ics::parse(&shared, HOME).expect("an .ics file"))
     });
     b.time("link refresh, nothing new", || format!("{:?}", refresh(1)));
+    let mut round = 1;
+    b.time("link refresh, every event changed", || {
+        round += 1;
+        let text = shared.replace("Agenda item", &format!("Agenda {round} item"));
+        let parsed = ics::parse(&text, HOME).expect("an .ics file");
+        let done = vaults.with_conn(Domain::Calendar, |c| {
+            Ok(links::store(c, 2, &parsed, true, 1).expect("stored"))
+        });
+        format!("{:?}", done.expect("open"))
+    });
+    b.time("link added, then removed", || {
+        let parsed = ics::parse(&shared, HOME).expect("an .ics file");
+        let done = vaults.with_conn(Domain::Calendar, |c| {
+            let cal = calendar::create_link(c, "Other", "sky", "https://example.test/b.ics", 0)
+                .expect("created");
+            let done = links::store(c, cal.id, &parsed, true, 0).expect("stored");
+            calendar::delete_calendar(c, cal.id).expect("deleted");
+            Ok(done)
+        });
+        format!("{:?}", done.expect("open"))
+    });
     b.time("calendar::search", || {
         let found = vaults.with_conn(Domain::Calendar, |c| calendar::search(c, "event 29", 50));
         format!("{:?}", found.expect("open"))
