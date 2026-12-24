@@ -122,7 +122,7 @@ fun CalendarDrawer(
                         .border(2.dp, tint, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (on) Icon(painterResource(R.drawable.ic_check), null, tint = if (s.holidaysOf != null) Color(0xFF141414) else colors.surface, modifier = Modifier.size(14.dp))
+                    if (on) Icon(painterResource(R.drawable.ic_check), null, tint = if (s.holidaysOf != null) s.tint.ink else colors.surface, modifier = Modifier.size(14.dp))
                 }
                 Spacer(Modifier.width(14.dp))
                 Text(

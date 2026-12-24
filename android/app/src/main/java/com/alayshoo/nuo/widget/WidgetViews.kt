@@ -70,6 +70,8 @@ object WidgetViews {
             setImageViewResource(R.id.widget_tick, if (row.done) R.drawable.widget_tick_done else R.drawable.widget_tick)
             setInt(R.id.widget_tick, "setImageAlpha", if (row.done) DoneAlpha else 255)
             setTextViewText(R.id.widget_card_title, row.title)
+            setTextColor(R.id.widget_card_title, row.tint.ink.toArgb())
+            setTextColor(R.id.widget_card_line, row.tint.ink.copy(alpha = 0.82f).toArgb())
             setInt(R.id.widget_card_title, "setPaintFlags", if (row.done) StrikeThrough else Plain)
             setTextViewText(R.id.widget_card_line, row.line.orEmpty())
             show(R.id.widget_card_line, row.line != null)

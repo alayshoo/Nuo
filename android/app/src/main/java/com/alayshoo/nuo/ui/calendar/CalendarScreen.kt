@@ -100,9 +100,9 @@ internal val CalTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.
 @Composable
 internal fun EventTint.fill(): Color = color
 
-/** Text on an event's card: the cards are all light shades, so always a near-black. */
+/** Text on an event's card. */
 @Composable
-internal fun EventTint.onFill(): Color = Color(0xFF141414)
+internal fun EventTint.onFill(): Color = ink
 
 /** The quieter second line on a card: the same colour, softened. */
 @Composable
@@ -485,7 +485,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
-    val ink = EventTint.Pink.onFill()
+    val ink = (last?.tint ?: EventTint.Pink).onFill()
     val quiet = ink.copy(alpha = 0.7f)
     // The soft buttons on the card: a veil of white over its colour.
     val veil = Color.White.copy(alpha = 0.5f)

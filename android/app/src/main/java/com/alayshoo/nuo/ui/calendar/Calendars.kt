@@ -358,7 +358,7 @@ private fun Holidays(calendars: List<Cal>, actions: CalendarActions) {
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Intro("Pick as many countries as you like. Their national holidays show in the calendar in yellow, a colour nothing else has. Regional holidays aren't included.")
+                Intro("Pick as many countries as you like. Their national holidays show in the calendar in a deep teal-green, a colour nothing else has. Regional holidays aren't included.")
                 MemoryField(search, { search = it }, "Search countries", singleLine = true, tag = "country-search", capitalization = KeyboardCapitalization.Words)
                 Problem(problem)
                 Spacer(Modifier.height(4.dp))

@@ -20,7 +20,8 @@ enum class CalendarView(val label: String, val days: Int) {
 
 /**
  * An event's colour: Nuo's pink and teal, and six calmer companions. Soft,
- * light shades in both themes, so dark text reads on every card alike.
+ * light shades in both themes, so dark text reads on every card alike; only
+ * public holidays are a deep one, under white text.
  */
 enum class EventTint(val label: String, private val value: Long) {
     Pink("Pink", 0xFFF286BB),
@@ -31,11 +32,14 @@ enum class EventTint(val label: String, private val value: Long) {
     Sky("Sky", 0xFF6EA8EE),
     Coral("Coral", 0xFFF27D72),
     Stone("Stone", 0xFFBDB5AB),
-    /** Kept for countries' public holidays: nothing else can be picked to be this colour. */
-    Holiday("Holiday", 0xFFFFE04D),
+    /** Between Nuo's own teal and [Sage]. Kept for countries' public holidays: nothing else can be picked to be this colour. */
+    Holiday("Holiday", 0xFF2A7570),
     ;
 
     val color: Color get() = Color(value)
+
+    /** Text on the colour: near-black on the light shades, white on the holidays' deep teal-green. */
+    val ink: Color get() = if (this == Holiday) Color.White else Color(0xFF141414)
 
     companion object {
         /** The colours to pick from. */
