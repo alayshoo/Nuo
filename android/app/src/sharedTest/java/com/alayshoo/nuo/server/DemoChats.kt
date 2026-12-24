@@ -16,6 +16,8 @@ class DemoChats(
     private val orchestrator: Boolean = false,
     /** A conversation where Nuo answers with charts and a table file. */
     private val withCharts: Boolean = false,
+    /** A conversation where Nuo asks questions answered with a tap. */
+    private val withChoices: Boolean = false,
 ) : ChatBackend {
     enum class MainChat { None, Empty, Started }
 
@@ -258,6 +260,40 @@ class DemoChats(
         holidayPlan()
         if (mainChat == MainChat.Started) mainPlan()
         if (withCharts) chartsChat()
+        if (withChoices) choicesChat()
+    }
+
+    /** An ask_user call as Nuo makes it. */
+    private fun ask(spec: String) = ToolUse(
+        "ask_user", kotlinx.serialization.json.Json.parseToJsonElement(spec), "{\"asked\":true}", true, null, 2,
+    )
+
+    /** Setting a budget: one question already answered with a tap, then two waiting. */
+    private fun choicesChat() {
+        val first = Exchange(
+            CHOICES_TURN, "Help me set a budget for January",
+            thoughts = emptyList(),
+            tools = listOf(
+                ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select account, count(*) from v_transactions group by 1")) }, "3 rows", true, null, 40),
+                ask("""{"questions":[{"question":"Should the Revolut card count?","choices":["Yes, count it","No, leave it out"],"recommended":"Yes, count it"}]}"""),
+            ),
+            reply = "Happy to. Your Revolut card has 46 payments since October that aren't in the main account.",
+            stop = Stop.Done, files = emptyList(), costUsd = 0.003, model = "anthropic/claude-sonnet-5.5",
+        )
+        val second = Exchange(
+            CHOICES_TURN + 1, "Yes, count it",
+            thoughts = emptyList(),
+            tools = listOf(
+                ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select month, sum(amount) from v_spending group by 1")) }, "3 rows", true, null, 50),
+                ask("""{"questions":[
+                    {"question":"What should the budget cover?","choices":["Everything","Day-to-day spending","Only eating out"],"recommended":"Day-to-day spending"},
+                    {"question":"How tight?","choices":["Same as the last 3 months","10% less","20% less"],"recommended":"10% less"}]}"""),
+            ),
+            reply = "With it, you've spent **€2,203** a month over the last three months, €1,250 of it on rent and bills. Two things before I draft it:",
+            stop = Stop.Done, files = emptyList(), costUsd = 0.004, model = "anthropic/claude-sonnet-5.5",
+        )
+        conversations[CHOICES_ID] = Conversation(CHOICES_ID, "January budget", listOf(first, second))
+        summaries += ConversationSummary(CHOICES_ID, "January budget", now - 50_000, now - 20_000, 2, 0.007)
     }
 
     /** A show_chart call as Nuo makes it, numbered as the server answers. */
@@ -845,6 +881,8 @@ private const val RECEIPT = "receipt.jpg"
 private const val RECEIPT_ID = 42L
 const val HOLIDAY_ID = 4L
 const val CHARTS_ID = 70L
+const val CHOICES_ID = 80L
+private const val CHOICES_TURN = 800L
 private const val CHARTS_TURN = 700L
 private const val CSV_ID = 71L
 const val MAIN_ID = 50L

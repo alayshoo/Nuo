@@ -108,6 +108,8 @@ pub struct TurnContext {
     pub read_files: Vec<super::read_file::FileText>,
     /// Charts shown during this turn: the next one's number is one more.
     pub charts: u32,
+    /// Questions were asked with `ask_user` during this turn: once is enough.
+    pub asked: bool,
 }
 
 impl From<Workspace> for TurnContext {

@@ -120,6 +120,7 @@ class Shots {
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
         "thread", "thread_dark", "tasks_menu",
+        "choices_open", "choices_answered", "choices_picked", "choices_sent", "choices_open_dark", "choices_other",
         "charts_line", "charts_line_picked", "charts_donut", "charts_stacked", "charts_file", "charts_sleep", "charts_line_dark", "charts_donut_dark", "charts_file_dark",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
@@ -383,6 +384,42 @@ class Shots {
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
         save("tasks_menu")
+    }
+
+    /** Nuo's questions answered with a tap: one already answered, two waiting, picked, sent; and Other. */
+    @Test
+    fun choices() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val chats = com.alayshoo.nuo.server.DemoChats(withChoices = true)
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("January budget")[0].performClick()
+        advance(3_000)
+        save("choices_open")
+        dark = true
+        advance(1_000)
+        save("choices_open_dark")
+        dark = false
+        advance(1_000)
+        compose.onNodeWithTag("choice-Other", useUnmergedTree = true).assertDoesNotExist()
+        compose.onAllNodesWithTag("choice-other", useUnmergedTree = true)[0].performClick()
+        advance(1_000)
+        save("choices_other")
+        compose.onNodeWithTag("choice-Day-to-day spending", useUnmergedTree = true).performClick()
+        compose.onNodeWithTag("choice-10% less", useUnmergedTree = true).performClick()
+        advance(800)
+        save("choices_picked")
+        compose.onNodeWithTag("choices-send", useUnmergedTree = true).performClick()
+        advance(6_000)
+        save("choices_sent")
+        // Further up, the first question as it was answered: the pick filled, the rest faded.
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 1_400f, durationMillis = 1_500) }
+        advance(2_000)
+        save("choices_answered")
     }
 
     /** Nuo's charts drawn in the app's own hand, read with a finger, and a table file with its first rows. */

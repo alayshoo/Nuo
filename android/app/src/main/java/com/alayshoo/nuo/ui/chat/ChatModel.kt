@@ -76,6 +76,10 @@ sealed interface Turn {
         val taskChanges: List<TaskChange> = emptyList(),
         /** Charts it drew, numbered as the answer places them. */
         val charts: List<NuoChart> = emptyList(),
+        /** Questions it asked, each answered with a tap. */
+        val questions: List<NuoQuestion> = emptyList(),
+        /** What the person sent next, when they did: the answer to [questions]. */
+        val reply: String? = null,
     ) : Turn
 
     /**
@@ -132,7 +136,7 @@ fun turns(
     val latest = compactions.lastOrNull()
     // A summary made after the turns before it: its cost counts from the next answer on.
     var summaryCost = 0.0
-    exchanges.forEach { e ->
+    exchanges.forEachIndexed { i, e ->
         total += e.costUsd + summaryCost
         summaryCost = 0.0
         // A message sent here and answered keeps its rows' keys, so nothing on screen is swapped as it lands.
@@ -145,6 +149,7 @@ fun turns(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
                 checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools), charts = charts(e.tools),
+                questions = questions(e.tools), reply = replyAfter(exchanges, i, pending),
             ),
         )
         compactions.filter { it.afterTurnId == e.turnId }.forEach { c ->
@@ -170,6 +175,15 @@ fun turns(
     // Waiting proposals sit at the very end, under everything, until they are decided.
     val waiting = exchanges.flatMap { it.proposals }.filter { it.open }
     if (waiting.isNotEmpty()) add(Turn.Proposals("proposals", waiting))
+}
+
+/**
+ * What the person said after the [i]th exchange: the next message they
+ * wrote, or the one on its way. Nothing when Nuo spoke next on its own.
+ */
+private fun replyAfter(exchanges: List<Exchange>, i: Int, pending: Pending?): String? {
+    val next = exchanges.getOrNull(i + 1) ?: return pending?.takeIf { i == exchanges.lastIndex }?.message
+    return next.message.takeIf { next.check == null && next.wake == null }
 }
 
 /** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
@@ -220,13 +234,14 @@ private fun working(live: Live?, key: String): Turn.Nuo {
         running?.tool == "get_thread_files" -> "Looking at a thread's files"
         running?.tool == "end_thread" -> "Ending a thread"
         running?.tool == SHOW_CHART -> "Drawing a chart"
+        running?.tool == ASK_USER -> "Writing its questions"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
         rounds.lastOrNull()?.let { it.reasoning.isNotBlank() && it.text.isBlank() && it.tools.isEmpty() } == true -> "Thinking"
         else -> null
     }
-    return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity, charts = liveCharts(rounds.flatMap { it.tools }))
+    return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity, charts = liveCharts(rounds.flatMap { it.tools }), questions = liveQuestions(rounds.flatMap { it.tools }))
 }
 
 private fun step(t: LiveTool): Step {
@@ -277,6 +292,7 @@ fun toolName(tool: String): String = when (tool) {
     "get_thread_files" -> "thread files"
     "end_thread" -> "thread ending"
     SHOW_CHART -> "chart"
+    ASK_USER -> "questions"
     WEB_SEARCH -> "web search"
     READ_FILE -> "file reader"
     else -> tool.replace('_', ' ')

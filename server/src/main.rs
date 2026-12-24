@@ -187,6 +187,7 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
     check_tools::register(&mut tools);
     time_tool::register(&mut tools);
     nuo_server::agent::chart_tool::register(&mut tools);
+    nuo_server::agent::ask_tool::register(&mut tools);
     nuo_server::agent::notify_tool::register(&mut tools);
     nuo_server::agent::task_tools::register(&mut tools);
     skill_tools::register(&mut tools);

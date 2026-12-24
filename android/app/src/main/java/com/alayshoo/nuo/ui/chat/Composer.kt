@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -105,6 +106,8 @@ fun Composer(
     onMic: () -> Unit = {},
     onCancelVoice: () -> Unit = {},
     onSendVoice: () -> Unit = {},
+    /** Puts the cursor in the box from outside it. */
+    focus: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasText = text.isNotBlank() || files.isNotEmpty()
@@ -157,7 +160,7 @@ fun Composer(
                     cursorBrush = SolidColor(colors.onSurface),
                     maxLines = MaxLines,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.testTag("composer"),
+                    modifier = Modifier.testTag("composer").then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
                     decorationBox = { field ->
                         Box {
                             if (text.isEmpty()) Text("Ask Nuo", style = textStyle.copy(color = colors.onSurfaceVariant))
