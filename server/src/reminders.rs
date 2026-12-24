@@ -7,8 +7,6 @@
 //! has its own), and pushes them in the phone's Calendar channel. Done tasks
 //! and hidden calendars stay quiet. Tapping one opens that day.
 
-use std::collections::HashMap;
-
 use chrono::{Duration, NaiveDateTime, TimeZone};
 use rusqlite::{Connection, params};
 
@@ -19,8 +17,9 @@ use crate::{
 
 /// Kept with the notifications and phones, in the chat vault.
 pub const MIGRATION: &str = "
+-- AUTOINCREMENT: an id is a push's tag on the phone, so it's never reused.
 CREATE TABLE calendar_reminders (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id INTEGER NOT NULL,
     occurrence TEXT NOT NULL,   -- the occurrence's start, as the event has it
     minutes INTEGER NOT NULL,   -- how long before it
@@ -70,23 +69,25 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
         return Ok(Vec::new());
     };
     let here = now_utc.with_timezone(&home).naive_local();
-    let hidden: HashMap<i64, bool> = calendar::calendars(cal)?
+    // Hidden calendars stay quiet, and aren't read at all.
+    let shown: Vec<i64> = calendar::calendars(cal)?
         .into_iter()
-        .map(|c| (c.id, c.hidden))
+        .filter(|c| !c.hidden)
+        .map(|c| c.id)
         .collect();
+    if shown.is_empty() {
+        return Ok(Vec::new());
+    }
     let occurrences = calendar::occurrences(
         cal,
         here.date() - Duration::days(1),
         here.date() + Duration::days(AHEAD_DAYS),
         home,
-        &[],
+        &shown,
     )?;
     let mut out = Vec::new();
     for o in occurrences {
-        if o.reminders.is_empty()
-            || (o.task && o.done)
-            || hidden.get(&o.calendar).copied().unwrap_or(true)
-        {
+        if o.reminders.is_empty() || (o.task && o.done) || !shown.contains(&o.calendar) {
             continue;
         }
         let span = if o.all_day {
@@ -102,10 +103,12 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
                 })
         };
         let Some((start, end)) = span else { continue };
+        // Counted back in real time, so a change of clocks between doesn't move it.
+        let Some(starts_at) = millis(home, start) else {
+            continue;
+        };
         for &m in &o.reminders {
-            let Some(fire_at) = millis(home, start - Duration::minutes(m)) else {
-                continue;
-            };
+            let fire_at = starts_at - m * 60_000;
             if fire_at <= now - LATE_MS || fire_at > now {
                 continue;
             }
@@ -394,6 +397,33 @@ mod tests {
         let d = due(&cal, home, at(home, "2026-03-10T09:00")).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].body, "In 15 hours · Wed 11 Mar, All day");
+    }
+
+    #[test]
+    fn a_change_of_clocks_between_doesnt_move_a_reminder() {
+        let (cal, _) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        // Clocks go from 01:00 to 02:00 on 29 March: two hours before 03:30
+        // is 00:30, not the 01:30 that doesn't exist.
+        event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Early train".into(),
+                start: "2026-03-29T03:30".into(),
+                reminders: vec![120],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            due(&cal, home, at(home, "2026-03-29T00:31")).unwrap().len(),
+            1
+        );
+        assert!(
+            due(&cal, home, at(home, "2026-03-29T00:29"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

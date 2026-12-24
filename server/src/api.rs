@@ -2049,8 +2049,7 @@ pub async fn run_background(state: AppState) {
             drop(all);
         }
         run_due_checks(&state).await;
-        queue_reminders(&state).await;
-        // Reminders just due, and pushes that failed, tried again, without holding up the checks;
+        // Pushes that failed, tried again, without holding up the checks;
         // not while a round (Firebase slow to answer) is still going.
         if !state.push.busy() {
             let (push, vaults) = (state.push.clone(), state.vaults.clone());
@@ -2264,6 +2263,26 @@ pub async fn run_reports(state: &AppState) -> bool {
 /// look. One whose run fails is tried again later and stops after a few
 /// failures; a lock in the middle isn't a failure, the check just runs
 /// again once the vaults are open.
+/// Calendar reminders, for as long as the server runs: each tick, those
+/// whose time has come are queued and pushed. Apart from [`run_background`],
+/// so a long agent turn there doesn't hold them up, and with or without
+/// chat set up: only the vaults need to be open.
+pub async fn run_reminders(state: AppState) {
+    let mut tick = tokio::time::interval(CHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let unlocked = state.vaults.is_initialized()
+            && [Domain::Settings, Domain::Calendar, Domain::Chat]
+                .into_iter()
+                .all(|d| state.vaults.state(d) == VaultState::Unlocked);
+        if unlocked && queue_reminders(&state).await > 0 && !state.push.busy() {
+            let (push, vaults) = (state.push.clone(), state.vaults.clone());
+            tokio::spawn(async move { push.flush(&vaults).await });
+        }
+    }
+}
+
 /// Calendar reminders whose time has come, queued to push (see `reminders`).
 /// Without a Firebase key there's nothing to push them with: none is queued.
 pub async fn queue_reminders(state: &AppState) -> usize {
