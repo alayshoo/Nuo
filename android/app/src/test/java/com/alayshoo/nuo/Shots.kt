@@ -120,6 +120,7 @@ class Shots {
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
         "thread", "thread_dark", "tasks_menu",
+        "charts_line", "charts_line_picked", "charts_donut", "charts_stacked", "charts_file", "charts_sleep", "charts_line_dark", "charts_donut_dark", "charts_file_dark",
         "setup_categories", "setup_edit_category", "setup_edit_subcategory", "setup_new_subcategory", "setup_subcategory_added",
     )
     private val allShots = System.getProperty("nuo.allShots") == "true"
@@ -382,6 +383,78 @@ class Shots {
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
         save("tasks_menu")
+    }
+
+    /** Nuo's charts drawn in the app's own hand, read with a finger, and a table file with its first rows. */
+    @Test
+    fun charts() {
+        looperTime = true
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val chats = com.alayshoo.nuo.server.DemoChats(withCharts = true)
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(androidx.compose.runtime.remember { demo(chats) }, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) } }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Spending this year")[0].performClick()
+        advance(3_000)
+        // Swipes, not performScrollToNode: with the clock held, that waits on a scroll that never lands.
+        fun show(tag: String, earlier: Boolean = false) {
+            repeat(14) {
+                if (compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) return@repeat
+                compose.onNodeWithTag("conversation").performTouchInput {
+                    if (earlier) swipeDown(startY = top + 200f, endY = top + 900f, durationMillis = 300)
+                    else swipeUp(startY = bottom - 200f, endY = bottom - 900f, durationMillis = 300)
+                }
+                advance(1_200)
+            }
+            // Then slow drags, which don't fling, bring its top near the top of the conversation.
+            // Measured unclipped: one just off screen is clipped to nothing, and one only prefetched has no size yet.
+            repeat(12) {
+                val node = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                val list = compose.onNodeWithTag("conversation").fetchSemanticsNode().boundsInRoot
+                val dy = when {
+                    node == null || node.size.height == 0 -> if (earlier) -list.height * 0.5f else list.height * 0.5f
+                    else -> node.positionInRoot.y - (list.top + list.height * 0.16f)
+                }
+                if (kotlin.math.abs(dy) < 24f) return@repeat
+                val d = dy.coerceIn(-list.height * 0.5f, list.height * 0.5f)
+                compose.onNodeWithTag("conversation").performTouchInput {
+                    val y0 = centerY + d / 2
+                    swipe(androidx.compose.ui.geometry.Offset(centerX, y0), androidx.compose.ui.geometry.Offset(centerX, y0 - d), durationMillis = 1_500)
+                }
+                advance(1_500)
+            }
+            advance(1_000)
+        }
+        fun both(name: String, darkToo: Boolean) {
+            save(name)
+            if (darkToo) {
+                dark = true
+                advance(1_000)
+                save("${name}_dark")
+                dark = false
+                advance(1_000)
+            }
+        }
+        // The answers are in order: the year's line, November's donut and ranking, eating out with its file, sleep.
+        show("chart-line-1", earlier = true)
+        both("charts_line", darkToo = true)
+        // A finger on August reads both lines there.
+        val plot = compose.onAllNodesWithTag("chart-plot", useUnmergedTree = true)[0]
+        plot.performTouchInput { down(center.copy(x = left + width * 0.72f)) }
+        advance(600)
+        save("charts_line_picked")
+        plot.performTouchInput { up() }
+        advance(600)
+        show("chart-donut-1")
+        both("charts_donut", darkToo = true)
+        show("chart-stacked-1")
+        save("charts_stacked")
+        show("nuo-file")
+        both("charts_file", darkToo = true)
+        show("chart-line-2")
+        save("charts_sleep")
     }
 
     /** The typing box at rest, with one line, and past its six-line cap; a wide table, at rest and panned. */

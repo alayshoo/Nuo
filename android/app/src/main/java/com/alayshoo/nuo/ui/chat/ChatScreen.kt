@@ -668,11 +668,24 @@ private fun NuoMessage(
             // Nothing to fade: the text is already gone when the answer empties.
             exit = ExitTransition.None,
         ) {
-            Markdown(turn.answer.orEmpty(), Modifier.revealDown(streaming = turn.working))
+            // The answer, cut where it places its charts; charts it doesn't place come after it.
+            val parts = remember(turn.answer, turn.charts) { answerParts(turn.answer.orEmpty(), turn.charts) }
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                parts.forEach { part ->
+                    when (part) {
+                        is AnswerPart.Text -> Markdown(part.text, Modifier.revealDown(streaming = turn.working))
+                        is AnswerPart.Chart -> ChartCard(part.chart)
+                    }
+                }
+            }
+        }
+        // A chart drawn before any words of the answer: it shows while the answer is written.
+        if (turn.answer == null && turn.charts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { turn.charts.forEach { ChartCard(it) } }
         }
         turn.files.forEach { f ->
             Spacer(Modifier.height(12.dp))
-            FileView(f, files)
+            NuoFile(f, files)
         }
         if (turn.note != null) {
             Spacer(Modifier.height(8.dp))
@@ -698,40 +711,6 @@ private fun NuoMessage(
             Spacer(Modifier.height(4.dp))
             val seed = ballSeed ?: remember { Random.nextLong() }
             NuoBall(mood, size = 36.dp, seed = seed)
-        }
-    }
-}
-
-/** A file Nuo made: a chart shown as itself, anything else as its name and size. */
-@Composable
-private fun FileView(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
-    val colors = MaterialTheme.colorScheme
-    if (file.isImage) {
-        val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.id) {
-            value = bytes(file)?.let { b -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decode(b)?.asImageBitmap() } }
-        }
-        val img = image
-        if (img != null) {
-            androidx.compose.foundation.Image(
-                img, contentDescription = "Image from Nuo: ${file.name}",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(img.width.toFloat() / img.height.coerceAtLeast(1))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(androidx.compose.ui.graphics.Color.White),
-            )
-            return
-        }
-    }
-    Row(
-        Modifier.clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainer).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_holdings), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(file.name, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(size(file.size), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
     }
 }

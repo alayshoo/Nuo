@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An arrow up out of an open box: hand a file to another app. Tinted at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,15V3.5M7.5,8L12,3.5L16.5,8M8,11H6.5A1.5,1.5 0,0 0,5 12.5V19.5A1.5,1.5 0,0 0,6.5 21H17.5A1.5,1.5 0,0 0,19 19.5V12.5A1.5,1.5 0,0 0,17.5 11H16" />
+</vector>

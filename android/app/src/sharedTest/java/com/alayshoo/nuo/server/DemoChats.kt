@@ -14,6 +14,8 @@ class DemoChats(
     private val mainChat: MainChat = MainChat.Started,
     /** Nuo keeps a task list and hands tasks to threads (a server with them). */
     private val orchestrator: Boolean = false,
+    /** A conversation where Nuo answers with charts and a table file. */
+    private val withCharts: Boolean = false,
 ) : ChatBackend {
     enum class MainChat { None, Empty, Started }
 
@@ -255,6 +257,120 @@ class DemoChats(
         }
         holidayPlan()
         if (mainChat == MainChat.Started) mainPlan()
+        if (withCharts) chartsChat()
+    }
+
+    /** A show_chart call as Nuo makes it, numbered as the server answers. */
+    private fun chart(n: Int, spec: String) = ToolUse(
+        "show_chart", kotlinx.serialization.json.Json.parseToJsonElement(spec), "{\"chart\":$n}", true, null, 4,
+    )
+
+    /** Spending through the year, where November went, eating out by kind, and sleep: each answered with charts. */
+    private fun chartsChat() {
+        val query = ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select month, income, spending from v_monthly where year = 2026")) }, "11 rows", true, null, 60)
+        val year = Exchange(
+            CHARTS_TURN, "How has my spending moved this year?",
+            thoughts = emptyList(),
+            tools = listOf(
+                query,
+                chart(1, """{"kind":"line","title":"Income and spending, 2026","unit":"EUR",
+                    "labels":["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov"],
+                    "series":[{"name":"Income","values":[3480,3480,3480,3520,3520,4890,3520,3520,3520,3560,3560]},
+                              {"name":"Spending","values":[2410,2260,2380,2190,2240,2310,2580,3120,2290,2180,2140]}],
+                    "note":"From your accounts and cards; transfers between your own accounts are left out."}"""),
+            ),
+            reply = """
+                Steady, with one spike. You spent **€2,140** in November, your lowest month this year, and **€2,370** a month on average.
+
+                [chart 1]
+
+                August is the outlier at **€3,120**: the Algarve week and the car service landed in the same month. June's income jump is the summer bonus.
+            """.trimIndent(),
+            stop = Stop.Done, files = emptyList(), costUsd = 0.005, model = "anthropic/claude-sonnet-5.5",
+        )
+        val november = Exchange(
+            CHARTS_TURN + 1, "Where did November's money go?",
+            thoughts = emptyList(),
+            tools = listOf(
+                ToolUse("finance_query", buildJsonObject { put("sql", JsonPrimitive("select category, sum(amount) from v_spending where month = '2026-11' group by 1")) }, "6 rows", true, null, 50),
+                chart(1, """{"kind":"donut","title":"November by category","unit":"EUR",
+                    "labels":["Housing","Groceries","Transport","Eating out","Bills","Other"],
+                    "series":[{"name":"November","values":[950,413,182,146,128,321]}]}"""),
+                chart(2, """{"kind":"ranked","title":"Where you spent most","unit":"EUR",
+                    "labels":["Continente","Pingo Doce","Galp","Uber","Vodafone"],
+                    "series":[{"name":"November","values":[286.4,126.2,96,54.3,38]}]}"""),
+            ),
+            reply = """
+                Housing takes the biggest share, as usual. Groceries come next, at **€413**.
+
+                [chart 1]
+
+                Two supermarkets make up almost all of the groceries:
+
+                [chart 2]
+            """.trimIndent(),
+            stop = Stop.Done, files = emptyList(), costUsd = 0.004, model = "anthropic/claude-sonnet-5.5",
+        )
+        val eating = Exchange(
+            CHARTS_TURN + 2, "Show eating out by kind since June, and give me the numbers as a file",
+            thoughts = emptyList(),
+            tools = listOf(
+                ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# eating out by kind and month, to /work/out/eating_out_2026.csv\n...")) }, "{\"files_written\":[\"eating_out_2026.csv\"]}", true, null, 820),
+                chart(1, """{"kind":"stacked","title":"Eating out by month","unit":"EUR",
+                    "labels":["Jun","Jul","Aug","Sep","Oct","Nov"],
+                    "series":[{"name":"Restaurants","values":[96,104,162,88,79,91]},
+                              {"name":"Takeaway","values":[41,38,55,47,52,29]},
+                              {"name":"Coffee","values":[18,22,25,19,17,26]}]}"""),
+            ),
+            reply = """
+                Restaurants drive it: August's trip pushed the month to **€242**. Takeaway has dropped since October.
+
+                [chart 1]
+
+                The table has every month with the number of visits.
+            """.trimIndent(),
+            stop = Stop.Done, files = listOf(ChatFile(CSV_ID, "eating_out_2026.csv", "text/csv", eatingCsv.size.toLong())), costUsd = 0.006, model = "anthropic/claude-sonnet-5.5",
+        )
+        val sleep = Exchange(
+            CHARTS_TURN + 3, "How have I slept on weekdays compared with weekends lately?",
+            thoughts = emptyList(),
+            tools = listOf(
+                ToolUse("health_query", buildJsonObject { put("sql", JsonPrimitive("select week, weekend, avg(hours) from v_sleep group by 1, 2")) }, "8 rows", true, null, 70),
+                chart(1, """{"kind":"bars","title":"Sleep a night, by week","unit":"h",
+                    "labels":["16 Nov","23 Nov","30 Nov","7 Dec","14 Dec"],
+                    "series":[{"name":"Weekdays","values":[6.6,6.4,6.9,6.2,6.5]},{"name":"Weekends","values":[7.8,8.1,7.4,8.3,7.9]}]}"""),
+                chart(2, """{"kind":"line","title":"Resting heart rate","unit":"bpm",
+                    "labels":["1 Dec","2 Dec","3 Dec","4 Dec","5 Dec","6 Dec","7 Dec","8 Dec","9 Dec","10 Dec","11 Dec","12 Dec","13 Dec","14 Dec"],
+                    "series":[{"name":"Resting","color":"magenta","values":[58,57,59,58,null,null,56,57,58,60,59,57,56,55]}],
+                    "note":"No readings on the 5th and 6th: the watch was charging."}"""),
+            ),
+            reply = """
+                About **an hour and a half less** on weekdays: 6.5 hours against 7.9 at weekends.
+
+                [chart 1]
+
+                It doesn't seem to wear on you much: your resting heart rate has held at 55 to 60.
+
+                [chart 2]
+            """.trimIndent(),
+            stop = Stop.Done, files = emptyList(), costUsd = 0.005, model = "anthropic/claude-sonnet-5.5",
+        )
+        conversations[CHARTS_ID] = Conversation(CHARTS_ID, "Spending this year", listOf(year, november, eating, sleep))
+        summaries += ConversationSummary(CHARTS_ID, "Spending this year", now - 60_000, now - 30_000, 4, 0.02)
+    }
+
+    /** The table Nuo wrote for eating out; a getter, as the conversation is made before the class's fields. */
+    private val eatingCsv: ByteArray get() = run {
+        """
+        month,restaurants,takeaway,coffee,total,visits
+        2026-06,96.00,41.00,18.00,155.00,11
+        2026-07,104.00,38.00,22.00,164.00,12
+        2026-08,162.00,55.00,25.00,242.00,17
+        2026-09,88.00,47.00,19.00,154.00,10
+        2026-10,79.00,52.00,17.00,148.00,10
+        2026-11,91.00,29.00,26.00,146.00,11
+        2026-12,34.00,12.00,9.00,55.00,4
+        """.trimIndent().toByteArray()
     }
 
     /** The main chat a few days in: day-to-day things, its start already summarized. */
@@ -689,7 +805,11 @@ class DemoChats(
     }
 
     override suspend fun file(conversationId: Long, fileId: Long): ByteArray =
-        if (fileId == RECEIPT_ID) receiptPhoto else throw ServerError(404, "file_not_found", null)
+        when (fileId) {
+            RECEIPT_ID -> receiptPhoto
+            CSV_ID -> eatingCsv
+            else -> throw ServerError(404, "file_not_found", null)
+        }
 
     /** Files as the person would pick them, for screenshots that put them in the typing box. */
     fun picked(): List<Attachment> = listOf(
@@ -724,6 +844,9 @@ private const val PAYSLIP = "payslip_nov_2026.pdf"
 private const val RECEIPT = "receipt.jpg"
 private const val RECEIPT_ID = 42L
 const val HOLIDAY_ID = 4L
+const val CHARTS_ID = 70L
+private const val CHARTS_TURN = 700L
+private const val CSV_ID = 71L
 const val MAIN_ID = 50L
 private const val AAPL_CHECK = "See if AAPL fell below 180; the user wants to know"
 private const val MAIN_TURN = 500L

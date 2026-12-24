@@ -74,6 +74,8 @@ sealed interface Turn {
         val checkChanges: List<CheckChange> = emptyList(),
         /** What this answer did to Nuo's tasks and their threads. */
         val taskChanges: List<TaskChange> = emptyList(),
+        /** Charts it drew, numbered as the answer places them. */
+        val charts: List<NuoChart> = emptyList(),
     ) : Turn
 
     /**
@@ -142,7 +144,7 @@ fun turns(
             Turn.Nuo(
                 "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
-                checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools),
+                checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools), charts = charts(e.tools),
             ),
         )
         compactions.filter { it.afterTurnId == e.turnId }.forEach { c ->
@@ -217,13 +219,14 @@ private fun working(live: Live?, key: String): Turn.Nuo {
         running?.tool == "message_thread" -> "Writing to a thread"
         running?.tool == "get_thread_files" -> "Looking at a thread's files"
         running?.tool == "end_thread" -> "Ending a thread"
+        running?.tool == SHOW_CHART -> "Drawing a chart"
         running != null -> "Running ${toolName(running.tool)}"
         writing != null -> "Answering"
         // Reasoning so far, nothing said or run yet in this round.
         rounds.lastOrNull()?.let { it.reasoning.isNotBlank() && it.text.isBlank() && it.tools.isEmpty() } == true -> "Thinking"
         else -> null
     }
-    return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity)
+    return Turn.Nuo(key, steps, writing?.text, working = true, activity = activity, charts = liveCharts(rounds.flatMap { it.tools }))
 }
 
 private fun step(t: LiveTool): Step {
@@ -273,6 +276,7 @@ fun toolName(tool: String): String = when (tool) {
     "message_thread" -> "thread message"
     "get_thread_files" -> "thread files"
     "end_thread" -> "thread ending"
+    SHOW_CHART -> "chart"
     WEB_SEARCH -> "web search"
     READ_FILE -> "file reader"
     else -> tool.replace('_', ' ')
