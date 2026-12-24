@@ -504,6 +504,56 @@ class CalendarShots {
         org.junit.Assert.assertEquals(above, top("Sprint planning"), 1f)
     }
 
+    /** Opened from the widget before the events are in, each view is on the day asked for once they come. */
+    @Test
+    fun opensOnTheDayBeforeEventsCome() {
+        val today = java.time.LocalDate.now(clock)
+        val all = com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today)
+        val views = com.alayshoo.nuo.ui.calendar.CalendarView.entries
+        var view by mutableStateOf(views[0])
+        var events by mutableStateOf(all)
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        var focus = today
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                com.alayshoo.nuo.ui.calendar.CalendarTab(
+                    view = view, onView = { view = it }, events = events, calendars = emptyList(), onSave = { _, _ -> }, onDelete = {}, onToggle = {},
+                    onOpenMenu = {}, onFocus = { focus = it }, today = today, now = java.time.LocalTime.of(9, 41), home = ZoneOffset.UTC,
+                    request = request, onRequestShown = { request = null },
+                )
+            }
+        }
+        for (v in views) for (day in listOf(null, today.plusDays(1), today.plusDays(3))) {
+            view = v
+            events = emptyList()
+            advance(1_500)
+            request = com.alayshoo.nuo.widget.CalendarRequest(day, add = false)
+            advance(1_500)
+            events = all
+            advance(1_500)
+            org.junit.Assert.assertEquals("$v, $day", day ?: today, focus)
+        }
+
+        // Today's button while the list is still empty holds today too.
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda
+        events = emptyList()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Go to today").performClick()
+        advance(2_000)
+        events = all
+        advance(1_500)
+        org.junit.Assert.assertEquals(today, focus)
+        // Scrolled by hand, it's let go: events coming in don't pull it back.
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 500f, durationMillis = 600) }
+        advance(1_500)
+        val at = focus
+        org.junit.Assert.assertTrue("$at", at > today)
+        events = all.filter { it.title != "Friends' dinner" }
+        advance(1_500)
+        org.junit.Assert.assertEquals(at, focus)
+    }
+
     /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
     @Test
     fun proposal() {
