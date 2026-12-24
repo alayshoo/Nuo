@@ -62,8 +62,8 @@ sealed interface Turn {
         val note: String? = null,
         /** While working: what Nuo is doing right now, when the server says. */
         val activity: String? = null,
-        /** Under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
-        val footer: String? = null,
+        /** Behind the i under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
+        val details: AnswerDetails? = null,
         /** What this answer did to Nuo's memories. */
         val memoryChanges: List<com.alayshoo.nuo.server.MemoryChange> = emptyList(),
         /** What this answer did to the user's skills. */
@@ -148,7 +148,7 @@ fun turns(
         else add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
         add(
             Turn.Nuo(
-                "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
+                "n$key", steps(e), e.reply, files = e.files, note = note(e), details = details(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
                 checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools), charts = charts(e.tools),
                 questions = questions(e.tools), reply = replyAfter(exchanges, i, pending),
@@ -188,10 +188,12 @@ private fun replyAfter(exchanges: List<Exchange>, i: Int, pending: Pending?): St
     return next.message.takeIf { next.check == null && next.wake == null }
 }
 
-/** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
-private fun footer(e: Exchange, total: Double, modelName: (String) -> String): String? {
+/** What an answer took: "Claude Haiku 5.5", "$0.0021", and "$0.0153" for the chat up to and including it. */
+data class AnswerDetails(val model: String?, val cost: String, val chatCost: String)
+
+private fun details(e: Exchange, total: Double, modelName: (String) -> String): AnswerDetails? {
     if (e.model == null && e.costUsd <= 0.0) return null
-    return listOfNotNull(e.model?.let(modelName), usd(e.costUsd), "${usd(total)} in this chat").joinToString(" · ")
+    return AnswerDetails(e.model?.let(modelName), usd(e.costUsd), usd(total))
 }
 
 /** Dollars as OpenRouter bills them: fractions of a cent need more places than a coffee does. */
@@ -373,22 +375,21 @@ private fun note(e: Exchange): String? = when (e.stop) {
 }
 
 /** A check an answer scheduled or cancelled, as a line under it says. */
-data class CheckChange(val cancelled: Boolean, val what: String, val `when`: String?, val repeat: String?)
+data class CheckChange(val cancelled: Boolean, val `when`: String?, val repeat: String?)
 
 /** The checks [tools] scheduled or cancelled, from what each call was given; failed calls did nothing. */
 internal fun checkChanges(tools: List<ToolUse>): List<CheckChange> = tools.filter { it.ok }.mapNotNull { t ->
     val args = t.arguments as? JsonObject
     fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
     when (t.tool) {
-        "schedule_check" -> CheckChange(false, arg("what").orEmpty(), arg("when"), arg("repeat"))
-        // The server answers with the id alone: what it was isn't known here.
-        "cancel_check" -> CheckChange(true, "", null, null)
+        "schedule_check" -> CheckChange(false, arg("when"), arg("repeat"))
+        "cancel_check" -> CheckChange(true, null, null)
         else -> null
     }
 }
 
 /** What an answer did to one of Nuo's tasks or its thread, as a line under it says. */
-data class TaskChange(val kind: Kind, val taskId: Long?, val title: String?) {
+data class TaskChange(val kind: Kind, val taskId: Long?) {
     enum class Kind { Added, Updated, Waiting, Done, Dropped, Reopened, Handed, Messaged, Ended }
 }
 
@@ -397,10 +398,9 @@ internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter 
     val args = t.arguments as? JsonObject
     fun arg(name: String) = (args?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
     val id = (args?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
-    // The answer names the task as it now stands.
+    // A task just added has its id only in the answer.
     val shown = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(t.result.orEmpty()) as? JsonObject }.getOrNull()
         ?.let { (it["added"] ?: it["updated"]) as? JsonObject }
-    val title = (shown?.get("title") as? JsonPrimitive)?.content ?: arg("title")
     val taskId = id ?: (shown?.get("task_id") as? JsonPrimitive)?.content?.toLongOrNull()
     val kind = when (t.tool) {
         "add_task" -> TaskChange.Kind.Added
@@ -416,7 +416,7 @@ internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter 
         "end_thread" -> TaskChange.Kind.Ended
         else -> return@mapNotNull null
     }
-    TaskChange(kind, taskId, title)
+    TaskChange(kind, taskId)
 }
 
 /** When a check runs, as a person reads it: "Today, 09:00", "Tomorrow, 09:00", "Thu 31 Dec, 09:00". */

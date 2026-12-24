@@ -529,10 +529,10 @@ class ChatsTest {
         val e2 = ex(2, "And?").copy(costUsd = 0.013, model = "anthropic/claude-haiku-5.5")
         val nuo = com.alayshoo.nuo.ui.chat.turns(listOf(e1, e2), null, modelName = { "Claude Haiku 5.5" })
             .filterIsInstance<com.alayshoo.nuo.ui.chat.Turn.Nuo>()
-        assertEquals("Claude Haiku 5.5 · \$0.0021 · \$0.0021 in this chat", nuo[0].footer)
-        assertEquals("Claude Haiku 5.5 · \$0.013 · \$0.015 in this chat", nuo[1].footer)
+        assertEquals(com.alayshoo.nuo.ui.chat.AnswerDetails("Claude Haiku 5.5", "\$0.0021", "\$0.0021"), nuo[0].details)
+        assertEquals(com.alayshoo.nuo.ui.chat.AnswerDetails("Claude Haiku 5.5", "\$0.013", "\$0.015"), nuo[1].details)
         assertEquals("\$1.25", com.alayshoo.nuo.ui.chat.usd(1.249))
-        assertNull(com.alayshoo.nuo.ui.chat.turns(listOf(ex(3, "x")), null).filterIsInstance<com.alayshoo.nuo.ui.chat.Turn.Nuo>().single().footer)
+        assertNull(com.alayshoo.nuo.ui.chat.turns(listOf(ex(3, "x")), null).filterIsInstance<com.alayshoo.nuo.ui.chat.Turn.Nuo>().single().details)
     }
 
     @Test
