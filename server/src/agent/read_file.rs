@@ -340,23 +340,25 @@ impl Tool for ReadFile {
                     ));
                 }
             };
-            let files = ctx.workspace.files();
-            let file = files
+            let names: Vec<String> = ctx.workspace.names().map(str::to_owned).collect();
+            let found = names
                 .iter()
-                .find(|f| f.name == name)
-                .or_else(|| files.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
-                .cloned()
-                .ok_or_else(|| {
-                    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
-                    ToolError::InvalidArguments(if names.is_empty() {
-                        "there are no files in this conversation".into()
-                    } else {
-                        format!(
-                            "name: no file called {name:?}; the files are: {}",
-                            names.join(", ")
-                        )
-                    })
-                })?;
+                .find(|n| *n == name)
+                .or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(name)));
+            let file = match found {
+                Some(n) => ctx.workspace.open(ctx.vaults.as_ref(), n).await?.cloned(),
+                None => None,
+            };
+            let file = file.ok_or_else(|| {
+                ToolError::InvalidArguments(if names.is_empty() {
+                    "there are no files in this conversation".into()
+                } else {
+                    format!(
+                        "name: no file called {name:?}; the files are: {}",
+                        names.join(", ")
+                    )
+                })
+            })?;
             let digest = digest(&file.bytes);
             let (how, text) = match ctx.file_texts.get(&digest) {
                 Some(known) => known.clone(),

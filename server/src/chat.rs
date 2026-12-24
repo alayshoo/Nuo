@@ -605,6 +605,31 @@ pub fn earlier_files(
     id: i64,
     budget: usize,
 ) -> rusqlite::Result<(Vec<File>, Vec<String>)> {
+    let (stored, left_out) = earlier_file_ids(conn, id, budget)?;
+    let files = stored
+        .into_iter()
+        .map(|(name, file_id)| {
+            let bytes = file_bytes(conn, file_id)?;
+            Ok(File { name, bytes })
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((files, left_out))
+}
+
+/// A stored file's bytes.
+pub fn file_bytes(conn: &Connection, file_id: i64) -> rusqlite::Result<Vec<u8>> {
+    conn.query_row("SELECT bytes FROM files WHERE id = ?1", [file_id], |r| {
+        r.get(0)
+    })
+}
+
+/// The files [`earlier_files`] gives, as names and ids, none of them read.
+#[allow(clippy::type_complexity)]
+pub fn earlier_file_ids(
+    conn: &Connection,
+    id: i64,
+    budget: usize,
+) -> rusqlite::Result<(Vec<(String, i64)>, Vec<String>)> {
     let mut stmt = conn.prepare(
         "SELECT id, name, length(bytes) FROM files WHERE id IN
            (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
@@ -623,10 +648,7 @@ pub fn earlier_files(
             continue;
         }
         used += size;
-        let bytes = conn.query_row("SELECT bytes FROM files WHERE id = ?1", [file_id], |r| {
-            r.get(0)
-        })?;
-        files.push(File { name, bytes });
+        files.push((name, file_id));
     }
     Ok((files, left_out))
 }

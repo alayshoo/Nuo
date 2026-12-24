@@ -238,9 +238,8 @@ impl Tool for ProposeChanges {
                         .trim_start_matches("/work/out/");
                     let f = ctx
                         .workspace
-                        .files()
-                        .iter()
-                        .find(|f| f.name == name)
+                        .open(ctx.vaults.as_ref(), name)
+                        .await?
                         .ok_or_else(|| {
                             ToolError::InvalidArguments(format!("no file {name:?} in /work/data"))
                         })?;

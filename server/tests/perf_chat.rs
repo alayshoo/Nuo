@@ -175,8 +175,11 @@ fn chat_vault_timings() {
         chat::history(c, main + 1 + i as i64)
     });
     time(&vaults, "history, main chat", |c, _| chat::history(c, main));
-    time(&vaults, "earlier files, main chat", |c, _| {
+    time(&vaults, "earlier files read, main chat", |c, _| {
         chat::earlier_files(c, main, nuo_server::agent::tools::WORKSPACE_MAX_BYTES)
+    });
+    time(&vaults, "earlier files noted, main chat", |c, _| {
+        chat::earlier_file_ids(c, main, nuo_server::agent::tools::WORKSPACE_MAX_BYTES)
     });
     time(&vaults, "compaction plan, main chat", |c, _| {
         compaction::plan(c, main, 150_000, Default::default())

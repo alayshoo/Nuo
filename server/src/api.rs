@@ -1625,11 +1625,11 @@ async fn start_turn_for(
                         return Ok(None);
                     }
                     let (files, left_out) =
-                        chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
+                        chat::earlier_file_ids(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
                     Ok(Some((
                         chat::history(c, id)?,
                         TurnContext {
-                            workspace: Workspace::seeded(files, left_out),
+                            workspace: Workspace::stored(files, left_out),
                             skills: chat::loaded_skills(c, id)?,
                             file_texts: chat::file_texts(c, id)?,
                             main: chat::is_main(c, id)?,
