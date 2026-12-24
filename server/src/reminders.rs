@@ -1,0 +1,425 @@
+//! Calendar reminders, pushed to the phone (see `push`) when they fall due.
+//!
+//! Events and tasks carry reminders: minutes before they start. The
+//! background loop looks, each tick, for reminders whose time has just come
+//! (within [`LATE_MS`]: a server down for longer skips them rather than
+//! sending stale ones), queues each once (an occurrence of a repeating event
+//! has its own), and pushes them in the phone's Calendar channel. Done tasks
+//! and hidden calendars stay quiet. Tapping one opens that day.
+
+use std::collections::HashMap;
+
+use chrono::{Duration, NaiveDateTime, TimeZone};
+use rusqlite::{Connection, params};
+
+use crate::{
+    calendar::{self, CalendarError, parse_day, parse_local},
+    push::{Key, MAX_ATTEMPTS, Outgoing},
+};
+
+/// Kept with the notifications and phones, in the chat vault.
+pub const MIGRATION: &str = "
+CREATE TABLE calendar_reminders (
+    id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL,
+    occurrence TEXT NOT NULL,   -- the occurrence's start, as the event has it
+    minutes INTEGER NOT NULL,   -- how long before it
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    day TEXT NOT NULL,          -- YYYY-MM-DD in the user's time zone: what a tap opens
+    fire_at INTEGER NOT NULL,   -- ms
+    created_at INTEGER NOT NULL,
+    pushed_at INTEGER,
+    push_attempts INTEGER NOT NULL DEFAULT 0,
+    push_next_at INTEGER,
+    UNIQUE (event_id, occurrence, minutes)
+);
+CREATE TABLE calendar_reminder_deliveries (
+    reminder_id INTEGER NOT NULL REFERENCES calendar_reminders(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    PRIMARY KEY (reminder_id, token)
+);
+";
+
+/// A reminder found this late is still sent (the server was busy or briefly
+/// down); later than this, it's skipped.
+pub const LATE_MS: i64 = 15 * 60_000;
+/// Pushed this long after its time at most, retries included.
+pub const PUSH_WITHIN_MS: i64 = 30 * 60_000;
+/// Sent reminders are kept this long, so one isn't queued twice, then dropped.
+const KEEP_MS: i64 = 2 * 24 * 3_600_000;
+/// The furthest ahead a reminder can be (see `calendar::check`), in days.
+const AHEAD_DAYS: i64 = 41;
+
+/// A reminder whose time has come.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Due {
+    pub event_id: i64,
+    pub occurrence: String,
+    pub minutes: i64,
+    pub title: String,
+    pub body: String,
+    pub day: String,
+    pub fire_at: i64,
+}
+
+/// Reminders due in `(now - LATE_MS, now]`, from the calendar vault; `home`
+/// is the user's time zone.
+pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, CalendarError> {
+    let Some(now_utc) = chrono::DateTime::from_timestamp_millis(now) else {
+        return Ok(Vec::new());
+    };
+    let here = now_utc.with_timezone(&home).naive_local();
+    let hidden: HashMap<i64, bool> = calendar::calendars(cal)?
+        .into_iter()
+        .map(|c| (c.id, c.hidden))
+        .collect();
+    let occurrences = calendar::occurrences(
+        cal,
+        here.date() - Duration::days(1),
+        here.date() + Duration::days(AHEAD_DAYS),
+        home,
+        &[],
+    )?;
+    let mut out = Vec::new();
+    for o in occurrences {
+        if o.reminders.is_empty()
+            || (o.task && o.done)
+            || hidden.get(&o.calendar).copied().unwrap_or(true)
+        {
+            continue;
+        }
+        let span = if o.all_day {
+            parse_day(&o.start).map(|d| (calendar::recur::midnight(d), None))
+        } else {
+            parse_local(&o.start)
+                .zip(parse_local(&o.end))
+                .map(|(a, b)| {
+                    (
+                        calendar::at_home(a, o.zone.as_deref(), home),
+                        Some(calendar::at_home(b, o.zone.as_deref(), home)),
+                    )
+                })
+        };
+        let Some((start, end)) = span else { continue };
+        for &m in &o.reminders {
+            let Some(fire_at) = millis(home, start - Duration::minutes(m)) else {
+                continue;
+            };
+            if fire_at <= now - LATE_MS || fire_at > now {
+                continue;
+            }
+            out.push(Due {
+                event_id: o.id,
+                occurrence: o.start.clone(),
+                minutes: m,
+                title: o.title.clone(),
+                body: body(m, o.task, start, end, here, o.place.as_deref()),
+                day: calendar::fmt_day(start.date()),
+                fire_at,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A local time in `home`, in ms; one skipped by a change of clocks is read an hour on.
+fn millis(home: chrono_tz::Tz, t: NaiveDateTime) -> Option<i64> {
+    home.from_local_datetime(&t)
+        .earliest()
+        .or_else(|| {
+            home.from_local_datetime(&(t + Duration::hours(1)))
+                .earliest()
+        })
+        .map(|d| d.timestamp_millis())
+}
+
+/// "In 30 minutes · 14:00–15:00 · Café" and the like.
+fn body(
+    minutes: i64,
+    task: bool,
+    start: NaiveDateTime,
+    end: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+    place: Option<&str>,
+) -> String {
+    let when = match minutes {
+        0 if end.is_none() => "Today".to_string(),
+        0 => "Now".to_string(),
+        m => format!("In {}", span(m)),
+    };
+    let mut time = match end {
+        None => "All day".to_string(),
+        Some(_) if task => format!("Due {}", start.format("%H:%M")),
+        Some(e) if e > start => format!("{}–{}", start.format("%H:%M"), e.format("%H:%M")),
+        Some(_) => start.format("%H:%M").to_string(),
+    };
+    if start.date() != now.date() {
+        time = format!("{}, {time}", start.format("%a %-d %b"));
+    }
+    let mut parts = vec![when, time];
+    if let Some(p) = place.map(str::trim).filter(|p| !p.is_empty()) {
+        parts.push(p.to_string());
+    }
+    parts.join(" · ")
+}
+
+/// 90 → "1 hour 30 minutes".
+fn span(minutes: i64) -> String {
+    let unit = |n: i64, one: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
+    let (d, h, m) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    let mut parts = Vec::new();
+    if d > 0 {
+        parts.push(unit(d, "day"));
+    }
+    if h > 0 {
+        parts.push(unit(h, "hour"));
+    }
+    if m > 0 {
+        parts.push(unit(m, "minute"));
+    }
+    parts.join(" ")
+}
+
+/// Queue what's due, each reminder once; drop those long past. Returns how
+/// many were new.
+pub fn queue(chat: &Connection, due: &[Due], now: i64) -> rusqlite::Result<usize> {
+    let tx = chat.unchecked_transaction()?;
+    let mut added = 0;
+    for d in due {
+        added += tx.execute(
+            "INSERT OR IGNORE INTO calendar_reminders
+                (event_id, occurrence, minutes, title, body, day, fire_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                d.event_id,
+                d.occurrence,
+                d.minutes,
+                d.title,
+                d.body,
+                d.day,
+                d.fire_at,
+                now
+            ],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM calendar_reminders WHERE fire_at < ?1",
+        [now - KEEP_MS],
+    )?;
+    tx.commit()?;
+    Ok(added)
+}
+
+/// Reminders still to push: not pushed, tried fewer than [`MAX_ATTEMPTS`]
+/// times, due within [`PUSH_WITHIN_MS`].
+pub fn pending(chat: &Connection, now: i64) -> rusqlite::Result<Vec<Outgoing>> {
+    chat.prepare(
+        "SELECT id, event_id, title, body, day FROM calendar_reminders
+         WHERE pushed_at IS NULL AND push_attempts < ?1 AND fire_at > ?2
+           AND (push_next_at IS NULL OR push_next_at <= ?3)
+         ORDER BY fire_at, id",
+    )?
+    .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS, now], |r| {
+        let id: i64 = r.get(0)?;
+        let event: i64 = r.get(1)?;
+        Ok(Outgoing {
+            key: Key::calendar(id),
+            title: r.get(2)?,
+            body: r.get(3)?,
+            data: vec![
+                ("reminder_id", id.to_string()),
+                ("event_id", event.to_string()),
+                ("calendar_day", r.get(4)?),
+            ],
+        })
+    })?
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::EventInput;
+
+    const T0: &str = "2026-03-10T14:00";
+
+    fn vaults() -> (Connection, Connection) {
+        let cal = Connection::open_in_memory().unwrap();
+        for m in calendar::MIGRATIONS {
+            cal.execute_batch(m).unwrap();
+        }
+        let chat = Connection::open_in_memory().unwrap();
+        chat.execute_batch(MIGRATION).unwrap();
+        (cal, chat)
+    }
+
+    fn at(home: chrono_tz::Tz, local: &str) -> i64 {
+        millis(home, parse_local(local).unwrap()).unwrap()
+    }
+
+    fn event(cal: &Connection, i: EventInput) -> i64 {
+        calendar::create_event(cal, i, 0).unwrap().id
+    }
+
+    #[test]
+    fn a_reminder_falls_due_once_at_its_time() {
+        let (cal, chat) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        let id = event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Dentist".into(),
+                start: T0.into(),
+                end: Some("2026-03-10T15:00".into()),
+                place: Some("Rua Augusta".into()),
+                reminders: vec![30, 0],
+                ..Default::default()
+            },
+        );
+        let early = at(home, "2026-03-10T13:29");
+        assert!(due(&cal, home, early).unwrap().is_empty(), "not yet");
+        let now = at(home, "2026-03-10T13:31");
+        let d = due(&cal, home, now).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].event_id, id);
+        assert_eq!(d[0].title, "Dentist");
+        assert_eq!(d[0].body, "In 30 minutes · 14:00–15:00 · Rua Augusta");
+        assert_eq!(d[0].day, "2026-03-10");
+        assert_eq!(queue(&chat, &d, now).unwrap(), 1);
+        assert_eq!(queue(&chat, &d, now).unwrap(), 0, "queued once");
+        let p = pending(&chat, now).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].key.queue, crate::push::Queue::Calendar);
+        assert!(p[0].data.contains(&("calendar_day", "2026-03-10".into())));
+        let late = at(home, "2026-03-10T13:50");
+        assert!(
+            due(&cal, home, late).unwrap().is_empty(),
+            "too late to send"
+        );
+        assert_eq!(
+            due(&cal, home, at(home, T0)).unwrap()[0].body,
+            "Now · 14:00–15:00 · Rua Augusta"
+        );
+    }
+
+    #[test]
+    fn repeating_events_remind_each_time_and_quiet_ones_dont() {
+        let (cal, chat) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        let rule: calendar::recur::Rule =
+            serde_json::from_value(serde_json::json!({"freq": "daily"})).unwrap();
+        event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Stand-up".into(),
+                start: "2026-03-01T09:00".into(),
+                reminders: vec![10],
+                rule: Some(rule),
+                ..Default::default()
+            },
+        );
+        event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Done already".into(),
+                start: "2026-03-10T09:00".into(),
+                task: true,
+                done: true,
+                reminders: vec![10],
+                ..Default::default()
+            },
+        );
+        for day in ["2026-03-10", "2026-03-11"] {
+            let now = at(home, &format!("{day}T08:51"));
+            let d = due(&cal, home, now).unwrap();
+            assert_eq!(d.len(), 1, "the done task stays quiet");
+            assert_eq!(d[0].occurrence, format!("{day}T09:00"));
+            assert_eq!(queue(&chat, &d, now).unwrap(), 1, "each day's is its own");
+        }
+        // Hidden: quiet.
+        cal.execute("UPDATE calendars SET hidden = 1", []).unwrap();
+        assert!(
+            due(&cal, home, at(home, "2026-03-12T08:51"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn days_ahead_all_day_and_times_elsewhere() {
+        let (cal, _) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Flight".into(),
+                start: "2026-03-12T10:00".into(),
+                end: Some("2026-03-12T12:00".into()),
+                zone: Some("Europe/Berlin".into()),
+                reminders: vec![2 * 1440 + 90],
+                ..Default::default()
+            },
+        );
+        event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Birthday".into(),
+                all_day: true,
+                start: "2026-03-11".into(),
+                reminders: vec![15 * 60],
+                ..Default::default()
+            },
+        );
+        // 10:00 in Berlin is 09:00 in Lisbon; two days and 90 minutes before.
+        let d = due(&cal, home, at(home, "2026-03-10T07:30")).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(
+            d[0].body,
+            "In 2 days 1 hour 30 minutes · Thu 12 Mar, 09:00–11:00"
+        );
+        assert_eq!(d[0].day, "2026-03-12");
+        // An all-day event's reminder counts back from its midnight: 9:00 the day before.
+        let d = due(&cal, home, at(home, "2026-03-10T09:00")).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].body, "In 15 hours · Wed 11 Mar, All day");
+    }
+
+    #[test]
+    fn retries_give_up_and_old_reminders_are_dropped() {
+        let (_, chat) = vaults();
+        let push_devices = "CREATE TABLE push_devices (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)";
+        chat.execute_batch(push_devices).unwrap();
+        let d = Due {
+            event_id: 1,
+            occurrence: T0.into(),
+            minutes: 0,
+            title: "t".into(),
+            body: "b".into(),
+            day: "2026-03-10".into(),
+            fire_at: 1_000,
+        };
+        queue(&chat, &[d], 1_000).unwrap();
+        assert_eq!(pending(&chat, 1_000).unwrap().len(), 1);
+        assert!(
+            pending(&chat, 1_000 + PUSH_WITHIN_MS).unwrap().is_empty(),
+            "too late"
+        );
+        queue(&chat, &[], 1_000 + KEEP_MS + 1).unwrap();
+        let left: i64 = chat
+            .query_row("SELECT COUNT(*) FROM calendar_reminders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+}

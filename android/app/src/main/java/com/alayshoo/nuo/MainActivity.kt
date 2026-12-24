@@ -74,7 +74,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
 
     init {
         CalendarWidget.placed = fillWidget
-        com.alayshoo.nuo.push.Push.ensureChannel(app)
+        com.alayshoo.nuo.push.Push.ensureChannels(app)
     }
 
     override fun onCleared() { if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null }
@@ -141,7 +141,7 @@ class MainActivity : FragmentActivity() {
         // A rotation, or opening from the recents list, comes back with the same intent, already answered.
         val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (!again) {
-            CalendarRequest.of(intent)?.let { model.request = it }
+            (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
             conversationOf(intent)?.let { model.openConversation = it }
         }
 
@@ -159,12 +159,17 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        CalendarRequest.of(intent)?.let { model.request = it }
+        (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
         conversationOf(intent)?.let { model.openConversation = it }
     }
 
     /** A tapped notification's conversation: its push's data, which Android puts in the intent's extras. */
     private fun conversationOf(intent: Intent?): Long? = intent?.getStringExtra("conversation_id")?.toLongOrNull()
+
+    /** A tapped calendar reminder: the calendar, on its day. */
+    private fun reminderOf(intent: Intent?): CalendarRequest? = intent?.getStringExtra("calendar_day")
+        ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+        ?.let { CalendarRequest(it, add = false) }
 
     override fun onStart() {
         super.onStart()

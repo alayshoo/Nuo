@@ -2049,7 +2049,8 @@ pub async fn run_background(state: AppState) {
             drop(all);
         }
         run_due_checks(&state).await;
-        // Pushes that failed, tried again, without holding up the checks;
+        queue_reminders(&state).await;
+        // Reminders just due, and pushes that failed, tried again, without holding up the checks;
         // not while a round (Firebase slow to answer) is still going.
         if !state.push.busy() {
             let (push, vaults) = (state.push.clone(), state.vaults.clone());
@@ -2263,6 +2264,36 @@ pub async fn run_reports(state: &AppState) -> bool {
 /// look. One whose run fails is tried again later and stops after a few
 /// failures; a lock in the middle isn't a failure, the check just runs
 /// again once the vaults are open.
+/// Calendar reminders whose time has come, queued to push (see `reminders`).
+/// Without a Firebase key there's nothing to push them with: none is queued.
+pub async fn queue_reminders(state: &AppState) -> usize {
+    let now = chrono::Utc::now().timestamp_millis();
+    let v = state.vaults.clone();
+    let found = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let settings = v.with_conn(Domain::Settings, settings::load)?;
+        if settings.firebase_service_account().is_none() {
+            return Ok(0);
+        }
+        let home = settings.time_zone();
+        let due = v.with_conn_try(Domain::Calendar, |c| {
+            crate::reminders::due(c, home, now).map_err(ApiError::from)
+        })?;
+        if due.is_empty() {
+            return Ok(0);
+        }
+        Ok(v.with_conn(Domain::Chat, |c| crate::reminders::queue(c, &due, now))?)
+    })
+    .await;
+    match found {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => {
+            tracing::warn!(error = ?e, "calendar reminders not queued");
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
 pub async fn run_due_checks(state: &AppState) -> usize {
     if !open(state) {
         return 0;

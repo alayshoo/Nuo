@@ -18,24 +18,34 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * Notifications Nuo sends, pushed through Firebase Cloud Messaging so they
- * arrive with the app closed (see the server's `push`). The app registers
- * this phone's FCM token with the server each time it opens; with the app
- * closed Android shows a push itself, in [CHANNEL], and with it open
+ * Pushes through Firebase Cloud Messaging, so they arrive with the app
+ * closed (see the server's `push`): Nuo's notifications, and calendar
+ * reminders. Each kind has its own channel, which the user can set apart
+ * in Android's settings. The app registers this phone's FCM token with the
+ * server each time it opens; with the app closed Android shows a push
+ * itself, in the channel the push names, and with it open
  * [NuoMessagingService] shows it.
  */
 object Push {
-    /** Also the manifest's default channel for pushes Android shows itself. */
+    /** Nuo's notifications; also the manifest's default channel. */
     const val CHANNEL = "nuo"
 
-    /** The channel Nuo's notifications arrive in; made once, harmless again. */
-    fun ensureChannel(context: Context) {
+    /** Calendar reminders. */
+    const val CALENDAR_CHANNEL = "calendar"
+
+    /** The channels pushes arrive in; made once, harmless again. */
+    fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.push_channel), NotificationManager.IMPORTANCE_HIGH).apply {
-                description = context.getString(R.string.push_channel_description)
-            },
+        manager.createNotificationChannels(
+            listOf(
+                NotificationChannel(CHANNEL, context.getString(R.string.push_channel), NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = context.getString(R.string.push_channel_description)
+                },
+                NotificationChannel(CALENDAR_CHANNEL, context.getString(R.string.push_calendar_channel), NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = context.getString(R.string.push_calendar_channel_description)
+                },
+            ),
         )
     }
 
@@ -58,20 +68,25 @@ object Push {
         null
     }
 
-    /** Shows a notification while the app is open (with it closed, Android does). */
-    fun show(context: Context, id: Long, title: String, body: String?, conversationId: String?) {
+    /**
+     * Shows a push while the app is open (with it closed, Android does): in
+     * [channel], with its [data] in the tap's extras, as Android puts them.
+     */
+    fun show(context: Context, channel: String, id: Long, title: String, body: String?, data: Map<String, String>) {
         if (!allowed(context)) return
-        ensureChannel(context)
+        ensureChannels(context)
+        val calendar = channel == CALENDAR_CHANNEL
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("notification_id", id.toString())
-            conversationId?.let { putExtra("conversation_id", it) }
+            data.forEach { (k, v) -> putExtra(k, v) }
         }
+        // Each push its own tap: the request code tells them apart.
         val tap = PendingIntent.getActivity(
-            context, id.toInt(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            context, "$channel-$id".hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_tab_nuo)
+        val notification = NotificationCompat.Builder(context, if (calendar) CALENDAR_CHANNEL else CHANNEL)
+            .setSmallIcon(if (calendar) R.drawable.ic_tab_calendar else R.drawable.ic_tab_nuo)
+            .apply { if (calendar) setCategory(NotificationCompat.CATEGORY_REMINDER) }
             .setContentTitle(title)
             .apply { if (!body.isNullOrBlank()) setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body)) }
             .setContentIntent(tap)
@@ -80,7 +95,7 @@ object Push {
             .build()
         try {
             // The same tag as the server's, so a retried push replaces this rather than doubling it.
-            NotificationManagerCompat.from(context).notify("nuo-$id", 0, notification)
+            NotificationManagerCompat.from(context).notify("$channel-$id", 0, notification)
         } catch (e: SecurityException) {
             // Permission taken away since the check: nothing to show.
         }

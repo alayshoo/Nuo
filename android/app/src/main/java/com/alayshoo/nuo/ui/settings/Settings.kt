@@ -449,9 +449,9 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
                 settings.firebaseProjectId?.let {
-                    if (allowed) "Notifications reach this phone with the app closed, through the Firebase project $it."
+                    if (allowed) "Nuo's notifications and your calendar's reminders reach this phone with the app closed, through the Firebase project $it. Each has its own channel in Android's settings."
                     else "The server is set up to push through the Firebase project $it, but Android isn't letting Nuo show notifications yet."
-                } ?: ("Nuo can send you notifications (a check's result, a task's outcome) through Firebase. " +
+                } ?: ("Nuo can send you notifications (a check's result, a task's outcome) and your calendar's reminders through Firebase. " +
                     "Choose your Firebase service account key: Firebase console, Project settings, Service accounts, " +
                     "Generate new private key. It must be the project this app is set up with."),
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
