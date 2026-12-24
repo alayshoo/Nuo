@@ -7,7 +7,9 @@ import androidx.compose.runtime.setValue
 import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.CalendarActions
+import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.calendar.EventTint
+import com.alayshoo.nuo.ui.calendar.HolidayCountry
 import com.alayshoo.nuo.ui.calendar.PickedIcs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +29,8 @@ interface CalendarBackend {
     suspend fun deleteCalendar(id: Long)
     suspend fun refreshCalendar(id: Long): Cal
     suspend fun subscribe(url: String, name: String, tint: EventTint): Cal
+    /** The countries whose public holidays can be added, by name. */
+    suspend fun holidayCountries(): List<HolidayCountry>
     suspend fun import(text: String, into: Long?, name: String, tint: EventTint): Cal
     /** Every occurrence from [from] to [to], both included; [tints] colours those with no colour of their own. */
     suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?): List<Occurrence>
@@ -343,6 +347,21 @@ class CalendarStore(
 
     override fun subscribe(url: String, name: String, tint: EventTint, done: (String?) -> Unit) = act(done) { backend.subscribe(url, name, tint) }
 
+    override fun holidayCountries(done: (List<HolidayCountry>?, String?) -> Unit) {
+        val gen = generation
+        scope.launch {
+            try {
+                val list = backend.holidayCountries()
+                if (gen == generation) done(list, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Session.SignedOut) {
+            } catch (e: Exception) {
+                if (gen == generation) done(null, describe(e))
+            }
+        }
+    }
+
     override fun import(file: PickedIcs, into: Long?, name: String, tint: EventTint, done: (String?) -> Unit) =
         act(done) { backend.import(file.text, into, name, tint) }
 
@@ -384,6 +403,7 @@ abstract class ServerCalendarBackend : CalendarBackend {
     override suspend fun deleteCalendar(id: Long) = call { it.deleteCalendar(id) }
     override suspend fun refreshCalendar(id: Long) = call { it.refreshCalendar(id) }
     override suspend fun subscribe(url: String, name: String, tint: EventTint) = call { it.subscribeCalendar(url, name, CalendarJson.tintName(tint)) }
+    override suspend fun holidayCountries() = call { it.holidayCountries() }
     override suspend fun import(text: String, into: Long?, name: String, tint: EventTint) = call { it.importCalendar(text, into, name, CalendarJson.tintName(tint)) }
     override suspend fun occurrences(from: LocalDate, to: LocalDate, tints: (Long) -> EventTint?) =
         call { it.calendarEvents(from, to) }.second.mapNotNull { CalendarJson.occurrence(it, tints) }
@@ -430,8 +450,12 @@ class MemoryCalendarBackend(private val seed: (today: LocalDate, now: Long) -> P
         cals[i] = cals[i].copy(refreshedAt = System.currentTimeMillis(), error = null)
         return cals[i]
     }
+    override suspend fun holidayCountries() = DemoCalendar.holidayCountries
     override suspend fun subscribe(url: String, name: String, tint: EventTint) =
-        Cal(next++, name.ifBlank { url.substringAfterLast('/').substringBeforeLast('.').ifEmpty { "Calendar" } }, tint, Cal.Kind.Link, url, System.currentTimeMillis()).also { cals += it }
+        Cal(next++, name.ifBlank { url.substringAfterLast('/').substringBeforeLast('.').ifEmpty { "Calendar" } }, tint, Cal.Kind.Link, url, System.currentTimeMillis()).also { c ->
+            cals += c
+            c.holidaysOf?.let { code -> all += DemoCalendar.holidays(code).map { (day, title) -> CalEvent(next++, title, day.atStartOfDay(), day.atStartOfDay(), allDay = true, tint = tint, calendar = c.id) } }
+        }
     override suspend fun import(text: String, into: Long?, name: String, tint: EventTint): Cal {
         val n = PickedIcs("calendar.ics", text).events
         if (into != null) {

@@ -12,6 +12,7 @@
 //! A task is an event that can be ticked off; its start is when it's due.
 
 pub mod changes;
+pub mod holidays;
 pub mod ics;
 pub mod links;
 pub mod recur;
@@ -341,6 +342,18 @@ fn clean(s: Option<String>, max: usize, what: &str) -> Result<Option<String>, Ca
     Ok(s)
 }
 
+/// A calendar's colour: a country's holidays have their own, which nothing else can be.
+fn check_calendar_tint(t: &str, url: Option<&str>) -> Result<(), CalendarError> {
+    match (url.and_then(holidays::country), t == holidays::TINT) {
+        (Some(_), true) => Ok(()),
+        (Some(_), false) => Err(invalid(format!(
+            "a holiday calendar's tint is {:?}",
+            holidays::TINT
+        ))),
+        (None, _) => check_tint(t),
+    }
+}
+
 pub fn check_tint(t: &str) -> Result<(), CalendarError> {
     if TINTS.contains(&t) {
         Ok(())
@@ -532,7 +545,7 @@ pub fn create_link(
     now: i64,
 ) -> Result<Calendar, CalendarError> {
     let name = check_name(name)?;
-    check_tint(tint)?;
+    check_calendar_tint(tint, Some(url))?;
     let position: i64 = c.query_row(
         "SELECT COALESCE(MAX(position), 0) + 1 FROM calendars",
         [],
@@ -543,6 +556,19 @@ pub fn create_link(
         params![name, tint, url, position, now],
     )?;
     calendar(c, c.last_insert_rowid())
+}
+
+/// A country's holidays if they're already added: two calendars of them would only repeat each other.
+pub fn holiday_calendar(c: &Connection, url: &str) -> Result<Option<Calendar>, CalendarError> {
+    if holidays::country(url).is_none() {
+        return Ok(None);
+    }
+    let id: Option<i64> = c
+        .query_row("SELECT id FROM calendars WHERE url = ?1", [url], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    id.map(|id| calendar(c, id)).transpose()
 }
 
 /// A calendar's name, colour, or whether it's shown.
@@ -563,10 +589,10 @@ pub fn change_calendar(
     p: CalendarPatch,
     now: i64,
 ) -> Result<Calendar, CalendarError> {
-    calendar(c, id)?;
+    let cal = calendar(c, id)?;
     let name = p.name.as_deref().map(check_name).transpose()?;
     if let Some(t) = &p.tint {
-        check_tint(t)?;
+        check_calendar_tint(t, cal.url.as_deref())?;
     }
     c.execute(
         "UPDATE calendars SET name = COALESCE(?2, name), tint = COALESCE(?3, tint), hidden = COALESCE(?4, hidden), updated_at = ?5 WHERE id = ?1",
@@ -1116,7 +1142,9 @@ pub fn occurrences(
     Ok(out)
 }
 
-/// Events whose title, place or notes hold `text`, newest first.
+/// Events whose title, place or notes hold `text`, newest first. Public
+/// holidays, which each have a row for every year, come after all the rest,
+/// so they never crowd the user's own out.
 pub fn search(c: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<Event>> {
     let like = format!(
         "%{}%",
@@ -1126,7 +1154,8 @@ pub fn search(c: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<
     );
     c.prepare(&format!(
         "{EVENT_SELECT} WHERE title LIKE ?1 ESCAPE '\\' OR place LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\'
-         ORDER BY start DESC LIMIT ?2"
+         ORDER BY calendar_id IN (SELECT id FROM calendars WHERE tint = '{}'), start DESC LIMIT ?2",
+        holidays::TINT
     ))?
     .query_map(params![like, limit as i64], event_row)?
     .collect()

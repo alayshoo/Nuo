@@ -587,6 +587,11 @@ class ServerApi(address: String, var token: String? = null) {
             }, slow = true).jsonObject["calendar"]!!.jsonObject,
         )
 
+    /** The countries whose public holidays can be added, each a link to `holidays:<code>`. */
+    suspend fun holidayCountries(): List<com.alayshoo.nuo.ui.calendar.HolidayCountry> =
+        (request("GET", "/v1/calendar/holidays") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .map { com.alayshoo.nuo.ui.calendar.HolidayCountry(it.str("code"), it.str("name")) }
+
     /** Copies an .ics file's events into calendar [into], or a new one called [name]. */
     suspend fun importCalendar(text: String, into: Long?, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
         CalendarJson.calendar(

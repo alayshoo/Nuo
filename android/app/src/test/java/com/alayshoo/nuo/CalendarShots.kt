@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -463,6 +464,117 @@ class CalendarShots {
         compose.onAllNodesWithText("Train to Porto")[0].performClick()
         advance(1_500)
         save("light_28_link_event")
+    }
+
+    /** Countries picked from the calendars page, and their holidays in the views, joined where countries share one. */
+    @Test
+    fun holidays() {
+        var dark by mutableStateOf(false)
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Calendar, clock = clock) } }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Manage calendars").performClick()
+        advance(1_500)
+        save("light_60_none_yet")
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_500)
+        save("light_61_countries")
+        for (c in listOf("Portugal", "Spain", "Germany")) {
+            compose.onNodeWithTag("country-search").performTextReplacement(c.lowercase())
+            advance(500)
+            compose.onNodeWithText(c).performClick()
+            advance(1_000)
+        }
+        save("light_62_search")
+        org.junit.Assert.assertEquals(setOf("PT", "ES", "DE"), session.calendar.calendars.mapNotNull { it.holidaysOf }.toSet())
+        // Ticked off, a country goes; on again, it's back.
+        compose.onNodeWithText("Germany").performClick()
+        advance(1_000)
+        org.junit.Assert.assertEquals(setOf("PT", "ES"), session.calendar.calendars.mapNotNull { it.holidaysOf }.toSet())
+        compose.onNodeWithText("Germany").performClick()
+        advance(1_000)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        save("light_63_calendars")
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_500)
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_64_picked")
+        }
+        dark = false
+        repeat(2) { compose.onNodeWithContentDescription("Back").performClick(); advance(1_500) }
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("light_65_menu")
+        compose.onNodeWithText("Month").performClick()
+        advance(1_500)
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_66_month")
+        }
+        dark = false
+        view("Agenda")
+        repeat(2) { compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 400f, durationMillis = 600) }; advance(1_500) }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_67_agenda")
+        }
+        dark = false
+        advance(1_000)
+        // One card for the three countries.
+        compose.onAllNodesWithText("Christmas Day").fetchSemanticsNodes().let { org.junit.Assert.assertEquals(1, it.size) }
+        compose.onNodeWithText("Christmas Day").performClick()
+        advance(1_500)
+        save("light_68_holiday")
+    }
+
+    /** The calendars come a while after a country is saved, as from a server: its tick holds meanwhile, and isn't tapped again. */
+    @Test
+    fun aCountrysTickHoldsUntilTheCalendarsHaveIt() {
+        compose.mainClock.autoAdvance = false
+        val list = androidx.compose.runtime.mutableStateListOf<com.alayshoo.nuo.ui.calendar.Cal>()
+        var adds = 0
+        var fail = false
+        val actions = object : com.alayshoo.nuo.ui.calendar.CalendarActions by com.alayshoo.nuo.ui.calendar.PhoneCalendars(list, { 0L }, { it(null) }) {
+            override fun subscribe(url: String, name: String, tint: com.alayshoo.nuo.ui.calendar.EventTint, done: (String?) -> Unit) { adds++; done(if (fail) "No." else null) }
+            override fun remove(id: Long, done: (String?) -> Unit) = done(null)
+        }
+        compose.setContent { NuoTheme(dark = false) { com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, 0L, onBack = {}) } }
+        advance(1_000)
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_000)
+        compose.onNodeWithTag("country-search").performTextReplacement("portugal")
+        advance(500)
+        val row = compose.onNode(hasText("Portugal") and androidx.compose.ui.test.isToggleable())
+        fun ticked(on: Boolean) = row.assert(if (on) androidx.compose.ui.test.isOn() else androidx.compose.ui.test.isOff())
+        row.performClick(); advance(500)
+        ticked(true)
+        row.performClick(); advance(500)
+        ticked(true)
+        org.junit.Assert.assertEquals(1, adds)
+        val portugal = com.alayshoo.nuo.ui.calendar.Cal(9, "Holidays in Portugal", com.alayshoo.nuo.ui.calendar.EventTint.Holiday, com.alayshoo.nuo.ui.calendar.Cal.Kind.Link, "holidays:PT")
+        list += portugal
+        advance(500)
+        ticked(true)
+        row.performClick(); advance(500)
+        ticked(false)
+        list -= portugal
+        advance(500)
+        ticked(false)
+        // Refused, it goes back at once, and can be tried again.
+        fail = true
+        row.performClick(); advance(500)
+        ticked(false)
+        compose.onNodeWithText("No.").assertExists()
+        row.performClick(); advance(500)
+        org.junit.Assert.assertEquals(3, adds)
     }
 
     /** Saving a changed event leaves the agenda where it was, also when the event moved to another day. */

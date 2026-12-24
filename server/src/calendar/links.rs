@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use super::ics::{self, Item};
-use super::{Calendar, CalendarError, Event};
+use super::{Calendar, CalendarError, Event, holidays};
 use crate::vault::{Domain, VaultError, Vaults};
 
 /// How often a link is fetched.
@@ -212,10 +212,18 @@ pub fn import(
     store(c, calendar, &parsed, false, now)
 }
 
-/// An address as fetched: `webcal://` is https.
+/// An address as fetched: `webcal://` is https, and `holidays:PT` a country's
+/// holidays, read from the server's own table.
 pub fn fetchable(url: &str) -> Result<String, CalendarError> {
     let u = url.trim();
     let lower = u.to_ascii_lowercase();
+    if lower.starts_with(holidays::SCHEME) {
+        return holidays::country(u)
+            .map(|c| format!("{}{}", holidays::SCHEME, c.code))
+            .ok_or_else(|| {
+                CalendarError::Invalid("there are no holidays for that country".into())
+            });
+    }
     let fixed = if let Some(rest) = lower
         .strip_prefix("webcals://")
         .or_else(|| lower.strip_prefix("webcal://"))
@@ -422,6 +430,17 @@ impl Links {
         url: &str,
         etag: Option<&str>,
     ) -> Result<Option<(String, Option<String>)>, String> {
+        if url.starts_with(holidays::SCHEME) {
+            let table = holidays::Table::current();
+            let version = table.version();
+            if etag == Some(version.as_str()) {
+                return Ok(None);
+            }
+            let country = table
+                .country(url)
+                .ok_or("there are no holidays for that country")?;
+            return Ok(Some((table.ics(&country), Some(version))));
+        }
         let mut req = self
             .http
             .get(url)

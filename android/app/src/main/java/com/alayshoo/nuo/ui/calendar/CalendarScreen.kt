@@ -100,9 +100,9 @@ internal val CalTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.
 @Composable
 internal fun EventTint.fill(): Color = color
 
-/** Text on an event's card: the cards are all light shades, so always a near-black. */
+/** Text on an event's card. */
 @Composable
-internal fun EventTint.onFill(): Color = Color(0xFF141414)
+internal fun EventTint.onFill(): Color = ink
 
 /** The quieter second line on a card: the same colour, softened. */
 @Composable
@@ -506,7 +506,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
-    val ink = EventTint.Pink.onFill()
+    val ink = (last?.tint ?: EventTint.Pink).onFill()
     val quiet = ink.copy(alpha = 0.7f)
     // The soft buttons on the card: a veil of white over its colour.
     val veil = Color.White.copy(alpha = 0.5f)
@@ -542,7 +542,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
                 }
             }
             Spacer(Modifier.height(18.dp))
-            e.place?.let { DetailRow(R.drawable.ic_pin, it, ink, quiet) }
+            if (!e.holiday) e.place?.let { DetailRow(R.drawable.ic_pin, it, ink, quiet) }
             e.zone?.let { z ->
                 // The times above are the phone's; here they are as the event's own zone reads them.
                 val s = e.inOwnZone(e.start, home)
@@ -553,7 +553,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
             }
             if (e.repeat != Repeat.Never) DetailRow(R.drawable.ic_repeat, repeatLabel(e.repeat, e.rule), ink, quiet)
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it), ink, quiet) }
-            DetailRow(R.drawable.ic_cal_month, LocalCalendars.current.of(e.calendar).let { if (it.readOnly) "${it.name}  ·  from a link, read only" else it.name }, ink, quiet)
+            DetailRow(R.drawable.ic_cal_month, LocalCalendars.current.of(e.calendar).let { if (e.holiday) "Public holiday in ${e.place ?: countryName(it.holidaysOf.orEmpty())}" else if (it.readOnly) "${it.name}  ·  from a link, read only" else it.name }, ink, quiet)
             e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
             if (e.task) {
                 Spacer(Modifier.height(20.dp))

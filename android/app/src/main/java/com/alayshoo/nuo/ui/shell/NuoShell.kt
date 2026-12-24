@@ -97,6 +97,7 @@ import com.alayshoo.nuo.ui.health.HealthDrawer
 import com.alayshoo.nuo.ui.calendar.CalendarTab
 import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.joinHolidays
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.health.summary
 import com.alayshoo.nuo.ui.health.HealthTab
@@ -554,7 +555,7 @@ private fun Shell(
                         CalendarTab(
                             view = calendarView,
                             onView = { calendarView = it },
-                            events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) },
+                            events = calendars.events.filter { e -> calendarList.any { it.id == e.calendar && !it.hidden } }.map { it.local(clock.zone) }.joinHolidays(calendarList),
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
                             onSave = calendars::save,

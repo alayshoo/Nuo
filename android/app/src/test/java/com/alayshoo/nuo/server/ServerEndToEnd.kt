@@ -209,6 +209,14 @@ class ServerEndToEnd {
         assertEquals("Climbing", backend.occurrences(day.plusDays(4), day.plusDays(4)) { null }.single().event.title)
         assertTrue(api.changeCalendar(club.id, hidden = true).hidden)
         api.deleteCalendar(club.id)
+        // A country's holidays come at once, in their own colour, from the server's own table.
+        val portugal = api.holidayCountries().first { it.code == "PT" }
+        val holidays = api.subscribeCalendar(com.alayshoo.nuo.ui.calendar.HolidayScheme + portugal.code, portugal.calendar, "holiday")
+        assertEquals("PT", holidays.holidaysOf)
+        val freedom = java.time.LocalDate.of(2027, 4, 25)
+        val on = backend.occurrences(freedom, freedom) { if (it == holidays.id) holidays.tint else null }.single { it.event.calendar == holidays.id }.event
+        assertTrue(on.holiday && on.allDay && on.title == "Freedom Day")
+        api.deleteCalendar(holidays.id)
         api.deleteEvent(id)
         api.deleteCalendar(work.id)
         assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })

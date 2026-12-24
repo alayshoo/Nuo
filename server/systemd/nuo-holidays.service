@@ -1,0 +1,44 @@
+# Writes a fresh table of public holidays for nuo-server to read (docs/05-home-server.md).
+# It installs the newest `holidays` package from PyPI by itself, so it runs as a user of
+# its own that can't reach Nuo's vaults; the server checks the table before using it.
+[Unit]
+Description=Nuo's public holidays
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=2h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+User=nuo-holidays
+Group=nuo-holidays
+StateDirectory=nuo-holidays
+StateDirectoryMode=0755
+UMask=0022
+ExecStart=/usr/bin/python3 -m venv /var/lib/nuo-holidays/venv
+ExecStart=/var/lib/nuo-holidays/venv/bin/pip install --quiet --no-cache-dir --disable-pip-version-check --only-binary :all: --upgrade holidays babel
+ExecStart=/var/lib/nuo-holidays/venv/bin/python -I /usr/local/lib/nuo/gen_holidays.py --out /var/lib/nuo-holidays/holidays.tsv
+# No network yet, or PyPI away: a few more tries, and the last table stays meanwhile.
+Restart=on-failure
+RestartSec=5min
+TimeoutStartSec=10min
+
+InaccessiblePaths=-/var/lib/nuo -/etc/nuo
+# Under WSL2: no Windows drives (all of /mnt but the folder DNS settings are in), and no
+# way to start Windows programs.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl
+InaccessiblePaths=-/run/WSL -/init
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=512M
