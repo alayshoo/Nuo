@@ -381,9 +381,15 @@ class ServerApi(address: String, var token: String? = null) {
         }
     }
 
-    suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(request("GET", "/v1/conversations"))
+    suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(conversationsJson())
 
-    suspend fun conversation(id: Long): Conversation = ChatJson.conversation(request("GET", "/v1/conversations/$id"))
+    /** The list as the server sends it, for the phone's copy (see [ChatCache]). */
+    suspend fun conversationsJson(): JsonElement = request("GET", "/v1/conversations")
+
+    suspend fun conversation(id: Long): Conversation = ChatJson.conversation(conversationJson(id))
+
+    /** A conversation as the server sends it, for the phone's copy. */
+    suspend fun conversationJson(id: Long): JsonElement = request("GET", "/v1/conversations/$id")
 
     /** The checks Nuo scheduled that are waiting, soonest first. */
     suspend fun checks(): List<Check> = ChatJson.checks(request("GET", "/v1/checks"))
@@ -416,8 +422,11 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
-    suspend fun mainConversation(): Conversation? = try {
-        ChatJson.conversation(request("GET", "/v1/main"))
+    suspend fun mainConversation(): Conversation? = mainConversationJson()?.let(ChatJson::conversation)
+
+    /** [mainConversation] as the server sends it, for the phone's copy. */
+    suspend fun mainConversationJson(): JsonElement? = try {
+        request("GET", "/v1/main")
     } catch (e: ServerError) {
         if (e.status == 404) null else throw e
     }
@@ -586,6 +595,11 @@ class ServerApi(address: String, var token: String? = null) {
                 put("url", url); if (name.isNotBlank()) put("name", name); put("tint", tint)
             }, slow = true).jsonObject["calendar"]!!.jsonObject,
         )
+
+    /** The countries whose public holidays can be added, each a link to `holidays:<code>`. */
+    suspend fun holidayCountries(): List<com.alayshoo.nuo.ui.calendar.HolidayCountry> =
+        (request("GET", "/v1/calendar/holidays") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .map { com.alayshoo.nuo.ui.calendar.HolidayCountry(it.str("code"), it.str("name")) }
 
     /** Copies an .ics file's events into calendar [into], or a new one called [name]. */
     suspend fun importCalendar(text: String, into: Long?, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =

@@ -45,11 +45,18 @@ import com.alayshoo.nuo.server.Attachment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -94,6 +101,8 @@ fun Composer(
     onText: (String) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False while a message can't go yet: the arrow is dimmed, but still answers a tap by saying why. */
+    canSend: Boolean = true,
     /** Files waiting to go with the message, shown along the top of the box. */
     files: List<Attachment> = emptyList(),
     onRemove: (Attachment) -> Unit = {},
@@ -103,6 +112,8 @@ fun Composer(
     /** The microphone; recording while [VoiceInput.recording]. */
     voice: VoiceInput? = null,
     onMic: () -> Unit = {},
+    /** False until the chat is synced: the microphone is dimmed. */
+    canDictate: Boolean = true,
     onCancelVoice: () -> Unit = {},
     onSendVoice: () -> Unit = {},
 ) {
@@ -120,12 +131,20 @@ fun Composer(
     val shape = RoundedCornerShape(Corner)
     val fadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val arrow by animateFloatAsState(if (canSend) 1f else 0.4f, fadeSpec, label = "arrow")
+    val mic by animateFloatAsState(if (canDictate) 1f else 0.4f, fadeSpec, label = "mic")
 
     Layout(
         modifier = modifier
             .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.16f))
             .clip(shape)
-            .background(colors.surfaceContainerHigh),
+            .background(colors.surfaceContainerHigh)
+            // The whole box is the field, not just its line of text: a tap anywhere in it starts typing.
+            .pointerInput(recording) {
+                if (!recording) detectTapGestures { focus.requestFocus(); keyboard?.show() }
+            },
         contents = listOf(
             {
                 Box {
@@ -157,7 +176,7 @@ fun Composer(
                     cursorBrush = SolidColor(colors.onSurface),
                     maxLines = MaxLines,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.testTag("composer"),
+                    modifier = Modifier.focusRequester(focus).testTag("composer"),
                     decorationBox = { field ->
                         Box {
                             if (text.isEmpty()) Text("Ask Nuo", style = textStyle.copy(color = colors.onSurfaceVariant))
@@ -183,11 +202,13 @@ fun Composer(
                                 R.drawable.ic_arrow_up, if (recording) "Send recording" else "Send",
                                 { if (recording) onSendVoice() else onSend() },
                                 tint = colors.onPrimary,
-                                modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.primary).testTag("send"),
+                                modifier = Modifier.size(40.dp).clip(CircleShape).graphicsLayer { alpha = arrow }.background(colors.primary)
+                                    .semantics { if (!canSend) stateDescription = "Not available yet" }.testTag("send"),
                             )
                         }
                     } else {
-                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.testTag("mic"))
+                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.graphicsLayer { alpha = mic }
+                            .semantics { if (!canDictate) stateDescription = "Not available yet" }.testTag("mic"))
                     }
                 }
             },

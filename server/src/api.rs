@@ -261,6 +261,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/calendar/calendars/{id}/refresh", post(cal_refresh))
         .route("/v1/calendar/links", post(cal_subscribe))
+        .route("/v1/calendar/holidays", get(cal_holidays))
         .route(
             "/v1/calendar/import",
             post(cal_import).layer(DefaultBodyLimit::max(
@@ -2268,6 +2269,61 @@ pub async fn run_reports(state: &AppState) -> bool {
     }
 }
 
+/// Calendar reminders, for as long as the server runs: each tick, those
+/// whose time has come are queued and pushed. Apart from [`run_background`],
+/// so a long agent turn there doesn't hold them up, and with or without
+/// chat set up: only the vaults need to be open.
+pub async fn run_reminders(state: AppState) {
+    let mut tick = tokio::time::interval(CHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let unlocked = state.vaults.is_initialized()
+            && [Domain::Settings, Domain::Calendar, Domain::Chat]
+                .into_iter()
+                .all(|d| state.vaults.state(d) == VaultState::Unlocked);
+        if !unlocked {
+            continue;
+        }
+        queue_reminders(&state).await;
+        // What's new, and retries (with chat off, nothing else sends them).
+        if !state.push.busy() {
+            let (push, vaults) = (state.push.clone(), state.vaults.clone());
+            tokio::spawn(async move { push.flush(&vaults).await });
+        }
+    }
+}
+
+/// Calendar reminders whose time has come, queued to push (see `reminders`).
+/// Without a Firebase key there's nothing to push them with: none is queued.
+pub async fn queue_reminders(state: &AppState) -> usize {
+    let now = chrono::Utc::now().timestamp_millis();
+    let v = state.vaults.clone();
+    let found = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let settings = v.with_conn(Domain::Settings, settings::load)?;
+        if settings.firebase_service_account().is_none() {
+            return Ok(0);
+        }
+        let home = settings.time_zone();
+        let due = v.with_conn_try(Domain::Calendar, |c| {
+            crate::reminders::due(c, home, now).map_err(ApiError::from)
+        })?;
+        if due.is_empty() {
+            return Ok(0);
+        }
+        Ok(v.with_conn(Domain::Chat, |c| crate::reminders::queue(c, &due, now))?)
+    })
+    .await;
+    match found {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => {
+            tracing::warn!(error = ?e, "calendar reminders not queued");
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
 /// Run the checks due now, one at a time, each as a turn in its
 /// conversation (the main chat); returns how many ran. One whose
 /// conversation is busy (the user is chatting there) waits for the next
@@ -2909,6 +2965,11 @@ async fn cal_refresh(
     refresh_link(&state, id).await.map(Json)
 }
 
+/// The countries whose public holidays can be added, as links to `holidays:<code>`.
+async fn cal_holidays() -> Json<Vec<crate::calendar::holidays::Country>> {
+    Json(crate::calendar::holidays::Table::current().countries())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubscribeBody {
@@ -2920,7 +2981,8 @@ struct SubscribeBody {
 }
 
 /// Adds a calendar link and fetches it. If the first fetch fails, the
-/// calendar isn't kept, and the answer says why.
+/// calendar isn't kept, and the answer says why. A country's holidays added
+/// again are the calendar there already is.
 async fn cal_subscribe(
     State(state): State<AppState>,
     body: Result<Json<SubscribeBody>, JsonRejection>,
@@ -2933,16 +2995,23 @@ async fn cal_subscribe(
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
     let now = chrono::Utc::now().timestamp_millis();
-    let cal = calendar_db(&state, move |c| {
+    let (cal, new) = calendar_db(&state, move |c| {
+        if let Some(there) = crate::calendar::holiday_calendar(c, &url)? {
+            return Ok((there, false));
+        }
         let n = name
             .as_deref()
             .unwrap_or(crate::calendar::links::PLACEHOLDER);
-        Ok(crate::calendar::create_link(c, n, &b.tint, &url, now)?)
+        Ok((
+            crate::calendar::create_link(c, n, &b.tint, &url, now)?,
+            true,
+        ))
     })
     .await?;
     let id = cal.id;
     match refresh_link(&state, id).await {
         Ok(done) => Ok(Json(done)),
+        Err(e) if !new => Err(e),
         Err(e) => {
             calendar_db(&state, move |c| {
                 Ok(crate::calendar::delete_calendar(c, id)?)

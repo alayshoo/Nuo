@@ -47,7 +47,7 @@ class WidgetShots {
     /** The days around Christmas, with nothing on today. */
     private val christmas = listOf(
         "Christmas Eve" to 1L, "Véspera de Natal" to 1L, "Christmas Day" to 2L, "Natal" to 2L, "New Year's Eve" to 8L, "New Year's Day" to 9L,
-    ).mapIndexed { i, (t, d) -> CalEvent(i.toLong(), t, today.plusDays(d).atStartOfDay(), today.plusDays(d).atStartOfDay(), allDay = true, tint = EventTint.Teal) } +
+    ).mapIndexed { i, (t, d) -> CalEvent(i.toLong(), t, today.plusDays(d).atStartOfDay(), today.plusDays(d).atStartOfDay(), allDay = true, tint = if (d == 2L || d == 9L) EventTint.Holiday else EventTint.Teal) } +
         CalEvent(20, "Dinner at Mum's", today.plusDays(1).atTime(20, 0), today.plusDays(1).atTime(23, 0), tint = EventTint.Pink)
 
     private fun shot(name: String, wDp: Int, hDp: Int, dark: Boolean = false, views: (Context, Boolean) -> RemoteViews): View {

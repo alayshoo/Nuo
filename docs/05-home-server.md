@@ -152,6 +152,29 @@ sudo systemctl enable --now nuo
 journalctl -u nuo -f
 ```
 
+**Public holidays, kept current (optional).** The server has a table of every country's holidays built in. To refresh it at every boot and once a week, from the newest [`holidays`](https://github.com/vacanza/holidays) package:
+
+```sh
+sudo apt install -y python3-venv
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin nuo-holidays
+sudo install -D -m 0644 ../tools/gen_holidays.py /usr/local/lib/nuo/gen_holidays.py
+sudo install -m 0644 systemd/nuo-holidays.service systemd/nuo-holidays.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nuo-holidays.timer
+sudo systemctl start nuo-holidays          # the first time, to see it work
+journalctl -u nuo-holidays
+```
+
+If that failed, fix the cause and use `sudo systemctl stop nuo-holidays` before starting it again; otherwise the start waits for the next automatic try, up to 5 minutes away.
+
+This takes new versions of third-party code from PyPI unattended, so it runs as its own user, with the vaults, Nuo's config and the Windows drives out of its reach. To check that on this machine:
+
+```sh
+sudo systemd-run --pipe --wait -p User=nuo-holidays -p TemporaryFileSystem=/mnt:ro -p BindReadOnlyPaths=-/mnt/wsl -p 'InaccessiblePaths=-/var/lib/nuo -/run/WSL -/init' ls -la /mnt   # no c
+```
+
+The server only reads the table it writes, checks it line by line, and falls back to the built-in one. PyPI sees the server's IP address, not which countries are shown. Calendars pick a new table up within the hour while the vaults are unlocked.
+
 ### 7. Set up from the app, right away
 
 In the app, enter the server's address (`http://nuo-home:8740`) and choose the passphrase. The app derives the master key, sets up the vaults (`POST /v1/setup`) and is paired in one step. Do this as soon as the service runs: until then, any device on your tailnet could claim the server.

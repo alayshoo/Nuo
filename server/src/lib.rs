@@ -22,6 +22,7 @@ pub mod proposals;
 pub mod push;
 pub mod python;
 pub mod readonly;
+pub mod reminders;
 pub mod search;
 pub mod settings;
 pub mod tasks;

@@ -4276,3 +4276,105 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     let (_, all) = h.authed("GET", "/v1/notifications", None).await;
     assert_eq!(all["notifications"].as_array().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn calendar_reminders_are_pushed_in_their_own_channel() {
+    let (base, log) = fake_firebase().await;
+    let h = harness_with(true, None).with_push(Arc::new(nuo_server::push::Pusher::new(&base)));
+    h.unlock().await;
+    // An event in a few minutes, with a reminder ten minutes before: due now.
+    let home = chrono_tz::Europe::Lisbon;
+    let soon = (chrono::Utc::now() + chrono::Duration::minutes(5)).with_timezone(&home);
+    let start = soon.format("%Y-%m-%dT%H:%M").to_string();
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"time_zone": "Europe/Lisbon"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for (title, reminders) in [("Dentist", json!([10])), ("Later", json!([1]))] {
+        let (status, e) = h
+            .authed(
+                "POST",
+                "/v1/calendar/events",
+                Some(
+                    json!({"calendar": 1, "title": title, "start": start, "reminders": reminders}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{e}");
+    }
+    // No key yet: nothing to push them with, so nothing is queued.
+    assert_eq!(nuo_server::api::queue_reminders(&h.state).await, 0);
+
+    let key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/test_service_account_key.pem"
+    ))
+    .unwrap();
+    let account = json!({
+        "type": "service_account",
+        "project_id": "nuo-test",
+        "private_key": key,
+        "client_email": "firebase-adminsdk@nuo-test.iam.gserviceaccount.com",
+        "token_uri": format!("{base}/token"),
+    });
+    let (status, _) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"firebase_service_account": account.to_string()})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/push/devices",
+            Some(json!({"token": "phone-1"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    h.state.push.flush(&h.state.vaults).await;
+    log.lock().unwrap().clear();
+
+    assert_eq!(
+        nuo_server::api::queue_reminders(&h.state).await,
+        1,
+        "the dentist's, not the later one's"
+    );
+    assert_eq!(nuo_server::api::queue_reminders(&h.state).await, 0, "once");
+    h.state.push.flush(&h.state.vaults).await;
+    let log = log.lock().unwrap().clone();
+    let sends: Vec<&Value> = log
+        .iter()
+        .filter(|(what, _)| what.starts_with("send"))
+        .map(|(_, m)| &m["message"])
+        .collect();
+    assert_eq!(sends.len(), 1, "{log:?}");
+    let m = sends[0];
+    assert_eq!(m["token"], "phone-1");
+    assert_eq!(m["notification"]["title"], "Dentist");
+    let body = m["notification"]["body"].as_str().unwrap();
+    // Five minutes away: it says so, not the ten it was set for.
+    assert!(
+        body.starts_with("In 5 minutes · ") || body.starts_with("In 4 minutes · "),
+        "{body}"
+    );
+    assert_eq!(m["data"]["kind"], "calendar");
+    assert_eq!(
+        m["data"]["calendar_day"],
+        soon.format("%Y-%m-%d").to_string()
+    );
+    assert_eq!(m["android"]["notification"]["channel_id"], "calendar");
+    assert!(
+        m["android"]["notification"]["tag"]
+            .as_str()
+            .unwrap()
+            .starts_with("calendar-")
+    );
+    // Pushed: not again.
+    h.state.push.flush(&h.state.vaults).await;
+}

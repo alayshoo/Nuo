@@ -76,6 +76,8 @@ pub const MIGRATIONS: &[&str] = &[
     crate::tasks::MIGRATION,
     // Notifications pushed to the phone through Firebase (see `push`).
     crate::push::MIGRATION,
+    // Calendar reminders as they fall due, to push (see `reminders`).
+    crate::reminders::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

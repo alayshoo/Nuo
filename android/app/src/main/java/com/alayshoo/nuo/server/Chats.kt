@@ -182,6 +182,8 @@ class Chats(
     private val onLedgerChanged: () -> Unit = {},
     /** An approved or reverted proposal changed the calendar: read it again. */
     private val onCalendarChanged: () -> Unit = {},
+    /** The chats kept on the phone, shown while the server's come; null where there are none. */
+    private val keeper: ChatKeeper? = null,
 ) {
     /** The data [p] changes was changed: what shows it fetches it again. */
     private fun changed(p: Proposal) = if (p.domain == "calendar") onCalendarChanged() else onLedgerChanged()
@@ -206,6 +208,20 @@ class Chats(
 
     /** The times the start of the conversation on screen was summarized, oldest first. */
     var compactions: List<Compaction> by mutableStateOf(emptyList())
+        private set
+
+    /** What turns before [exchanges] cost, while only the last ones, kept on the phone, are on screen. */
+    var earlierCostUsd by mutableStateOf(0.0)
+        private set
+
+    /** How the conversation on screen stands against the server's. */
+    var sync by mutableStateOf(LedgerSync.Synced)
+        private set
+    /** Why the last fetch failed, in words for the user. */
+    var syncProblem: String? by mutableStateOf(null)
+        private set
+    /** When what is on screen came from the server (epoch ms), if known. */
+    var asOf: Long? by mutableStateOf(null)
         private set
 
     /** Conversations whose start the server is summarizing now, as far as the app knows. */
@@ -239,6 +255,17 @@ class Chats(
     /** Counts conversations finished opening: the screen goes to the end of one just opened, and only then. */
     var opened by mutableIntStateOf(0)
         private set
+
+    /**
+     * Counts the times the server's messages took over from the ones kept on
+     * the phone after those were shown: earlier ones may now come before them,
+     * and newer ones after, and the screen has its place to keep.
+     */
+    var caughtUp by mutableIntStateOf(0)
+        private set
+
+    /** What is on screen is what the phone kept: only the last messages. */
+    private var fromKept = false
 
     /** What is typed, kept across conversations and rotation. */
     var draft by mutableStateOf("")
@@ -292,8 +319,11 @@ class Chats(
     /** [live], if it belongs to the message being answered on screen. */
     val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
 
-    /** Whether a message can go now. */
-    val canSend: Boolean get() = !answering && !opening && openError == null
+    /** Whether a message can go now: only to a conversation that is as the server has it. */
+    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced
+
+    /** The conversation on screen may be behind the server's: a fetch is on its way, or the last one failed. */
+    val unsynced: Boolean get() = sync != LedgerSync.Synced
 
     /** Why a message can't go now, when the reason is somewhere else: Nuo is busy in another chat. */
     val busyElsewhere: Boolean get() = answering && pendingHere == null
@@ -330,11 +360,16 @@ class Chats(
             listShown = asked
             list = ChatListState.Loaded(chats)
         }
+        // The server answers again: what couldn't be fetched can be now.
+        if (sync == LedgerSync.Failed) resync()
+        keepLatest()
         if (written != null && visible && !opening && pending == null) {
             quietly {
                 val c = backend.conversation(written.id)
                 // Read only what was fetched, and only if it's still what's on screen.
-                if (openId == written.id && !opening && pending == null) {
+                if (openId != written.id || opening || pending != null) return@quietly
+                if (fromKept) arrived(c)
+                else {
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
                     read(written.id, c.exchanges.lastOrNull()?.turnId)
@@ -344,40 +379,36 @@ class Chats(
         return chats
     }
 
+    private var keeping: Job? = null
+
+    /** Fetches the latest chats whose copy on the phone is missing or behind; the backend keeps what it fetches. */
+    private fun keepLatest() {
+        val keeper = keeper ?: return
+        if (keeping?.isActive == true) return
+        // The one on screen first: its own fetch keeps it.
+        keeping = launch { openJob?.join(); for (id in keeper.behind()) quietly { backend.conversation(id) } }
+    }
+
     fun refreshList() {
+        // The list kept on the phone, until the server's comes.
+        if (keeper != null && list !is ChatListState.Loaded) launch {
+            val kept = keeper.list() ?: return@launch
+            if (list !is ChatListState.Loaded) list = ChatListState.Loaded(kept)
+        }
         launch({ e -> if (list !is ChatListState.Loaded) list = ChatListState.Failed(describe(e)) }) { fetchList() }
     }
 
-    /** Opens a past conversation. */
+    /** Opens a past conversation: on what the phone kept of it, if anything, while the server's comes. */
     fun open(id: Long) {
         if (id == openId && openError == null && !opening) return
-        openJob?.cancel()
-        dropFailed()
-        openId = id
         val known = (list as? ChatListState.Loaded)?.chats?.firstOrNull { it.id == id }
-        title = known?.title
         // A thread's look comes with it from the start, and a user chat's doesn't keep the last thread's.
-        openTaskId = known?.taskId
-        exchanges = emptyList()
-        compactions = emptyList()
-        openError = null
+        clear(id, known?.title, known?.taskId)
         opening = true
-        openJob = launch({ e -> if (openId == id) { openError = describe(e); opening = false } }) {
-            val c = backend.conversation(id)
-            if (openId != id) return@launch
-            if (c.main) mainId = c.id
-            if (c.unread > 0 || listsUnread(id)) read(id, c.exchanges.lastOrNull()?.turnId)
-            title = c.title
-            openTaskId = c.taskId
-            // An answer that landed while this was on its way may be newer than what the server sent.
-            exchanges = merge(c.exchanges, exchanges)
-            compactions = c.compactions
-            opening = false
-            opened++
-            // The answer may already be stored while its reply is still on the way: show it once.
-            pending?.takeIf { it.conversationId == id && (it.error == null || it.lost) }?.let { p ->
-                if (answered(c, p) != null) pending = null
-            }
+        sync = LedgerSync.Syncing
+        openJob = launch(::fetchFailed) {
+            showKept(id)
+            arrived(asDecided { backend.conversation(id) })
         }
     }
 
@@ -389,34 +420,142 @@ class Chats(
      */
     fun openMain() {
         mainId?.let { open(it); return }
-        openJob?.cancel()
-        dropFailed()
-        openId = null
-        title = null
-        openTaskId = null
-        exchanges = emptyList()
-        compactions = emptyList()
-        openError = null
+        clear(null)
         opening = true
-        openJob = launch({ e -> openError = describe(e); opening = false }) {
-            val c = backend.main()
+        sync = LedgerSync.Syncing
+        openJob = launch(::fetchFailed) {
+            showKept(null)
+            val c = asDecided { backend.main() }
             if (c == null) {
-                opening = false
+                // One kept from when the server had it goes too.
+                openId?.let { keeper?.forget(it) }
+                mainId = null
+                clear(null)
                 return@launch
             }
             mainId = c.id
             openId = c.id
-            if (c.unread > 0 || listsUnread(c.id)) read(c.id, c.exchanges.lastOrNull()?.turnId)
-            title = c.title
-            openTaskId = c.taskId
-            exchanges = c.exchanges
-            compactions = c.compactions
-            if (c.compacting) compacting = compacting + c.id
-            opening = false
-            opened++
+            arrived(c)
             // Made just now, it isn't in the menu's list yet.
             if ((list as? ChatListState.Loaded)?.chats?.none { it.id == c.id } != false) quietly { fetchList() }
         }
+    }
+
+    /** An empty screen for conversation [id], or for none; whatever was opening stops. */
+    private fun clear(id: Long?, title: String? = null, taskId: Long? = null) {
+        openJob?.cancel()
+        dropFailed()
+        openId = id
+        this.title = title
+        openTaskId = taskId
+        exchanges = emptyList()
+        compactions = emptyList()
+        earlierCostUsd = 0.0
+        openError = null
+        opening = false
+        sync = LedgerSync.Synced
+        syncProblem = null
+        asOf = null
+        fromKept = false
+    }
+
+    /** Shows what the phone kept of conversation [id], or of the main chat when null. */
+    private suspend fun showKept(id: Long?) {
+        val (c, savedAt) = keeper?.chat(id) ?: return
+        if (openId != id || !opening) return
+        if (c.main) mainId = c.id
+        openId = c.id
+        // Renamed since, the menu knows.
+        show(c.copy(title = title ?: c.title))
+        asOf = savedAt.takeIf { it > 0 }
+        fromKept = true
+        opening = false
+        opened++
+    }
+
+    /** Goes up with each proposal decided or undone here. */
+    private var decisions = 0
+
+    /** What [fetch] gets, asked for again if a proposal was decided meanwhile: it may still show that one waiting. */
+    private suspend fun <T> asDecided(fetch: suspend () -> T): T {
+        while (true) {
+            val before = decisions
+            val got = fetch()
+            if (before == decisions) return got
+        }
+    }
+
+    /**
+     * The server's copy of the conversation on screen came: it takes over from
+     * the one kept, if that was shown. It counts as read only if it is [seen].
+     */
+    private fun arrived(c: Conversation, seen: Boolean = true) {
+        val id = c.id
+        if (openId != id) return
+        if (c.main) mainId = id
+        if (seen && (c.unread > 0 || listsUnread(id))) read(id, c.exchanges.lastOrNull()?.turnId)
+        show(c)
+        if (c.compacting) summarizing(id)
+        synced()
+        if (opening) {
+            opening = false
+            opened++
+        } else if (fromKept) {
+            caughtUp++
+        }
+        fromKept = false
+        // The answer may already be stored while its reply is still on the way: show it once.
+        pending?.takeIf { it.conversationId == id && (it.error == null || it.lost) }?.let { p ->
+            // In the row it already has, so the screen doesn't lose it.
+            answered(c, p)?.let { landed = landed + (it.turnId to p.id); pending = null; live = null }
+        }
+    }
+
+    /** Puts [c] on screen. An answer that landed while it was on its way may be newer than what it has. */
+    private fun show(c: Conversation) {
+        title = c.title
+        openTaskId = c.taskId
+        exchanges = merge(c.exchanges, exchanges)
+        compactions = c.compactions
+        earlierCostUsd = c.earlierCostUsd
+    }
+
+    private fun synced() {
+        sync = LedgerSync.Synced
+        syncProblem = null
+        asOf = System.currentTimeMillis()
+    }
+
+    /** The conversation on screen couldn't be fetched: what the phone kept stays, with a warning; without it, the screen says why. */
+    private fun fetchFailed(e: Exception) {
+        val gone = e is ServerError && e.code == "conversation_not_found"
+        if (gone) openId?.let { keeper?.forget(it) }
+        sync = LedgerSync.Failed
+        syncProblem = describe(e)
+        if (opening || gone) {
+            exchanges = emptyList()
+            openError = describe(e)
+        }
+        opening = false
+    }
+
+    /** Fetches the conversation on screen again. */
+    fun resync() {
+        val id = openId ?: return
+        if (opening || openError != null || sync == LedgerSync.Syncing) return
+        openJob?.cancel()
+        sync = LedgerSync.Syncing
+        openJob = launch(::fetchFailed) {
+            val c = asDecided { backend.conversation(id) }
+            // Behind another tab, what Nuo wrote stays unread until the chat is back on screen.
+            arrived(c, seen = visible)
+        }
+    }
+
+    /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
+    fun refreshIfStale() {
+        // A message on its way brings the conversation up to date itself.
+        if (!answering && System.currentTimeMillis() - (asOf ?: return) > StaleAfterMs) resync()
     }
 
     /** Tries again to open what didn't open: the conversation on screen, or else the main chat. */
@@ -425,17 +564,7 @@ class Chats(
     }
 
     /** A fresh conversation: an empty screen until the first message. Nothing exists on the server until then. */
-    fun newChat() {
-        openJob?.cancel()
-        dropFailed()
-        openId = null
-        title = null
-        openTaskId = null
-        exchanges = emptyList()
-        compactions = emptyList()
-        openError = null
-        opening = false
-    }
+    fun newChat() = clear(null)
 
     /** Sends [text] to the conversation on screen. False if it can't go now. */
     fun send(text: String): Boolean {
@@ -533,6 +662,8 @@ class Chats(
             launch { runCatching { found(p) } }
             return
         }
+        // Like any message, it waits for the conversation to be as the server has it.
+        if (unsynced) return
         pending = null
         val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.
@@ -565,6 +696,7 @@ class Chats(
             else "Couldn't delete that chat. ${describe(e)}"
         }) {
             backend.delete(id)
+            keeper?.forget(id)
             // Whatever was waiting on it went with it.
             if (pending?.conversationId == id) pending = null
             if (openId == id) openMain()
@@ -820,7 +952,7 @@ class Chats(
         // All of it in this scope: the review closing midway still leaves the chat and the ledger right.
         return attempt {
             orRecheck(p.id) { if (approve) backend.approve(p.id) else backend.reject(p.id, note?.trim()?.ifEmpty { null }) }
-                .also { keepProposal(it); if (it.status == Proposal.Status.Applied) changed(it) }
+                .also { keepProposal(it); keepAgain(it); if (it.status == Proposal.Status.Applied) changed(it) }
         }
     }
 
@@ -836,6 +968,7 @@ class Chats(
                 }
             }
             changed(p)
+            keepAgain(p)
             quietly { backend.proposal(p.id) }?.also(::keepProposal) ?: p.copy(status = Proposal.Status.Reverted).also(::keepProposal)
         }
     }
@@ -859,6 +992,12 @@ class Chats(
         keepProposal(p)
         if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) changed(p)
         return p
+    }
+
+    /** [p] was decided or undone: the copy on the phone of its conversation says so too, once fetched again. */
+    private fun keepAgain(p: Proposal) {
+        decisions++
+        if (keeper != null) launch { backend.conversation(p.conversationId) }
     }
 
     /** Puts [p] in the exchange it came from, in place of what was there. */
@@ -903,6 +1042,12 @@ class Chats(
         exchanges = emptyList()
         compactions = emptyList()
         compacting = emptySet()
+        earlierCostUsd = 0.0
+        sync = LedgerSync.Synced
+        syncProblem = null
+        asOf = null
+        fromKept = false
+        keeping = null
         opening = false
         openError = null
         pending = null
@@ -1032,6 +1177,7 @@ class Chats(
         if (openId == to && !(to == null && opening) && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
             exchanges = exchanges + reply.exchange
+            if (sync == LedgerSync.Synced) asOf = System.currentTimeMillis()
         }
         if (reply.compacting) summarizing(reply.conversationId)
         // The reply doesn't say which model answered; the stored turn does.
@@ -1072,6 +1218,7 @@ class Chats(
 
         /** The most the files of one message may weigh together; the server takes no more. */
         const val MaxAttachmentTotal = 30 * 1024 * 1024
+        private const val StaleAfterMs = 5 * 60_000L
         private const val WatchEveryMs = 5_000L
         /** About sixteen minutes: longer than the server lets a turn run. */
         private const val WatchTries = 192

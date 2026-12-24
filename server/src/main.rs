@@ -135,6 +135,7 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 }
 
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
+    nuo_server::calendar::holidays::use_file(config.holidays.table.clone());
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
     let mut state = AppState::new(vaults.clone(), auth, build);
@@ -155,6 +156,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "calendar links off: client could not start"),
     }
     tokio::spawn(api::run_background(state.clone()));
+    tokio::spawn(api::run_reminders(state.clone()));
     let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)

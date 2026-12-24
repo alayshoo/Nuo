@@ -131,8 +131,10 @@ fun turns(
     compactions: List<com.alayshoo.nuo.server.Compaction> = emptyList(),
     /** The start is being summarized now. */
     summarizing: Boolean = false,
+    /** What the turns before [exchanges] cost, when only the last ones are here. */
+    earlierCostUsd: Double = 0.0,
 ): List<Turn> = buildList {
-    var total = 0.0
+    var total = earlierCostUsd
     val latest = compactions.lastOrNull()
     // A summary made after the turns before it: its cost counts from the next answer on.
     var summaryCost = 0.0

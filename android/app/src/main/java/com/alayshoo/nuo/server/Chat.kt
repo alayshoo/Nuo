@@ -189,6 +189,8 @@ data class Conversation(
     val unread: Int = 0,
     /** A thread: the task of Nuo's list it works on. */
     val taskId: Long? = null,
+    /** What turns before [exchanges] cost, where only the last ones are kept (see [KeptChats]). */
+    val earlierCostUsd: Double = 0.0,
 )
 
 /**
@@ -299,6 +301,7 @@ object ChatJson {
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
             unread = o.longOrNull("unread")?.toInt() ?: 0,
             taskId = o.longOrNull("task_id"),
+            earlierCostUsd = o.strOrNull(EarlierCost)?.toDoubleOrNull() ?: 0.0,
         )
     }
 

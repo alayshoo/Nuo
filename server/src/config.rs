@@ -26,6 +26,24 @@ pub struct Config {
     pub python: PythonConfig,
     #[serde(default)]
     pub fx: FxConfig,
+    #[serde(default)]
+    pub holidays: HolidaysConfig,
+}
+
+/// Public holidays newer than the server's built-in table.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HolidaysConfig {
+    /// The table the `nuo-holidays` timer writes; it needn't be there.
+    pub table: PathBuf,
+}
+
+impl Default for HolidaysConfig {
+    fn default() -> Self {
+        Self {
+            table: "/var/lib/nuo-holidays/holidays.tsv".into(),
+        }
+    }
 }
 
 /// Exchange rates, from Frankfurter (the European Central Bank's daily

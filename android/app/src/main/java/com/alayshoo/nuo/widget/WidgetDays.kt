@@ -7,6 +7,7 @@ import com.alayshoo.nuo.server.strOrNull
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.calendar.dayLabel
+import com.alayshoo.nuo.ui.calendar.joinHolidays
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.monthName
 import com.alayshoo.nuo.ui.calendar.on
@@ -65,8 +66,8 @@ class WidgetDays(val from: LocalDate, val through: LocalDate, val events: List<C
             val events = snapshot.occurrences.map { it.event }.filter { e ->
                 val at = e.local(home)
                 e.calendar in shown && (at.lastDay >= today && at.firstDay <= through || at.overdue(today))
-            }.map { e ->
-                val title = if (!hideTitles) e.title else if (e.task) "Task" else "Busy"
+            }.joinHolidays(snapshot.calendars).map { e ->
+                val title = if (!hideTitles) e.title else if (e.task) "Task" else if (e.holiday) "Holiday" else "Busy"
                 CalEvent(0, title, e.start, e.end, e.allDay, e.tint, zone = e.zone, task = e.task, done = e.done)
             }
             return WidgetDays(synced, through, events)

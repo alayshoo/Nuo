@@ -40,6 +40,11 @@ data_dir = "/var/lib/nuo"
 # enabled = true
 # url = "https://api.frankfurter.dev/v1"
 
+[holidays]
+# Newer public holidays than the server's own, written at boot and every week by
+# the nuo-holidays timer (docs/05-home-server.md). Without it the built-in ones are used.
+# table = "/var/lib/nuo-holidays/holidays.tsv"
+
 [python]
 # The agent's run_python tool. Needs bubblewrap and the venv from
 # python/requirements.txt (see server/README.md). Off by default.
