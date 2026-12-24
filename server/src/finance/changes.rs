@@ -1023,7 +1023,8 @@ fn run(
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                conn.execute(&sql, params_from_iter(vals))
+                conn.prepare_cached(&sql)
+                    .and_then(|mut s| s.execute(params_from_iter(vals)))
                     .map_err(|e| constraint(e, at))?;
                 let id = conn.last_insert_rowid();
                 if let Some(r) = &change.reference {
@@ -1060,13 +1061,15 @@ fn run(
                     let sql = format!("UPDATE {table} SET {} WHERE id = ?1", sets.join(", "));
                     let params = std::iter::once(SqlValue::Integer(id))
                         .chain(values.iter().map(|(_, v)| v.clone()));
-                    conn.execute(&sql, params_from_iter(params))
+                    conn.prepare_cached(&sql)
+                        .and_then(|mut s| s.execute(params_from_iter(params)))
                         .map_err(|e| constraint(e, at))?;
                 } else {
                     if let Some(msg) = still_used(conn, entity, id)? {
                         return Err(at(msg));
                     }
-                    conn.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])
+                    conn.prepare_cached(&format!("DELETE FROM {table} WHERE id = ?1"))
+                        .and_then(|mut s| s.execute([id]))
                         .map_err(|e| constraint(e, at))?;
                 }
                 (id, Some(current), shown)
@@ -1259,11 +1262,9 @@ fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
 /// Why `id` can't be deleted yet: rows that still point at it.
 fn still_used(conn: &Connection, entity: Entity, id: i64) -> rusqlite::Result<Option<String>> {
     for (table, column, what) in entity.dependents() {
-        let n: i64 = conn.query_row(
-            &format!("SELECT count(*) FROM {table} WHERE {column} = ?1"),
-            [id],
-            |r| r.get(0),
-        )?;
+        let n: i64 = conn
+            .prepare_cached(&format!("SELECT count(*) FROM {table} WHERE {column} = ?1"))?
+            .query_row([id], |r| r.get(0))?;
         if n > 0 {
             return Ok(Some(format!(
                 "{n} {what} still belong to {} {id}; delete or move them first, earlier in this batch",
@@ -1333,12 +1334,11 @@ fn semantic_check(
         return Ok(None);
     }
     let kinds: Option<(String, Option<String>)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT t.kind, c.kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
              WHERE t.id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     Ok(match kinds {
         Some((tx, Some(cat))) if tx != cat => Some(format!(
