@@ -199,6 +199,9 @@ pub fn check(args: &Value) -> Result<(), String> {
                 labels.len()
             ));
         }
+        if values.iter().all(Value::is_null) {
+            return Err(format!("series {} has no values: leave it out", i + 1));
+        }
         for v in values {
             match v {
                 Value::Null => {}
@@ -282,7 +285,7 @@ mod tests {
         );
         bad(
             json!({"kind": "bars", "labels": ["a"], "series": [{"values": [null]}]}),
-            "every value is missing",
+            "has no values",
         );
         bad(
             json!({"kind": "bars", "labels": ["a"], "series": [{"values": ["12"]}]}),

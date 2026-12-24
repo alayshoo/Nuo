@@ -273,7 +273,11 @@ fun ChatScreen(
                             onTask = onTask,
                             // Its questions take a tap while they are the last thing said and a message can go.
                             choicesOpen = turn === lastTurn && !turn.working && turn.reply == null,
-                            onChoice = { chats.sendChoice(it) },
+                            onChoice = {
+                                chats.sendChoice(it).also { sent ->
+                                    if (!sent) attachProblem = "One message at a time: you can answer once Nuo is ready."
+                                }
+                            },
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -692,7 +696,8 @@ private fun NuoMessage(
             Spacer(Modifier.height(12.dp))
             NuoFile(f, files)
         }
-        if (turn.questions.isNotEmpty()) {
+        // Once the turn is done: while Nuo still writes, they aren't open yet.
+        if (turn.questions.isNotEmpty() && !turn.working) {
             Spacer(Modifier.height(16.dp))
             Choices(turn.key, turn.questions, turn.reply, choicesOpen, onChoice)
         }
