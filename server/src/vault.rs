@@ -331,6 +331,28 @@ impl Vaults {
         Ok(())
     }
 
+    /// Run `f` on one existing vault, open here or not, over a connection of
+    /// its own opened with the master key; its state here stays as it is,
+    /// and the file isn't migrated. None if there is no such vault. Blocking.
+    pub fn with_master_key<R>(
+        &self,
+        domain: Domain,
+        master: &[u8; KEY_LEN],
+        f: impl FnOnce(&Connection) -> Result<R, rusqlite::Error>,
+    ) -> Result<Option<R>, VaultError> {
+        let path = self.path(domain);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = open_conn(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            vault_key(master, domain).as_ref(),
+        )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        Ok(Some(f(&conn)?))
+    }
+
     pub fn path(&self, domain: Domain) -> PathBuf {
         self.dir.join(format!("{}.db", domain.as_str()))
     }

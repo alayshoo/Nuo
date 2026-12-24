@@ -278,6 +278,21 @@ pub fn forget(conn: &Connection, token: &str) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM push_devices WHERE token = ?1", [token.trim()])? > 0)
 }
 
+/// Forget every phone: another was paired, and one that is cut off (lost,
+/// say) must not go on getting notifications. The new one registers when
+/// its app opens. A vault from before push has none to forget.
+pub fn forget_all(conn: &Connection) -> rusqlite::Result<usize> {
+    let there: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'push_devices')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !there {
+        return Ok(0);
+    }
+    conn.execute("DELETE FROM push_devices", [])
+}
+
 pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT token FROM push_devices ORDER BY updated_at DESC")?
         .query_map([], |r| r.get(0))?

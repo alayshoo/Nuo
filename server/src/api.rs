@@ -454,11 +454,17 @@ async fn pair(
         return Err(ApiError::TooManyAttempts((next - now).as_secs() + 1));
     }
     let vaults = state.vaults.clone();
-    let checked = tokio::task::spawn_blocking(move || vaults.verify(Secret::MasterKey(&key)))
-        .await
-        .map_err(|_| ApiError::Internal)?;
+    let checked = tokio::task::spawn_blocking(move || {
+        vaults.verify(Secret::MasterKey(&key))?;
+        // The phone being cut off gets no more pushes either. Before the new
+        // token, so that one failing leaves nothing half done; the vaults may
+        // well be locked.
+        vaults.with_master_key(Domain::Chat, &key, crate::push::forget_all)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)?;
     match checked {
-        Ok(()) => {
+        Ok(_) => {
             peers.remove(&peer);
         }
         Err(e) => {
