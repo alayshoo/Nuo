@@ -347,7 +347,13 @@ pub struct Pusher {
     token: Mutex<Option<(String, String, i64)>>,
     /// One round at a time, so a notification isn't pushed twice.
     round: tokio::sync::Mutex<()>,
+    /// After a problem with the key or Google's sign-in, no round before
+    /// this (ms): the next tries come every few minutes, not every tick.
+    cool_until: Mutex<i64>,
 }
+
+/// How long the rounds wait after a problem with the key or the sign-in.
+pub const KEY_COOLDOWN_MS: i64 = 5 * 60_000;
 
 impl Default for Pusher {
     fn default() -> Self {
@@ -366,6 +372,7 @@ impl Pusher {
             base: base.trim_end_matches('/').into(),
             token: Mutex::new(None),
             round: tokio::sync::Mutex::new(()),
+            cool_until: Mutex::new(0),
         }
     }
 
@@ -487,6 +494,10 @@ impl Pusher {
     pub async fn flush(&self, vaults: &std::sync::Arc<Vaults>) -> usize {
         let _one = self.round.lock().await;
         let now = chrono::Utc::now().timestamp_millis();
+        if now < *self.cool_until.lock().unwrap() {
+            return 0;
+        }
+        let cool = || *self.cool_until.lock().unwrap() = now + KEY_COOLDOWN_MS;
         let v = vaults.clone();
         let found = tokio::task::spawn_blocking(move || -> Result<_, VaultError> {
             let settings = v.with_conn(Domain::Settings, crate::settings::load)?;
@@ -498,7 +509,9 @@ impl Pusher {
                 let mut todo = Vec::new();
                 for n in pending(c, now)? {
                     let left = undelivered(c, n.id, &devices)?;
-                    todo.push((n, left));
+                    // Some phone already has it: the key worked for it.
+                    let reached_before = left.len() < devices.len();
+                    todo.push((n, left, reached_before));
                 }
                 Ok(todo)
             })?;
@@ -508,7 +521,7 @@ impl Pusher {
         let Ok(Ok(Some((account, todo)))) = found else {
             return 0;
         };
-        if todo.iter().all(|(_, left)| left.is_empty()) {
+        if todo.iter().all(|(_, left, _)| left.is_empty()) {
             return 0;
         }
         // One sign-in for the round. Without it nothing was sent: no try is
@@ -517,6 +530,7 @@ impl Pusher {
             Ok(a) => a,
             Err(e) => {
                 tracing::warn!(error = %e, "push sign-in failed");
+                cool();
                 return 0;
             }
         };
@@ -524,7 +538,9 @@ impl Pusher {
         // Phones not to send to again this round: gone, or another project's.
         let mut skip: Vec<String> = Vec::new();
         let mut stop = false;
-        for (n, left) in todo {
+        // The key reached a phone this round.
+        let mut reached_any = false;
+        for (n, left, reached_before) in todo {
             if left.is_empty() || stop {
                 continue;
             }
@@ -546,15 +562,18 @@ impl Pusher {
                         tracing::warn!(why, "push stopped");
                         failed = true;
                         stop = true;
+                        cool();
                         break;
                     }
                 }
             }
+            reached_any |= !reached.is_empty();
             if !mismatched.is_empty() {
-                if reached.is_empty() {
+                if !reached_any && !reached_before {
                     // No phone takes this key: the key is likely the wrong
                     // project's. Nothing is forgotten or counted; the round stops.
                     tracing::warn!("push stopped: no phone takes the key's Firebase project");
+                    cool();
                     break;
                 }
                 // The key works for other phones: these are left from another build.

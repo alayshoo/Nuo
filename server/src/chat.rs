@@ -72,9 +72,10 @@ pub const MIGRATIONS: &[&str] = &[
     crate::checks::MIGRATION,
     // Notifications Nuo sends to the user's phone (see `notifications`).
     crate::notifications::MIGRATION,
-    crate::push::MIGRATION,
     // Nuo's own task list, its threads and their reports (see `tasks`).
     crate::tasks::MIGRATION,
+    // Notifications pushed to the phone through Firebase (see `push`).
+    crate::push::MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
