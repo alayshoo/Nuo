@@ -423,14 +423,7 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
         allowed = com.alayshoo.nuo.push.Push.allowed(context)
         onPauseOrDispose {}
     }
-    // A key just saved: Android 13 and later ask once whether Nuo may show notifications.
-    var justSaved by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(settings.firebaseProjectId) {
-        if (justSaved && settings.firebaseProjectId != null && !allowed && android.os.Build.VERSION.SDK_INT >= 33) {
-            ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        }
-        justSaved = false
-    }
+
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
@@ -445,8 +438,10 @@ private fun FirebaseKeyCard(session: Session, showsError: Boolean, onSave: () ->
                 unreadable = "That file couldn't be read as a key file."
             } else {
                 unreadable = null
-                justSaved = true
-                session.saveSettings(mapOf("firebase_service_account" to text.trim()))
+                session.saveSettings(mapOf("firebase_service_account" to text.trim())) {
+                    // Saved: Android 13 and later ask whether Nuo may show notifications.
+                    if (!allowed && android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

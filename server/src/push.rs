@@ -482,6 +482,13 @@ impl Pusher {
         )))
     }
 
+    /// The key changed: what was learnt about the old one (its access token,
+    /// a wait after its problems) no longer holds.
+    pub fn key_changed(&self) {
+        *self.token.lock().unwrap() = None;
+        *self.cool_until.lock().unwrap() = 0;
+    }
+
     /// A round is going.
     pub fn busy(&self) -> bool {
         self.round.try_lock().is_err()
@@ -574,6 +581,16 @@ impl Pusher {
                     // project's. Nothing is forgotten or counted; the round stops.
                     tracing::warn!("push stopped: no phone takes the key's Firebase project");
                     cool();
+                    // Phones found gone are still forgotten; nothing else is kept.
+                    if !gone_now.is_empty() {
+                        let v = vaults.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            v.with_conn(Domain::Chat, |c| {
+                                gone_now.iter().try_for_each(|d| forget(c, d).map(|_| ()))
+                            })
+                        })
+                        .await;
+                    }
                     break;
                 }
                 // The key works for other phones: these are left from another build.

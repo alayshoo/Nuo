@@ -588,6 +588,7 @@ async fn update_settings(
         _ => ApiError::InvalidSettings("not a settings object".into()),
     })?;
     let now = chrono::Utc::now().timestamp_millis();
+    let new_push_key = change.firebase_service_account.is_some();
     // Written and rebuilt in order with other changes and locks.
     let _one = state.agents.changing.lock().await;
     let (before, s) = vault_db(&state, Domain::Settings, move |c| {
@@ -606,6 +607,12 @@ async fn update_settings(
             Ok(moved) => tracing::info!(moved, zone = ?after.name(), "time zone changed"),
             Err(e) => tracing::warn!(error = ?e, "checks not moved to the new time zone"),
         }
+    }
+    if new_push_key {
+        state.push.key_changed();
+        // Notifications waiting on a key that didn't work go out with this one.
+        let (push, vaults) = (state.push.clone(), state.vaults.clone());
+        tokio::spawn(async move { push.flush(&vaults).await });
     }
     state.rebuild_agent().await;
     Ok(Json(s.view()))
