@@ -84,6 +84,10 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE INDEX files_turn ON files(turn_id);
      CREATE INDEX conversation_skills_turn ON conversation_skills(turn_id);
      CREATE INDEX proposals_turn ON proposals(turn_id)",
+    // The list of conversations adds up every turn's cost: from the index
+    // alone, as a turn's row is large (its trace).
+    "DROP INDEX turns_conversation;
+     CREATE INDEX turns_conversation ON turns(conversation_id, id, cost_usd)",
 ];
 
 const CONVERSATIONS: &str = "
@@ -906,16 +910,16 @@ pub struct ConversationSummary {
     pub task_id: Option<i64>,
 }
 
+const LIST: &str = "SELECT c.id, c.title, c.created_at, c.updated_at,
+        COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
+          + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
+        c.main, c.unread, c.task_id
+     FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
+     GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC";
+
 /// Every conversation, most recently active first.
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.title, c.created_at, c.updated_at,
-                COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
-                  + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
-                c.main, c.unread, c.task_id
-         FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
-         GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC",
-    )?;
+    let mut stmt = conn.prepare(LIST)?;
     stmt.query_map([], |r| {
         Ok(ConversationSummary {
             id: r.get(0)?,
@@ -1212,6 +1216,23 @@ mod tests {
                 .unwrap();
             assert!(indexed, "{table}.{column} has no index");
         }
+    }
+
+    #[test]
+    fn the_list_adds_up_turns_from_the_index() {
+        let c = db();
+        let plan: Vec<String> = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {LIST}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("t USING COVERING INDEX turns_conversation")),
+            "{plan:?}"
+        );
     }
 
     #[test]
