@@ -19,7 +19,7 @@ pub mod recur;
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -124,23 +124,74 @@ fn invalid(s: impl Into<String>) -> CalendarError {
 
 /// A local time as stored: `2026-12-24T19:30`, seconds allowed.
 pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
-        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
-        .ok()
+    plain_local(s).or_else(|| {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+            .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+            .ok()
+    })
 }
 
 pub fn parse_day(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        .ok()
-        .filter(|d| d.format("%Y-%m-%d").to_string() == s)
+    plain_day(s.as_bytes()).or_else(|| {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .ok()
+            .filter(|d| d.format("%Y-%m-%d").to_string() == s)
+    })
+}
+
+// Reading a range of days parses and writes thousands of these, which
+// chrono's formats are slow at: the form they are stored in is read and
+// written directly, and anything else left to chrono.
+
+/// `2026-12-24`, exactly.
+fn plain_day(s: &[u8]) -> Option<NaiveDate> {
+    let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = s else {
+        return None;
+    };
+    let year = two(y1, y2)? * 100 + two(y3, y4)?;
+    NaiveDate::from_ymd_opt(year as i32, two(m1, m2)?, two(d1, d2)?)
+}
+
+/// `2026-12-24T19:30`, exactly.
+fn plain_local(s: &str) -> Option<NaiveDateTime> {
+    let (day, time) = s.as_bytes().split_at_checked(10)?;
+    let &[b'T', h1, h2, b':', m1, m2] = time else {
+        return None;
+    };
+    plain_day(day)?.and_hms_opt(two(h1, h2)?, two(m1, m2)?, 0)
+}
+
+fn two(a: u8, b: u8) -> Option<u32> {
+    (a.is_ascii_digit() && b.is_ascii_digit())
+        .then(|| u32::from(a - b'0') * 10 + u32::from(b - b'0'))
+}
+
+fn push_two(out: &mut String, n: u32) {
+    out.push(char::from(b'0' + (n / 10) as u8));
+    out.push(char::from(b'0' + (n % 10) as u8));
 }
 
 pub fn fmt_local(t: NaiveDateTime) -> String {
-    t.format("%Y-%m-%dT%H:%M").to_string()
+    let mut out = fmt_day(t.date());
+    out.push('T');
+    push_two(&mut out, t.hour());
+    out.push(':');
+    push_two(&mut out, t.minute());
+    out
 }
 
 pub fn fmt_day(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
+    let Some(year) = u32::try_from(d.year()).ok().filter(|y| *y <= 9999) else {
+        return d.format("%Y-%m-%d").to_string();
+    };
+    let mut out = String::with_capacity(16);
+    push_two(&mut out, year / 100);
+    push_two(&mut out, year % 100);
+    out.push('-');
+    push_two(&mut out, d.month());
+    out.push('-');
+    push_two(&mut out, d.day());
+    out
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1010,13 +1061,40 @@ pub fn occurrences(
     home: chrono_tz::Tz,
     only: &[i64],
 ) -> Result<Vec<Occurrence>, CalendarError> {
+    occurrences_where(c, from, to, home, only, "")
+}
+
+/// [`occurrences`], of the events with reminders only.
+pub fn occurrences_with_reminders(
+    c: &Connection,
+    from: NaiveDate,
+    to: NaiveDate,
+    home: chrono_tz::Tz,
+    only: &[i64],
+) -> Result<Vec<Occurrence>, CalendarError> {
+    occurrences_where(c, from, to, home, only, "reminders != '[]' AND")
+}
+
+/// `and`: a condition on the events, as SQL.
+fn occurrences_where(
+    c: &Connection,
+    from: NaiveDate,
+    to: NaiveDate,
+    home: chrono_tz::Tz,
+    only: &[i64],
+    and: &'static str,
+) -> Result<Vec<Occurrence>, CalendarError> {
     if to < from {
         return Err(invalid("to: on or after from"));
     }
     if (to - from).num_days() > 3 * 366 {
         return Err(invalid("a range of up to three years"));
     }
-    let cals: HashMap<i64, Calendar> = calendars(c)?.into_iter().map(|k| (k.id, k)).collect();
+    // Not `calendars`, which counts every event of each.
+    let read_only: HashMap<i64, bool> = c
+        .prepare_cached("SELECT id, kind = 'link' FROM calendars")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     let (lo, hi) = (
         recur::midnight(from),
         recur::midnight(to + Duration::days(1)),
@@ -1026,8 +1104,8 @@ pub fn occurrences(
         fmt_day(from - Duration::days(2)),
         fmt_day(to + Duration::days(2)),
     );
-    let mut stmt = c.prepare(&format!(
-        "{EVENT_SELECT} WHERE (rule IS NOT NULL AND start < ?2 || 'Z') OR (start < ?2 || 'Z' AND end >= ?1)"
+    let mut stmt = c.prepare_cached(&format!(
+        "{EVENT_SELECT} WHERE {and} ((rule IS NOT NULL AND start < ?2 || 'Z') OR (start < ?2 || 'Z' AND end >= ?1))"
     ))?;
     let rows: Vec<Event> = stmt
         .query_map(params![pad_lo, pad_hi], event_row)?
@@ -1035,7 +1113,9 @@ pub fn occurrences(
     // Occurrences moved elsewhere, by the event they belong to.
     let mut moved: HashMap<i64, HashSet<String>> = HashMap::new();
     let all_overrides: Vec<(i64, String)> = c
-        .prepare("SELECT recurrence_of, recurrence_id FROM events WHERE recurrence_of IS NOT NULL")?
+        .prepare_cached(
+            "SELECT recurrence_of, recurrence_id FROM events WHERE recurrence_of IS NOT NULL",
+        )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (of, rid) in all_overrides {
@@ -1046,7 +1126,7 @@ pub fn occurrences(
         if !only.is_empty() && !only.contains(&e.calendar) {
             continue;
         }
-        let Some(cal) = cals.get(&e.calendar) else {
+        let Some(&read_only) = read_only.get(&e.calendar) else {
             continue;
         };
         let span = |s: &str, en: &str| -> Option<(NaiveDateTime, NaiveDateTime)> {
@@ -1081,7 +1161,7 @@ pub fn occurrences(
             reminders: e.reminders.clone(),
             rule: e.rule.clone(),
             first_start: first,
-            read_only: cal.read_only,
+            read_only,
             exdates: e.exdates.clone(),
             recurrence_of: e.recurrence_of,
             recurrence_id: e.recurrence_id.clone(),
@@ -1315,6 +1395,55 @@ pub(crate) mod tests {
         delete.execute([1]).unwrap();
         let steps = delete.get_status(rusqlite::StatementStatus::VmStep);
         assert!(steps < 200, "{steps} steps to delete one event");
+    }
+
+    #[test]
+    fn days_and_times_read_and_write_as_chrono_does() {
+        let days = (-800_000..3_400_000).step_by(997).chain(-3..3);
+        let days = days.filter_map(|n| NaiveDate::from_num_days_from_ce_opt(n));
+        for (i, d) in days.enumerate() {
+            let text = d.format("%Y-%m-%d").to_string();
+            assert_eq!(fmt_day(d), text);
+            assert_eq!(
+                parse_day(&text),
+                NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()
+            );
+            let t = d.and_hms_opt(i as u32 % 24, i as u32 % 60, 0).unwrap();
+            let text = t.format("%Y-%m-%dT%H:%M").to_string();
+            assert_eq!(fmt_local(t), text);
+            assert_eq!(
+                parse_local(&text),
+                NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M").ok()
+            );
+        }
+        for odd in [
+            "2026-02-29",
+            "2026-13-01",
+            "2026-1-5",
+            " 2026-01-05",
+            "2026-01-05 ",
+            "20260105",
+            "é026-01-0",
+            "",
+        ] {
+            assert_eq!(parse_day(odd), None, "{odd:?}");
+        }
+        for odd in [
+            "2026-01-05T24:00",
+            "2026-01-05T10:60",
+            "2026-01-05 10:00",
+            "2026-01-05",
+            "2026-01-0é10:00",
+        ] {
+            assert_eq!(parse_local(odd), None, "{odd:?}");
+        }
+        // Forms only chrono reads.
+        let t = parse_day("2026-01-05")
+            .unwrap()
+            .and_hms_opt(9, 5, 7)
+            .unwrap();
+        assert_eq!(parse_local("2026-01-05T09:05:07"), Some(t));
+        assert_eq!(parse_local("2026-1-5T9:5"), t.with_second(0));
     }
 
     #[test]
