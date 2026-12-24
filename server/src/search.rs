@@ -273,6 +273,9 @@ fn by_date(conn: &Connection, filter: &Filter, limit: usize) -> rusqlite::Result
 const BEFORE: usize = 4;
 /// Messages a read returns, at most.
 pub const READ_MESSAGES: usize = 20;
+/// Messages loaded each way from where a page starts or ends: a whole page
+/// and those before it, and one more to tell whether there are others.
+const REACH: usize = READ_MESSAGES + BEFORE + 1;
 /// Characters a read returns, at most.
 pub const READ_CHARS: usize = 12_000;
 /// Characters of each message a page shows; the rest is read with
@@ -353,6 +356,16 @@ pub fn read(
     conversation_id: i64,
     page: Page,
 ) -> rusqlite::Result<Read<Excerpt>> {
+    read_within(conn, conversation_id, page, REACH)
+}
+
+/// [`read`], looking at `reach` messages each way from the page's.
+fn read_within(
+    conn: &Connection,
+    conversation_id: i64,
+    page: Page,
+    reach: usize,
+) -> rusqlite::Result<Read<Excerpt>> {
     let Some((title, created_at, updated_at)) = header(conn, conversation_id)? else {
         return Ok(Read::NoConversation);
     };
@@ -361,17 +374,27 @@ pub fn read(
     {
         return Ok(Read::NoMessage);
     }
-    let all: Vec<Row> = conn
-        .prepare(
+    // Only the messages near the page, so a long conversation isn't loaded
+    // for each: enough to fill it either way and see there are more.
+    let from = match page {
+        Page::Start => 0,
+        Page::Around(id) | Page::Before(id) => id,
+        Page::After(id) => id.saturating_add(1),
+    };
+    let near = |side: &str| -> rusqlite::Result<Vec<Row>> {
+        conn.prepare(&format!(
             "SELECT id, role, created_at, content FROM messages
              WHERE conversation_id = ?1 AND role IN ('user', 'assistant')
-               AND content IS NOT NULL AND content <> ''
-             ORDER BY id",
-        )?
-        .query_map([conversation_id], |r| {
+               AND content IS NOT NULL AND content <> '' AND id {side} LIMIT ?3"
+        ))?
+        .query_map(params![conversation_id, from, reach as i64], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect()
+    };
+    let mut all = near("< ?2 ORDER BY id DESC")?;
+    all.reverse();
+    all.extend(near(">= ?2 ORDER BY id")?);
     // Ids are positions in `all`: a tool message's id still lands where it was.
     let first_from = |id: i64| all.iter().position(|m| m.0 >= id).unwrap_or(all.len());
     let first_after = |id: i64| all.iter().position(|m| m.0 > id).unwrap_or(all.len());
@@ -593,6 +616,38 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_page_is_the_same_however_far_it_looks() {
+        let c = db();
+        let long = "x".repeat(MESSAGE_CHARS);
+        let messages: Vec<(&str, &str)> = (0..150)
+            .map(|i| match i % 5 {
+                0 => ("user", "a question"),
+                1 | 2 => ("tool", "a result"),
+                3 => ("assistant", ""),
+                // Short ones first (pages of 20), then long (pages by size).
+                _ if i < 100 => ("assistant", "an answer"),
+                _ => ("assistant", long.as_str()),
+            })
+            .collect();
+        conversation(&c, "another", 0, &messages);
+        let id = conversation(&c, "long", 0, &messages);
+        conversation(&c, "a third", 0, &messages);
+        let pages = (151..=300).flat_map(|m| [Page::Around(m), Page::After(m), Page::Before(m)]);
+        for page in pages.chain([Page::Start]) {
+            assert_eq!(
+                read(&c, id, page).unwrap(),
+                read_within(&c, id, page, 1000).unwrap(),
+                "{page:?}"
+            );
+        }
+        let Read::Found(first) = read(&c, id, Page::Start).unwrap() else {
+            panic!()
+        };
+        assert_eq!(first.messages.len(), READ_MESSAGES);
+        assert!(first.more_after && !first.more_before);
     }
 
     #[test]
