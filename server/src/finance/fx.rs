@@ -47,8 +47,17 @@ impl Latest {
     pub fn load(conn: &Connection) -> rusqlite::Result<Latest> {
         let mut rates = HashMap::from([(BASE.to_string(), Decimal::ONE)]);
         let mut as_of: Option<String> = None;
-        let mut stmt =
-            conn.prepare("SELECT currency, rate, max(date) FROM fx_rates GROUP BY currency")?;
+        // Steps from currency to currency in the primary key: grouping by
+        // currency would read every rate of every day.
+        let mut stmt = conn.prepare_cached(
+            "WITH RECURSIVE c (currency) AS (
+                 SELECT min(currency) FROM fx_rates
+                 UNION ALL
+                 SELECT (SELECT min(currency) FROM fx_rates WHERE currency > c.currency)
+                 FROM c WHERE c.currency IS NOT NULL)
+             SELECT f.currency, f.rate, f.date FROM c JOIN fx_rates f ON f.currency = c.currency
+             WHERE f.date = (SELECT max(date) FROM fx_rates WHERE currency = c.currency)",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -488,6 +497,35 @@ mod tests {
             ]
         );
         assert!(parse_series(b"<html>").is_err());
+    }
+
+    #[test]
+    fn each_currency_has_its_own_latest_rate() {
+        let c = db();
+        let none = Latest::load(&c).unwrap();
+        assert_eq!((none.all().len(), none.as_of), (1, None));
+        // A currency no longer quoted (HRK) keeps its last rate.
+        let rates = [
+            rate("2022-12-29", "HRK", "7.5365"),
+            rate("2022-12-30", "HRK", "7.5345"),
+            rate("2022-12-30", "USD", "1.0666"),
+            rate("2026-12-01", "USD", "1.0907"),
+            rate("2026-11-30", "GBP", "0.835"),
+        ];
+        store(&c, &rates).unwrap();
+        let l = Latest::load(&c).unwrap();
+        assert_eq!(l.as_of.as_deref(), Some("2026-12-01"));
+        let all: Vec<(String, String)> = l.all().into_iter().collect();
+        let of = |c: &str, r: &str| (c.to_string(), r.to_string());
+        assert_eq!(
+            all,
+            [
+                of("EUR", "1"),
+                of("GBP", "0.835"),
+                of("HRK", "7.5345"),
+                of("USD", "1.0907")
+            ]
+        );
     }
 
     #[test]

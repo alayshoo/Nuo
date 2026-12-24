@@ -21,7 +21,7 @@ use chrono::NaiveDate;
 
 use super::fx::{self, Latest};
 use super::model::Series;
-use super::valuation;
+use super::valuation::Valuer;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Goal {
@@ -130,14 +130,25 @@ pub fn list_all_on(
     conn: &Connection,
     today: NaiveDate,
 ) -> rusqlite::Result<(Vec<Goal>, Vec<Commitment>)> {
+    list_valued(conn, &mut Valuer::new(conn), today)
+}
+
+fn list_valued(
+    conn: &Connection,
+    valuer: &mut Valuer,
+    today: NaiveDate,
+) -> rusqlite::Result<(Vec<Goal>, Vec<Commitment>)> {
     let latest = Latest::load(conn)?;
-    let commitments = commitments(conn, today)?;
+    let mut rows = source_rows(conn, valuer, today)?;
+    let commitments = commitments(&mut rows, valuer, today)?;
+    // By source again, as they were read.
+    rows.sort_by_key(|r| r.id);
     let over: HashMap<i64, bool> = commitments
         .iter()
         .map(|c| (c.product_id, c.over_by.is_some()))
         .collect();
     let mut sources: HashMap<i64, Vec<(Source, Decimal)>> = HashMap::new();
-    for r in source_rows(conn, today)? {
+    for r in rows {
         sources.entry(r.goal_id).or_default().push((
             Source {
                 id: r.id,
@@ -169,7 +180,12 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Goal>> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Goal>> {
-    Ok(list(conn)?.into_iter().find(|g| g.id == id))
+    get_valued(conn, &mut Valuer::new(conn), id)
+}
+
+fn get_valued(conn: &Connection, valuer: &mut Valuer, id: i64) -> rusqlite::Result<Option<Goal>> {
+    let (goals, _) = list_valued(conn, valuer, today())?;
+    Ok(goals.into_iter().find(|g| g.id == id))
 }
 
 fn with_sources(mut goal: Goal, sources: Vec<(Source, Decimal)>, latest: &Latest) -> Goal {
@@ -194,20 +210,23 @@ fn with_sources(mut goal: Goal, sources: Vec<(Source, Decimal)>, latest: &Latest
 
 /// Products that feed goals: the sum of their sources against what each
 /// holds on `today`, compared exactly.
-pub fn commitments(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Commitment>> {
-    let mut rows = source_rows(conn, today)?;
+fn commitments(
+    rows: &mut [SourceRow],
+    valuer: &mut Valuer,
+    today: NaiveDate,
+) -> rusqlite::Result<Vec<Commitment>> {
     rows.sort_by_key(|r| (r.product_id, r.id));
     let mut out: Vec<(Commitment, Decimal)> = Vec::new();
     for r in rows {
         // Exactly, rounded once per product: units split between goals add up to what it holds.
-        let (product_id, currency, amount) = (r.product_id, r.currency, r.exact);
+        let (product_id, currency, amount) = (r.product_id, r.currency.clone(), r.exact);
         match out.last_mut() {
             // Saturating: a sum that large is over any value anyway.
             Some((c, sum)) if c.product_id == product_id => {
                 *sum = sum.checked_add(amount).unwrap_or(Decimal::MAX)
             }
             _ => {
-                let (value, value_date) = match valuation::held(conn, product_id, today)? {
+                let (value, value_date) = match valuer.held(product_id, today)? {
                     Some(h) => (
                         Some(h.value.normalize().to_string()),
                         Some(h.date.format("%Y-%m-%d").to_string()),
@@ -264,7 +283,11 @@ struct SourceRow {
     exact: Decimal,
 }
 
-fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<SourceRow>> {
+fn source_rows(
+    conn: &Connection,
+    valuer: &mut Valuer,
+    today: NaiveDate,
+) -> rusqlite::Result<Vec<SourceRow>> {
     let mut stmt = conn.prepare(
         "SELECT gs.id, gs.goal_id, gs.product_id, gs.amount, p.currency, gs.units
          FROM goal_sources gs JOIN products p ON p.id = gs.product_id ORDER BY gs.id",
@@ -281,6 +304,7 @@ fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Sour
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Priced once per product, not per source.
     let mut prices: HashMap<i64, Option<Decimal>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for (id, goal_id, product_id, amount, currency, units) in rows {
@@ -288,7 +312,7 @@ fn source_rows(conn: &Connection, today: NaiveDate) -> rusqlite::Result<Vec<Sour
         let exact = match units.as_deref().and_then(decimal) {
             Some(u) => {
                 if let std::collections::hash_map::Entry::Vacant(e) = prices.entry(product_id) {
-                    e.insert(valuation::unit_price(conn, product_id, today)?);
+                    e.insert(valuer.unit_price(product_id, today)?);
                 }
                 prices[&product_id]
                     .and_then(|p| p.checked_mul(u))
@@ -336,9 +360,10 @@ pub(crate) fn source_row_refusal(
     let Some((product_id, amount, units)) = row else {
         return Ok(None);
     };
-    let worth_of = |amount: &str, units: Option<&str>| {
+    let mut valuer = Valuer::new(conn);
+    let mut worth_of = |amount: &str, units: Option<&str>| {
         source_worth(
-            conn,
+            &mut valuer,
             product_id,
             decimal(amount).unwrap_or_default(),
             units.and_then(decimal),
@@ -353,21 +378,22 @@ pub(crate) fn source_row_refusal(
         )?,
         _ => Decimal::ZERO,
     };
-    let others = committed_total(conn, product_id, None)?.saturating_sub(now);
-    room_refusal(conn, product_id, others, was, now)
+    let others = committed_total(conn, &mut valuer, product_id, None)?.saturating_sub(now);
+    room_refusal(conn, &mut valuer, product_id, others, was, now)
 }
 
 /// What a source of `product_id` is worth now, before rounding to the cent:
 /// `units` at its unit price, or the fixed `amount` (also for units nothing
 /// prices).
 fn source_worth(
-    conn: &Connection,
+    valuer: &mut Valuer,
     product_id: i64,
     amount: Decimal,
     units: Option<Decimal>,
 ) -> rusqlite::Result<Decimal> {
     Ok(match units {
-        Some(u) => valuation::unit_price(conn, product_id, today())?
+        Some(u) => valuer
+            .unit_price(product_id, today())?
             .and_then(|p| p.checked_mul(u))
             .unwrap_or(amount),
         None => amount,
@@ -378,10 +404,11 @@ fn source_worth(
 /// and not yet rounded, leaving out the one that feeds `except_goal`.
 fn committed_total(
     conn: &Connection,
+    valuer: &mut Valuer,
     product_id: i64,
     except_goal: Option<i64>,
 ) -> rusqlite::Result<Decimal> {
-    Ok(source_rows(conn, today())?
+    Ok(source_rows(conn, valuer, today())?
         .into_iter()
         .filter(|r| r.product_id == product_id && Some(r.goal_id) != except_goal)
         .fold(Decimal::ZERO, |a, r| a.saturating_add(r.exact)))
@@ -393,8 +420,9 @@ fn committed_total(
 /// Lowering is always fine, even while still above (a sale since can leave
 /// goals asking too much: the user lowers them in steps), and so is
 /// anything against a product nothing values.
-pub(crate) fn room_refusal(
+fn room_refusal(
     conn: &Connection,
+    valuer: &mut Valuer,
     product_id: i64,
     others: Decimal,
     old: Decimal,
@@ -403,7 +431,7 @@ pub(crate) fn room_refusal(
     if new <= old {
         return Ok(None);
     }
-    let Some(held) = valuation::held(conn, product_id, today())? else {
+    let Some(held) = valuer.held(product_id, today())? else {
         return Ok(None);
     };
     // Rounded once, as the product's own value is: units split between
@@ -538,17 +566,21 @@ pub fn set_source_units(
             ));
         }
     };
+    // Only goal sources are written below: what products hold stays the same.
+    let mut valuer = Valuer::new(conn);
     // What it's worth before rounding, to check against what the product holds.
     let mut exact = amount;
     if let Some(u) = units {
-        if let Some(p) = valuation::unit_price(conn, product_id, today())?.filter(|_| !u.is_zero())
+        if let Some(p) = valuer
+            .unit_price(product_id, today())?
+            .filter(|_| !u.is_zero())
         {
             exact = p.checked_mul(u).unwrap_or(Decimal::MAX);
         }
         amount = if u.is_zero() {
             Decimal::ZERO
         } else {
-            match valuation::unit_price(conn, product_id, today())? {
+            match valuer.unit_price(product_id, today())? {
                 Some(p) => worth(u, p)
                     .ok_or_else(|| GoalError::Invalid("units are too many to price".into()))?,
                 None if amount.is_zero() => {
@@ -576,7 +608,7 @@ pub fn set_source_units(
             "DELETE FROM goal_sources WHERE goal_id = ?1 AND product_id = ?2",
             [goal_id, product_id],
         )?;
-        return get(conn, goal_id).map_err(Into::into);
+        return get_valued(conn, &mut valuer, goal_id).map_err(Into::into);
     }
     let product: Option<(bool, bool)> = conn
         .query_row(
@@ -605,9 +637,9 @@ pub fn set_source_units(
             "an archived product can't start feeding a goal".into(),
         ));
     }
-    let others = committed_total(conn, product_id, Some(goal_id))?;
-    let old = committed_total(conn, product_id, None)?.saturating_sub(others);
-    if let Some(msg) = room_refusal(conn, product_id, others, old, exact)? {
+    let others = committed_total(conn, &mut valuer, product_id, Some(goal_id))?;
+    let old = committed_total(conn, &mut valuer, product_id, None)?.saturating_sub(others);
+    if let Some(msg) = room_refusal(conn, &mut valuer, product_id, others, old, exact)? {
         return Err(GoalError::Invalid(msg));
     }
     conn.execute(
@@ -615,7 +647,7 @@ pub fn set_source_units(
          ON CONFLICT (goal_id, product_id) DO UPDATE SET amount = excluded.amount, units = excluded.units",
         params![goal_id, product_id, amount.to_string(), units.map(|u| u.to_string())],
     )?;
-    get(conn, goal_id).map_err(Into::into)
+    get_valued(conn, &mut valuer, goal_id).map_err(Into::into)
 }
 
 const SELECT: &str = "SELECT id, name, target, currency, series, created_at FROM goals";
