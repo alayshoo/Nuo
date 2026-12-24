@@ -49,9 +49,14 @@ impl Tool for ShowChart {
              with a finger, in the app's colours. Prefer it to a chart drawn with Python. \
              Kinds: line (values over time), bars (compare a few series side by side), \
              stacked (parts adding up to a total, over time), donut (parts of one whole, up to \
-             {MAX_PARTS}), ranked (largest first, up to {MAX_PARTS}). Donut and ranked take one \
-             series whose values match the labels. Give finished numbers (compute them first), \
-             at most {MAX_SERIES} series and {MAX_POINTS} points; null marks a missing value. \
+             {MAX_PARTS}), ranked (largest first, up to {MAX_PARTS}). Every series has \
+             exactly one value per label, in the labels' order; donut and ranked take a \
+             single series. Give finished numbers (compute them first), at most {MAX_SERIES} \
+             series and {MAX_POINTS} points; null marks a missing value. For example, \
+             spending and income over three months: {{\"kind\": \"line\", \"title\": \
+             \"Money in and out, 2026\", \"unit\": \"EUR\", \"labels\": [\"Jan\", \"Feb\", \
+             \"Mar\"], \"series\": [{{\"name\": \"Spent\", \"values\": [2140, 1980, null]}}, \
+             {{\"name\": \"Income\", \"values\": [2600, 2600, 2750]}}]}}. \
              It answers with the chart's number: write [chart N] on a line of its own in your \
              reply where it should appear, or it shows under your reply. Don't repeat its \
              numbers in a table as well."
@@ -75,7 +80,7 @@ impl Tool for ShowChart {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string"},
-                            "values": {"type": "array", "items": {"type": ["number", "null"]}},
+                            "values": {"type": "array", "items": {"type": ["number", "null"]}, "description": "One per label, in the same order; null where there is no value."},
                             "color": {"type": "string", "enum": COLORS, "description": "Only to keep a colour the user knows for this thing."}
                         },
                         "required": ["values"]
@@ -295,5 +300,27 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ctx.charts, 2);
+    }
+
+    #[test]
+    fn the_example_in_the_description_is_a_chart() {
+        let d = ShowChart.description();
+        let start = d.find("{\"kind\"").unwrap();
+        let mut depth = 0;
+        let end = start
+            + d[start..]
+                .char_indices()
+                .find(|&(_, c)| {
+                    depth += match c {
+                        '{' => 1,
+                        '}' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .unwrap()
+                .0;
+        let example: Value = serde_json::from_str(&d[start..=end]).unwrap();
+        assert_eq!(check(&example), Ok(()));
     }
 }
