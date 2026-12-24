@@ -183,6 +183,52 @@ class ChatsTest {
         scope.coroutineContext[Job]!!.cancel()
     }
 
+    /** Fetched behind another tab, what Nuo wrote stays unread; it is read once the chat is on screen again. */
+    @Test
+    fun aSyncOutOfSightLeavesNuosMessagesUnread() = test { fake, chats ->
+        fake.add(1, 100, "One")
+        chats.open(1); settle()
+        fake.read.clear()
+        fake.convos[1] = fake.convos.getValue(1).let { it.copy(exchanges = it.exchanges + ex(50, "Two"), main = true, unread = 1) }
+        fake.unread[1] = 1
+        chats.visible = false
+        chats.resync(); settle()
+        assertEquals(2, chats.exchanges.size)
+        assertTrue(fake.read.isEmpty())
+        chats.visible = true
+        chats.refreshList(); settle()
+        assertEquals(listOf(1L), fake.read.distinct())
+    }
+
+    /** A conversation fetched before a proposal was approved doesn't show it waiting again. */
+    @Test
+    fun aFetchFromBeforeADecisionIsAskedForAgain() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "One")
+        fun proposal(s: Proposal.Status) = Proposal(7, 1, 10, "Fix", s, null, null, 0, null, ProposalView(0, 0, 0, emptyList(), emptyList(), emptyList()))
+        fun with(s: Proposal.Status) = fake.convos.getValue(1).let { c -> c.copy(exchanges = c.exchanges.map { it.copy(proposals = listOf(proposal(s))) }) }
+        var stored = with(Proposal.Status.Pending)
+        val gates = List(3) { CompletableDeferred<Unit>() }
+        var fetches = 0
+        val slow = object : ChatBackend by fake {
+            override suspend fun conversation(id: Long): Conversation { val c = stored; gates.getOrNull(fetches++)?.await(); return c }
+            override suspend fun approve(id: Long): Proposal { stored = with(Proposal.Status.Applied); return proposal(Proposal.Status.Applied) }
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(slow, scope, keeper = Kept(mutableMapOf(1L to stored)))
+        fun shown() = chats.exchanges.single().proposals.single().status
+        chats.open(1); settle()
+        chats.decide(proposal(Proposal.Status.Pending), approve = true); settle()
+        assertEquals(Proposal.Status.Applied, shown())
+        gates[0].complete(Unit); settle()
+        assertEquals(Proposal.Status.Applied, shown())
+        gates.forEach { it.complete(Unit) }; settle()
+        assertEquals(Proposal.Status.Applied, shown())
+        assertEquals(LedgerSync.Synced, chats.sync)
+        chats.reset()
+        scope.coroutineContext[Job]!!.cancel()
+    }
+
     private suspend fun settle() = repeat(5) { delay(1) }
 
     @Test

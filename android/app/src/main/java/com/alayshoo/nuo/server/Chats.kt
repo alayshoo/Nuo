@@ -408,7 +408,7 @@ class Chats(
         sync = LedgerSync.Syncing
         openJob = launch(::fetchFailed) {
             showKept(id)
-            arrived(backend.conversation(id))
+            arrived(asDecided { backend.conversation(id) })
         }
     }
 
@@ -425,7 +425,7 @@ class Chats(
         sync = LedgerSync.Syncing
         openJob = launch(::fetchFailed) {
             showKept(null)
-            val c = backend.main()
+            val c = asDecided { backend.main() }
             if (c == null) {
                 // One kept from when the server had it goes too.
                 openId?.let { keeper?.forget(it) }
@@ -473,12 +473,27 @@ class Chats(
         opened++
     }
 
-    /** The server's copy of the conversation on screen came: it takes over from the one kept, if that was shown. */
-    private fun arrived(c: Conversation) {
+    /** Goes up with each proposal decided or undone here. */
+    private var decisions = 0
+
+    /** What [fetch] gets, asked for again if a proposal was decided meanwhile: it may still show that one waiting. */
+    private suspend fun <T> asDecided(fetch: suspend () -> T): T {
+        while (true) {
+            val before = decisions
+            val got = fetch()
+            if (before == decisions) return got
+        }
+    }
+
+    /**
+     * The server's copy of the conversation on screen came: it takes over from
+     * the one kept, if that was shown. It counts as read only if it is [seen].
+     */
+    private fun arrived(c: Conversation, seen: Boolean = true) {
         val id = c.id
         if (openId != id) return
         if (c.main) mainId = id
-        if (c.unread > 0 || listsUnread(id)) read(id, c.exchanges.lastOrNull()?.turnId)
+        if (seen && (c.unread > 0 || listsUnread(id))) read(id, c.exchanges.lastOrNull()?.turnId)
         show(c)
         if (c.compacting) summarizing(id)
         synced()
@@ -491,7 +506,8 @@ class Chats(
         fromKept = false
         // The answer may already be stored while its reply is still on the way: show it once.
         pending?.takeIf { it.conversationId == id && (it.error == null || it.lost) }?.let { p ->
-            if (answered(c, p) != null) pending = null
+            // In the row it already has, so the screen doesn't lose it.
+            answered(c, p)?.let { landed = landed + (it.turnId to p.id); pending = null; live = null }
         }
     }
 
@@ -529,7 +545,11 @@ class Chats(
         if (opening || openError != null || sync == LedgerSync.Syncing) return
         openJob?.cancel()
         sync = LedgerSync.Syncing
-        openJob = launch(::fetchFailed) { arrived(backend.conversation(id)) }
+        openJob = launch(::fetchFailed) {
+            val c = asDecided { backend.conversation(id) }
+            // Behind another tab, what Nuo wrote stays unread until the chat is back on screen.
+            arrived(c, seen = visible)
+        }
     }
 
     /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
@@ -631,7 +651,7 @@ class Chats(
             return
         }
         // Like any message, it waits for the conversation to be as the server has it.
-        if (unsynced) return resync()
+        if (unsynced) return
         pending = null
         val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.
@@ -964,6 +984,7 @@ class Chats(
 
     /** [p] was decided or undone: the copy on the phone of its conversation says so too, once fetched again. */
     private fun keepAgain(p: Proposal) {
+        decisions++
         if (keeper != null) launch { backend.conversation(p.conversationId) }
     }
 

@@ -107,7 +107,8 @@ class ChatScrollShots {
 
     /** Chat 2, 201 turns long: the phone kept the last 30 as they were before the newest was written. */
     private fun turn(i: Int) = Exchange(1_000L + i, "Question $i.", emptyList(), emptyList(), "Answer $i.", Stop.Done, emptyList(), 0.01, null)
-    private val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private var gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private var stored = (1..201).map(::turn)
     /** How often the microphone was started. */
     private var recordings = 0
     private val microphone = object : com.alayshoo.nuo.ui.chat.VoiceInput {
@@ -125,7 +126,12 @@ class ChatScrollShots {
         val slow = object : ChatBackend by demo {
             override suspend fun conversation(id: Long): Conversation {
                 gate.await()
-                return Conversation(2, "A long one", (1..201).map(::turn))
+                return Conversation(2, "A long one", stored)
+            }
+
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
+                stored = stored + turn(202).copy(message = message)
+                throw com.alayshoo.nuo.server.Unreachable(java.net.SocketException("Connection reset"))
             }
         }
         val keeper = object : com.alayshoo.nuo.server.ChatKeeper {
@@ -174,6 +180,29 @@ class ChatScrollShots {
         assertTrue(chats.canSend)
         assertTrue("the newest answer shows", top("Answer 201.") != null)
         save("chat-sync-2-synced")
+    }
+
+    /** A message whose answer got lost, found by the sync: it stays where it was, with its answer. */
+    @Test
+    fun aLostMessageKeepsItsPlaceWhenTheSyncFindsIt() {
+        startKept()
+        gate.complete(Unit)
+        advance(1_000)
+        gate = kotlinx.coroutines.CompletableDeferred()
+        type("Did it arrive?")
+        send(); advance(300)
+        assertTrue(chats.pending!!.lost)
+        compose.runOnIdle { chats.newChat() }
+        advance(300)
+        compose.runOnIdle { chats.open(2) }
+        advance(1_500)
+        assertEquals(30, chats.exchanges.size)
+        gate.complete(Unit)
+        advance(1_000)
+        assertEquals(202, chats.exchanges.size)
+        assertNull(chats.pending)
+        assertTrue("the message shows", top("Did it arrive?") != null)
+        assertTrue("its answer shows", top("Answer 202.") != null)
     }
 
     /** A reader further up keeps their place as 170 earlier turns come in above. */

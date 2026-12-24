@@ -170,6 +170,8 @@ fun ChatScreen(
             gliding -> { list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE); glides++ }
             pendingHere == null && asked == null && list.belowEnd(tail) <= 0 -> list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE)
             now >= head && now != top.index -> list.requestScrollToItem(now, list.firstVisibleItemScrollOffset)
+            // What was at the top is gone: the end, rather than wherever the old place now is.
+            now < head && top.key != "thread" -> list.requestScrollToItem(groups.lastIndex + head, Int.MAX_VALUE)
         }
     }
     val end by androidx.compose.runtime.rememberUpdatedState(groups.lastIndex + head)
@@ -364,6 +366,7 @@ fun ChatScreen(
                                     }
                                     is Turn.Failed -> FailedMessage(
                                         turn,
+                                        canRetry = !chats.unsynced,
                                         onRetry = chats::retry,
                                         onEdit = {
                                             asked = null
@@ -581,7 +584,7 @@ private fun Notice(mood: NuoMood, title: String, body: String?, ballSeed: Long?,
 
 /** A message that didn't go through: why, and what to do about it. */
 @Composable
-private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> Unit, onSettings: () -> Unit) {
+private fun FailedMessage(turn: Turn.Failed, canRetry: Boolean, onRetry: () -> Unit, onEdit: () -> Unit, onSettings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().testTag("failed")) {
         Text(turn.message, style = MaterialTheme.typography.bodyMedium, color = colors.error)
@@ -591,7 +594,8 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
                 turn.needsSetup -> Pill("Open settings", primary = true, onClick = onSettings)
                 // Sending it again could have it answered twice: only look for the answer.
                 turn.waiting -> Pill("Check again", primary = true, onClick = onRetry)
-                else -> Pill("Try again", primary = true, onClick = onRetry)
+                // Dimmed until the chat is synced, like Send.
+                else -> Pill("Try again", primary = true, enabled = canRetry, onClick = onRetry)
             }
             if (!turn.waiting) Pill(if (turn.unwritten) "Discard" else "Edit message", primary = false, onClick = onEdit)
         }
@@ -599,7 +603,7 @@ private fun FailedMessage(turn: Turn.Failed, onRetry: () -> Unit, onEdit: () -> 
 }
 
 @Composable
-private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
+private fun Pill(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Text(
         label,
@@ -607,9 +611,10 @@ private fun Pill(label: String, primary: Boolean, onClick: () -> Unit) {
         color = if (primary) colors.onPrimary else colors.onSurface,
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .clip(CircleShape)
             .background(if (primary) colors.primary else colors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
 }
