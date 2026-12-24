@@ -62,8 +62,8 @@ sealed interface Turn {
         val note: String? = null,
         /** While working: what Nuo is doing right now, when the server says. */
         val activity: String? = null,
-        /** Under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
-        val footer: String? = null,
+        /** Behind the i under a finished answer: the model that gave it, what it cost, and the chat's cost so far. */
+        val details: AnswerDetails? = null,
         /** What this answer did to Nuo's memories. */
         val memoryChanges: List<com.alayshoo.nuo.server.MemoryChange> = emptyList(),
         /** What this answer did to the user's skills. */
@@ -140,7 +140,7 @@ fun turns(
         else add(Turn.User("u$key", e.message, e.uploads, dictated = e.dictated))
         add(
             Turn.Nuo(
-                "n$key", steps(e), e.reply, files = e.files, note = note(e), footer = footer(e, total, modelName),
+                "n$key", steps(e), e.reply, files = e.files, note = note(e), details = details(e, total, modelName),
                 memoryChanges = e.memoryChanges, skillChanges = e.skillChanges, decided = e.proposals.filterNot { it.open },
                 checkChanges = checkChanges(e.tools), taskChanges = taskChanges(e.tools),
             ),
@@ -170,10 +170,12 @@ fun turns(
     if (waiting.isNotEmpty()) add(Turn.Proposals("proposals", waiting))
 }
 
-/** "Claude Haiku 5.5 · $0.0021 · $0.0153 in this chat". */
-private fun footer(e: Exchange, total: Double, modelName: (String) -> String): String? {
+/** What an answer took: "Claude Haiku 5.5", "$0.0021", and "$0.0153" for the chat up to and including it. */
+data class AnswerDetails(val model: String?, val cost: String, val chatCost: String)
+
+private fun details(e: Exchange, total: Double, modelName: (String) -> String): AnswerDetails? {
     if (e.model == null && e.costUsd <= 0.0) return null
-    return listOfNotNull(e.model?.let(modelName), usd(e.costUsd), "${usd(total)} in this chat").joinToString(" · ")
+    return AnswerDetails(e.model?.let(modelName), usd(e.costUsd), usd(total))
 }
 
 /** Dollars as OpenRouter bills them: fractions of a cent need more places than a coffee does. */

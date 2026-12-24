@@ -139,10 +139,7 @@ internal fun ProposalCard(p: Proposal, onReview: () -> Unit) {
                 Icon(painterResource(if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (p.domain == "calendar") "Nuo proposes calendar changes" else "Nuo proposes changes", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                Text(p.summary, style = CardTitle, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            Text(p.summary, style = CardTitle, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.height(12.dp))

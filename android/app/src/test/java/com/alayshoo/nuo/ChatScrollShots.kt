@@ -103,6 +103,9 @@ class ChatScrollShots {
     }
     private fun top(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
 
+    /** Where the buttons under the last answer on screen are. */
+    private fun end() = compose.onAllNodesWithTag("answer-details").fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
+
     private fun start() {
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -212,18 +215,17 @@ class ChatScrollShots {
     @Test
     fun keyboardOverTheEnd() {
         start()
-        val end = "claude-sonnet-5.5 · \$0.006"
-        val before = top(end)!!
+        val before = end()!!
         keyboard = 300
         advance(500)
-        assertTrue("Covered by the keyboard", top(end)!! < composerTop())
+        assertTrue("Covered by the keyboard", end()!! < composerTop())
         type("One\nTwo\nThree\nFour")
-        assertTrue("Covered by the typing box", top(end)!! < composerTop())
+        assertTrue("Covered by the typing box", end()!! < composerTop())
         save("scroll_keyboard")
         compose.onNodeWithTag("composer").performTextClearance()
         keyboard = 0
         advance(1_000)
-        assertEquals(before, top(end)!!, 2f)
+        assertEquals(before, end()!!, 2f)
     }
 
     /** Reading further up, neither the keyboard nor typing moves anything; the arrow goes back down. */
@@ -242,7 +244,7 @@ class ChatScrollShots {
         save("scroll_further_up")
         compose.onNodeWithTag("jump-to-latest").performClick()
         advance(1_500)
-        assertTrue("Not at the end", top("claude-sonnet-5.5 · \$0.006")!! < composerTop())
+        assertTrue("Not at the end", end()!! < composerTop())
         compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
     }
 
@@ -407,16 +409,15 @@ class ChatScrollShots {
         send()
         advance(2_000)
         compose.onNodeWithText("Edit message").performClick()
-        val end = "$0.013 in this chat"
         repeat(40) {
             advance(16)
             if (compose.onAllNodesWithText("Edit message").fetchSemanticsNodes().isEmpty()) {
-                val y = top(end)
+                val y = end()
                 assertTrue("The end is at $y", y != null && y in 200f..2_100f)
             }
         }
         advance(1_000)
-        assertTrue("Covered: ${top(end)}", top(end)!! < composerTop())
+        assertTrue("Covered: ${end()}", end()!! < composerTop())
     }
 
     /** Answering something Nuo wrote on its own glides too, with a short answer's room still above it. */

@@ -49,7 +49,7 @@ import kotlinx.coroutines.launch
 
 /**
  * In place of the person's message, above the answer a check wrote: a small
- * bell, when it ran, and what Nuo had set itself to do.
+ * bell and when it ran. What it was for, the answer says.
  */
 @Composable
 internal fun CheckLine(check: Check, at: Long, today: LocalDate = LocalDate.now()) {
@@ -59,25 +59,17 @@ internal fun CheckLine(check: Check, at: Long, today: LocalDate = LocalDate.now(
         repeatLabel(check.repeat)?.let { "Nuo's check, $it" } ?: "Nuo's check",
         ran?.let { checkTime(it, today) },
     ).joinToString("  ·  ")
-    Row(Modifier.fillMaxWidth().testTag("check-line"), verticalAlignment = Alignment.Top) {
+    Row(Modifier.fillMaxWidth().testTag("check-line"), verticalAlignment = Alignment.CenterVertically) {
         Icon(
             painterResource(R.drawable.ic_bell), null,
-            tint = colors.onSecondaryContainer, modifier = Modifier.padding(top = 1.dp).size(16.dp),
+            tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(heading, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
-            if (check.what.isNotBlank()) {
-                Text(
-                    check.what, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Text(heading, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
     }
 }
 
-/** Under an answer, like a memory change: a check it scheduled or cancelled. Opens the checks. */
+/** Under an answer, like a memory change: a check it scheduled or cancelled, and when. Opens the checks, which say what for. */
 @Composable
 internal fun CheckChip(change: CheckChange, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -87,7 +79,7 @@ internal fun CheckChip(change: CheckChange, onClick: () -> Unit) {
         local != null -> "Check set for " + checkTime(local).replaceFirstChar { it.lowercase() }
         else -> "Set a check"
     }
-    val detail = listOfNotNull(repeatLabel(change.repeat), change.what.takeIf { it.isNotBlank() }).joinToString(", ")
+    val repeats = repeatLabel(change.repeat)
     Row(
         Modifier
             .clip(CircleShape)
@@ -102,9 +94,9 @@ internal fun CheckChip(change: CheckChange, onClick: () -> Unit) {
         Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) { append(label) }
-                if (detail.isNotEmpty()) {
+                if (repeats != null) {
                     withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  ") }
-                    withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(detail) }
+                    withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(repeats) }
                 }
             },
             style = MaterialTheme.typography.labelLarge,
