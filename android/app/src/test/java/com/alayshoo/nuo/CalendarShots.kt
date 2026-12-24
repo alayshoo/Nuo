@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -531,6 +532,48 @@ class CalendarShots {
         compose.onNodeWithText("Christmas Day").performClick()
         advance(1_500)
         save("light_68_holiday")
+    }
+
+    /** The calendars come a while after a country is saved, as from a server: its tick holds meanwhile, and isn't tapped again. */
+    @Test
+    fun aCountrysTickHoldsUntilTheCalendarsHaveIt() {
+        compose.mainClock.autoAdvance = false
+        val list = androidx.compose.runtime.mutableStateListOf<com.alayshoo.nuo.ui.calendar.Cal>()
+        var adds = 0
+        var fail = false
+        val actions = object : com.alayshoo.nuo.ui.calendar.CalendarActions by com.alayshoo.nuo.ui.calendar.PhoneCalendars(list, { 0L }, { it(null) }) {
+            override fun subscribe(url: String, name: String, tint: com.alayshoo.nuo.ui.calendar.EventTint, done: (String?) -> Unit) { adds++; done(if (fail) "No." else null) }
+            override fun remove(id: Long, done: (String?) -> Unit) = done(null)
+        }
+        compose.setContent { NuoTheme(dark = false) { com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, 0L, onBack = {}) } }
+        advance(1_000)
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_000)
+        compose.onNodeWithTag("country-search").performTextReplacement("portugal")
+        advance(500)
+        val row = compose.onNode(hasText("Portugal") and androidx.compose.ui.test.isToggleable())
+        fun ticked(on: Boolean) = row.assert(if (on) androidx.compose.ui.test.isOn() else androidx.compose.ui.test.isOff())
+        row.performClick(); advance(500)
+        ticked(true)
+        row.performClick(); advance(500)
+        ticked(true)
+        org.junit.Assert.assertEquals(1, adds)
+        val portugal = com.alayshoo.nuo.ui.calendar.Cal(9, "Holidays in Portugal", com.alayshoo.nuo.ui.calendar.EventTint.Holiday, com.alayshoo.nuo.ui.calendar.Cal.Kind.Link, "holidays:PT")
+        list += portugal
+        advance(500)
+        ticked(true)
+        row.performClick(); advance(500)
+        ticked(false)
+        list -= portugal
+        advance(500)
+        ticked(false)
+        // Refused, it goes back at once, and can be tried again.
+        fail = true
+        row.performClick(); advance(500)
+        ticked(false)
+        compose.onNodeWithText("No.").assertExists()
+        row.performClick(); advance(500)
+        org.junit.Assert.assertEquals(3, adds)
     }
 
     /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */

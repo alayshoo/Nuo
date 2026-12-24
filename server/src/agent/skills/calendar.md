@@ -21,6 +21,7 @@ You can read the user's calendars with `calendar_query` and propose changes with
 
 - A range: `{"from": "2026-12-15", "to": "2026-12-21"}` (left out, a week from today). Keep ranges to what the question needs.
 - A search across all time: `{"search": "dentist"}`.
+- Public holidays fill long ranges quickly: when one is refused as too much, pass `calendars` with only those you need. In a search they come last.
 - To find a free slot, read the days in question and look at the gaps; the user's waking hours are usually 8:00 to 22:00 unless they say otherwise.
 
 ## Changing

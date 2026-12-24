@@ -331,7 +331,7 @@ private fun allDayBars(span: List<LocalDate>, events: List<CalEvent>): List<Trip
     val first = span.first()
     val last = span.last()
     val long = events.filter { (it.allDay || it.multiDay) && it.firstDay <= last && it.lastDay >= first }
-        .sortedWith(compareBy<CalEvent>({ it.firstDay }, { -ChronoUnit.DAYS.between(it.firstDay, it.lastDay) }))
+        .sortedWith(compareBy<CalEvent>({ it.firstDay }, { !it.holiday }, { -ChronoUnit.DAYS.between(it.firstDay, it.lastDay) }))
     val rowEnds = mutableListOf<Int>()
     return long.map { e ->
         val a = ChronoUnit.DAYS.between(first, maxOf(e.firstDay, first)).toInt()

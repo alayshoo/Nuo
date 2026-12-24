@@ -558,6 +558,19 @@ pub fn create_link(
     calendar(c, c.last_insert_rowid())
 }
 
+/// A country's holidays if they're already added: two calendars of them would only repeat each other.
+pub fn holiday_calendar(c: &Connection, url: &str) -> Result<Option<Calendar>, CalendarError> {
+    if holidays::country(url).is_none() {
+        return Ok(None);
+    }
+    let id: Option<i64> = c
+        .query_row("SELECT id FROM calendars WHERE url = ?1", [url], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    id.map(|id| calendar(c, id)).transpose()
+}
+
 /// A calendar's name, colour, or whether it's shown.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1129,7 +1142,9 @@ pub fn occurrences(
     Ok(out)
 }
 
-/// Events whose title, place or notes hold `text`, newest first.
+/// Events whose title, place or notes hold `text`, newest first. Public
+/// holidays, which each have a row for every year, come after all the rest,
+/// so they never crowd the user's own out.
 pub fn search(c: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<Event>> {
     let like = format!(
         "%{}%",
@@ -1139,7 +1154,8 @@ pub fn search(c: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<
     );
     c.prepare(&format!(
         "{EVENT_SELECT} WHERE title LIKE ?1 ESCAPE '\\' OR place LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\'
-         ORDER BY start DESC LIMIT ?2"
+         ORDER BY calendar_id IN (SELECT id FROM calendars WHERE tint = '{}'), start DESC LIMIT ?2",
+        holidays::TINT
     ))?
     .query_map(params![like, limit as i64], event_row)?
     .collect()

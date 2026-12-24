@@ -7,11 +7,17 @@ country are listed, not a region's own. Run it again for newer dates (laws
 change, and moon-based holidays are estimates until they're announced), then
 build the server: calendars already added pick the new dates up by themselves.
 
-    pip install holidays==0.111 babel && python3 tools/gen_holidays.py
+    pip install --upgrade holidays babel && python3 tools/gen_holidays.py
+
+On the server the nuo-holidays timer does the same at boot and every week, with
+--out naming the table the server reads in place of its own (docs/05-home-server.md).
 
 The file: a comment naming its version, then for each country a line
 "@CODE<tab>Name" and a line per holiday, "Name<tab>YYMMDD YYMMDD ...".
 """
+import argparse
+import datetime
+import os
 import pathlib
 import unicodedata
 
@@ -19,7 +25,8 @@ import holidays
 from babel import Locale
 from holidays.utils import list_supported_countries
 
-YEARS = range(2025, 2041)
+# Up to 14 years ahead. The past stays, so calendars keep what they showed.
+YEARS = range(2025, datetime.date.today().year + 15)
 OUT = pathlib.Path(__file__).resolve().parent.parent / "server/src/calendar/holidays.tsv"
 
 
@@ -40,11 +47,14 @@ def plain(name):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=pathlib.Path, default=OUT)
+    out = parser.parse_args().out
     territories = Locale("en").territories
     countries = []
     for code in list_supported_countries(include_aliases=False):
         named = dates(code)
-        # A place with nothing in most years (Antarctica, say) has no calendar to offer.
+        # A place with nothing in most years (Ukraine under martial law, say) has no calendar to offer.
         if len({d.year for days in named.values() for d in days}) < len(YEARS) / 2:
             print("left out:", code)
             continue
@@ -55,8 +65,11 @@ def main():
         for title, days in sorted(named.items(), key=lambda n: (n[1][0], n[0])):
             assert "\t" not in title and "\n" not in title and title[0] not in "@#", title
             lines.append(title + "\t" + " ".join(f"{d:%y%m%d}" for d in days))
-    OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(len(countries), "countries,", OUT.stat().st_size, "bytes")
+    # Renamed into place whole: the server may be reading it.
+    new = out.with_name(out.name + ".new")
+    new.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(new, out)
+    print(len(countries), "countries,", out.stat().st_size, "bytes")
 
 
 if __name__ == "__main__":

@@ -2901,7 +2901,7 @@ async fn cal_refresh(
 
 /// The countries whose public holidays can be added, as links to `holidays:<code>`.
 async fn cal_holidays() -> Json<Vec<crate::calendar::holidays::Country>> {
-    Json(crate::calendar::holidays::countries())
+    Json(crate::calendar::holidays::Table::current().countries())
 }
 
 #[derive(Deserialize)]
@@ -2915,7 +2915,8 @@ struct SubscribeBody {
 }
 
 /// Adds a calendar link and fetches it. If the first fetch fails, the
-/// calendar isn't kept, and the answer says why.
+/// calendar isn't kept, and the answer says why. A country's holidays added
+/// again are the calendar there already is.
 async fn cal_subscribe(
     State(state): State<AppState>,
     body: Result<Json<SubscribeBody>, JsonRejection>,
@@ -2928,16 +2929,23 @@ async fn cal_subscribe(
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
     let now = chrono::Utc::now().timestamp_millis();
-    let cal = calendar_db(&state, move |c| {
+    let (cal, new) = calendar_db(&state, move |c| {
+        if let Some(there) = crate::calendar::holiday_calendar(c, &url)? {
+            return Ok((there, false));
+        }
         let n = name
             .as_deref()
             .unwrap_or(crate::calendar::links::PLACEHOLDER);
-        Ok(crate::calendar::create_link(c, n, &b.tint, &url, now)?)
+        Ok((
+            crate::calendar::create_link(c, n, &b.tint, &url, now)?,
+            true,
+        ))
     })
     .await?;
     let id = cal.id;
     match refresh_link(&state, id).await {
         Ok(done) => Ok(Json(done)),
+        Err(e) if !new => Err(e),
         Err(e) => {
             calendar_db(&state, move |c| {
                 Ok(crate::calendar::delete_calendar(c, id)?)

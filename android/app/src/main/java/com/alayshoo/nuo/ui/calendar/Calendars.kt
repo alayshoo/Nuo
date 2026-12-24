@@ -340,20 +340,29 @@ private fun Holidays(calendars: List<Cal>, actions: CalendarActions) {
     var countries by remember { mutableStateOf<List<HolidayCountry>?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
-    // Being added or taken out: shown as it will be, and not tapped again until it is.
+    // Being added or taken out: shown as it will be, and not tapped again until the calendars say the same.
+    // Saving it isn't enough: they're fetched again after that, and until then would show it as it was.
     var busy by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     val chosen = calendars.filter { it.holidaysOf != null }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         val first = chosen.map { it.holidaysOf }.toSet()
         val here = java.util.Locale.getDefault().country
         actions.holidayCountries { list, why ->
-            countries = list?.sortedBy { if (it.code in first) 0 else if (it.code == here) 1 else 2 }
+            // One the server's table has since lost can still be taken out.
+            val gone = first.filterNotNull().filter { code -> list?.none { it.code == code } == true }.map { HolidayCountry(it, countryName(it)) }
+            countries = list?.plus(gone)?.sortedBy { if (it.code in first) 0 else if (it.code == here) 1 else 2 }
             problem = why
         }
     }
+    val codes = chosen.mapNotNull { it.holidaysOf }.toSet()
+    androidx.compose.runtime.LaunchedEffect(codes, busy) { busy = busy.filter { (code, on) -> (code in codes) != on } }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Said at the top, so go there.
+    androidx.compose.runtime.LaunchedEffect(problem) { if (problem != null) list.animateScrollToItem(0) }
     val found = countries.orEmpty().filter { plain(it.name).contains(plain(search.trim())) }
     androidx.compose.foundation.lazy.LazyColumn(
         Modifier.fillMaxSize().testTag("countries"),
+        state = list,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = TopBarBottom, bottom = 32.dp),
     ) {
         item {
@@ -372,10 +381,10 @@ private fun Holidays(calendars: List<Cal>, actions: CalendarActions) {
             val cal = chosen.firstOrNull { it.holidaysOf == c.code }
             CountryRow(c, busy[c.code] ?: (cal != null), enabled = c.code !in busy) { on ->
                 busy = busy + (c.code to on)
-                val done = { why: String? -> busy = busy - c.code; problem = why }
+                val done = { why: String? -> if (why != null) busy = busy - c.code; problem = why }
                 if (on) actions.subscribe(HolidayScheme + c.code, c.calendar, EventTint.Holiday, done)
                 else if (cal != null) actions.remove(cal.id, done)
-                else done(null)
+                else busy = busy - c.code
             }
         }
     }

@@ -431,12 +431,15 @@ impl Links {
         etag: Option<&str>,
     ) -> Result<Option<(String, Option<String>)>, String> {
         if url.starts_with(holidays::SCHEME) {
-            let version = holidays::version();
-            if etag == Some(version) {
+            let table = holidays::Table::current();
+            let version = table.version();
+            if etag == Some(version.as_str()) {
                 return Ok(None);
             }
-            let country = holidays::country(url).ok_or("there are no holidays for that country")?;
-            return Ok(Some((holidays::ics(&country), Some(version.to_string()))));
+            let country = table
+                .country(url)
+                .ok_or("there are no holidays for that country")?;
+            return Ok(Some((table.ics(&country), Some(version))));
         }
         let mut req = self
             .http

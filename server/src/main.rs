@@ -135,6 +135,7 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 }
 
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
+    nuo_server::calendar::holidays::use_file(config.holidays.table.clone());
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
     let mut state = AppState::new(vaults.clone(), auth, build);
