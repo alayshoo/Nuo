@@ -1400,7 +1400,7 @@ pub(crate) mod tests {
     #[test]
     fn days_and_times_read_and_write_as_chrono_does() {
         let days = (-800_000..3_400_000).step_by(997).chain(-3..3);
-        let days = days.filter_map(|n| NaiveDate::from_num_days_from_ce_opt(n));
+        let days = days.filter_map(NaiveDate::from_num_days_from_ce_opt);
         for (i, d) in days.enumerate() {
             let text = d.format("%Y-%m-%d").to_string();
             assert_eq!(fmt_day(d), text);

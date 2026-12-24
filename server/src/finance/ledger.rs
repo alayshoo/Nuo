@@ -279,7 +279,7 @@ pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger
             let revert = r.get_ref(6)?.as_str_or_null()?;
             // Only counts are needed. A row that doesn't parse costs its
             // counts, not the whole ledger.
-            let revert = match revert.map(|j| serde_json::from_str::<RevertCounts>(j)) {
+            let revert = match revert.map(serde_json::from_str::<RevertCounts>) {
                 Some(Ok(c)) => c,
                 Some(Err(e)) => {
                     tracing::warn!(record = id, error = %e, "record's revert data unreadable");
