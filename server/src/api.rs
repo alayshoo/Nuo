@@ -2257,12 +2257,6 @@ pub async fn run_reports(state: &AppState) -> bool {
     }
 }
 
-/// Run the checks due now, one at a time, each as a turn in its
-/// conversation (the main chat); returns how many ran. One whose
-/// conversation is busy (the user is chatting there) waits for the next
-/// look. One whose run fails is tried again later and stops after a few
-/// failures; a lock in the middle isn't a failure, the check just runs
-/// again once the vaults are open.
 /// Calendar reminders, for as long as the server runs: each tick, those
 /// whose time has come are queued and pushed. Apart from [`run_background`],
 /// so a long agent turn there doesn't hold them up, and with or without
@@ -2318,6 +2312,12 @@ pub async fn queue_reminders(state: &AppState) -> usize {
     }
 }
 
+/// Run the checks due now, one at a time, each as a turn in its
+/// conversation (the main chat); returns how many ran. One whose
+/// conversation is busy (the user is chatting there) waits for the next
+/// look. One whose run fails is tried again later and stops after a few
+/// failures; a lock in the middle isn't a failure, the check just runs
+/// again once the vaults are open.
 pub async fn run_due_checks(state: &AppState) -> usize {
     if !open(state) {
         return 0;

@@ -103,8 +103,21 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
                 })
         };
         let Some((start, end)) = span else { continue };
-        // Counted back in real time, so a change of clocks between doesn't move it.
-        let Some(starts_at) = millis(home, start) else {
+        // The start as an instant, from the event's own zone (the user's if
+        // none), and counted back in real time: a change of clocks between,
+        // here or there, doesn't move it.
+        let own = o
+            .zone
+            .as_deref()
+            .and_then(|z| z.parse::<chrono_tz::Tz>().ok())
+            .unwrap_or(home);
+        let local = if o.all_day {
+            Some(start)
+        } else {
+            parse_local(&o.start)
+        };
+        let Some(starts_at) = local.and_then(|t| millis(if o.all_day { home } else { own }, t))
+        else {
             continue;
         };
         for &m in &o.reminders {
