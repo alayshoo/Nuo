@@ -104,6 +104,8 @@ internal fun AddEventSheet(
     onDismiss: () -> Unit,
     /** An event or task being changed rather than a new one: the form opens filled in, and saving keeps its place. */
     editing: CalEvent? = null,
+    /** What another app filled a new one in with. */
+    fill: EventFill? = null,
     /** Deletes the event or task being changed. */
     onDelete: (CalEvent) -> Unit = {},
 ) {
@@ -123,6 +125,7 @@ internal fun AddEventSheet(
         lastEditing?.let { EventForm.of(it, home) } ?: EventForm(last ?: LocalDateTime.of(2000, 1, 1, 0, 0), home).apply {
             // A new one goes in the first calendar that can take it, in its colour.
             mine.firstOrNull()?.let { calendar = it.id; tint = it.tint }
+            fill?.let(::fillIn)
         }
     }
     // Opened before the calendars came: it takes the first one once they do.
@@ -173,6 +176,15 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
     var reminders by mutableStateOf(listOf(30))
     var notes by mutableStateOf("")
     var choosing by mutableStateOf(Choosing.None)
+
+    /** Takes what another app said of a new event; its start is the one the form was opened with. */
+    fun fillIn(f: EventFill) {
+        title = f.title; place = f.place; notes = f.notes
+        allDay = f.allDay; repeat = f.repeat; rule = f.rule
+        f.zone?.let { zone = it }
+        // A whole day with no end is one day, even opened late in the evening, when an hour on is tomorrow.
+        end = f.end ?: if (f.allDay) start else end
+    }
 
     // Moving the start carries the end with it; an end before the start pulls the start back.
     fun moveStart(s: LocalDateTime) { end = s.plus(Duration.between(start, end)); start = s }
