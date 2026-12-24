@@ -10,6 +10,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
@@ -129,25 +131,34 @@ fun ChatScreen(
     val head = if (thread) 1 else 0
     // Nuo lives under the latest answer, not under the proposals that may follow it.
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
-    // As the typing box grows or shrinks, keep the end of the conversation just above it.
-    LaunchedEffect(composerHeight) {
-        if (turns.isNotEmpty()) list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
-    }
+    // One row per message and what came of it, so a message just sent can hold room for its answer.
+    val groups = remember(turns) { exchangeGroups(turns) }
+    val tail = remember { ConversationTail() }
+    val sending = chats.pendingHere?.takeIf { it.error == null }?.id
+    // The row last sent from here: it takes up the whole screen, however short its answer.
+    var asked by remember { mutableStateOf<String?>(null) }
+    // On its way to a message just sent: no need to offer the way down meanwhile.
+    var gliding by remember { mutableStateOf(false) }
 
-    // The list moves on its own only twice: to the end of a conversation just opened, and to a message just
-    // sent. Never as an answer streams in or lands: the reader stays where they are.
+    // The list moves on its own only three times: to the end of a conversation just opened, to bring a message
+    // just sent to the top, and to keep the end in view when the keyboard or the typing box would cover it.
+    // Never as an answer streams in or lands: the reader stays where they are.
     LaunchedEffect(chats.opened) {
-        if (turns.isEmpty()) return@LaunchedEffect
+        if (groups.isEmpty() || sending != null) return@LaunchedEffect
+        asked = null
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
-        list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+        list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
         // Answers with tables and charts take a moment to reach their full height.
         delay(300)
-        list.scrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+        if (asked == null) list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
     }
-    val sending = chats.pendingHere?.takeIf { it.error == null }?.id
     LaunchedEffect(sending) {
-        if (sending != null && turns.isNotEmpty()) list.animateScrollToItem(turns.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+        if (sending == null || groups.isEmpty()) return@LaunchedEffect
+        asked = groups.last().first().key
+        gliding = true
+        try { list.glideTo(groups.lastIndex + head) { it.offset + tail.lead } } finally { gliding = false }
     }
+    LaunchedEffect(list) { list.keepEndInView(tail) }
 
     fun send(text: String) {
         if (chats.send(text)) chats.draft = ""
@@ -157,6 +168,9 @@ fun ChatScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var attachProblem by remember { mutableStateOf<String?>(null) }
+    // The send arrow was tapped while Nuo was still answering: said above the typing box until it is done.
+    var sentEarly by remember { mutableStateOf(false) }
+    LaunchedEffect(chats.answering) { sentEarly = false }
     fun take(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
         // Sending waits until these are read, so they go with the message they were picked for.
@@ -244,45 +258,58 @@ fun ChatScreen(
             }
             turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true)
             turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
-            else -> LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize().testTag("conversation"),
-                contentPadding = PaddingValues(
-                    start = 20.dp, end = 20.dp, top = TopBarBottom + 4.dp,
-                    bottom = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                if (thread) item(key = "thread") {
-                    ThreadHeader(chats.tasks?.firstOrNull { it.id == chats.openTaskId }, onTask = { onTask(chats.openTaskId) })
-                }
-                items(turns, key = { it.key }) { turn ->
-                    when (turn) {
-                        is Turn.Check -> CheckLine(turn.check, turn.at)
-                        is Turn.Wake -> WakeLine(turn.report, turn.text, turn.at)
-                        is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
-                        is Turn.Nuo -> NuoMessage(
-                            turn = turn,
-                            isLatest = turn === lastTurn,
-                            ballSeed = ballSeed,
-                            files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
-                            onMemory = { memoryShown = it },
-                            onSkill = { skillShown = it },
-                            onProposal = onReview,
-                            onChecks = onChecks ?: {},
-                            onTask = onTask,
-                        )
-                        is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
-                        is Turn.Summarizing -> SummarizingDivider()
-                        is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
+            // Measured with the screen, so the room for an answer is right in the same frame the keyboard moves.
+            else -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                val above = TopBarBottom + 4.dp
+                val below = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp
+                val room = with(density) { constraints.maxHeight - above.roundToPx() - below.roundToPx() }.coerceAtLeast(0)
+                LazyColumn(
+                    state = list,
+                    modifier = Modifier.fillMaxSize().testTag("conversation"),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = above, bottom = below),
+                    verticalArrangement = Arrangement.spacedBy(TurnGap),
+                ) {
+                    if (thread) item(key = "thread") {
+                        ThreadHeader(chats.tasks?.firstOrNull { it.id == chats.openTaskId }, onTask = { onTask(chats.openTaskId) })
+                    }
+                    items(groups, key = { it.first().key }) { group ->
+                        val last = group === groups.last()
+                        ExchangeRow(
+                            room = if (last && group.first().key == asked) room else 0,
+                            tail = tail.takeIf { last },
+                        ) {
+                            group.forEach { turn ->
+                                androidx.compose.runtime.key(turn.key) {
+                                    when (turn) {
+                                    is Turn.Check -> CheckLine(turn.check, turn.at)
+                                    is Turn.Wake -> WakeLine(turn.report, turn.text, turn.at)
+                                    is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
+                                    is Turn.Nuo -> NuoMessage(
+                                        turn = turn,
+                                        isLatest = turn === lastTurn,
+                                        ballSeed = ballSeed,
+                                        files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
+                                        onMemory = { memoryShown = it },
+                                        onSkill = { skillShown = it },
+                                        onProposal = onReview,
+                                        onChecks = onChecks ?: {},
+                                        onTask = onTask,
+                                    )
+                                    is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
+                                    is Turn.Summarizing -> SummarizingDivider()
+                                    is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
+                                    }
+                                    is Turn.Failed -> FailedMessage(
+                                        turn,
+                                        onRetry = chats::retry,
+                                        onEdit = chats::discard,
+                                        onSettings = onOpenSettings,
+                                    )
+                                    }
+                                }
+                            }
                         }
-                        is Turn.Failed -> FailedMessage(
-                            turn,
-                            onRetry = chats::retry,
-                            onEdit = chats::discard,
-                            onSettings = onOpenSettings,
-                        )
                     }
                 }
             }
@@ -307,61 +334,85 @@ fun ChatScreen(
 
         // The typing box floats at the bottom; messages fade out as they pass under it.
         val surface = MaterialTheme.colorScheme.surface
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface))
-                .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin),
-        ) {
-            attachProblem?.let { problem ->
-                Text(
-                    problem,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            val slack = with(density) { 48.dp.roundToPx() }
+            val moreBelow by remember(list, tail) { androidx.compose.runtime.derivedStateOf { list.belowEnd(tail) > slack } }
+            AnimatedVisibility(
+                visible = moreBelow && !gliding && turns.isNotEmpty() && !chats.opening && chats.openError == null,
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.8f),
+            ) {
+                JumpToLatest(onClick = {
+                    scope.launch { list.glideTo(groups.lastIndex + head) { it.offset + tail.height - list.room() } }
+                })
+            }
+            val wait = when {
+                chats.busyElsewhere -> "Nuo is answering in another chat. You can send this once it's done."
+                sentEarly && chats.answering -> "Nuo is still answering. You can send this once it's done."
+                else -> null
+            }
+            // A line above the box needs the page solid behind it, or the conversation shows through its words.
+            val fade = if (attachProblem != null || wait != null) Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface), endY = with(density) { 20.dp.toPx() })
+            else Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(fade)
+                    .padding(start = ComposerMargin, end = ComposerMargin, top = 20.dp, bottom = ComposerMargin)
+                    // The lines above the box count too, so the end of the conversation stays clear of them.
+                    .onSizeChanged { composerHeight = it.height },
+            ) {
+                attachProblem?.let { problem ->
+                    Text(
+                        problem,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    )
+                }
+                if (wait != null) {
+                    Text(
+                        wait,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    )
+                }
+                Composer(
+                    text = chats.draft,
+                    onText = { chats.draft = it; attachProblem = null },
+                    // One message at a time: while Nuo answers, what is typed waits in the box, and the arrow looks it.
+                    canSend = chats.canSend,
+                    onSend = {
+                        sentEarly = chats.answering
+                        attachProblem = if (chats.readingFiles > 0) "One moment: the files are still being read." else null
+                        send(chats.draft)
+                    },
+                    files = chats.attachments,
+                    onRemove = { attachProblem = null; chats.detach(it) },
+                    onPickPhotos = {
+                        photos.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
+                    voice = voice,
+                    onMic = ::mic,
+                    onCancelVoice = { voice.cancel() },
+                    onSendVoice = send@{
+                        // Kept recording until it can go, so a busy moment doesn't throw it away.
+                        if (!chats.canSend) {
+                            attachProblem = "One message at a time: you can send this once Nuo is ready."
+                            return@send
+                        }
+                        val audio = voice.stop()
+                        attachProblem = when {
+                            audio == null -> "Nothing was recorded."
+                            !chats.sendVoice(audio) -> "One message at a time: you can talk to Nuo once it has answered."
+                            else -> null
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (chats.busyElsewhere) {
-                Text(
-                    "Nuo is answering in another chat. You can send this once it's done.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                )
-            }
-            Composer(
-                text = chats.draft,
-                onText = { chats.draft = it },
-                // One message at a time: while Nuo answers, what is typed waits in the box.
-                onSend = {
-                    attachProblem = if (chats.readingFiles > 0) "One moment: the files are still being read." else null
-                    send(chats.draft)
-                },
-                files = chats.attachments,
-                onRemove = { attachProblem = null; chats.detach(it) },
-                onPickPhotos = {
-                    photos.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
-                voice = voice,
-                onMic = ::mic,
-                onCancelVoice = { voice.cancel() },
-                onSendVoice = send@{
-                    // Kept recording until it can go, so a busy moment doesn't throw it away.
-                    if (!chats.canSend) {
-                        attachProblem = "One message at a time: you can send this once Nuo is ready."
-                        return@send
-                    }
-                    val audio = voice.stop()
-                    attachProblem = when {
-                        audio == null -> "Nothing was recorded."
-                        !chats.sendVoice(audio) -> "One message at a time: you can talk to Nuo once it has answered."
-                        else -> null
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
-            )
         }
         // A memory change, opened from its line in an answer.
         SheetLayer(memoryShown, onDismiss = { memoryShown = null }) { change ->
