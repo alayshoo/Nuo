@@ -165,6 +165,8 @@ sudo systemctl start nuo-holidays          # the first time, to see it work
 journalctl -u nuo-holidays
 ```
 
+If that failed, fix the cause and use `sudo systemctl stop nuo-holidays` before starting it again; otherwise the start waits for the next automatic try, up to 5 minutes away.
+
 This takes new versions of third-party code from PyPI unattended, so it runs as its own user, with the vaults, Nuo's config and the Windows drives out of its reach. To check that on this machine:
 
 ```sh
