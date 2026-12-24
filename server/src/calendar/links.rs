@@ -6,7 +6,7 @@
 //! for a moved occurrence, the start it replaces), so they keep their ids
 //! across refreshes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::ics::{self, Item};
 use super::{Calendar, CalendarError, Event, holidays};
 use crate::vault::{Domain, VaultError, Vaults};
+use crate::web_fetch::public;
 
 /// How often a link is fetched.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(3600);
@@ -100,7 +101,7 @@ pub fn store(
     } else {
         HashMap::new()
     };
-    let mut kept = std::collections::HashSet::new();
+    let mut kept = HashSet::new();
     // The first of a repeating event, by UID, for its moved and cancelled occurrences.
     let mut masters: HashMap<String, Event> = HashMap::new();
     let mut put = |tx: &Connection, mut e: Event, done: &mut Stored| -> rusqlite::Result<Event> {
@@ -129,18 +130,26 @@ pub fn store(
     // Masters first, then what changes their occurrences.
     let (moves, firsts): (Vec<&Item>, Vec<&Item>) =
         parsed.items.iter().partition(|i| i.recurrence_id.is_some());
+    // By UID, not looked for in every one of `moves` for each event: a file can hold thousands of both.
+    let mut cancelled: HashMap<&str, Vec<&str>> = HashMap::new();
+    for m in moves.iter().filter(|m| m.cancelled) {
+        if let Some(rid) = &m.recurrence_id {
+            cancelled.entry(&m.uid).or_default().push(rid);
+        }
+    }
     for item in firsts {
         if item.cancelled || masters.contains_key(&item.uid) {
             continue;
         }
         let mut e = to_event(item, calendar, now);
         // Cancelled occurrences are skipped days.
-        for m in moves.iter().filter(|m| m.uid == item.uid && m.cancelled) {
-            if let Some(rid) = &m.recurrence_id
-                && !e.exdates.contains(rid)
-            {
-                e.exdates.push(rid.clone());
-            }
+        if let Some(rids) = cancelled.get(item.uid.as_str()) {
+            let mut there: HashSet<&str> = item.exdates.iter().map(String::as_str).collect();
+            e.exdates.extend(
+                rids.iter()
+                    .filter(|r| there.insert(r))
+                    .map(|r| r.to_string()),
+            );
         }
         let e = put(&tx, e, &mut done)?;
         masters.insert(item.uid.clone(), e);
@@ -244,6 +253,51 @@ pub fn fetchable(url: &str) -> Result<String, CalendarError> {
     Ok(fixed)
 }
 
+/// A link led somewhere only this server can reach.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the address leads to a private network or this server: if it's yours, use its IP address \
+     instead of its name"
+)]
+struct Private;
+
+/// Looks names up, refusing those that lead to anything but the public
+/// internet: whoever runs a link's host could point its name at this server
+/// or its network. The connection goes to the addresses checked here.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if found.iter().any(|a| !public(a.ip())) {
+                return Err(Private.into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Up to five redirects, never to a private IP address other than the
+/// link's own (names are checked by [`PublicOnly`], but IP addresses aren't looked up).
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|to| {
+        let private = match to.url().host() {
+            Some(url::Host::Ipv4(ip)) => !public(ip.into()),
+            Some(url::Host::Ipv6(ip)) => !public(ip.into()),
+            _ => false,
+        };
+        let from = to.previous().first();
+        if private && from.is_none_or(|f| f.origin() != to.url().origin()) {
+            to.error(Private)
+        } else if to.previous().len() > 5 {
+            to.error("too many redirects")
+        } else {
+            to.follow()
+        }
+    })
+}
+
 /// Fetches calendar links and keeps them current while the vault is open.
 pub struct Links {
     http: reqwest::Client,
@@ -287,7 +341,12 @@ impl Links {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
                 .connect_timeout(Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::limited(5))
+                .redirect(redirects())
+                .dns_resolver(PublicOnly)
+                // A proxy would look names up itself, unchecked.
+                .no_proxy()
+                // A link's address can work like a password: not for the host it redirects to.
+                .referer(false)
                 .user_agent("Nuo calendar")
                 .build()?,
             failed: Mutex::default(),
@@ -379,12 +438,21 @@ impl Links {
         let rename = cal.name == PLACEHOLDER;
         let v = vaults.clone();
         let result = tokio::task::spawn_blocking(move || {
+            // Read before the vault is taken: a long file, or one that trips the reader up, doesn't hold it.
+            let fetched = fetched.and_then(|got| {
+                got.map(|(text, etag)| {
+                    ics::parse(&text, home)
+                        .map(|p| (p, etag))
+                        .map_err(|e| e.to_string())
+                })
+                .transpose()
+            });
             v.with_conn_try(Domain::Calendar, |c| -> Result<_, RefreshError> {
                 let outcome = match fetched {
                     Ok(None) => Ok((Stored::default(), None, etag)),
-                    Ok(Some((text, etag))) => ics::parse(&text, home)
-                        .map_err(|e| e.to_string())
-                        .and_then(|p| store(c, id, &p, true, now).map(|s| (s, p.name, etag)).map_err(|e| e.to_string())),
+                    Ok(Some((p, etag))) => store(c, id, &p, true, now)
+                        .map(|s| (s, p.name, etag))
+                        .map_err(|e| e.to_string()),
                     Err(why) => Err(why),
                 };
                 match outcome {
@@ -449,6 +517,13 @@ impl Links {
             req = req.header("If-None-Match", t);
         }
         let mut res = req.send().await.map_err(|e| {
+            let mut why: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+            while let Some(w) = why {
+                if let Some(p) = w.downcast_ref::<Private>() {
+                    return p.to_string();
+                }
+                why = w.source();
+            }
             if e.is_timeout() {
                 "the address took too long to answer".to_string()
             } else {
@@ -600,5 +675,152 @@ mod tests {
         );
         assert!(fetchable("file:///etc/passwd").is_err());
         assert!(fetchable("ftp://a.b").is_err());
+    }
+
+    #[test]
+    fn a_link_of_ancient_repeats_is_read_quickly_and_hides_nothing_of_the_users() {
+        let c = db();
+        let mine = own(&c, "Mine");
+        super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                calendar: mine,
+                title: "Stand-up".into(),
+                start: "2016-01-04T09:30".into(),
+                rule: serde_json::from_value(serde_json::json!({"freq": "daily"})).unwrap(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let link =
+            super::super::create_link(&c, "Link", "sky", "https://example.com/a.ics", 1).unwrap();
+        let days = (1..=31)
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let events: String = (0..2_000)
+            .map(|i| {
+                format!(
+                    "BEGIN:VEVENT\r\nUID:{i}\r\nDTSTART:00010101T130000\r\n\
+                     RRULE:FREQ=MONTHLY;BYMONTHDAY={days}\r\nEND:VEVENT\r\n"
+                )
+            })
+            .collect();
+        store(
+            &c,
+            link.id,
+            &ics::parse(&file(&events), LISBON).unwrap(),
+            true,
+            1,
+        )
+        .unwrap();
+        let day = super::super::parse_day("2026-12-15").unwrap();
+        let started = std::time::Instant::now();
+        let got = super::super::occurrences(&c, day, day, LISBON, &[]).unwrap();
+        // Without the cap, 48 million months: many minutes.
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        assert!(got.iter().any(|o| o.calendar == mine));
+    }
+
+    #[test]
+    fn many_skipped_days_are_shared_not_copied() {
+        let c = db();
+        let link =
+            super::super::create_link(&c, "Link", "sky", "https://example.com/a.ics", 1).unwrap();
+        let skipped: String = ",19000101T130000".repeat(50_000);
+        let text = file(&format!(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260101T130000\r\nRRULE:FREQ=DAILY\r\n\
+             EXDATE:20260102T130000{skipped}\r\nEND:VEVENT\r\n"
+        ));
+        store(&c, link.id, &ics::parse(&text, LISBON).unwrap(), true, 1).unwrap();
+        let got = super::super::occurrences(
+            &c,
+            super::super::parse_day("2026-01-01").unwrap(),
+            super::super::parse_day("2026-12-31").unwrap(),
+            LISBON,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(got.len(), 364);
+        assert!(std::sync::Arc::ptr_eq(&got[0].exdates, &got[363].exdates));
+    }
+
+    /// Answers every request on this machine with `answer`, handing back what was asked.
+    async fn serve(answer: String) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 4096];
+                let n = s.read(&mut buf).await.unwrap();
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn links_dont_lead_to_this_server_or_its_network() {
+        let body = file("");
+        let (inside, mut asked) = serve(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let links = Links::new().unwrap();
+        // A name that leads here, as one could be made to after it was added.
+        let why = links
+            .fetch(&format!("http://localhost:{inside}/a.ics"), None)
+            .await
+            .unwrap_err();
+        assert!(why.contains("private network"), "{why}");
+        // A redirect here, by address or by name.
+        for host in ["127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]"] {
+            let (outside, _) = serve(format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{host}:{inside}/a.ics\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            let why = links
+                .fetch(&format!("http://127.0.0.1:{outside}/secret.ics"), None)
+                .await
+                .unwrap_err();
+            assert!(why.contains("private network"), "{host}: {why}");
+        }
+        assert!(asked.try_recv().is_err());
+        // The user's own server, by the address they gave.
+        let (text, _) = links
+            .fetch(&format!("http://127.0.0.1:{inside}/a.ics"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, body);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_doesnt_pass_the_links_address_on() {
+        let (port, mut asked) = serve(
+            "HTTP/1.1 302 Found\r\nLocation: /next.ics\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        let links = Links::new().unwrap();
+        links
+            .fetch(&format!("http://127.0.0.1:{port}/secret.ics"), None)
+            .await
+            .unwrap_err();
+        let mut requests = Vec::new();
+        while let Ok(r) = asked.try_recv() {
+            requests.push(r);
+        }
+        // The first, and five redirects.
+        assert_eq!(requests.len(), 6);
+        assert!(requests[1..].iter().all(|r| !r.contains("secret")));
     }
 }

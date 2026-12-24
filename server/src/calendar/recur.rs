@@ -47,6 +47,10 @@ fn is_one(n: &u32) -> bool {
 /// can never match (the 31st of every February) stops here.
 const MAX_STEPS: usize = 100_000;
 
+/// Days one rule can list: more than any real one has. A monthly rule goes
+/// through them all for each month.
+const MAX_DAYS: usize = 100;
+
 /// Most occurrences one event is expanded to, whatever the range.
 pub const MAX_OCCURRENCES: usize = 5_000;
 
@@ -103,6 +107,9 @@ impl Rule {
     pub fn check(&self) -> Result<(), String> {
         if self.interval == 0 || self.interval > 1000 {
             return Err("interval: 1 to 1000".into());
+        }
+        if self.by_day.len() > MAX_DAYS || self.by_month_day.len() > MAX_DAYS {
+            return Err(format!("by_day, by_month_day: up to {MAX_DAYS} each"));
         }
         for d in &self.by_day {
             match parse_by_day(d) {
@@ -186,14 +193,17 @@ impl Rule {
     /// The starts of every occurrence from `start` (the first, which the
     /// rule always includes) that begin from `after` and before `before`,
     /// in order, minus those in `skip`. `count` counts skipped and earlier
-    /// ones too, as RFC 5545 says.
+    /// ones too, as RFC 5545 says. Each repeat gone through takes one from
+    /// `budget`; it stops when none are left.
     pub fn starts(
         &self,
         start: NaiveDateTime,
         after: NaiveDateTime,
         before: NaiveDateTime,
         skip: &dyn Fn(NaiveDateTime) -> bool,
+        budget: &mut usize,
     ) -> Vec<NaiveDateTime> {
+        let max_steps = MAX_STEPS.min(*budget);
         let until = self.until.as_deref().and_then(until_time);
         let mut out = Vec::new();
         let mut made = 0u32;
@@ -220,7 +230,7 @@ impl Rule {
                 let mut d = start.date();
                 loop {
                     steps += 1;
-                    if steps > MAX_STEPS {
+                    if steps > max_steps {
                         break;
                     }
                     if days.is_empty() || days.iter().any(|(_, w)| *w == d.weekday()) {
@@ -246,7 +256,7 @@ impl Rule {
                     - Duration::days(i64::from(start.weekday().num_days_from_monday()));
                 'weeks: loop {
                     steps += 1;
-                    if steps > MAX_STEPS || monday.and_time(time) >= before {
+                    if steps > max_steps || monday.and_time(time) >= before {
                         break;
                     }
                     for w in &wanted {
@@ -270,7 +280,7 @@ impl Rule {
                         Some(d) => d,
                         None => break,
                     };
-                    if steps > MAX_STEPS || first.and_time(time) >= before {
+                    if steps > max_steps || first.and_time(time) >= before {
                         break;
                     }
                     let mut these = month_days(first, start.date(), &self.by_month_day, &days);
@@ -294,7 +304,7 @@ impl Rule {
                 let mut y = start.year();
                 loop {
                     steps += 1;
-                    if steps > MAX_STEPS || y > 9999 {
+                    if steps > max_steps || y > 9999 {
                         break;
                     }
                     // The 29th of February only comes in leap years.
@@ -311,6 +321,7 @@ impl Rule {
                 }
             }
         }
+        *budget -= steps.min(*budget);
         out
     }
 }
@@ -383,10 +394,12 @@ mod tests {
     }
 
     fn starts(r: &Rule, from: &str, before: &str) -> Vec<String> {
-        r.starts(at(from), at(from), at(before), &|_| false)
-            .into_iter()
-            .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
-            .collect()
+        r.starts(at(from), at(from), at(before), &|_| false, &mut {
+            MAX_STEPS
+        })
+        .into_iter()
+        .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
+        .collect()
     }
 
     #[test]
@@ -451,6 +464,7 @@ mod tests {
             at("2026-12-17T07:30"),
             at("2026-12-22T00:00"),
             &|t| t == skip,
+            &mut { MAX_STEPS },
         );
         assert_eq!(got, [at("2026-12-18T07:30"), at("2026-12-21T07:30")]);
     }
@@ -462,6 +476,8 @@ mod tests {
             serde_json::json!({"freq": "weekly", "by_day": ["2MO"]}),
             serde_json::json!({"freq": "daily", "by_month_day": [3]}),
             serde_json::json!({"freq": "monthly", "until": "soon"}),
+            serde_json::json!({"freq": "daily", "by_day": vec!["MO"; 1000]}),
+            serde_json::json!({"freq": "monthly", "by_month_day": vec![1; 1000]}),
         ] {
             let r: Rule = serde_json::from_value(bad).unwrap();
             assert!(r.check().is_err());
@@ -480,6 +496,7 @@ mod tests {
                 at("2026-12-14T00:00"),
                 at("2026-12-17T00:00"),
                 &|_| false,
+                &mut { MAX_STEPS },
             )
             .into_iter()
             .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
@@ -495,7 +512,8 @@ mod tests {
                 at("2026-12-01T08:00"),
                 at("2026-12-09T00:00"),
                 at("2027-01-01T00:00"),
-                &|_| false
+                &|_| false,
+                &mut { MAX_STEPS }
             )
             .len(),
             2

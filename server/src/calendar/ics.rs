@@ -199,10 +199,10 @@ pub fn zone_of(tzid: &str) -> Option<chrono_tz::Tz> {
         return iana.parse().ok();
     }
     // Some writers prefix a path: "/mozilla.org/20050126_1/Europe/Lisbon".
-    let parts: Vec<&str> = t.split('/').collect();
-    (1..parts.len())
-        .rev()
-        .find_map(|i| parts[parts.len() - i - 1..].join("/").parse().ok())
+    // An IANA name has at most three parts, whatever comes before it.
+    let mut parts: Vec<&str> = t.rsplitn(4, '/').take(3).collect();
+    parts.reverse();
+    (0..parts.len().saturating_sub(1)).find_map(|i| parts[i..].join("/").parse().ok())
 }
 
 /// A DATE or DATE-TIME value.
@@ -249,14 +249,16 @@ fn parse_duration(s: &str) -> Option<Duration> {
             _ => {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                total += match (ch, in_time) {
-                    ('W', false) => Duration::weeks(n),
-                    ('D', false) => Duration::days(n),
-                    ('H', true) => Duration::hours(n),
-                    ('M', true) => Duration::minutes(n),
-                    ('S', true) => Duration::seconds(n),
+                // Checked: the plain ones panic on a length out of range.
+                let part = match (ch, in_time) {
+                    ('W', false) => Duration::try_weeks(n),
+                    ('D', false) => Duration::try_days(n),
+                    ('H', true) => Duration::try_hours(n),
+                    ('M', true) => Duration::try_minutes(n),
+                    ('S', true) => Duration::try_seconds(n),
                     _ => return None,
                 };
+                total = total.checked_add(&part?)?;
             }
         }
     }
@@ -384,7 +386,7 @@ struct Draft {
     place: Option<String>,
     notes: Option<String>,
     rrule: Option<String>,
-    exdates: Vec<(String, Option<String>, bool)>,
+    exdates: Vec<When>,
     recurrence_id: Option<(String, Option<String>, bool)>,
     status: Option<String>,
     reminders: Vec<i64>,
@@ -482,10 +484,11 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
             "DURATION" => d.duration = parse_duration(line.value),
             "RRULE" => d.rrule = Some(line.value.trim().to_string()),
             "EXDATE" => {
-                for v in line.value.split(',') {
-                    d.exdates
-                        .push((v.trim().to_string(), tzid.clone(), date_only));
-                }
+                d.exdates.extend(
+                    line.value
+                        .split(',')
+                        .filter_map(|v| parse_when(v, tzid.as_deref(), date_only)),
+                );
             }
             "RECURRENCE-ID" => {
                 d.recurrence_id = Some((line.value.trim().to_string(), tzid, date_only))
@@ -516,9 +519,9 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
             // DTEND is the day after the last.
             let last = match (task, d.end, d.duration) {
                 (false, Some(When::Day(e)), _) if e > s => e - Duration::days(1),
-                (false, None, Some(len)) if len.num_days() > 1 => {
-                    s + Duration::days(len.num_days() - 1)
-                }
+                (false, None, Some(len)) if len.num_days() > 1 => s
+                    .checked_add_signed(Duration::days(len.num_days() - 1))
+                    .unwrap_or(s),
                 _ => s,
             };
             (fmt_day(s), fmt_day(last))
@@ -534,7 +537,7 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
                     _ => e,
                 },
                 (false, Some(When::Day(e)), _) => e.and_time(s.time()),
-                (false, None, Some(len)) => s + len,
+                (false, None, Some(len)) => s.checked_add_signed(len).unwrap_or(s),
                 (false, None, None) => s,
             };
             (fmt_local(s), fmt_local(end.max(s)))
@@ -544,9 +547,7 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
     let exdates = d
         .exdates
         .iter()
-        .filter_map(|(v, tz, date_only)| {
-            parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
-        })
+        .map(|w| stored(*w, all_day, zone))
         .collect();
     let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
         parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
@@ -760,5 +761,45 @@ mod tests {
             Some(chrono_tz::America::Los_Angeles)
         );
         assert_eq!(zone_of("Nowhere"), None);
+    }
+
+    #[test]
+    fn lengths_out_of_range_are_left_out_not_a_panic() {
+        for length in [
+            "P9223372036854775807W",
+            "P99999999999999D",
+            "PT9223372036854775807S",
+            "P15250284452471W15250284452471W",
+            // In range on its own, past the calendar's end from its start.
+            "P100000000D",
+        ] {
+            for start in ["DTSTART:20261215T130000", "DTSTART;VALUE=DATE:20261215"] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\n{start}\r\nDURATION:{length}\r\n\
+                     BEGIN:VALARM\r\nTRIGGER:-{length}\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                assert_eq!(p.items[0].end, p.items[0].start, "{length}");
+                assert!(p.items[0].reminders.is_empty(), "{length}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_zone_name_costs_no_more_than_its_line() {
+        let zone = "a/".repeat(500_000);
+        let text = ics(&format!(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261215T130000\r\nRRULE:FREQ=DAILY\r\n\
+             EXDATE;TZID={zone}Europe/Lisbon:20261216T130000{}\r\nEND:VEVENT\r\n",
+            ",x".repeat(500_000)
+        ));
+        let started = std::time::Instant::now();
+        let p = parse(&text, LISBON).unwrap();
+        assert_eq!(p.items[0].exdates, ["2026-12-16T13:00"]);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(
+            zone_of("/mozilla.org/20050126_1/America/Argentina/Salta"),
+            Some(chrono_tz::America::Argentina::Salta)
+        );
     }
 }
