@@ -91,7 +91,7 @@ static SPAWN_FAILED_LOGGED: std::sync::atomic::AtomicBool =
 pub const CHILD_COMMAND: &str = "html-to-text";
 /// The child's limits: wall time, CPU time and memory.
 const CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const CHILD_CPU_SECS: u64 = 15;
+const CHILD_CPU_SECS: u64 = 10;
 const CHILD_MEMORY: u64 = 1024 * 1024 * 1024;
 /// The most text kept from one page: far past any article.
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -126,7 +126,11 @@ pub async fn convert_in_child(exe: &std::path::Path, html: String, url: &str) ->
             Ok(())
         });
     }
-    let _slot = CHILDREN.acquire().await.ok()?;
+    // A free slot within the time a conversion may take, or bare text.
+    let _slot = tokio::time::timeout(CHILD_TIMEOUT, CHILDREN.acquire())
+        .await
+        .ok()?
+        .ok()?;
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -486,6 +490,10 @@ fn scan_depth(html: &str) -> usize {
         }
         open.push(name);
         most = most.max(open.len());
+        if most > MAX_SCAN_DEPTH {
+            // Too deep already: stop, which keeps the scan linear.
+            return most;
+        }
         if is(RAW_TEXT) {
             let mut close = b"</".to_vec();
             close.extend(name.iter().map(u8::to_ascii_lowercase));
@@ -1000,6 +1008,18 @@ mod tests {
             "<tr><td>y<td>z".repeat(3_000)
         );
         assert!(scan_depth(&rows) < 10, "{}", scan_depth(&rows));
+    }
+
+    #[test]
+    fn the_first_look_is_quick_on_unmatched_end_tags() {
+        let html = format!("{}{}", "<a>".repeat(200_000), "</x>".repeat(200_000));
+        let started = std::time::Instant::now();
+        assert!(scan_depth(&html) > MAX_SCAN_DEPTH);
+        assert!(
+            started.elapsed().as_secs() < 2,
+            "slow: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
