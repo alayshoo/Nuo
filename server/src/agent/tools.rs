@@ -106,6 +106,8 @@ pub struct TurnContext {
     pub file_texts: std::collections::HashMap<String, (String, String)>,
     /// Those it found during this turn, stored with it.
     pub read_files: Vec<super::read_file::FileText>,
+    /// Charts shown during this turn: the next one's number is one more.
+    pub charts: u32,
 }
 
 impl From<Workspace> for TurnContext {
