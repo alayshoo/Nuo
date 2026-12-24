@@ -416,7 +416,9 @@ pub(crate) fn room_refusal(
         [product_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let most = (held.value - others)
+    let most = held
+        .value
+        .saturating_sub(others)
         .max(Decimal::ZERO)
         .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
     let taken = if others.is_zero() {
@@ -711,6 +713,33 @@ mod tests {
             currency: None,
             series: Series::Jade,
         }
+    }
+
+    #[test]
+    fn sums_too_large_to_hold_are_refused_not_a_panic() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO institutions (id, name, type, created_at) VALUES (1, 'Bank', 'bank', 0);
+             INSERT INTO asset_classes (id, name, series) VALUES (1, 'Cash', 'teal');
+             INSERT INTO products (id, institution_id, asset_class_id, name, currency, created_at)
+               VALUES (1, 1, 1, 'Current', 'EUR', 0);",
+        )
+        .unwrap();
+        // Nothing values the product yet, so goals may ask anything of it.
+        for i in 0..9 {
+            let g = create(&c, new(&format!("g{i}"), "1"), i).unwrap();
+            set_source(&c, g.id, 1, "9999999999999999999999999999").unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO snapshots (product_id, date, value)
+               VALUES (1, '2026-01-01', '-9999999999999999999999999999')",
+        )
+        .unwrap();
+        let g = create(&c, new("last", "1"), 9).unwrap();
+        assert!(matches!(
+            set_source(&c, g.id, 1, "1"),
+            Err(GoalError::Invalid(_))
+        ));
     }
 
     #[test]

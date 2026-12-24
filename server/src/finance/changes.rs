@@ -1146,7 +1146,8 @@ fn view(summary: &str, changes: &[Change], mut items: Vec<Value>) -> Value {
             .entry((s("product"), currency.clone()))
             .or_default();
         p.0 += 1;
-        p.1 += amount;
+        // Saturating: a sum too large to hold must not panic.
+        p.1 = p.1.saturating_add(amount);
         let top = a["parent_category"]
             .as_str()
             .or(a["category"].as_str())
@@ -1154,7 +1155,7 @@ fn view(summary: &str, changes: &[Change], mut items: Vec<Value>) -> Value {
             .to_string();
         let c = by_category.entry((top, currency)).or_default();
         c.0 += 1;
-        c.1 += amount;
+        c.1 = c.1.saturating_add(amount);
     }
     let totals = |m: BTreeMap<(String, String), (u64, Decimal)>, key: &str| -> Vec<Value> {
         m.into_iter()
@@ -1546,6 +1547,15 @@ mod tests {
     fn count(c: &Connection, table: &str) -> i64 {
         c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn totals_too_large_to_hold_dont_panic() {
+        let row = json!({"op": "create", "entity": "transaction", "fields":
+            {"product": 1, "date": "2026-11-05", "amount": "9999999999999999999999999999",
+             "description": "x", "kind": "income"}});
+        let batch = changes(Value::Array(vec![row; 9]));
+        assert!(preview(&db(), "Big", batch).is_ok());
     }
 
     #[test]

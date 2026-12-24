@@ -454,11 +454,17 @@ async fn pair(
         return Err(ApiError::TooManyAttempts((next - now).as_secs() + 1));
     }
     let vaults = state.vaults.clone();
-    let checked = tokio::task::spawn_blocking(move || vaults.verify(Secret::MasterKey(&key)))
-        .await
-        .map_err(|_| ApiError::Internal)?;
+    let checked = tokio::task::spawn_blocking(move || {
+        vaults.verify(Secret::MasterKey(&key))?;
+        // The phone being cut off gets no more pushes either. Before the new
+        // token, so that one failing leaves nothing half done; the vaults may
+        // well be locked.
+        vaults.with_master_key(Domain::Chat, &key, crate::push::forget_all)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)?;
     match checked {
-        Ok(()) => {
+        Ok(_) => {
             peers.remove(&peer);
         }
         Err(e) => {
@@ -3046,17 +3052,21 @@ async fn cal_import(
     let b = cal_body(body)?;
     let home = home_zone(&state).await?;
     let now = chrono::Utc::now().timestamp_millis();
+    // Read before the vault is taken, so a slow file doesn't hold it, and one
+    // that isn't a calendar leaves no empty one behind.
+    let text = b.text;
+    let parsed = tokio::task::spawn_blocking(move || crate::calendar::ics::parse(&text, home))
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
     calendar_db(&state, move |c| {
         let (id, made) = match b.calendar {
             Some(id) => (id, false),
             None => {
-                // Read first, so a file that isn't one leaves no empty calendar behind.
-                let parsed = crate::calendar::ics::parse(&b.text, home)
-                    .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
                 let name = b
                     .name
                     .filter(|n| !n.trim().is_empty())
-                    .or(parsed.name)
+                    .or(parsed.name.clone())
                     .unwrap_or_else(|| "Imported".into());
                 let name: String = name.chars().take(crate::calendar::MAX_NAME_CHARS).collect();
                 let n = crate::calendar::NewCalendar {
@@ -3066,7 +3076,7 @@ async fn cal_import(
                 (crate::calendar::create_calendar(c, n, now)?.id, true)
             }
         };
-        let stored = match crate::calendar::links::import(c, id, &b.text, home, now) {
+        let stored = match crate::calendar::links::import(c, id, parsed, now) {
             Ok(s) => s,
             Err(e) => {
                 if made {

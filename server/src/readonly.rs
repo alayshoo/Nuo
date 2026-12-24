@@ -5,8 +5,8 @@
 //! that allows reading and nothing else (no writes, no `ATTACH`, no
 //! `PRAGMA`, no transactions, no extension loading, nothing in another
 //! database), then `sqlite3_stmt_readonly` on the prepared statement as a
-//! second lock. A progress handler stops a query that runs too long, and a
-//! length limit stops one that builds huge strings or blobs. All three are
+//! second lock. A progress handler stops a query that runs too long, and
+//! length limits stop one that builds huge strings, blobs or patterns. All are
 //! set for the query only and cleared before the connection goes back.
 
 use std::{
@@ -30,7 +30,7 @@ pub struct Limits {
     pub max_rows: usize,
     /// Longest string or blob a query may build, in bytes.
     pub max_value_bytes: i32,
-    /// Most text and blob bytes a whole result may hold.
+    /// Most bytes a whole result may take: its text and blobs, and each value itself.
     pub max_total_bytes: usize,
 }
 
@@ -66,6 +66,15 @@ pub enum QueryError {
     Sql(String),
 }
 
+/// How many of SQLite's steps pass between looks at the clock. One step can
+/// search a string as long as the limits allow, so only a few: the vault is
+/// held, and can't be locked, while a query runs.
+const CLOCK_STEPS: i32 = 10;
+
+/// Longest `LIKE` or `GLOB` pattern, in bytes: matching a long one against a
+/// long string is a single step that takes minutes.
+const MAX_PATTERN_BYTES: i32 = 1_000;
+
 /// Run `sql` and return every row, or an error saying why not.
 pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
     let refused: Arc<Mutex<Option<String>>> = Arc::default();
@@ -85,7 +94,7 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
     {
         let timed_out = timed_out.clone();
         conn.progress_handler(
-            10_000,
+            CLOCK_STEPS,
             Some(move || {
                 let over = Instant::now() >= deadline;
                 if over {
@@ -99,11 +108,15 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
     let old_length = conn
         .set_limit(Limit::SQLITE_LIMIT_LENGTH, limits.max_value_bytes)
         .map_err(sql_error)?;
+    let old_pattern = conn
+        .set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_PATTERN_BYTES)
+        .map_err(sql_error)?;
 
     let result = run(conn, sql, limits);
 
     // Cleared whatever happened: the connection is shared with everything else.
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, old_length);
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, old_pattern);
     let _ = conn.progress_handler(0, None::<fn() -> bool>);
     let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
 
@@ -140,11 +153,12 @@ fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError>
         let mut values = Vec::with_capacity(n);
         for i in 0..n {
             let v = row.get_ref(i).map_err(sql_error)?;
+            bytes += size_of::<Value>();
             if let ValueRef::Text(b) | ValueRef::Blob(b) = v {
                 bytes += b.len();
-                if bytes > limits.max_total_bytes {
-                    return Err(QueryError::TooLarge(limits.max_total_bytes));
-                }
+            }
+            if bytes > limits.max_total_bytes {
+                return Err(QueryError::TooLarge(limits.max_total_bytes));
             }
             values.push(match v {
                 ValueRef::Null => Value::Null,
@@ -260,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn wide_results_of_numbers_and_nulls_count_too() {
+        let mut c = Connection::open_in_memory().unwrap();
+        let limits = Limits {
+            max_total_bytes: 100_000,
+            ..Limits::default()
+        };
+        for cell in ["1", "NULL", "0.5"] {
+            let sql = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) \
+                 SELECT {} FROM n",
+                vec![cell; 1000].join(", ")
+            );
+            assert_eq!(
+                query(&mut c, &sql, limits).unwrap_err(),
+                QueryError::TooLarge(100_000),
+                "{cell}"
+            );
+        }
+    }
+
+    #[test]
     fn reads_tables_views_and_the_schema() {
         let mut c = db();
         let r = q(&mut c, "SELECT id, name, amount, r, b FROM t ORDER BY id").unwrap();
@@ -283,6 +318,29 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_query_of_slow_steps_is_stopped_in_time() {
+        // Few steps, each one searching a long string: the clock has to be
+        // looked at between them, not every so many thousand steps.
+        let mut c = db();
+        for sql in [
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+             SELECT sum(instr(replace(hex(zeroblob(50000 + i % 2)), '0', 'a'),
+                              replace(hex(zeroblob(25000)), '0', 'a') || 'b')) FROM n",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+             SELECT sum(replace(hex(zeroblob(50000 + i % 2)), '0', 'a')
+                        LIKE '%' || replace(hex(zeroblob(10000)), '0', 'a') || 'b') FROM n",
+        ] {
+            let started = Instant::now();
+            let limits = Limits {
+                timeout: Duration::from_millis(100),
+                ..Limits::default()
+            };
+            assert!(query(&mut c, sql, limits).is_err(), "{sql}");
+            assert!(started.elapsed() < Duration::from_secs(5), "{sql}");
+        }
     }
 
     #[test]

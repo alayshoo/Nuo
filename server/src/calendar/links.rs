@@ -185,12 +185,10 @@ pub fn store(
 pub fn import(
     c: &Connection,
     calendar: i64,
-    text: &str,
-    home: chrono_tz::Tz,
+    parsed: ics::Parsed,
     now: i64,
 ) -> Result<Stored, CalendarError> {
     super::own_calendar(c, calendar)?;
-    let parsed = ics::parse(text, home).map_err(|e| CalendarError::Invalid(e.to_string()))?;
     if parsed.items.is_empty() {
         return Err(CalendarError::Invalid(
             "there are no events in that file".into(),
@@ -568,7 +566,7 @@ mod tests {
             "BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20261208T073000\r\nSUMMARY:Gym\r\nDTSTART:20261208T190000\r\nEND:VEVENT\r\n",
             "BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20261215T073000\r\nSTATUS:CANCELLED\r\nDTSTART:20261215T073000\r\nEND:VEVENT\r\n",
         ));
-        let done = import(&c, cal, &text, LISBON, 1).unwrap();
+        let done = import(&c, cal, ics::parse(&text, LISBON).unwrap(), 1).unwrap();
         assert_eq!(done.added, 2);
         let got = super::super::occurrences(
             &c,
@@ -584,7 +582,7 @@ mod tests {
             ["2026-12-01T07:30", "2026-12-08T19:00", "2026-12-22T07:30"]
         );
         // Imported twice: two copies.
-        import(&c, cal, &text, LISBON, 2).unwrap();
+        import(&c, cal, ics::parse(&text, LISBON).unwrap(), 2).unwrap();
         assert_eq!(super::super::calendar(&c, cal).unwrap().count, 2);
     }
 
