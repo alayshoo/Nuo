@@ -232,7 +232,7 @@ fun CalendarTab(
         if (request.add && draft == null) { editing = null; draft = today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
-    // The day of the event last saved, for the grids to slide to.
+    // The days of the event last saved, for the grids to slide to.
     var follow by remember { mutableStateOf<Follow?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
@@ -293,10 +293,11 @@ fun CalendarTab(
             draft, today, home,
             onSave = { e, was ->
                 onSave(e, was)
-                val day = e.local(home).firstDay
+                val at = e.local(home)
+                val day = at.firstDay
                 when {
                     // The grids slide over to its day if it isn't on screen, keeping their hours and zoom.
-                    view.days > 0 -> follow = Follow(day)
+                    view.days > 0 -> follow = Follow(day, at.lastDay)
                     // The agenda keeps its place in the list through a change.
                     view == CalendarView.Agenda && editing != null -> {}
                     // Already the month on screen.
@@ -316,8 +317,8 @@ fun CalendarTab(
     }
 }
 
-/** A day for the grids to bring into view: a new one each time, so the same day can be asked for again. */
-internal class Follow(val day: LocalDate)
+/** An event's days, for the grids to bring into view: a new one each time, so the same days can be asked for again. */
+internal class Follow(val first: LocalDate, val last: LocalDate)
 
 /** Today's date in a small page outline: tap to come back to it. */
 @Composable

@@ -99,7 +99,7 @@ internal fun TimeGridView(
     onFocus: (LocalDate) -> Unit,
     onOpen: (CalEvent) -> Unit,
     onCreate: (LocalDateTime) -> Unit,
-    /** An event was saved: the view slides to its day, unless that's on screen already. */
+    /** An event was saved: the view slides to its first day, unless any of it is on screen already. */
     follow: Follow? = null,
 ) {
     val density = LocalDensity.current
@@ -117,11 +117,15 @@ internal fun TimeGridView(
     val scope = rememberCoroutineScope()
     // The three-day view counts its page from the left edge, so the first day shown is the one it settles on.
     val first by remember { androidx.compose.runtime.derivedStateOf { if (days == 3) pager.firstVisiblePage() else pager.currentPage } }
+    // What was there when this view opened has been followed already.
+    val followed = remember { follow }
     LaunchedEffect(first) {
         val s = start(first)
         fun inside(d: LocalDate) = d >= s && d < s.plusDays(days.toLong())
         // On the page it opened on, the day it was asked for stays the focus, so going back to another view returns there.
-        onFocus(if (first == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
+        // The same goes for the day of an event saved since.
+        val saved = follow?.takeIf { it !== followed }?.first
+        onFocus(if (saved != null && inside(saved)) saved else if (first == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
     }
     val seen = remember { jumps }
     LaunchedEffect(jumps) {
@@ -131,11 +135,12 @@ internal fun TimeGridView(
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
     }
-    val followed = remember { follow }
     LaunchedEffect(follow) {
         if (follow == null || follow === followed) return@LaunchedEffect
         val from = start(first)
-        if (follow.day < from || follow.day >= from.plusDays(days.toLong())) pager.animateScrollToPage(pageOf(follow.day), animationSpec = spring(stiffness = Spring.StiffnessLow))
+        val until = from.plusDays(days.toLong())
+        if (follow.last < from || follow.first >= until) pager.animateScrollToPage(pageOf(follow.first), animationSpec = spring(stiffness = Spring.StiffnessLow))
+        else if (follow.first >= from) onFocus(follow.first)
     }
     // Three days share one stack of all-day bars across the days in and around view, so a bar keeps its row from day to day.
     val shared = remember(first, events, base, days) {
