@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +54,7 @@ import com.alayshoo.nuo.ui.theme.NuoVoice
 // and | pipe | tables |. Inline: **bold**, *italic*, `code`, [links](url).
 // ---------------------------------------------------------------------------
 
+@Immutable
 sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -71,29 +73,71 @@ private val TableDivider = Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s
 private fun cells(line: String): List<String> =
     line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
 
-fun parseMarkdown(source: String): List<MdBlock> {
-    val lines = source.lines()
-    val blocks = mutableListOf<MdBlock>()
+fun parseMarkdown(source: String): List<MdBlock> = parseLines(source.lines()).map { it.first }
+
+/**
+ * Parses an answer again and again as it is written, keeping the blocks that
+ * more text can no longer change, so only its end is read each time. Gives
+ * what [parseMarkdown] gives; a text that isn't the last one written on is
+ * parsed from its start.
+ */
+internal class GrowingMarkdown {
+    private var source = ""
+    private var settled = emptyList<MdBlock>()
+    /** Where in [source] the text after the [settled] blocks starts. */
+    private var from = 0
+
+    fun parse(text: String): List<MdBlock> {
+        if (!text.startsWith(source)) { settled = emptyList(); from = 0 }
+        source = text
+        val starts = lineStarts(text, from)
+        val blocks = parseLines(text.substring(from).lines())
+        // Where a block ends was settled by the line after it and the one after that (a table's divider). The last
+        // line may still grow, so both have to come before it.
+        val done = blocks.indexOfLast { (_, end) -> end + 1 < starts.lastIndex } + 1
+        val all = settled + blocks.map { it.first }
+        if (done > 0) {
+            settled = all.subList(0, settled.size + done).toList()
+            from = starts[blocks[done - 1].second]
+        }
+        return all
+    }
+
+    /** Where each line of [text] starts, from [from] on, as [String.lines] cuts them. */
+    private fun lineStarts(text: String, from: Int): List<Int> = buildList {
+        add(from)
+        var i = from
+        while (i < text.length) {
+            val c = text[i++]
+            if (c == '\r' && i < text.length && text[i] == '\n') i++
+            if (c == '\r' || c == '\n') add(i)
+        }
+    }
+}
+
+/** The blocks [lines] make, each with the index of the line after it. */
+private fun parseLines(lines: List<String>): List<Pair<MdBlock, Int>> {
+    val blocks = mutableListOf<Pair<MdBlock, Int>>()
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
-        when {
-            line.isBlank() -> i++
+        val block: MdBlock? = when {
+            line.isBlank() -> { i++; null }
             line.trimStart().startsWith("```") -> {
                 val code = mutableListOf<String>()
                 i++
                 while (i < lines.size && !lines[i].trimStart().startsWith("```")) code += lines[i++]
                 i++ // closing fence
-                blocks += MdBlock.Code(code.joinToString("\n"))
+                MdBlock.Code(code.joinToString("\n"))
             }
             HeadingLine.matches(line) -> {
                 val m = HeadingLine.find(line)!!
-                blocks += MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim())
                 i++
+                MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim())
             }
             line.trim().matches(Regex("^([-*_])\\s*(\\1\\s*){2,}$")) -> {
-                blocks += MdBlock.Rule
                 i++
+                MdBlock.Rule
             }
             line.contains('|') && i + 1 < lines.size && TableDivider.matches(lines[i + 1]) -> {
                 val header = cells(line)
@@ -107,14 +151,14 @@ fun parseMarkdown(source: String): List<MdBlock> {
                 i += 2
                 val rows = mutableListOf<List<String>>()
                 while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) rows += cells(lines[i++])
-                blocks += MdBlock.Table(header, align, rows)
+                MdBlock.Table(header, align, rows)
             }
             line.trimStart().startsWith(">") -> {
                 val quote = mutableListOf<String>()
                 while (i < lines.size && lines[i].trimStart().startsWith(">")) {
                     quote += lines[i++].trimStart().removePrefix(">").trim()
                 }
-                blocks += MdBlock.Quote(quote.joinToString(" "))
+                MdBlock.Quote(quote.joinToString(" "))
             }
             Bullet.matches(line) || Numbered.matches(line) -> {
                 val ordered = Numbered.matches(line)
@@ -128,14 +172,15 @@ fun parseMarkdown(source: String): List<MdBlock> {
                     }
                     items += item
                 }
-                blocks += MdBlock.ListBlock(ordered, items)
+                MdBlock.ListBlock(ordered, items)
             }
             else -> {
                 val para = mutableListOf<String>()
                 while (i < lines.size && lines[i].isNotBlank() && !startsBlock(lines, i)) para += lines[i++].trim()
-                blocks += MdBlock.Paragraph(para.joinToString(" "))
+                MdBlock.Paragraph(para.joinToString(" "))
             }
         }
+        if (block != null) blocks += block to i
     }
     return blocks
 }
@@ -199,72 +244,86 @@ fun Markdown(source: String, modifier: Modifier = Modifier, bleed: Dp = 20.dp) {
 
 @Composable
 private fun MarkdownBody(source: String, modifier: Modifier, bleed: Dp) {
-    val blocks = remember(source) { parseMarkdown(source) }
-    val colors = MaterialTheme.colorScheme
-    val code = SpanStyle(
-        fontFamily = FontFamily.Monospace,
-        fontSize = 0.82.em,
-        background = colors.surfaceContainer,
-    )
-    val link = SpanStyle(textDecoration = TextDecoration.Underline)
-    fun inline(text: String) = inlineMarkdown(text, code, link)
-
+    val parser = remember { GrowingMarkdown() }
+    val blocks = remember(source) { parser.parse(source) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        for (block in blocks) {
-            when (block) {
-                is MdBlock.Paragraph -> Text(inline(block.text), style = NuoVoice, color = colors.onSurface)
-                is MdBlock.Heading -> Text(
-                    inline(block.text),
-                    style = NuoVoice.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = when (block.level) { 1 -> 26.sp; 2 -> 23.sp; else -> 21.sp },
-                        lineHeight = when (block.level) { 1 -> 32.sp; 2 -> 30.sp; else -> 28.sp },
-                    ),
-                    color = colors.onSurface,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    block.items.forEachIndexed { n, item ->
-                        Row {
-                            Text(
-                                if (block.ordered) "${n + 1}." else "•",
-                                style = NuoVoice,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.width(24.dp),
-                            )
-                            Text(inline(item), style = NuoVoice, color = colors.onSurface)
-                        }
-                    }
-                }
-                is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(colors.secondaryContainer),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(inline(block.text), style = NuoVoice.copy(fontStyle = FontStyle.Italic), color = colors.onSurfaceVariant)
-                }
-                is MdBlock.Code -> Bleed(bleed) {
-                    Text(
-                        block.text,
-                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp),
-                        color = colors.onSurface,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.surfaceContainer)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
-                }
-                MdBlock.Rule -> Box(
-                    Modifier.fillMaxWidth().height(1.dp).background(colors.secondaryContainer),
-                )
-                is MdBlock.Table -> Bleed(bleed, Modifier.testTag("table")) { MdTable(block, ::inline) }
-            }
+        for (block in blocks) MdBlockView(block, bleed)
+    }
+}
+
+/** [text] with its inline Markdown styled, worked out once. */
+@Composable
+private fun inline(text: String): AnnotatedString {
+    val behind = MaterialTheme.colorScheme.surfaceContainer
+    return remember(text, behind) {
+        inlineMarkdown(
+            text,
+            code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.82.em, background = behind),
+            link = SpanStyle(textDecoration = TextDecoration.Underline),
+        )
+    }
+}
+
+/** One block. On its own, so the ones that haven't changed are left alone while an answer is written. */
+@Composable
+private fun MdBlockView(block: MdBlock, bleed: Dp) {
+    val colors = MaterialTheme.colorScheme
+    when (block) {
+        is MdBlock.Paragraph -> Text(inline(block.text), style = NuoVoice, color = colors.onSurface)
+        is MdBlock.Heading -> Text(
+            inline(block.text),
+            style = NuoVoice.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = when (block.level) { 1 -> 26.sp; 2 -> 23.sp; else -> 21.sp },
+                lineHeight = when (block.level) { 1 -> 32.sp; 2 -> 30.sp; else -> 28.sp },
+            ),
+            color = colors.onSurface,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            block.items.forEachIndexed { n, item -> MdItem(if (block.ordered) "${n + 1}." else "•", item) }
         }
+        is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.secondaryContainer),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(inline(block.text), style = NuoVoice.copy(fontStyle = FontStyle.Italic), color = colors.onSurfaceVariant)
+        }
+        is MdBlock.Code -> Bleed(bleed) {
+            Text(
+                block.text,
+                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp),
+                color = colors.onSurface,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceContainer)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+        MdBlock.Rule -> Box(
+            Modifier.fillMaxWidth().height(1.dp).background(colors.secondaryContainer),
+        )
+        is MdBlock.Table -> Bleed(bleed, Modifier.testTag("table")) { MdTable(block) }
+    }
+}
+
+@Composable
+private fun MdItem(mark: String, text: String) {
+    val colors = MaterialTheme.colorScheme
+    Row {
+        Text(
+            mark,
+            style = NuoVoice,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.width(24.dp),
+        )
+        Text(inline(text), style = NuoVoice, color = colors.onSurface)
     }
 }
 
@@ -302,7 +361,7 @@ private val MaxCell = 220.dp
  * [MaxCell]); each row is as tall as its tallest cell.
  */
 @Composable
-private fun MdTable(table: MdBlock.Table, inline: (String) -> AnnotatedString) {
+private fun MdTable(table: MdBlock.Table) {
     val colors = MaterialTheme.colorScheme
     val body = MaterialTheme.typography.bodyMedium
     val head = MaterialTheme.typography.labelLarge
