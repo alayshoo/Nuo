@@ -41,7 +41,7 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 - **Unlocking the server from the phone:** the first time, the user types the passphrase; the app fetches `GET /v1/kdf`, derives the master key itself with Argon2id, sends `{"master_key": ...}` to `POST /v1/unlock`, and stores the master key encrypted under the Keystore key. Later unlocks are one biometric prompt. The passphrase itself is never stored.
 - Re-lock after a short time in the background, `FLAG_SECURE`, no cloud backup of app data (as in Strata).
 
-- **Copies of the server's data** (the ledger, and the calendar from 60 days back to 120 ahead) are sealed with AES-256-GCM, each under its own key derived from the master key (`Seal`), so they open only while the app is unlocked. They let a tab open at once and be read with the server away; they are not backups, and changes still need the server. Forgetting the server deletes them.
+- **Copies of the server's data** (the ledger, the calendar from 60 days back to 120 ahead, and the last 30 turns of the main chat and of the 5 side chats written in last, with the chat list; files in chats are not kept) are sealed with AES-256-GCM, each under its own key derived from the master key (`Seal`), so they open only while the app is unlocked. They let a tab open at once and be read with the server away; they are not backups, and changes still need the server. Forgetting the server deletes them.
 
 ### The open bucket
 

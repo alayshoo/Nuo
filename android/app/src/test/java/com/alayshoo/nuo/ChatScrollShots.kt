@@ -49,6 +49,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -102,6 +103,60 @@ class ChatScrollShots {
         File(outDir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     private fun top(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().maxOfOrNull { it.positionInRoot.y }
+
+    /** Chat 2, 201 turns long: the phone kept the last 30 as they were before the newest was written. */
+    private fun turn(i: Int) = Exchange(1_000L + i, "Question $i.", emptyList(), emptyList(), "Answer $i.", Stop.Done, emptyList(), 0.01, null)
+    private val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private fun startKept() {
+        val slow = object : ChatBackend by demo {
+            override suspend fun conversation(id: Long): Conversation {
+                gate.await()
+                return Conversation(2, "A long one", (1..201).map(::turn))
+            }
+        }
+        val keeper = object : com.alayshoo.nuo.server.ChatKeeper {
+            override suspend fun list() = null
+            override suspend fun chat(id: Long?) = Conversation(2, "A long one", (171..200).map(::turn), earlierCostUsd = 1.7) to 1L
+            override suspend fun behind() = emptyList<Long>()
+            override fun forget(id: Long) {}
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val chats = androidx.compose.runtime.remember { Chats(slow, scope, keeper = keeper).also { this.chats = it } }
+            androidx.compose.runtime.LaunchedEffect(Unit) { chats.open(2) }
+            NuoTheme(dark = false) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) { ChatScreen(chats, ballSeed = 7L) }
+            }
+        }
+        advance(2_000)
+    }
+
+    /** A chat opened on the messages kept on the phone is still at its end once the server's are in. */
+    @Test
+    fun keptMessagesCatchUpAtTheEnd() {
+        startKept()
+        assertTrue(top("Answer 200.") != null)
+        save("chat-sync-1-syncing")
+        gate.complete(Unit)
+        advance(1_000)
+        assertTrue("the newest answer shows", top("Answer 201.") != null)
+        save("chat-sync-2-synced")
+    }
+
+    /** A reader further up keeps their place as 170 earlier turns come in above. */
+    @Test
+    fun keptMessagesCatchUpWithoutMovingTheReader() {
+        startKept()
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = centerY, endY = centerY + 700f, durationMillis = 400) }
+        advance(2_000)
+        assertNull(top("Answer 200."))
+        val (mark, was) = (180..199).firstNotNullOf { i -> top("Question $i.")?.let { "Question $i." to it } }
+        gate.complete(Unit)
+        advance(1_000)
+        assertEquals(201, chats.exchanges.size)
+        assertEquals(was, top(mark)!!, 1f)
+    }
 
     private fun start() {
         compose.mainClock.autoAdvance = false

@@ -111,6 +111,69 @@ class ChatsTest {
         }
     }
 
+    /** The chats on the phone: [kept] by id. */
+    private class Kept(val kept: MutableMap<Long, Conversation>) : ChatKeeper {
+        override suspend fun list(): List<ConversationSummary>? = null
+        override suspend fun chat(id: Long?) = (if (id == null) kept.values.firstOrNull { it.main } else kept[id])?.let { it to 5L }
+        override suspend fun behind() = emptyList<Long>()
+        override fun forget(id: Long) { kept.remove(id) }
+    }
+
+    /** A chat opens on what the phone kept; the server's takes over when it comes, and a message sent meanwhile stays. */
+    @Test
+    fun aKeptChatShowsUntilTheServersComes() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "One", "Two", "Three")
+        val whole = fake.convos.getValue(1)
+        val keeper = Kept(mutableMapOf(1L to whole.copy(exchanges = whole.exchanges.takeLast(2), earlierCostUsd = 0.5)))
+        var gate = CompletableDeferred<Unit>()
+        var fail: Exception? = null
+        val slow = object : ChatBackend by fake {
+            override suspend fun conversation(id: Long): Conversation { gate.await(); fail?.let { throw it }; return fake.conversation(id) }
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
+                fake.chatStream(conversationId, message, attachments, dictated, onEvent)
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(slow, scope, keeper = keeper)
+        chats.open(1); settle()
+        assertEquals(listOf("Two", "Three"), chats.exchanges.map { it.message })
+        assertFalse(chats.opening)
+        assertEquals(LedgerSync.Syncing, chats.sync)
+        assertEquals(5L, chats.asOf)
+        assertEquals(1, chats.opened)
+        assertTrue(chats.send("Four")); settle()
+        assertEquals(listOf("Two", "Three", "Four"), chats.exchanges.map { it.message })
+        gate.complete(Unit); settle()
+        assertEquals(listOf("One", "Two", "Three", "Four"), chats.exchanges.map { it.message })
+        assertEquals(LedgerSync.Synced, chats.sync)
+        assertEquals(0.0, chats.earlierCostUsd, 0.0)
+        assertEquals(1, chats.opened)
+        assertEquals(1, chats.caughtUp)
+
+        // The server away: the kept messages stay, with a warning; back again, the next list brings the chat up to date.
+        fail = Unreachable(java.net.ConnectException("refused"))
+        chats.newChat()
+        assertEquals(LedgerSync.Synced, chats.sync)
+        chats.open(1); settle()
+        assertEquals(LedgerSync.Failed, chats.sync)
+        assertNull(chats.openError)
+        assertEquals(2, chats.exchanges.size)
+        fail = null
+        chats.refreshList(); settle()
+        assertEquals(LedgerSync.Synced, chats.sync)
+        assertEquals(4, chats.exchanges.size)
+
+        // Gone from the server, it goes from the phone too.
+        chats.newChat()
+        fail = ServerError(404, "conversation_not_found", null)
+        chats.open(1); settle()
+        assertTrue(chats.exchanges.isEmpty())
+        assertTrue(chats.openError != null)
+        assertTrue(keeper.kept.isEmpty())
+        chats.reset()
+        scope.coroutineContext[Job]!!.cancel()
+    }
+
     private suspend fun settle() = repeat(5) { delay(1) }
 
     @Test
