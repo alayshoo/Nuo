@@ -156,6 +156,7 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "calendar links off: client could not start"),
     }
     tokio::spawn(api::run_background(state.clone()));
+    tokio::spawn(api::run_reminders(state.clone()));
     let app = api::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind)

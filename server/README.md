@@ -168,6 +168,8 @@ A country's national public holidays are a link too (`holidays:PT`), read from a
 
 Events keep their times as written: a local time in their own time zone (from the file's `TZID`, Windows names included, or UTC put in the user's zone), or floating in the user's. Repeats follow RRULE's `FREQ` (daily to yearly), `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `COUNT` and `UNTIL`, with `EXDATE` and moved occurrences (`RECURRENCE-ID`); a rule with other parts keeps only its first occurrence. Tasks come from `VTODO`, reminders from `VALARM` triggers before the start.
 
+Reminders are pushed to the phone when they fall due, through Firebase like Nuo's notifications (once a `firebase_service_account` is set), in the app's Calendar channel; done tasks and hidden calendars stay quiet. See `docs/04-agent-and-routines.md`.
+
 The model reads calendars with `calendar_query` and proposes changes with `propose_calendar_changes` (the `calendar` skill). Its proposals are like finance ones, with `domain: "calendar"` and a `view` whose `changes` read each event with its calendar's name, `start`, `end`, `colour` (null: the calendar's), `repeat` and `reminders` in words; approving applies them to the calendar vault and keeps a record to undo them. Changing a repeating event changes every occurrence but those moved on their own; deleting it deletes those too.
 
 ## Importing from Strata
