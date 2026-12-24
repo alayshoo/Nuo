@@ -24,6 +24,11 @@ RestartSec=5min
 TimeoutStartSec=10min
 
 InaccessiblePaths=-/var/lib/nuo -/etc/nuo
+# Under WSL2: no Windows drives (all of /mnt but the folder DNS settings are in), and no
+# way to start Windows programs.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl
+InaccessiblePaths=-/run/WSL -/init
 NoNewPrivileges=true
 CapabilityBoundingSet=
 ProtectSystem=strict

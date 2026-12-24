@@ -11,7 +11,10 @@
 //! from the table instead of fetched. They all wear `TINT`, which nothing
 //! else can.
 
-use std::{borrow::Cow, io::Read, path::Path, path::PathBuf, sync::OnceLock};
+use std::{
+    borrow::Cow, collections::HashSet, io::Read, os::unix::fs::OpenOptionsExt, path::Path,
+    path::PathBuf, sync::OnceLock,
+};
 
 use serde::Serialize;
 
@@ -21,6 +24,8 @@ static FILE: OnceLock<PathBuf> = OnceLock::new();
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// A table with fewer countries than this is a broken one.
 const MIN_COUNTRIES: usize = 200;
+/// Nor does a country have this many holidays, over all the table's years.
+const MAX_DAYS: usize = 3_000;
 
 /// What a holiday calendar's address starts with, before the country's code.
 pub const SCHEME: &str = "holidays:";
@@ -42,6 +47,9 @@ pub fn use_file(path: PathBuf) {
 
 /// The country a holiday calendar's address names, if the table has it.
 pub fn country(url: &str) -> Option<Country> {
+    // Any other link has no need of the table.
+    url.get(..SCHEME.len())
+        .filter(|s| s.eq_ignore_ascii_case(SCHEME))?;
     Table::current().country(url)
 }
 
@@ -51,25 +59,40 @@ impl Table {
     /// The timer's table if it's sound and no older than the built-in one, which it is otherwise.
     pub fn current() -> Table {
         let built_in = Table(Cow::Borrowed(BUILT_IN));
-        match FILE.get().map(|p| Table::read(p)) {
-            Some(Ok(t)) if t.release() >= built_in.release() => t,
-            Some(Err(why)) => {
+        match FILE.get() {
+            Some(path) => Table::newest(path, built_in),
+            None => built_in,
+        }
+    }
+
+    fn newest(path: &Path, built_in: Table) -> Table {
+        match Table::read(path) {
+            Ok(t) if t.release() >= built_in.release() => t,
+            Err(why) => {
                 tracing::warn!("the holiday table wasn't used: {why}");
                 built_in
             }
-            _ => built_in,
+            Ok(_) => built_in,
         }
     }
 
     /// The table in a file; one that isn't there is the oldest of all, an empty one.
     fn read(path: &Path) -> Result<Table, String> {
-        let file = match std::fs::File::open(path) {
+        // Not blocking, so a pipe put there can't hold the server up.
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let file = match open {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Table(Cow::Borrowed("")));
             }
             Err(e) => return Err(e.to_string()),
         };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("it isn't a file".into());
+        }
         let mut text = String::new();
         file.take(MAX_BYTES + 1)
             .read_to_string(&mut text)
@@ -150,7 +173,8 @@ impl Table {
     }
 }
 
-/// Whether `text` is a whole table: every line one it should have, and no fewer countries than there are.
+/// Whether `text` is a whole table: every line one it should have, within
+/// bounds, and no fewer countries than there are.
 fn check(text: &str) -> Result<(), String> {
     let mut lines = text.lines().enumerate();
     if !lines
@@ -159,31 +183,38 @@ fn check(text: &str) -> Result<(), String> {
     {
         return Err("it doesn't start as a holiday table does".into());
     }
-    let mut countries = 0;
+    let mut countries = HashSet::new();
+    let mut held = 0;
     for (i, line) in lines {
         let sound = !line.chars().any(|c| c.is_control() && c != '\t')
             && line.split_once('\t').is_some_and(|(a, b)| {
                 if let Some(code) = a.strip_prefix('@') {
-                    countries += 1;
-                    code.len() == 2 && code.bytes().all(|c| c.is_ascii_uppercase()) && !b.is_empty()
+                    held = 0;
+                    code.len() == 2
+                        && code.bytes().all(|c| c.is_ascii_uppercase())
+                        && countries.insert(code)
+                        && (1..=super::MAX_NAME_CHARS).contains(&b.chars().count())
                 } else {
-                    countries > 0
-                        && !a.is_empty()
-                        && b.split(' ').all(|d| {
-                            d.len() == 6
-                                && chrono::NaiveDate::parse_from_str(&format!("20{d}"), "%Y%m%d")
-                                    .is_ok()
-                        })
+                    held += b.split(' ').count();
+                    !countries.is_empty()
+                        && held <= MAX_DAYS
+                        && (1..=super::MAX_TITLE_CHARS).contains(&a.chars().count())
+                        && b.split(' ').all(day)
                 }
             });
         if !sound {
             return Err(format!("line {} isn't a country or a holiday", i + 1));
         }
     }
-    if countries < MIN_COUNTRIES {
-        return Err(format!("it has only {countries} countries"));
+    if countries.len() < MIN_COUNTRIES {
+        return Err(format!("it has only {} countries", countries.len()));
     }
     Ok(())
+}
+
+/// `261225`.
+fn day(d: &str) -> bool {
+    d.len() == 6 && chrono::NaiveDate::parse_from_str(&format!("20{d}"), "%Y%m%d").is_ok()
 }
 
 fn escape(s: &str) -> String {
@@ -289,9 +320,27 @@ mod tests {
             "<html></html>".into(),
             format!("{BUILT_IN}Day\r\nBEGIN:VEVENT\t250101\n"),
             format!("{BUILT_IN}Day\t251301\n"),
+            format!("{BUILT_IN}@PT\tPortugal\n"),
+            format!("{BUILT_IN}{}\t250101\n", "x".repeat(301)),
+            format!("{BUILT_IN}Day\t{}\n", vec!["250101"; 3_001].join(" ")),
         ] {
             std::fs::write(&path, bad).unwrap();
             assert!(Table::read(&path).is_err());
+            let kept = Table::newest(&path, Table(Cow::Borrowed(BUILT_IN)));
+            assert!(kept.0 == BUILT_IN);
         }
+        // Sound, but older; then newer.
+        for (release, used) in [("0.99", false), ("0.112", true)] {
+            let text = BUILT_IN.replacen(first, &format!("# holidays {release}, 2025-2040"), 1);
+            std::fs::write(&path, &text).unwrap();
+            let got = Table::newest(&path, Table(Cow::Borrowed(BUILT_IN)));
+            assert_eq!(got.0 == text, used);
+        }
+        // A pipe nobody writes to is refused, not waited on.
+        std::fs::remove_file(&path).unwrap();
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid C string for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(Table::read(&path).is_err());
     }
 }

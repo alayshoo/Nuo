@@ -381,7 +381,8 @@ private fun Holidays(calendars: List<Cal>, actions: CalendarActions) {
             val cal = chosen.firstOrNull { it.holidaysOf == c.code }
             CountryRow(c, busy[c.code] ?: (cal != null), enabled = c.code !in busy) { on ->
                 busy = busy + (c.code to on)
-                val done = { why: String? -> if (why != null) busy = busy - c.code; problem = why }
+                problem = null
+                val done = { why: String? -> if (why != null) { busy = busy - c.code; problem = why } }
                 if (on) actions.subscribe(HolidayScheme + c.code, c.calendar, EventTint.Holiday, done)
                 else if (cal != null) actions.remove(cal.id, done)
                 else busy = busy - c.code

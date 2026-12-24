@@ -165,7 +165,13 @@ sudo systemctl start nuo-holidays          # the first time, to see it work
 journalctl -u nuo-holidays
 ```
 
-This takes new versions of third-party code from PyPI unattended, so it runs as its own user, with the vaults and Nuo's config out of its reach. The server only reads the table it writes, checks it line by line, and falls back to the built-in one. PyPI sees the server's IP address, not which countries are shown. Calendars pick a new table up within the hour while the vaults are unlocked.
+This takes new versions of third-party code from PyPI unattended, so it runs as its own user, with the vaults, Nuo's config and the Windows drives out of its reach. To check that on this machine:
+
+```sh
+sudo systemd-run --pipe --wait -p User=nuo-holidays -p TemporaryFileSystem=/mnt:ro -p BindReadOnlyPaths=-/mnt/wsl -p 'InaccessiblePaths=-/var/lib/nuo -/run/WSL -/init' ls -la /mnt   # no c
+```
+
+The server only reads the table it writes, checks it line by line, and falls back to the built-in one. PyPI sees the server's IP address, not which countries are shown. Calendars pick a new table up within the hour while the vaults are unlocked.
 
 ### 7. Set up from the app, right away
 
