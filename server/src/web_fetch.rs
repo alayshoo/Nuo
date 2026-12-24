@@ -74,14 +74,13 @@ impl Fetcher {
         for _ in 0..=MAX_REDIRECTS {
             let addrs = self.addresses(&url).await?;
             let host = url.host_str().unwrap_or_default().to_string();
-            let mut client = reqwest::Client::builder()
+            // Never through a proxy from the environment: it would look the
+            // host up itself, and could reach what the checks keep out.
+            let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(USER_AGENT)
-                .resolve_to_addrs(&host, &addrs);
-            if self.allow_private {
-                client = client.no_proxy();
-            }
-            let client = client
+                .resolve_to_addrs(&host, &addrs)
+                .no_proxy()
                 .build()
                 .map_err(|e| FetchError::Failed(format!("can't fetch: {e}")))?;
             let mut res = client
@@ -208,11 +207,18 @@ pub fn public(ip: IpAddr) -> bool {
                 return public_v4(v4);
             }
             let s = v6.segments();
+            // IPv4-compatible (::a.b.c.d), deprecated: never public.
+            if s[..6].iter().all(|&x| x == 0) {
+                return false;
+            }
             !(v6.is_unspecified()
                 || v6.is_loopback()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
+                || (s[0] & 0xffc0) == 0xfec0 // site-local
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo, which carries a v4
+                || (s[0] == 0x0100 && s[1..4].iter().all(|&x| x == 0)) // discard
                 || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
                 || (s[0] == 0x0064 && s[1] == 0xff9b) // NAT64, which can name a private v4
                 || (s[0] == 0x2002)) // 6to4, likewise
@@ -256,6 +262,11 @@ mod tests {
             "fe80::1",
             "::ffff:192.168.1.1",
             "64:ff9b::a00:1",
+            "::127.0.0.1",
+            "::169.254.169.254",
+            "fec0::1",
+            "2001::1",
+            "100::1",
         ] {
             assert!(!public(private.parse().unwrap()), "{private}");
         }

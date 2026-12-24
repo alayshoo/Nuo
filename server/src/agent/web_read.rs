@@ -29,6 +29,14 @@ use crate::{
 /// teaser): the whole page is read instead.
 const MIN_ARTICLE_CHARS: usize = 300;
 const MAX_URL_CHARS: usize = 2_000;
+/// Elements nested deeper than this aren't parsed into a tree: the
+/// converters walk it recursively, and a hostile page nested thousands deep
+/// would overflow the stack and take the server down. Real pages stay far
+/// below it.
+const MAX_DEPTH: usize = 256;
+/// The most HTML parsed for its article: the rest of a huge page is
+/// mostly scripts and markup.
+const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
 
 pub struct WebRead {
     fetcher: Fetcher,
@@ -63,7 +71,12 @@ impl WebRead {
             || media == "application/xhtml+xml"
             || (media.is_empty() && looks_html)
         {
-            return Ok(("web".into(), html_text(&decode(page), &page.url)));
+            let (html, url) = (decode(page), page.url.clone());
+            // Seconds of work on a big page: off the async threads.
+            let text = tokio::task::spawn_blocking(move || html_text(&html, &url))
+                .await
+                .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
+            return Ok(("web".into(), text));
         }
         if media == "application/pdf"
             || page.bytes.starts_with(b"%PDF")
@@ -74,17 +87,21 @@ impl WebRead {
                     "this page is a PDF or a picture, which can't be read here".into(),
                 )
             })?;
-            let name = page
-                .url
-                .rsplit('/')
-                .next()
-                .filter(|n| n.contains('.'))
-                .unwrap_or(if media.starts_with("image/") {
-                    "page.png"
-                } else {
-                    "page.pdf"
-                })
-                .to_string();
+            // The reader goes by the name's extension: the type the site
+            // gave, not whatever the address ends in.
+            let name = match media {
+                "image/jpeg" | "image/jpg" | "image/pjpeg" => "page.jpg",
+                "image/png" => "page.png",
+                "image/gif" => "page.gif",
+                "image/webp" => "page.webp",
+                m if m.starts_with("image/") => {
+                    return Err(ToolError::Failed(format!(
+                        "{m} pictures can't be read; a PNG or JPEG can"
+                    )));
+                }
+                _ => "page.pdf",
+            }
+            .to_string();
             let file = File {
                 name,
                 bytes: page.bytes.clone(),
@@ -107,18 +124,107 @@ impl WebRead {
     }
 }
 
-/// The page as text: UTF-8 (by far the most common), or Latin-1 when it says so.
+/// The page as text, in the encoding it says: a byte-order mark, then the
+/// header's charset, then a `<meta charset>` near the top; UTF-8 if none.
 fn decode(page: &Page) -> String {
-    match page.charset.as_deref() {
-        Some("iso-8859-1" | "latin1" | "windows-1252") => {
-            page.bytes.iter().map(|&b| b as char).collect()
+    let declared = page
+        .charset
+        .as_deref()
+        .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()))
+        .or_else(|| meta_charset(&page.bytes))
+        .unwrap_or(encoding_rs::UTF_8);
+    let (text, _, _) = declared.decode(&page.bytes);
+    text.into_owned()
+}
+
+/// The charset a page's `<meta>` gives, in its first 2 KB.
+fn meta_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
+    let at = head.find("charset=")? + "charset=".len();
+    let label: String = head[at..]
+        .trim_start_matches(['"', '\''])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    encoding_rs::Encoding::for_label(label.as_bytes())
+}
+
+/// How deep the page's elements nest, as a parser would build them, near
+/// enough: tags that close themselves or are closed by the next one don't
+/// count.
+fn depth(html: &str) -> usize {
+    const FLAT: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr", "p", "li", "dt", "dd", "option", "tr", "td", "th", "!doctype",
+    ];
+    let (mut now, mut most) = (0usize, 0usize);
+    let mut rest = html;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        if rest.starts_with("!--") {
+            rest = rest.find("-->").map_or("", |e| &rest[e + 3..]);
+            continue;
         }
-        _ => String::from_utf8_lossy(&page.bytes).into_owned(),
+        let closing = rest.starts_with('/');
+        let name: String = rest
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '!')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let end = rest.find('>').unwrap_or(rest.len());
+        let self_closed = rest[..end].ends_with('/');
+        if name.is_empty() || FLAT.contains(&name.as_str()) || self_closed {
+            continue;
+        }
+        if closing {
+            now = now.saturating_sub(1);
+        } else {
+            now += 1;
+            most = most.max(now);
+        }
     }
+    most
+}
+
+/// The text of a page too deep to parse: what's between its tags, without
+/// scripts and styles, read in one pass.
+fn bare_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let lower = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
+        let skip_to = if lower.starts_with("<script") {
+            Some("</script")
+        } else if lower.starts_with("<style") {
+            Some("</style")
+        } else {
+            None
+        };
+        if let Some(close) = skip_to {
+            let lower_rest = rest.to_ascii_lowercase();
+            rest = lower_rest.find(close).map_or("", |e| &rest[e..]);
+        }
+        rest = rest.find('>').map_or("", |e| &rest[e + 1..]);
+        out.push(' ');
+    }
+    out.push_str(rest);
+    let words: Vec<&str> = out.split_whitespace().collect();
+    words.join(" ")
 }
 
 /// An HTML page's main text, as Markdown.
 pub fn html_text(html: &str, url: &str) -> String {
+    let mut cut = html.len().min(MAX_HTML_BYTES);
+    while !html.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let html = &html[..cut];
+    if depth(html) > MAX_DEPTH {
+        return bare_text(html);
+    }
     let markdown = |html: &str| {
         htmd::HtmlToMarkdown::builder()
             .skip_tags(vec![
@@ -173,6 +279,8 @@ struct Args {
     url: String,
     #[serde(default, deserialize_with = "lenient::opt_int")]
     offset: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    refresh: Option<bool>,
 }
 
 impl Tool for WebRead {
@@ -185,7 +293,9 @@ impl Tool for WebRead {
             "Read a web page and get back its text: a link the person sent, or a source a search \
              returned. Articles come back without menus and footers; PDFs and pictures at a link are \
              read too. Long pages come back {PAGE_CHARS} characters at a time: call again with \
-             `offset` set to `next_offset` for the rest. Read a page before answering about it, \
+             `offset` set to `next_offset` for the rest. A page read earlier in this conversation \
+             comes back as it was then; set `refresh` to fetch it again when it may have changed \
+             (prices, news). Read a page before answering about it, \
              rather than guessing from its address. Only public pages can be read; a page that \
              needs signing in, or that builds itself with scripts, may come back empty."
         )
@@ -202,6 +312,10 @@ impl Tool for WebRead {
                 "offset": {
                     "type": "integer",
                     "description": "Where to start in the page's text, in characters: `next_offset` from the previous call. 0 or left out for the start."
+                },
+                "refresh": {
+                    "type": "boolean",
+                    "description": "Fetch the page again rather than use what was read earlier in this conversation."
                 }
             },
             "required": ["url"],
@@ -215,7 +329,11 @@ impl Tool for WebRead {
         args: Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let Args { url, offset } = parse_args(args)?;
+            let Args {
+                url,
+                offset,
+                refresh,
+            } = parse_args(args)?;
             let url = url.trim().to_string();
             if url.is_empty() || url.chars().count() > MAX_URL_CHARS {
                 return Err(ToolError::InvalidArguments(format!(
@@ -233,8 +351,13 @@ impl Tool for WebRead {
             };
             // Kept by its address, so paging on doesn't fetch it again.
             let key = digest(format!("web:{url}").as_bytes());
-            let (how, text) = match ctx.file_texts.get(&key) {
-                Some(known) => known.clone(),
+            let known = ctx
+                .file_texts
+                .get(&key)
+                .filter(|_| !refresh.unwrap_or(false))
+                .cloned();
+            let (how, text) = match known {
+                Some(known) => known,
                 None => {
                     let page = self.fetcher.fetch(&url).await.map_err(|e| match e {
                         FetchError::Refused(why) => {
@@ -329,7 +452,29 @@ mod tests {
                 "/blob",
                 get(|| async { ([(header::CONTENT_TYPE, "application/zip")], vec![0u8, 1, 2]) }),
             )
-            .route("/gone", get(|| async { axum::http::StatusCode::NOT_FOUND }));
+            .route("/gone", get(|| async { axum::http::StatusCode::NOT_FOUND }))
+            .route(
+                "/euro",
+                get(|| async {
+                    // "Price: 5 €" in windows-1252, said only in the page.
+                    let mut b =
+                        b"<html><head><meta charset=\"windows-1252\"></head><body><p>Price: 5 "
+                            .to_vec();
+                    b.push(0x80);
+                    b.extend_from_slice(b"</p></body></html>");
+                    ([(header::CONTENT_TYPE, "text/html")], b)
+                }),
+            )
+            .route(
+                "/clock",
+                get(|| async {
+                    let ns = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos();
+                    ([(header::CONTENT_TYPE, "text/plain")], format!("now {ns}"))
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -375,6 +520,59 @@ mod tests {
             .await
             .unwrap();
         assert!(!second["text"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_page_nested_too_deep_is_read_without_a_tree() {
+        // Deep enough to overflow a recursive walk: read flat instead.
+        let html = format!(
+            "<html><body>{}hello deep{}</body></html>",
+            "<b><i>".repeat(5_000),
+            "</i></b>".repeat(5_000)
+        );
+        assert!(depth(&html) > MAX_DEPTH);
+        assert_eq!(html_text(&html, "https://example.com/"), "hello deep");
+        // Just under the limit: parsed and converted, on a test thread's small stack.
+        let near = format!(
+            "<html><body>{}near the limit{}</body></html>",
+            "<b><i>".repeat(MAX_DEPTH / 2 - 4),
+            "</i></b>".repeat(MAX_DEPTH / 2 - 4)
+        );
+        assert!(depth(&near) <= MAX_DEPTH);
+        assert!(html_text(&near, "https://example.com/").contains("near the limit"));
+        // Unclosed flat tags (paragraphs, list items) don't count.
+        let flat = format!(
+            "<html><body><ul>{}</ul></body></html>",
+            "<li>item".repeat(2_000)
+        );
+        assert!(depth(&flat) < 10);
+        let scripted =
+            "<html><body><script>if (a<b) {}</script><style>p{}</style>text</body></html>";
+        assert_eq!(bare_text(scripted), "text");
+    }
+
+    #[tokio::test]
+    async fn a_page_in_another_encoding_and_a_fresh_read() {
+        let base = serve().await;
+        let mut c = ctx();
+        let t = tool();
+        let out = t
+            .call(&mut c, json!({"url": format!("{base}/euro")}))
+            .await
+            .unwrap();
+        assert!(
+            out["text"].as_str().unwrap().contains("Price: 5 €"),
+            "{out}"
+        );
+        let url = format!("{base}/clock");
+        let first = t.call(&mut c, json!({"url": url})).await.unwrap();
+        let again = t.call(&mut c, json!({"url": url})).await.unwrap();
+        assert_eq!(first["text"], again["text"], "kept");
+        let fresh = t
+            .call(&mut c, json!({"url": url, "refresh": true}))
+            .await
+            .unwrap();
+        assert_ne!(first["text"], fresh["text"], "fetched again");
     }
 
     #[tokio::test]
