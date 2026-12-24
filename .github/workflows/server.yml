@@ -30,10 +30,12 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to commits, as the binary built here may be the one installed (docs/05).
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
       # The Python sandbox tests need bubblewrap, and Ubuntu 24.04 blocks the
@@ -49,7 +51,7 @@ jobs:
         env:
           NUO_REQUIRE_SANDBOX: "1"
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nuo-server-linux-x86_64
           path: server/target/release/nuo-server

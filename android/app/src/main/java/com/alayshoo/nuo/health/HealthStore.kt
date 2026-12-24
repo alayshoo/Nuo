@@ -1,12 +1,19 @@
 package com.alayshoo.nuo.health
 
-import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import com.alayshoo.nuo.server.Seal
+import java.io.File
 import java.time.LocalDate
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /** A row the server should no longer have: read again and found gone from Health Connect. */
 data class GoneRow(val kind: String, val key: String, val date: LocalDate)
@@ -60,28 +67,42 @@ interface HealthStore {
     fun meta(key: String): String?
 }
 
-/** A store in memory: for the screenshots, demos and tests. */
+/** Which thing in a store: a row or a row gone, by kind and key, or a read's progress, by its key alone. */
+internal data class ItemId(val type: String, val kind: String, val key: String)
+
+/** A store in memory: for the screenshots, demos and tests, and what [SealedHealthStore] works on while the app is open. */
 class MemoryHealthStore : HealthStore {
-    private class Kept(val row: BackupRow, var sent: String?)
+    /** A row, and the digest the server last took it as. */
+    private class Kept(val row: BackupRow, val sent: String?)
     private val rows = sortedMapOf<Pair<String, String>, Kept>(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
     private val gone = linkedMapOf<Pair<String, String>, GoneRow>()
     private val meta = mutableMapOf<String, String>()
+    /** What changed since [changes] was last asked. */
+    private val touched = linkedSetOf<ItemId>()
+
+    private fun put(k: Pair<String, String>, v: Kept) { rows[k] = v; touched += ItemId(Row, k.first, k.second) }
+    private fun putGone(k: Pair<String, String>, date: LocalDate) { gone[k] = GoneRow(k.first, k.second, date); touched += ItemId(Gone, k.first, k.second) }
+    private fun dropGone(k: Pair<String, String>) { if (gone.remove(k) != null) touched += ItemId(Gone, k.first, k.second) }
 
     @Synchronized override fun write(w: StoreWrite) {
         w.rows.forEach { r ->
             val k = r.kind to r.key
-            rows[k] = Kept(r, rows[k]?.sent)
-            gone.remove(k)
+            put(k, Kept(r, rows[k]?.sent))
+            dropGone(k)
         }
         val written = w.rows.mapTo(HashSet()) { it.kind to it.key } + w.keep
         w.cleared.forEach { c ->
-            rows.entries.filter { (k, v) -> k.first in c.kinds && k !in written && !v.row.date.isBefore(c.from) && !v.row.date.isAfter(c.to) }.forEach { (k, v) ->
+            rows.entries.filter { (k, v) -> k.first in c.kinds && k !in written && !v.row.date.isBefore(c.from) && !v.row.date.isAfter(c.to) }.map { it.key to it.value.row.date }.forEach { (k, date) ->
                 rows.remove(k)
+                touched += ItemId(Row, k.first, k.second)
                 // Even if it was never sent: its first upload may be on its way.
-                gone[k] = GoneRow(k.first, k.second, v.row.date)
+                putGone(k, date)
             }
         }
-        w.meta.forEach { (k, v) -> if (v == null) meta.remove(k) else meta[k] = v }
+        w.meta.forEach { (k, v) ->
+            if (v == null) meta.remove(k) else meta[k] = v
+            touched += ItemId(Meta, "", k)
+        }
     }
 
     @Synchronized override fun rows(from: LocalDate, to: LocalDate) =
@@ -102,13 +123,13 @@ class MemoryHealthStore : HealthStore {
     }
 
     @Synchronized override fun sent(rows: List<BackupRow>) {
-        rows.forEach { r -> this.rows[r.kind to r.key]?.takeIf { it.row.digest == r.digest }?.sent = r.digest }
+        rows.forEach { r -> this.rows[r.kind to r.key]?.takeIf { it.row.digest == r.digest }?.let { put(r.kind to r.key, Kept(it.row, r.digest)) } }
     }
 
     @Synchronized override fun serverHas(from: LocalDate, to: LocalDate, kinds: Map<String, Map<String, String>>) {
-        rows.forEach { (k, v) ->
-            if (v.sent != null && !v.row.date.isBefore(from) && !v.row.date.isAfter(to) && kinds[k.first]?.get(k.second) != v.sent) v.sent = null
-        }
+        rows.entries.filter { (k, v) ->
+            v.sent != null && !v.row.date.isBefore(from) && !v.row.date.isAfter(to) && kinds[k.first]?.get(k.second) != v.sent
+        }.map { it.key to it.value.row }.forEach { (k, row) -> put(k, Kept(row, null)) }
     }
 
     @Synchronized override fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate?) {
@@ -116,176 +137,191 @@ class MemoryHealthStore : HealthStore {
         rows.forEach { r ->
             val k = r.kind to r.key
             val mine = this.rows[k]
-            if (mine == null && k !in gone) this.rows[k] = Kept(r, r.digest)
+            if (mine == null && k !in gone) put(k, Kept(r, r.digest))
             // A cycle day this phone couldn't read whole and hasn't sent yet: what the server knows is added.
             else if (mine != null && mine.sent == null && r.kind == HealthBackup.Cycle && r.date.isBefore(reach)) {
-                this.rows[k] = Kept(BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(mine.row.data, r.data)), null)
+                put(k, Kept(BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(mine.row.data, r.data)), null))
             }
         }
     }
 
     @Synchronized override fun gone(limit: Int) = gone.values.take(limit)
 
-    @Synchronized override fun forgotten(rows: List<GoneRow>) { rows.forEach { gone.remove(it.kind to it.key) } }
+    @Synchronized override fun forgotten(rows: List<GoneRow>) { rows.forEach { dropGone(it.kind to it.key) } }
 
     @Synchronized override fun counts(from: LocalDate, to: LocalDate): Map<String, KindCount> =
         rows.values.filter { !it.row.date.isBefore(from) && !it.row.date.isAfter(to) }.groupBy { it.row.kind }
             .mapValues { (_, v) -> KindCount(v.size, v.count { it.sent == it.row.digest || !HealthBackup.fits(it.row) }) }
 
+    // Only what the server has (or never will): an older day is out of Health Connect's reach, so the phone's copy is the last.
     @Synchronized override fun prune(before: LocalDate) {
-        rows.entries.removeIf { (_, v) -> v.row.date.isBefore(before) && (v.sent == v.row.digest || !HealthBackup.fits(v.row)) }
+        rows.entries.filter { (_, v) -> v.row.date.isBefore(before) && (v.sent == v.row.digest || !HealthBackup.fits(v.row)) }.map { it.key }.forEach { k ->
+            rows.remove(k)
+            touched += ItemId(Row, k.first, k.second)
+        }
     }
 
     @Synchronized override fun meta(key: String) = meta[key]
+
+    /** What changed since this was last asked, as it is now; null for what went. */
+    @Synchronized internal fun changes(): Map<ItemId, JsonObject?> = touched.associateWith { id ->
+        when (id.type) {
+            Row -> rows[id.kind to id.key]?.let { k ->
+                buildJsonObject { named(id); put("date", k.row.date.toString()); put("data", k.row.data); k.sent?.let { put("sent", it) } }
+            }
+            Gone -> gone[id.kind to id.key]?.let { buildJsonObject { named(id); put("date", it.date.toString()) } }
+            else -> meta[id.key]?.let { buildJsonObject { named(id); put("value", it) } }
+        }
+    }.also { touched.clear() }
+
+    private fun JsonObjectBuilder.named(id: ItemId) { put("type", id.type); put("kind", id.kind); put("key", id.key) }
+
+    /** Takes back one of [changes]. */
+    @Synchronized internal fun restore(o: JsonObject) {
+        fun text(k: String) = o.getValue(k).jsonPrimitive.content
+        val k = text("kind") to text("key")
+        when (text("type")) {
+            Row -> rows[k] = Kept(BackupRow(k.first, k.second, LocalDate.parse(text("date")), o.getValue("data").jsonObject), o["sent"]?.jsonPrimitive?.content)
+            Gone -> gone[k] = GoneRow(k.first, k.second, LocalDate.parse(text("date")))
+            Meta -> meta[k.second] = text("value")
+        }
+    }
+
+    /** Everything counts as changed, to be written whole. */
+    @Synchronized internal fun touchAll() {
+        rows.keys.forEach { touched += ItemId(Row, it.first, it.second) }
+        gone.keys.forEach { touched += ItemId(Gone, it.first, it.second) }
+        meta.keys.forEach { touched += ItemId(Meta, "", it) }
+    }
+
+    internal companion object {
+        const val Row = "row"
+        const val Gone = "gone"
+        const val Meta = "meta"
+    }
 }
 
 /**
- * The store in a database of the app's own, which Android never backs up or carries to another
- * phone: Health Connect stays on this phone, and so does what Nuo read from it.
+ * The store kept on the phone: Health Connect stays on this phone, and so does what Nuo read from
+ * it. Each row is sealed under a key of its own from the master key (see [Seal]), as every copy the
+ * phone keeps is, so files taken off the phone don't say even which kinds or days there are. The
+ * whole of it is opened into memory at first use, and each change is written through at once.
+ * Made on another server's master key it can't be read: it starts empty, and the year is read again.
  */
-class SqliteHealthStore(context: Context) : HealthStore {
-    private val helper = object : SQLiteOpenHelper(context, "health.db", null, 1) {
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL(
-                """CREATE TABLE row (
-                    kind TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL,
-                    data TEXT NOT NULL, digest TEXT NOT NULL,
-                    sent TEXT,
-                    PRIMARY KEY (kind, key))""",
-            )
-            db.execSQL("CREATE INDEX row_date ON row (date)")
-            db.execSQL("CREATE TABLE gone (kind TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (kind, key))")
-            db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+class SealedHealthStore(private val context: Context, masterKey: ByteArray) : HealthStore {
+    private val seal = Seal("nuo health store v1").under(masterKey)
+    /** Names the rows without saying what they are. */
+    private val names = Mac.getInstance("HmacSHA256").apply {
+        init(SecretKeySpec(masterKey, "HmacSHA256"))
+        val key = doFinal("nuo health store names v1".toByteArray())
+        init(SecretKeySpec(key, "HmacSHA256"))
+        key.fill(0)
     }
-    private val db: SQLiteDatabase by lazy { helper.writableDatabase }
 
-    private fun <T> tx(block: SQLiteDatabase.() -> T): T = synchronized(this) {
+    private val db: SQLiteDatabase by lazy {
+        SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, FileName), null).apply {
+            execSQL("CREATE TABLE IF NOT EXISTS item (name BLOB PRIMARY KEY, sealed BLOB NOT NULL)")
+        }
+    }
+
+    /** What the file holds, once read. */
+    private var memory: MemoryHealthStore? = null
+
+    private fun <T> use(block: MemoryHealthStore.() -> T): T = synchronized(this) {
+        val m = memory ?: load().also { memory = it }
+        try {
+            m.block().also { save(m.changes()) }
+        } catch (e: Throwable) {
+            // Not written: read again from what was, so a later write can't say this one landed.
+            memory = null
+            throw e
+        }
+    }
+
+    private fun name(id: ItemId): ByteArray = names.doFinal(listOf(id.type, id.kind, id.key).joinToString("\u0000").toByteArray())
+
+    private fun save(changes: Map<ItemId, JsonObject?>) {
+        if (changes.isEmpty()) return
         db.beginTransaction()
-        try { db.block().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
-    }
-
-    override fun write(w: StoreWrite) = tx {
-        w.rows.forEach { r ->
-            // Not an upsert: older Androids' SQLite doesn't have one. What the server took stays as it was.
-            execSQL("UPDATE row SET date = ?, data = ?, digest = ? WHERE kind = ? AND key = ?", arrayOf(r.date.toString(), r.text, r.digest, r.kind, r.key))
-            execSQL("INSERT OR IGNORE INTO row (kind, key, date, data, digest) VALUES (?, ?, ?, ?, ?)", arrayOf(r.kind, r.key, r.date.toString(), r.text, r.digest))
-            delete("gone", "kind = ? AND key = ?", arrayOf(r.kind, r.key))
-        }
-        val written = w.rows.mapTo(HashSet()) { it.kind to it.key } + w.keep
-        w.cleared.forEach { c ->
-            c.kinds.forEach { kind ->
-                val stale = mutableListOf<Pair<String, String>>()
-                query("row", arrayOf("key", "date"), "kind = ? AND date >= ? AND date <= ?", arrayOf(kind, c.from.toString(), c.to.toString()), null, null, null).use { q ->
-                    while (q.moveToNext()) if ((kind to q.getString(0)) !in written) stale += q.getString(0) to q.getString(1)
-                }
-                stale.forEach { (key, date) ->
-                    delete("row", "kind = ? AND key = ?", arrayOf(kind, key))
-                    // Even if it was never sent: its first upload may be on its way.
-                    insertWithOnConflict("gone", null, ContentValues().apply { put("kind", kind); put("key", key); put("date", date) }, SQLiteDatabase.CONFLICT_REPLACE)
-                }
+        try {
+            changes.forEach { (id, o) ->
+                if (o == null) db.execSQL("DELETE FROM item WHERE name = ?", arrayOf(name(id)))
+                else db.execSQL("INSERT OR REPLACE INTO item (name, sealed) VALUES (?, ?)", arrayOf(name(id), seal.seal(o.toString().toByteArray())))
             }
-        }
-        w.meta.forEach { (k, v) ->
-            if (v == null) delete("meta", "key = ?", arrayOf(k))
-            else insertWithOnConflict("meta", null, ContentValues().apply { put("key", k); put("value", v) }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
-    private fun row(kind: String, key: String, date: String, data: String): BackupRow? =
-        runCatching { BackupRow(kind, key, LocalDate.parse(date), Json.parseToJsonElement(data).jsonObject) }.getOrNull()
-
-    override fun rows(from: LocalDate, to: LocalDate): List<BackupRow> = tx {
-        val out = mutableListOf<BackupRow>()
-        query("row", arrayOf("kind", "key", "date", "data"), "date >= ? AND date <= ?", arrayOf(from.toString(), to.toString()), null, null, "date").use { q ->
-            while (q.moveToNext()) row(q.getString(0), q.getString(1), q.getString(2), q.getString(3))?.let { out += it }
-        }
-        out
-    }
-
-    override fun isEmpty(): Boolean = tx { query("row", arrayOf("kind"), null, null, null, null, null, "1").use { it.count == 0 } }
-
-    override fun unsent(limit: Int, bytes: Int): List<BackupRow> = tx {
-        val out = mutableListOf<BackupRow>()
-        var size = 0
-        query("row", arrayOf("kind", "key", "date", "data"), "sent IS NULL OR sent != digest", null, null, null, "date").use { q ->
+    private fun load(): MemoryHealthStore {
+        val m = MemoryHealthStore()
+        db.query("item", arrayOf("sealed"), null, null, null, null, null).use { q ->
             while (q.moveToNext()) {
-                val r = row(q.getString(0), q.getString(1), q.getString(2), q.getString(3)) ?: continue
-                if (!HealthBackup.fits(r)) continue
-                if (out.isNotEmpty() && (out.size >= limit || size + r.size > bytes)) break
-                out += r
-                size += r.size
+                val plain = seal.open(q.getBlob(0)) ?: continue
+                runCatching { m.restore(Json.parseToJsonElement(plain.decodeToString()).jsonObject) }
             }
         }
-        out
-    }
-
-    override fun sent(rows: List<BackupRow>) = tx {
-        rows.forEach { r -> execSQL("UPDATE row SET sent = digest WHERE kind = ? AND key = ? AND digest = ?", arrayOf(r.kind, r.key, r.digest)) }
-    }
-
-    override fun serverHas(from: LocalDate, to: LocalDate, kinds: Map<String, Map<String, String>>) = tx {
-        val lost = mutableListOf<Pair<String, String>>()
-        query("row", arrayOf("kind", "key", "sent"), "sent IS NOT NULL AND date >= ? AND date <= ?", arrayOf(from.toString(), to.toString()), null, null, null).use { q ->
-            while (q.moveToNext()) if (kinds[q.getString(0)]?.get(q.getString(1)) != q.getString(2)) lost += q.getString(0) to q.getString(1)
+        if (m.meta(Ours) == null) {
+            // Never used, or another master key's.
+            val fresh = MemoryHealthStore()
+            fresh.write(StoreWrite(meta = mapOf(Ours to "true")))
+            db.execSQL("DELETE FROM item")
+            // An older Nuo kept all this unsealed: taken over in one go, and then deleted.
+            val old = context.getDatabasePath(OldName)
+            if (old.exists()) takeOver(old, fresh)
+            save(fresh.changes())
+            SQLiteDatabase.deleteDatabase(old)
+            return fresh
         }
-        lost.forEach { (kind, key) -> execSQL("UPDATE row SET sent = NULL WHERE kind = ? AND key = ?", arrayOf(kind, key)) }
+        // Taken over already, but Nuo was stopped before it could delete it.
+        SQLiteDatabase.deleteDatabase(context.getDatabasePath(OldName))
+        return m
     }
 
-    override fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate?) = tx {
-        rows.forEach { r ->
-            // Not one this phone found gone and has yet to tell the server about.
-            execSQL(
-                "INSERT OR IGNORE INTO row (kind, key, date, data, digest, sent) " +
-                    "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM gone WHERE kind = ? AND key = ?)",
-                arrayOf(r.kind, r.key, r.date.toString(), r.text, r.digest, r.digest, r.kind, r.key),
-            )
+    private fun takeOver(old: File, into: MemoryHealthStore) {
+        SQLiteDatabase.openDatabase(old.path, null, SQLiteDatabase.OPEN_READWRITE).use { from ->
+            val tables = from.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { q -> buildSet { while (q.moveToNext()) add(q.getString(0)) } }
+            fun each(table: String, vararg columns: String, take: (List<String?>) -> JsonObject) {
+                if (table !in tables) return
+                from.query(table, columns, null, null, null, null, null).use { q ->
+                    while (q.moveToNext()) runCatching { into.restore(take(columns.indices.map(q::getString))) }
+                }
+            }
+            each("row", "kind", "key", "date", "data", "sent") { (kind, key, date, data, sent) ->
+                buildJsonObject {
+                    put("type", MemoryHealthStore.Row); put("kind", kind); put("key", key); put("date", date)
+                    put("data", Json.parseToJsonElement(data!!)); sent?.let { put("sent", it) }
+                }
+            }
+            each("gone", "kind", "key", "date") { (kind, key, date) ->
+                buildJsonObject { put("type", MemoryHealthStore.Gone); put("kind", kind); put("key", key); put("date", date) }
+            }
+            each("meta", "key", "value") { (key, value) ->
+                buildJsonObject { put("type", MemoryHealthStore.Meta); put("kind", ""); put("key", key); put("value", value) }
+            }
         }
-        // A cycle day this phone couldn't read whole and hasn't sent yet: what the server knows is added.
-        val reach = mergeBefore ?: return@tx
-        rows.filter { it.kind == HealthBackup.Cycle && it.date.isBefore(reach) }.forEach { r ->
-            val mine = query("row", arrayOf("data"), "kind = ? AND key = ? AND sent IS NULL", arrayOf(r.kind, r.key), null, null, null).use { q ->
-                if (q.moveToFirst()) q.getString(0) else null
-            } ?: return@forEach
-            val merged = BackupRow(r.kind, r.key, r.date, HealthBackup.mergeCycle(kotlinx.serialization.json.Json.parseToJsonElement(mine).jsonObject, r.data))
-            execSQL("UPDATE row SET data = ?, digest = ? WHERE kind = ? AND key = ?", arrayOf(merged.text, merged.digest, r.kind, r.key))
-        }
+        into.touchAll()
     }
 
-    override fun gone(limit: Int): List<GoneRow> = tx {
-        val out = mutableListOf<GoneRow>()
-        query("gone", arrayOf("kind", "key", "date"), null, null, null, null, null, limit.toString()).use { q ->
-            while (q.moveToNext()) runCatching { out += GoneRow(q.getString(0), q.getString(1), LocalDate.parse(q.getString(2))) }
-        }
-        out
-    }
+    override fun write(w: StoreWrite) = use { write(w) }
+    override fun rows(from: LocalDate, to: LocalDate) = use { rows(from, to) }
+    override fun isEmpty() = use { isEmpty() }
+    override fun unsent(limit: Int, bytes: Int) = use { unsent(limit, bytes) }
+    override fun sent(rows: List<BackupRow>) = use { sent(rows) }
+    override fun serverHas(from: LocalDate, to: LocalDate, kinds: Map<String, Map<String, String>>) = use { serverHas(from, to, kinds) }
+    override fun pulled(rows: List<BackupRow>, mergeBefore: LocalDate?) = use { pulled(rows, mergeBefore) }
+    override fun gone(limit: Int) = use { gone(limit) }
+    override fun forgotten(rows: List<GoneRow>) = use { forgotten(rows) }
+    override fun counts(from: LocalDate, to: LocalDate) = use { counts(from, to) }
+    override fun prune(before: LocalDate) = use { prune(before) }
+    override fun meta(key: String) = use { meta(key) }
 
-    override fun forgotten(rows: List<GoneRow>) = tx { rows.forEach { delete("gone", "kind = ? AND key = ?", arrayOf(it.kind, it.key)) } }
-
-    override fun counts(from: LocalDate, to: LocalDate): Map<String, KindCount> = tx {
-        val out = mutableMapOf<String, KindCount>()
-        rawQuery(
-            // A row too big for the server never goes: it counts as done, not as waiting forever.
-            "SELECT kind, COUNT(*), SUM((sent IS NOT NULL AND sent = digest) OR length(CAST(data AS BLOB)) > CAST(? AS INTEGER)) FROM row WHERE date >= ? AND date <= ? GROUP BY kind",
-            arrayOf((HealthBackup.MaxData - 1024).toString(), from.toString(), to.toString()),
-        ).use { q -> while (q.moveToNext()) out[q.getString(0)] = KindCount(q.getInt(1), q.getInt(2)) }
-        out
-    }
-
-    // Only what the server has (or never will): an older day is out of Health Connect's reach, so the phone's copy is the last.
-    override fun prune(before: LocalDate) = tx {
-        delete(
-            "row",
-            "date < ? AND ((sent IS NOT NULL AND sent = digest) OR length(CAST(data AS BLOB)) > CAST(? AS INTEGER))",
-            arrayOf(before.toString(), (HealthBackup.MaxData - 1024).toString()),
-        )
-        Unit
-    }
-
-    override fun meta(key: String): String? = tx {
-        query("meta", arrayOf("value"), "key = ?", arrayOf(key), null, null, null).use { if (it.moveToFirst()) it.getString(0) else null }
+    companion object {
+        const val FileName = "health.sealed"
+        /** The unsealed database of Nuos before this. */
+        const val OldName = "health.db"
+        /** Always there once the store has been used: without it, what's in the file is another master key's. */
+        private const val Ours = "sealed"
     }
 }
-

@@ -1,7 +1,9 @@
 package com.alayshoo.nuo.health
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import java.time.LocalDate
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -24,7 +26,97 @@ class HealthStoreTest {
     @Test
     fun theDatabaseAgreesWithMemory() {
         story(MemoryHealthStore())
-        story(SqliteHealthStore(ApplicationProvider.getApplicationContext()))
+        story(open())
+    }
+
+    private val app = ApplicationProvider.getApplicationContext<android.content.Context>()
+    private fun open(key: Int = 1) = SealedHealthStore(app, ByteArray(32) { key.toByte() })
+    private val file get() = File(app.noBackupFilesDir, SealedHealthStore.FileName)
+    private val old get() = app.getDatabasePath(SealedHealthStore.OldName)
+
+    /** Everything a store holds, to compare two by. */
+    private fun all(s: HealthStore) = listOf(
+        s.rows(LocalDate.MIN, LocalDate.MAX).map { it.kind + it.key + it.digest }.toSet(),
+        s.unsent(1000, 1 shl 20).map { it.kind + it.key }.toSet(), s.gone(1000).toSet(), s.meta("cursor.steps"),
+    )
+
+    /** A row sent, one waiting, one gone and a read's progress. */
+    private fun fill(s: HealthStore) {
+        s.write(StoreWrite(listOf(row("steps", today, 1234.0), row("weight", today, 70.5), row("cycle", today, 1.0)), meta = mapOf("cursor.steps" to "2026-12-01")))
+        s.sent(listOf(row("steps", today, 1234.0)))
+        s.write(StoreWrite(emptyList(), listOf(Cleared(setOf("cycle"), today, today))))
+    }
+
+    @Test
+    fun whatIsKeptIsThereNextTime() {
+        val first = open().also(::fill)
+        assertEquals(all(first), all(open()))
+        assertEquals(listOf("weight"), open().unsent(10, 1 shl 20).map { it.kind })
+    }
+
+    @Test
+    fun theFileSaysNothing() {
+        fill(open())
+        val text = file.readBytes().toString(Charsets.ISO_8859_1)
+        for (word in listOf("steps", "weight", "cycle", "1234", "70.5", "2026-12", row("steps", today, 1234.0).digest)) assertFalse(word, word in text)
+    }
+
+    @Test
+    fun anotherMasterKeyStartsAfresh() {
+        fill(open())
+        val other = open(key = 2)
+        assertTrue(other.isEmpty())
+        assertNull(other.meta("cursor.steps"))
+        fill(other)
+        assertEquals(all(other), all(open(key = 2)))
+    }
+
+    /** The database as Nuo kept it before it was sealed. */
+    private fun unsealed() {
+        old.parentFile!!.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(old, null).use { db ->
+            db.execSQL("CREATE TABLE row (kind TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, sent TEXT, PRIMARY KEY (kind, key))")
+            db.execSQL("CREATE TABLE gone (kind TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (kind, key))")
+            db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            for ((r, sent) in listOf(row("steps", today, 1234.0) to true, row("weight", today, 70.5) to false)) {
+                db.execSQL("INSERT INTO row VALUES (?, ?, ?, ?, ?, ?)", arrayOf(r.kind, r.key, r.date.toString(), r.text, r.digest, r.digest.takeIf { sent }))
+            }
+            db.execSQL("INSERT INTO gone VALUES ('cycle', '$today', '$today')")
+            db.execSQL("INSERT INTO meta VALUES ('cursor.steps', '2026-12-01')")
+        }
+    }
+
+    @Test
+    fun anUnsealedDatabaseIsTakenOverAndDeleted() {
+        unsealed()
+        val same = MemoryHealthStore().also(::fill)
+        assertEquals(all(same), all(open()))
+        assertFalse(old.exists())
+        assertEquals(all(same), all(open()))
+    }
+
+    @Test
+    fun oneAlreadyTakenOverOnlyGoes() {
+        val store = open().also(::fill)
+        store.write(StoreWrite(listOf(row("steps", today, 9.0))))
+        // As when Nuo was stopped just before deleting it: what it holds is older.
+        unsealed()
+        assertEquals(all(store), all(open()))
+        assertFalse(old.exists())
+    }
+
+    @Test
+    fun aWriteThatFailsIsNotTakenAsKept() {
+        val store = open().also(::fill)
+        val before = all(store)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END")
+            assertTrue(runCatching { store.write(StoreWrite(listOf(row("steps", today, 9.0)), meta = mapOf("cursor.steps" to "2026-11-01"))) }.isFailure)
+            db.execSQL("DROP TRIGGER full")
+        }
+        assertEquals(before, all(store))
+        store.write(StoreWrite(listOf(row("steps", today, 9.0))))
+        assertEquals(all(store), all(open()))
     }
 
     private fun story(store: HealthStore) {

@@ -49,7 +49,6 @@ import com.alayshoo.nuo.ui.components.NuoIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /*
  * Files Nuo made: a picture shown as itself, anything else as its name (a
@@ -168,22 +167,7 @@ private fun Header(file: ChatFile, actions: FileActions, subtitle: String, icon:
 internal fun isTable(file: ChatFile) =
     file.mediaType == "text/csv" || file.mediaType == "text/comma-separated-values" || file.name.endsWith(".csv", ignoreCase = true)
 
-/**
- * A copy of [bytes] in the folder other apps may be handed, under the
- * file's own name. Older copies go as a new one comes in, so a file shared
- * once doesn't stay on the phone.
- */
-private suspend fun shared(context: Context, file: ChatFile, bytes: ByteArray): Uri = withContext(Dispatchers.IO) {
-    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-    val now = System.currentTimeMillis()
-    dir.listFiles()?.filter { now - it.lastModified() > 10 * 60_000 }?.forEach { it.deleteRecursively() }
-    // Its own folder per copy, so the name stays the file's and two of the same name don't meet.
-    val safe = file.name.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
-        .takeUnless { it.isBlank() || it.all { c -> c == '.' } } ?: "file"
-    val out = File(File(dir, "${file.id}-$now").apply { mkdirs() }, safe)
-    out.writeBytes(bytes)
-    androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", out)
-}
+private suspend fun shared(context: Context, file: ChatFile, bytes: ByteArray): Uri = withContext(Dispatchers.IO) { SharedFiles.put(context, file, bytes) }
 
 private suspend fun open(context: Context, file: ChatFile, bytes: ByteArray) {
     val uri = shared(context, file, bytes)
