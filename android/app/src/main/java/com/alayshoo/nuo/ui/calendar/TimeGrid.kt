@@ -117,30 +117,35 @@ internal fun TimeGridView(
     val scope = rememberCoroutineScope()
     // The three-day view counts its page from the left edge, so the first day shown is the one it settles on.
     val first by remember { androidx.compose.runtime.derivedStateOf { if (days == 3) pager.firstVisiblePage() else pager.currentPage } }
-    // What was there when this view opened has been followed already.
-    val followed = remember { follow }
-    LaunchedEffect(first) {
+    // The day last asked for since it opened: a saved event's, or today after the button.
+    var wanted by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    LaunchedEffect(first, wanted) {
         val s = start(first)
         fun inside(d: LocalDate) = d >= s && d < s.plusDays(days.toLong())
         // On the page it opened on, the day it was asked for stays the focus, so going back to another view returns there.
-        // The same goes for the day of an event saved since.
-        val saved = follow?.takeIf { it !== followed }?.first
-        onFocus(if (saved != null && inside(saved)) saved else if (first == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
+        // A day asked for since comes before it.
+        val asked = wanted
+        onFocus(if (asked != null && inside(asked)) asked else if (first == Middle && inside(anchor)) anchor else if (inside(today)) today else s)
     }
     val seen = remember { jumps }
     LaunchedEffect(jumps) {
         if (jumps == seen) return@LaunchedEffect
+        wanted = today
         launch { pager.animateScrollToPage(pageOf(today), animationSpec = spring(stiffness = Spring.StiffnessLow)) }
         // And down (or up) to an hour before now.
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
     }
+    // What was there when this view opened has been followed already.
+    val followed = remember { follow }
     LaunchedEffect(follow) {
         if (follow == null || follow === followed) return@LaunchedEffect
         val from = start(first)
         val until = from.plusDays(days.toLong())
-        if (follow.last < from || follow.first >= until) pager.animateScrollToPage(pageOf(follow.first), animationSpec = spring(stiffness = Spring.StiffnessLow))
-        else if (follow.first >= from) onFocus(follow.first)
+        val away = follow.last < from || follow.first >= until
+        // One that began before the days on screen leaves the focus where it is, as it does the view.
+        if (away || follow.first >= from) wanted = follow.first
+        if (away) pager.animateScrollToPage(pageOf(follow.first), animationSpec = spring(stiffness = Spring.StiffnessLow))
     }
     // Three days share one stack of all-day bars across the days in and around view, so a bar keeps its row from day to day.
     val shared = remember(first, events, base, days) {

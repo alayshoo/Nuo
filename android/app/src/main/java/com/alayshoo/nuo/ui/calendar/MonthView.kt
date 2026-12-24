@@ -21,7 +21,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Spacer
@@ -72,12 +76,18 @@ internal fun MonthView(
     val pager = rememberPagerState(initialPage = Middle) { Pages }
     fun month(page: Int) = base.plusMonths((page - Middle).toLong())
     val seen = remember { jumps }
+    // Once Today is tapped, its month is on today again, not on the day it was opened on.
+    var home by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(jumps) {
-        if (jumps != seen) pager.animateScrollToPage(Middle + ChronoUnit.MONTHS.between(base, YearMonth.from(today)).toInt(), animationSpec = spring(stiffness = Spring.StiffnessLow))
+        if (jumps == seen) return@LaunchedEffect
+        home = true
+        pager.animateScrollToPage(Middle + ChronoUnit.MONTHS.between(base, YearMonth.from(today)).toInt(), animationSpec = spring(stiffness = Spring.StiffnessLow))
+        // Already on its page, nothing below would say so.
+        onFocus(today)
     }
     LaunchedEffect(pager.currentPage) {
         val m = month(pager.currentPage)
-        onFocus(if (pager.currentPage == Middle) anchor else if (YearMonth.from(today) == m) today else m.atDay(1))
+        onFocus(if (home && YearMonth.from(today) == m) today else if (pager.currentPage == Middle) anchor else if (YearMonth.from(today) == m) today else m.atDay(1))
     }
     Column(Modifier.fillMaxSize().padding(top = TopBarHeight)) {
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp, vertical = 6.dp)) {
