@@ -961,7 +961,7 @@ fn run(
         let values: Vec<(String, SqlValue)> = change
             .values
             .iter()
-            .map(|(col, v)| Ok((col.clone(), sql_value(v, &refs).map_err(&at)?)))
+            .map(|(col, v)| Ok((col.clone(), sql_value(v, &refs).map_err(at)?)))
             .collect::<Result<_, ApplyError>>()?;
         // Rows pointed at must exist (SQLite would only say "FOREIGN KEY
         // constraint failed").
