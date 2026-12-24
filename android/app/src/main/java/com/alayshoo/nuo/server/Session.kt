@@ -87,6 +87,8 @@ class Session(
     val shared: SharedCalendar? = null,
     /** The phone's time zone, as an IANA name. */
     private val phoneZone: () -> String = { java.time.ZoneId.systemDefault().id },
+    /** This phone's FCM token, to register for pushed notifications; null where there's none (tests, no Play services). */
+    private val pushToken: suspend () -> String? = { null },
 ) {
     var phase: Phase by mutableStateOf(Phase.Starting)
         private set
@@ -283,6 +285,8 @@ class Session(
 
     /** Forgets the server and this phone's pairing; the address screen comes back. */
     fun forget() {
+        // No more pushes to a phone signed out: best effort, on its way out.
+        api?.let { old -> scope.launch { runCatching { pushToken()?.let { old.forgetPushDevice(it) } } } }
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
         // The ledger and calendar kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
@@ -319,7 +323,7 @@ class Session(
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
     fun loadSettings() {
         if (demoMode) {
-            settings = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true)
+            settings = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true, pushSupported = true)
             return
         }
         val gen = generation
@@ -343,7 +347,7 @@ class Session(
     /** Saves the fields given; a null value clears that field. Calls [onDone] once saved. */
     fun saveSettings(changes: Map<String, Any?>, onDone: () -> Unit = {}) = run {
         settings = if (demoMode) {
-            val s = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true, compactionSupported = true)
+            val s = settings ?: ServerSettings(false, null, null, readingSupported = true, transcriptionSupported = true, compactionSupported = true, pushSupported = true)
             val text = changes.mapValues { it.value as? String }
             // As the server does: a new model starts at its own default level.
             fun level(key: String, model: String, old: String?) = when {
@@ -371,6 +375,9 @@ class Session(
                 compactionModel = if ("compaction_model" in changes) text["compaction_model"] else s.compactionModel,
                 compactionTokens = if ("compaction_tokens" in changes) (changes["compaction_tokens"] as? Number)?.toLong() ?: ServerSettings.DefaultCompactionTokens else s.compactionTokens,
                 compactionSupported = s.compactionSupported,
+                // Any key file stands in for one in the demo.
+                firebaseProjectId = if ("firebase_service_account" in changes) text["firebase_service_account"]?.let { "demo-project" } else s.firebaseProjectId,
+                pushSupported = s.pushSupported,
             ).let { n ->
                 // Searches fall back to the title model, then the chat model: a new model
                 // to search on starts at its own default level.
@@ -527,7 +534,7 @@ class Session(
     /** Makes [code] the main currency. The ledger comes again, with that currency's rates. */
     fun setMainCurrency(code: String, onDone: () -> Unit = {}) = run {
         if (demoMode) {
-            settings = (settings ?: ServerSettings(false, null, null)).copy(currency = code)
+            settings = (settings ?: ServerSettings(false, null, null, pushSupported = true)).copy(currency = code)
         } else {
             settings = server { it.updateSettings(mapOf("currency" to code)) }
             loadFinance()
@@ -744,6 +751,20 @@ class Session(
         scope.launch { loadFinance() }
         chats.refreshList()
         chats.openMain()
+        scope.launch { registerPush() }
+    }
+
+    /**
+     * Tells the server where to push notifications, each time the app opens:
+     * Firebase may have given the phone a new token since. A server from
+     * before push says it doesn't know the call, which is fine.
+     */
+    private suspend fun registerPush() {
+        if (demoMode) return
+        val gen = generation
+        val token = pushToken() ?: return
+        if (gen != generation) return
+        runCatching { api?.registerPushDevice(token) }
     }
 
     /** Shows the ledger kept on the phone, unless the server's came first. */

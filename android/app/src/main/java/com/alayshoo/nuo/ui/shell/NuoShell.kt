@@ -167,8 +167,11 @@ fun NuoShell(
     /** What a tap on the Home Screen widget asked for, until it's shown. */
     request: com.alayshoo.nuo.widget.CalendarRequest? = null,
     onRequestShown: () -> Unit = {},
+    /** The conversation a tapped notification came from, until it's open. */
+    openConversation: Long? = null,
+    onConversationShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown) }
 }
 
 @Composable
@@ -186,6 +189,8 @@ private fun Shell(
     voiceInput: com.alayshoo.nuo.ui.chat.VoiceInput?,
     request: com.alayshoo.nuo.widget.CalendarRequest?,
     onRequestShown: () -> Unit,
+    openConversation: Long?,
+    onConversationShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -331,6 +336,17 @@ private fun Shell(
         settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
         if (menuOpen) setMenu(false)
         current = Destination.Calendar
+    }
+
+    // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
+    val tapped = openConversation.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(tapped) {
+        if (tapped == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        current = Destination.Nuo
+        session.chats.open(tapped)
+        onConversationShown()
     }
 
     fun setReview(id: Long?, velocity: Float = 0f) {

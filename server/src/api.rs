@@ -77,6 +77,8 @@ pub struct AppState {
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
     links: Option<Arc<crate::calendar::links::Links>>,
+    /// Pushes notifications to the phone (see `push`).
+    pub push: Arc<crate::push::Pusher>,
     /// Wakes the background loop (see [`run_background`]) before its next
     /// look: work was handed to a thread, or a thread reported back.
     pub background: Arc<crate::tasks::Background>,
@@ -115,9 +117,16 @@ impl AppState {
             chat_waiting: Arc::default(),
             fx: None,
             links: None,
+            push: Arc::default(),
             background: Arc::default(),
             threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
         }
+    }
+
+    /// Pushes go through `push` (a stand-in for Firebase, in tests).
+    pub fn with_push(mut self, push: Arc<crate::push::Pusher>) -> Self {
+        self.push = push;
+        self
     }
 
     /// Calendar links are fetched by `links`, woken at every unlock.
@@ -235,6 +244,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
         .route("/v1/notifications", get(list_notifications))
         .route("/v1/notifications/read", post(read_notifications))
+        .route(
+            "/v1/push/devices",
+            post(register_device).delete(forget_device),
+        )
         .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
         .route("/v1/proposals/{id}", get(get_proposal))
@@ -575,6 +588,7 @@ async fn update_settings(
         _ => ApiError::InvalidSettings("not a settings object".into()),
     })?;
     let now = chrono::Utc::now().timestamp_millis();
+    let new_push_key = change.firebase_service_account.is_some();
     // Written and rebuilt in order with other changes and locks.
     let _one = state.agents.changing.lock().await;
     let (before, s) = vault_db(&state, Domain::Settings, move |c| {
@@ -593,6 +607,12 @@ async fn update_settings(
             Ok(moved) => tracing::info!(moved, zone = ?after.name(), "time zone changed"),
             Err(e) => tracing::warn!(error = ?e, "checks not moved to the new time zone"),
         }
+    }
+    if new_push_key {
+        state.push.key_changed();
+        // Notifications waiting on a key that didn't work go out with this one.
+        let (push, vaults) = (state.push.clone(), state.vaults.clone());
+        tokio::spawn(async move { push.flush(&vaults).await });
     }
     state.rebuild_agent().await;
     Ok(Json(s.view()))
@@ -1635,6 +1655,7 @@ async fn start_turn_for(
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
         ctx.vaults = Some(state.vaults.clone());
+        ctx.push = Some(state.push.clone());
         ctx.background = Some(state.background.clone());
         ctx.conversation_id = body.conversation_id;
         let (memories, user_skills) = chat_db(&state, |c| {
@@ -2028,6 +2049,12 @@ pub async fn run_background(state: AppState) {
             drop(all);
         }
         run_due_checks(&state).await;
+        // Pushes that failed, tried again, without holding up the checks;
+        // not while a round (Firebase slow to answer) is still going.
+        if !state.push.busy() {
+            let (push, vaults) = (state.push.clone(), state.vaults.clone());
+            tokio::spawn(async move { push.flush(&vaults).await });
+        }
         let threads = state.clone();
         tokio::spawn(async move { run_threads(&threads).await });
         run_reports(&state).await;
@@ -2366,6 +2393,40 @@ async fn list_notifications(
 #[serde(deny_unknown_fields)]
 struct ReadNotifications {
     up_to: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Device {
+    /// The phone's FCM registration token.
+    token: String,
+}
+
+/// The phone wants notifications pushed to it: each time the app opens, as
+/// Firebase may have given it a new token. Notifications still being pushed
+/// (from the last hour, not yet on every phone) go to it at once.
+async fn register_device(
+    State(state): State<AppState>,
+    body: Result<Json<Device>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    chat_db(&state, move |c| Ok(crate::push::register(c, &token, now)))
+        .await?
+        .map_err(|why| ApiError::InvalidDevice(why.into()))?;
+    let (push, vaults) = (state.push.clone(), state.vaults.clone());
+    tokio::spawn(async move { push.flush(&vaults).await });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The phone wants no more pushes (the user turned them off, or signed out).
+async fn forget_device(
+    State(state): State<AppState>,
+    body: Result<Json<Device>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
+    chat_db(&state, move |c| crate::push::forget(c, &token)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The user has seen every notification up to `up_to`.
@@ -3366,6 +3427,8 @@ pub enum ApiError {
     InvalidKdf(String),
     /// A health upload or query that doesn't make sense: why.
     InvalidHealth(String),
+    /// A push registration that isn't one: why.
+    InvalidDevice(String),
     /// A conversation search that can't be run: why.
     InvalidSearch(String),
     /// A file sent with a chat message that can't be taken: why.
@@ -3497,6 +3560,10 @@ impl ApiError {
             ApiError::InvalidHealth(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_health")
+            }
+            ApiError::InvalidDevice(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_device")
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::InvalidCalendar(why) => {

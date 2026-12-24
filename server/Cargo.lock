@@ -1218,6 +1218,7 @@ dependencies = [
  "libc",
  "pbkdf2",
  "reqwest",
+ "ring",
  "rpassword",
  "rusqlite",
  "rust_decimal",

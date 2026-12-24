@@ -87,6 +87,10 @@ impl Tool for NotifyUser {
                     unavailable()
                 }
             })?;
+            // Pushed to the phone in the background: the turn doesn't wait on Firebase.
+            if let (Some(push), Some(vaults)) = (ctx.push.clone(), ctx.vaults.clone()) {
+                tokio::spawn(async move { push.flush(&vaults).await });
+            }
             Ok(json!({"sent": sent.id}))
         })
     }

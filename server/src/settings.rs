@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[&str] = &["CREATE TABLE settings (
 )"];
 
 const OPENROUTER_API_KEY: &str = "openrouter_api_key";
+const FIREBASE_SERVICE_ACCOUNT: &str = "firebase_service_account";
 const CHAT_MODEL: &str = "chat_model";
 const TITLE_MODEL: &str = "title_model";
 const CHAT_REASONING: &str = "chat_reasoning";
@@ -82,6 +83,9 @@ pub const REASONING_EFFORTS: &[&str] =
 #[derive(Debug, Default, Clone)]
 pub struct Settings {
     pub openrouter_api_key: Option<SecretString>,
+    /// The Firebase service account key (its JSON file), to push
+    /// notifications to the phone (see `push`). No push until set.
+    pub firebase_service_account: Option<SecretString>,
     /// The model chat turns use. Chat is off until this and the key are set.
     pub chat_model: Option<String>,
     /// The model that names new conversations; the chat model if unset.
@@ -116,6 +120,14 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The Firebase key, read; None if unset (or, impossibly, unreadable:
+    /// it was checked when set).
+    pub fn firebase_service_account(&self) -> Option<crate::push::ServiceAccount> {
+        use secrecy::ExposeSecret;
+        crate::push::ServiceAccount::parse(self.firebase_service_account.as_ref()?.expose_secret())
+            .ok()
+    }
+
     /// The main currency: the one set, or EUR.
     pub fn currency(&self) -> &str {
         self.currency.as_deref().unwrap_or(DEFAULT_CURRENCY)
@@ -166,6 +178,8 @@ impl Settings {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SettingsView {
     pub openrouter_api_key_set: bool,
+    /// The Firebase project push goes through; null until its key is set.
+    pub firebase_project_id: Option<String>,
     pub chat_model: Option<String>,
     pub title_model: Option<String>,
     pub search_model: Option<String>,
@@ -189,6 +203,7 @@ impl Settings {
     pub fn view(&self) -> SettingsView {
         SettingsView {
             openrouter_api_key_set: self.openrouter_api_key.is_some(),
+            firebase_project_id: self.firebase_service_account().map(|a| a.project_id),
             chat_model: self.chat_model.clone(),
             title_model: self.title_model.clone(),
             search_model: self.search_model.clone(),
@@ -220,6 +235,9 @@ impl Settings {
 pub struct SettingsChange {
     #[serde(default, deserialize_with = "present")]
     pub openrouter_api_key: Option<Option<SecretString>>,
+    /// The key file's JSON, as text.
+    #[serde(default, deserialize_with = "present")]
+    pub firebase_service_account: Option<Option<SecretString>>,
     #[serde(default, deserialize_with = "present")]
     pub chat_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
@@ -273,6 +291,7 @@ pub enum SettingsError {
 pub fn load(conn: &Connection) -> rusqlite::Result<Settings> {
     Ok(Settings {
         openrouter_api_key: get(conn, OPENROUTER_API_KEY)?.map(SecretString::from),
+        firebase_service_account: get(conn, FIREBASE_SERVICE_ACCOUNT)?.map(SecretString::from),
         chat_model: get(conn, CHAT_MODEL)?,
         title_model: get(conn, TITLE_MODEL)?,
         search_model: get(conn, SEARCH_MODEL)?,
@@ -358,6 +377,13 @@ pub fn apply(
             ));
         }
         writes.push((OPENROUTER_API_KEY, key));
+    }
+    if let Some(key) = change.firebase_service_account {
+        let key = key.map(|k| k.expose_secret().trim().to_string());
+        if let Some(k) = &key {
+            crate::push::ServiceAccount::parse(k).map_err(SettingsError::Invalid)?;
+        }
+        writes.push((FIREBASE_SERVICE_ACCOUNT, key));
     }
     for (name, value, what) in [
         (
@@ -653,6 +679,7 @@ mod tests {
             s.view(),
             SettingsView {
                 openrouter_api_key_set: true,
+                firebase_project_id: None,
                 chat_model: Some("provider/big".into()),
                 title_model: None,
                 search_model: None,

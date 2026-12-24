@@ -87,6 +87,13 @@ fn harness_full(
 }
 
 impl Harness {
+    /// Pushes go through `push` (a stand-in for Firebase).
+    fn with_push(mut self, push: Arc<nuo_server::push::Pusher>) -> Self {
+        self.state = self.state.with_push(push);
+        self.app = router(self.state.clone());
+        self
+    }
+
     async fn call(
         &self,
         method: &str,
@@ -1479,7 +1486,7 @@ async fn the_phone_sets_the_key_and_models() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         b,
-        json!({"openrouter_api_key_set": false, "chat_model": null, "title_model": null,
+        json!({"openrouter_api_key_set": false, "firebase_project_id": null, "chat_model": null, "title_model": null,
                "search_model": null, "chat_reasoning": null, "title_reasoning": null,
                "search_reasoning": null, "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "EUR",
                "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
@@ -1500,7 +1507,7 @@ async fn the_phone_sets_the_key_and_models() {
     assert_eq!(status, StatusCode::OK, "{b}");
     assert_eq!(
         b,
-        json!({"openrouter_api_key_set": true, "chat_model": "provider/big", "title_model": "provider/small",
+        json!({"openrouter_api_key_set": true, "firebase_project_id": null, "chat_model": "provider/big", "title_model": "provider/small",
                "search_model": "provider/searcher", "chat_reasoning": "high", "title_reasoning": "none",
                "search_reasoning": "low", "reading_model": null, "reading_reasoning": null, "transcription_model": null, "currency": "GBP",
                "compaction_model": null, "compaction_reasoning": null, "compaction_tokens": 60000,
@@ -4026,4 +4033,246 @@ async fn the_main_chat_hands_a_task_to_its_thread_and_hears_back() {
         sent.contains("The user changed your task list in the app:\n- Task 1 \"Find a cheaper energy plan\": Marked done. Switched myself"),
         "{sent}"
     );
+}
+
+/// A stand-in for Google's sign-in and Firebase: grants access tokens, takes
+/// messages (refusing those to `old-phone`, as for an uninstalled app), and
+/// logs what it was sent.
+async fn fake_firebase() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    let log: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let (grants, sends) = (log.clone(), log.clone());
+    // `flaky-phone` fails once: Firebase is briefly unavailable for it.
+    let flaked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app = Router::new()
+        .route(
+            "/token",
+            axum::routing::post(move |body: String| {
+                let log = grants.clone();
+                async move {
+                    log.lock().unwrap().push(("token".into(), json!(body)));
+                    axum::Json(
+                        json!({"access_token": "at-1", "expires_in": 3600, "token_type": "Bearer"}),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/projects/{project}/messages:send",
+            axum::routing::post(
+                move |axum::extract::Path(project): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<Value>| {
+                    let log = sends.clone();
+                    let flaked = flaked.clone();
+                    async move {
+                        let auth = headers["authorization"].to_str().unwrap().to_string();
+                        let to = body["message"]["token"].as_str().unwrap().to_string();
+                        log.lock()
+                            .unwrap()
+                            .push((format!("send {project} {auth}"), body));
+                        if to == "flaky-phone" && !flaked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(json!({"error": {"status": "UNAVAILABLE", "message": "try later",
+                                    "details": [{"errorCode": "UNAVAILABLE"}]}})),
+                            );
+                        }
+                        if to == "other-project-phone" {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                axum::Json(json!({"error": {"status": "PERMISSION_DENIED", "message": "SenderId mismatch",
+                                    "details": [{"errorCode": "SENDER_ID_MISMATCH"}]}})),
+                            );
+                        }
+                        if to == "old-phone" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                axum::Json(json!({"error": {"status": "NOT_FOUND",
+                                    "details": [{"errorCode": "UNREGISTERED"}]}})),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({"name": "projects/x/messages/1"})),
+                        )
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), log)
+}
+
+#[tokio::test]
+async fn notifications_are_pushed_to_the_phone_through_firebase() {
+    let model = scripted(vec![
+        tool_call(
+            "n1",
+            "notify_user",
+            json!({"title": "Rent is due tomorrow", "body": "850 EUR to the landlord."}),
+        ),
+        answer("Sent."),
+        tool_call("n2", "notify_user", json!({"title": "Your parcel arrived"})),
+        answer("Sent."),
+        tool_call("n3", "notify_user", json!({"title": "Nobody hears this"})),
+        answer("Sent."),
+    ]);
+    let mut tools = Registry::new();
+    nuo_server::agent::notify_tool::register(&mut tools);
+    let (base, log) = fake_firebase().await;
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)))
+        .with_push(Arc::new(nuo_server::push::Pusher::new(&base)));
+    h.unlock().await;
+    let key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/test_service_account_key.pem"
+    ))
+    .unwrap();
+    let account = json!({
+        "type": "service_account",
+        "project_id": "nuo-test",
+        "private_key": key,
+        "client_email": "firebase-adminsdk@nuo-test.iam.gserviceaccount.com",
+        "token_uri": format!("{base}/token"),
+    });
+
+    // The key: refused unless it is one, never quoted back.
+    let (status, b) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"firebase_service_account": "{\"type\": \"secret-ish\"}"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!b.to_string().contains("secret-ish"), "{b}");
+    let (_, s) = h.authed("GET", "/v1/settings", None).await;
+    assert_eq!(s["firebase_project_id"], Value::Null);
+    let (status, s) = h
+        .authed(
+            "PATCH",
+            "/v1/settings",
+            Some(json!({"firebase_service_account": account.to_string()})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(s["firebase_project_id"], "nuo-test");
+    assert!(!s.to_string().contains("PRIVATE KEY"));
+
+    // Four phones: one since uninstalled, one Firebase fails once, one left
+    // from a build set up with another Firebase project.
+    for t in ["phone-1", "old-phone", "flaky-phone", "other-project-phone"] {
+        let (status, _) = h
+            .authed("POST", "/v1/push/devices", Some(json!({"token": t})))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/push/devices",
+            Some(json!({"token": "has space"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_device"))
+    );
+
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let main_id = main["id"].as_i64().unwrap();
+    let chat = |msg: &'static str| {
+        h.authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": main_id, "message": msg})),
+        )
+    };
+    let (status, turn) = chat("Remind me about rent").await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    // The tool pushed in the background; a round now waits for it. The
+    // retry is due a while later (here at once), and goes to the phone that
+    // failed, and no other.
+    h.state.push.flush(&h.state.vaults).await;
+    h.vaults
+        .with_conn(nuo_server::vault::Domain::Chat, |c| {
+            c.execute("UPDATE notifications SET push_next_at = 0", [])
+        })
+        .unwrap();
+    h.state.push.flush(&h.state.vaults).await;
+    {
+        let log = log.lock().unwrap();
+        let what: Vec<&str> = log.iter().map(|(w, _)| w.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "token",
+                "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1",
+                "send nuo-test Bearer at-1"
+            ],
+            "one sign-in, one message per phone, one retry"
+        );
+        assert_eq!(log[5].1["message"]["token"], "flaky-phone");
+        let grant = log[0].1.as_str().unwrap();
+        assert!(
+            grant.starts_with(
+                "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=ey"
+            ),
+            "{grant}"
+        );
+        let m = &log[1..]
+            .iter()
+            .find(|(_, b)| b["message"]["token"] == "phone-1")
+            .unwrap()
+            .1["message"];
+        assert_eq!(
+            m["notification"],
+            json!({"title": "Rent is due tomorrow", "body": "850 EUR to the landlord."})
+        );
+        assert_eq!(m["data"]["conversation_id"], main_id.to_string());
+        assert_eq!(m["android"]["priority"], "high");
+    }
+    let mut devices = h
+        .vaults
+        .with_conn(nuo_server::vault::Domain::Chat, nuo_server::push::devices)
+        .unwrap();
+    devices.sort();
+    assert_eq!(
+        devices,
+        ["flaky-phone", "phone-1"],
+        "the uninstalled phone and the other project's are forgotten"
+    );
+    assert_eq!(h.state.push.flush(&h.state.vaults).await, 0, "pushed once");
+
+    // The next: the access token is kept, and the gone phone isn't tried.
+    chat("And the parcel").await;
+    h.state.push.flush(&h.state.vaults).await;
+    {
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 8, "one message per phone, no new sign-in");
+        assert_eq!(log[6].0, "send nuo-test Bearer at-1");
+        assert_eq!(
+            log[6].1["message"]["notification"],
+            json!({"title": "Your parcel arrived"})
+        );
+    }
+
+    // The phones turn pushes off.
+    for t in ["phone-1", "flaky-phone"] {
+        let (status, _) = h
+            .authed("DELETE", "/v1/push/devices", Some(json!({"token": t})))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    chat("One more").await;
+    assert_eq!(h.state.push.flush(&h.state.vaults).await, 0);
+    assert_eq!(log.lock().unwrap().len(), 8);
+    // The app still has every notification to fetch.
+    let (_, all) = h.authed("GET", "/v1/notifications", None).await;
+    assert_eq!(all["notifications"].as_array().unwrap().len(), 3);
 }

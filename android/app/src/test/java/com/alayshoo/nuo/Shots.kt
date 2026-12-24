@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -140,6 +141,18 @@ class Shots {
         compose.mainClock.autoAdvance = true
         try { performScrollTo() } finally { compose.mainClock.autoAdvance = was }
         return this
+    }
+
+    /** The scrolling list brought to the line saying [text]; the clock runs while it scrolls, as in [scrolled]. */
+    private fun scrollListTo(text: String) {
+        val was = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        try {
+            compose.onNode(androidx.compose.ui.test.hasScrollAction())
+                .performScrollToNode(androidx.compose.ui.test.hasText(text))
+        } finally {
+            compose.mainClock.autoAdvance = was
+        }
     }
 
     private fun advance(ms: Long) {
@@ -720,6 +733,28 @@ class Shots {
         route = com.alayshoo.nuo.ui.settings.SettingsRoute.SearchReasoning
         advance(2_000)
         save("search_reasoning")
+    }
+
+    /** The Firebase key in Settings, for notifications with the app closed: not set yet, then set. */
+    @Test
+    fun pushSettings() {
+        compose.mainClock.autoAdvance = false
+        val session = demo()
+        session.saveSettings(mapOf("chat_model" to "anthropic/claude-sonnet-5.5"))
+        compose.setContent {
+            NuoTheme(dark = false) { com.alayshoo.nuo.ui.settings.SettingsScreen(session, onBack = {}) }
+        }
+        advance(2_000)
+        scrollListTo("Choose the key file")
+        advance(1_000)
+        compose.onAllNodesWithText("Notifications").assertCountEquals(1)
+        save("push_settings_unset")
+        session.saveSettings(mapOf("firebase_service_account" to "{\"type\": \"service_account\"}"))
+        advance(1_000)
+        scrollListTo("Remove the key")
+        advance(1_000)
+        compose.onAllNodesWithText("Replace the key file").assertCountEquals(1)
+        save("push_settings_set")
     }
 
     /** An answer streaming in: the newest lines fade in from the top down while the list stays put. */

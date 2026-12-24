@@ -80,6 +80,8 @@ pub struct TurnContext {
     pub main: bool,
     /// The user's time zone: times the tools show are in it (see `clock`).
     pub zone: crate::clock::Zone,
+    /// Pushes notifications to the phone (see `push`); None outside the server.
+    pub push: Option<Arc<crate::push::Pusher>>,
     /// The server's background work (threads, reports): to wake it at
     /// once, or stop a thread's turn.
     pub background: Option<Arc<crate::tasks::Background>>,
