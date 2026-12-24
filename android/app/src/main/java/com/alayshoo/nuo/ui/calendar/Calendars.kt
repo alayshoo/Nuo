@@ -77,6 +77,8 @@ interface CalendarActions {
     fun subscribe(url: String, name: String, tint: EventTint, done: (String?) -> Unit)
     /** Adds the file's events to calendar [into], or to a new one called [name] when it's null. */
     fun import(file: PickedIcs, into: Long?, name: String, tint: EventTint, done: (String?) -> Unit)
+    /** The countries whose public holidays can be added, or why they can't be told. */
+    fun holidayCountries(done: (List<HolidayCountry>?, String?) -> Unit)
     fun change(cal: Cal, done: (String?) -> Unit)
     fun refresh(id: Long, done: (String?) -> Unit)
     fun remove(id: Long, done: (String?) -> Unit)
@@ -96,7 +98,7 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
     widgetHides: Boolean? = null,
     onWidgetHides: (Boolean) -> Unit = {},
 ) {
-    // "" is the list; "new", "link" and "file" add one; "c<id>" is one calendar.
+    // "" is the list; "new", "link" and "file" add one; "holidays" picks countries; "c<id>" is one calendar.
     var at by rememberSaveable { mutableStateOf("") }
     BackHandler { if (at.isEmpty()) onBack() else at = "" }
     AnimatedContent(
@@ -115,6 +117,7 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
                 page.isEmpty() -> CalendarList(calendars, now, widgetHides, onWidgetHides, onOpen = { at = it })
                 page == "new" -> NewCalendar(calendars, actions, back)
                 page == "link" -> NewLink(calendars, actions, back)
+                page == "holidays" -> Holidays(calendars, actions)
                 page == "file" -> ImportFile(calendars, actions, back)
                 else -> calendars.firstOrNull { "c${it.id}" == page }?.let { CalendarPage(it, now, actions, back) }
             }
@@ -124,6 +127,7 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
                     "new" -> "New calendar"
                     "link" -> "Add a calendar link"
                     "file" -> "Import a file"
+                    "holidays" -> "Public holidays"
                     else -> calendars.firstOrNull { "c${it.id}" == page }?.name ?: "Calendar"
                 },
                 onOpenMenu = { if (page.isEmpty()) onBack() else at = "" },
@@ -146,7 +150,7 @@ private fun CalendarList(calendars: List<Cal>, now: Long, widgetHides: Boolean?,
     Page {
         Intro("Nuo's own calendars hold what you add here and what Nuo adds for you. A link's calendar is fetched from its address every hour and only read.")
         val own = calendars.filter { !it.readOnly }
-        val links = calendars.filter { it.readOnly }
+        val links = calendars.filter { it.readOnly && it.holidaysOf == null }
         if (own.isNotEmpty()) {
             Section("Nuo's calendars")
             Card { own.forEach { CalendarRow(it, now) { onOpen("c${it.id}") } } }
@@ -155,6 +159,8 @@ private fun CalendarList(calendars: List<Cal>, now: Long, widgetHides: Boolean?,
             Section("From links")
             Card { links.forEach { CalendarRow(it, now) { onOpen("c${it.id}") } } }
         }
+        Section("Public holidays")
+        Card { HolidaysRow(calendars.mapNotNull { it.holidaysOf }) { onOpen("holidays") } }
         Section("Add a calendar")
         Card {
             AddRow(R.drawable.ic_plus, "New calendar", "Empty, for you and Nuo to fill") { onOpen("new") }
@@ -191,6 +197,30 @@ private fun CalendarRow(c: Cal, now: Long, onClick: () -> Unit) {
             )
         }
         if (c.hidden) Icon(painterResource(R.drawable.ic_eye_off), "Hidden", tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp).size(18.dp))
+        Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp).size(18.dp))
+    }
+}
+
+/** The countries whose holidays show, and the way to pick them. */
+@Composable
+private fun HolidaysRow(countries: List<String>, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp).testTag("holidays-row"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CalSwatch(EventTint.Holiday)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                when (countries.size) { 0 -> "Choose countries"; 1 -> "1 country"; else -> "${countries.size} countries" },
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface,
+            )
+            Text(
+                if (countries.isEmpty()) "Their holidays show in the calendar by themselves" else countries.map(::countryName).sorted().joinToString(", "),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
         Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp).size(18.dp))
     }
 }
@@ -262,13 +292,13 @@ private fun HideTitlesRow(on: Boolean, onChange: (Boolean) -> Unit) {
 private fun Colours(tint: EventTint, onTint: (EventTint) -> Unit) {
     FieldLabel("Colour")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        EventTint.entries.forEach { t -> Swatch(t, on = t == tint) { onTint(t) } }
+        EventTint.choices.forEach { t -> Swatch(t, on = t == tint) { onTint(t) } }
     }
 }
 
 /** A colour the other calendars don't use yet, when there is one. */
 private fun freeTint(calendars: List<Cal>): EventTint =
-    EventTint.entries.firstOrNull { t -> calendars.none { it.tint == t } } ?: EventTint.Lavender
+    EventTint.choices.firstOrNull { t -> calendars.none { it.tint == t } } ?: EventTint.Lavender
 
 @Composable
 private fun Problem(text: String?) {
@@ -293,6 +323,79 @@ private fun NewCalendar(calendars: List<Cal>, actions: CalendarActions, onDone: 
             busy = true
             actions.create(name.trim(), tint) { busy = false; problem = it; if (it == null) onDone() }
         }
+    }
+}
+
+/** A name as it's searched: no accents, no case. */
+private fun plain(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase()
+
+/**
+ * Every country, to tick those whose public holidays show. The ones ticked
+ * when the page opened come first, then the phone's own; a tick adds the
+ * country's calendar right away, and clearing it takes it out.
+ */
+@Composable
+private fun Holidays(calendars: List<Cal>, actions: CalendarActions) {
+    val colors = MaterialTheme.colorScheme
+    var countries by remember { mutableStateOf<List<HolidayCountry>?>(null) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var problem by remember { mutableStateOf<String?>(null) }
+    // Being added or taken out: shown as it will be, and not tapped again until it is.
+    var busy by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    val chosen = calendars.filter { it.holidaysOf != null }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val first = chosen.map { it.holidaysOf }.toSet()
+        val here = java.util.Locale.getDefault().country
+        actions.holidayCountries { list, why ->
+            countries = list?.sortedBy { if (it.code in first) 0 else if (it.code == here) 1 else 2 }
+            problem = why
+        }
+    }
+    val found = countries.orEmpty().filter { plain(it.name).contains(plain(search.trim())) }
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxSize().testTag("countries"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = TopBarBottom, bottom = 32.dp),
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Intro("Pick as many countries as you like. Their national holidays show in the calendar in yellow, a colour nothing else has. Regional holidays aren't included.")
+                MemoryField(search, { search = it }, "Search countries", singleLine = true, tag = "country-search", capitalization = KeyboardCapitalization.Words)
+                Problem(problem)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        if (countries != null && found.isEmpty()) item {
+            Text("No country by that name.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        items(found.size, key = { found[it].code }) { i ->
+            val c = found[i]
+            val cal = chosen.firstOrNull { it.holidaysOf == c.code }
+            CountryRow(c, busy[c.code] ?: (cal != null), enabled = c.code !in busy) { on ->
+                busy = busy + (c.code to on)
+                val done = { why: String? -> busy = busy - c.code; problem = why }
+                if (on) actions.subscribe(HolidayScheme + c.code, c.calendar, EventTint.Holiday, done)
+                else if (cal != null) actions.remove(cal.id, done)
+                else done(null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountryRow(c: HolidayCountry, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(on, enabled = enabled, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = 12.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(flag(c.code), style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.width(14.dp))
+        Text(c.name, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier.padding(start = 8.dp).size(24.dp).clip(RoundedCornerShape(7.dp)).background(if (on) EventTint.Holiday.color else androidx.compose.ui.graphics.Color.Transparent)
+                .border(2.dp, if (on) EventTint.Holiday.color else colors.onSurfaceVariant.copy(alpha = 0.6f), RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center,
+        ) { if (on) Icon(painterResource(R.drawable.ic_check), null, tint = EventTint.Holiday.onFill(), modifier = Modifier.size(16.dp)) }
     }
 }
 
@@ -473,6 +576,8 @@ class PhoneCalendars(
         val shown = name.ifEmpty { url.substringAfterLast('/').substringBeforeLast('.').ifEmpty { "Calendar" } }
         calendars += Cal(next(), shown, tint, Cal.Kind.Link, url, now()); done(null)
     }
+
+    override fun holidayCountries(done: (List<HolidayCountry>?, String?) -> Unit) = done(DemoCalendar.holidayCountries, null)
 
     override fun import(file: PickedIcs, into: Long?, name: String, tint: EventTint, done: (String?) -> Unit) {
         if (into == null) calendars += Cal(next(), name, tint, count = file.events)

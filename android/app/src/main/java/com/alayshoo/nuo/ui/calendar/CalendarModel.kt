@@ -31,9 +31,16 @@ enum class EventTint(val label: String, private val value: Long) {
     Sky("Sky", 0xFF6EA8EE),
     Coral("Coral", 0xFFF27D72),
     Stone("Stone", 0xFFBDB5AB),
+    /** Kept for countries' public holidays: nothing else can be picked to be this colour. */
+    Holiday("Holiday", 0xFFFFE04D),
     ;
 
     val color: Color get() = Color(value)
+
+    companion object {
+        /** The colours to pick from. */
+        val choices = entries - Holiday
+    }
 }
 
 /** How often an event comes round again. Shown only, for now: nothing repeats yet. */
@@ -114,6 +121,38 @@ data class Cal(
 
     /** Its events come from elsewhere and can't be changed here. */
     val readOnly: Boolean get() = kind == Kind.Link
+
+    /** The country's code when it's a country's public holidays, null for any other calendar. */
+    val holidaysOf: String? get() = url?.takeIf { it.startsWith(HolidayScheme) }?.removePrefix(HolidayScheme)
+}
+
+/** The address of a country's holidays, which the server has itself: `holidays:PT`. */
+const val HolidayScheme = "holidays:"
+
+/** A country whose public holidays the server has. */
+data class HolidayCountry(val code: String, val name: String) {
+    /** Its calendar's name. */
+    val calendar: String get() = "Holidays in $name"
+}
+
+/** A country's flag, as an emoji: its two letters in regional indicators. */
+fun flag(code: String): String = code.uppercase().map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
+
+/** A country's name from its code: "PT" is Portugal. */
+fun countryName(code: String): String = Locale.Builder().setRegion(code).build().getDisplayCountry(Locale.ENGLISH)
+
+/**
+ * With several countries' holidays shown, one they share (the same name on
+ * the same day) is one event naming them all, in place of one each. A
+ * holiday's [CalEvent.place] is its countries.
+ */
+fun List<CalEvent>.joinHolidays(calendars: List<Cal>): List<CalEvent> {
+    val countries = calendars.mapNotNull { c -> c.holidaysOf?.let { c.id to countryName(it) } }.toMap()
+    if (countries.isEmpty()) return this
+    val (holidays, rest) = partition { it.calendar in countries }
+    return rest + holidays.groupBy { it.firstDay to it.title }.values.map { same ->
+        same.first().copy(place = same.mapNotNull { countries[it.calendar] }.distinct().sorted().joinToString(", "))
+    }
 }
 
 /** The calendars, for the sheets and form that name one or pick one. */
@@ -159,6 +198,9 @@ data class CalEvent(
     fun occursOn(day: LocalDate) = day in firstDay..lastDay
 
     val multiDay: Boolean get() = lastDay > firstDay
+
+    /** A country's public holiday. */
+    val holiday: Boolean get() = tint == EventTint.Holiday
 }
 
 /**
@@ -173,9 +215,9 @@ fun CalEvent.local(home: java.time.ZoneId): CalEvent =
 fun CalEvent.inOwnZone(t: LocalDateTime, home: java.time.ZoneId): LocalDateTime =
     if (zone == null) t else t.atZone(home).withZoneSameInstant(zone).toLocalDateTime()
 
-/** Events touching [day]: all-day first, then by start. */
+/** Events touching [day]: public holidays first, then the other all-day ones, then by start. */
 fun List<CalEvent>.on(day: LocalDate): List<CalEvent> =
-    filter { it.occursOn(day) }.sortedWith(compareBy<CalEvent>({ !it.allDay && !it.multiDay }, { it.start }))
+    filter { it.occursOn(day) }.sortedWith(compareBy<CalEvent>({ !it.holiday }, { !it.allDay && !it.multiDay }, { it.start }))
 
 private val Hm = java.time.format.DateTimeFormatter.ofPattern("H:mm")
 
@@ -243,9 +285,23 @@ object DemoCalendar {
         Cal(PERSONAL, "Personal", EventTint.Pink, count = 21),
         Cal(WORK, "Work", EventTint.Teal, count = 6),
         Cal(PROTON, "Proton", EventTint.Sky, Cal.Kind.Link, "https://calendar.proton.me/api/calendar/v1/url/Xk2p9Qa/calendar.ics", now - 12 * 60_000L, count = 4),
-        Cal(HOLIDAYS, "Holidays in Portugal", EventTint.Sage, Cal.Kind.Link, "https://calendar.google.com/calendar/ical/pt.portuguese%23holiday/public/basic.ics", now - 3 * 3_600_000L, count = 14, hidden = true),
+        Cal(HOLIDAYS, "School holidays", EventTint.Sage, Cal.Kind.Link, "https://calendar.google.com/calendar/ical/school-holidays/public/basic.ics", now - 3 * 3_600_000L, count = 14, hidden = true),
         Cal(FOOTBALL, "Benfica fixtures", EventTint.Coral, Cal.Kind.Link, "https://fixtur.es/en/team/sl-benfica.ics", now - 2 * 86_400_000L, "The address answered 404: it may have changed.", count = 0),
     )
+
+    /** Some of the countries the server has holidays for, and a winter's worth of a few's. */
+    val holidayCountries: List<HolidayCountry> =
+        listOf("AU", "AT", "BE", "BR", "CA", "CV", "DK", "FI", "FR", "DE", "IE", "IT", "JP", "MX", "NL", "PL", "PT", "ES", "SE", "CH", "GB", "US").map { HolidayCountry(it, countryName(it)) }
+
+    fun holidays(code: String): List<Pair<LocalDate, String>> = listOf(
+        LocalDate.of(2026, 12, 1) to "Restoration of Independence Day".takeIf { code == "PT" },
+        LocalDate.of(2026, 12, 8) to "Immaculate Conception".takeIf { code in setOf("PT", "ES", "AT", "IT") },
+        LocalDate.of(2026, 12, 25) to "Christmas Day".takeIf { code != "JP" },
+        LocalDate.of(2026, 12, 26) to "Boxing Day".takeIf { code in setOf("GB", "AU") },
+        LocalDate.of(2026, 12, 26) to "Second Day of Christmas".takeIf { code == "DE" },
+        LocalDate.of(2027, 1, 1) to "New Year's Day",
+        LocalDate.of(2027, 1, 6) to "Epiphany".takeIf { code == "ES" },
+    ).mapNotNull { (day, title) -> title?.let { day to it } }
 
     fun events(today: LocalDate): List<CalEvent> {
         var id = 0L

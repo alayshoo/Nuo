@@ -122,7 +122,7 @@ fun CalendarDrawer(
                         .border(2.dp, tint, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (on) Icon(painterResource(R.drawable.ic_check), null, tint = colors.surface, modifier = Modifier.size(14.dp))
+                    if (on) Icon(painterResource(R.drawable.ic_check), null, tint = if (s.holidaysOf != null) Color(0xFF141414) else colors.surface, modifier = Modifier.size(14.dp))
                 }
                 Spacer(Modifier.width(14.dp))
                 Text(
@@ -130,7 +130,9 @@ fun CalendarDrawer(
                     color = if (on) colors.onSurface else colors.onSurfaceVariant,
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
-                if (s.readOnly) Icon(painterResource(R.drawable.ic_link), "From a link", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                val country = s.holidaysOf
+                if (country != null) Text(com.alayshoo.nuo.ui.calendar.flag(country), style = MaterialTheme.typography.bodyMedium)
+                else if (s.readOnly) Icon(painterResource(R.drawable.ic_link), "From a link", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
         Row(

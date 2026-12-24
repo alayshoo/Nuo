@@ -12,6 +12,7 @@
 //! A task is an event that can be ticked off; its start is when it's due.
 
 pub mod changes;
+pub mod holidays;
 pub mod ics;
 pub mod links;
 pub mod recur;
@@ -341,6 +342,18 @@ fn clean(s: Option<String>, max: usize, what: &str) -> Result<Option<String>, Ca
     Ok(s)
 }
 
+/// A calendar's colour: a country's holidays have their own, which nothing else can be.
+fn check_calendar_tint(t: &str, url: Option<&str>) -> Result<(), CalendarError> {
+    match (url.and_then(holidays::country), t == holidays::TINT) {
+        (Some(_), true) => Ok(()),
+        (Some(_), false) => Err(invalid(format!(
+            "a holiday calendar's tint is {:?}",
+            holidays::TINT
+        ))),
+        (None, _) => check_tint(t),
+    }
+}
+
 pub fn check_tint(t: &str) -> Result<(), CalendarError> {
     if TINTS.contains(&t) {
         Ok(())
@@ -532,7 +545,7 @@ pub fn create_link(
     now: i64,
 ) -> Result<Calendar, CalendarError> {
     let name = check_name(name)?;
-    check_tint(tint)?;
+    check_calendar_tint(tint, Some(url))?;
     let position: i64 = c.query_row(
         "SELECT COALESCE(MAX(position), 0) + 1 FROM calendars",
         [],
@@ -563,10 +576,10 @@ pub fn change_calendar(
     p: CalendarPatch,
     now: i64,
 ) -> Result<Calendar, CalendarError> {
-    calendar(c, id)?;
+    let cal = calendar(c, id)?;
     let name = p.name.as_deref().map(check_name).transpose()?;
     if let Some(t) = &p.tint {
-        check_tint(t)?;
+        check_calendar_tint(t, cal.url.as_deref())?;
     }
     c.execute(
         "UPDATE calendars SET name = COALESCE(?2, name), tint = COALESCE(?3, tint), hidden = COALESCE(?4, hidden), updated_at = ?5 WHERE id = ?1",

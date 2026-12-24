@@ -261,6 +261,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/calendar/calendars/{id}/refresh", post(cal_refresh))
         .route("/v1/calendar/links", post(cal_subscribe))
+        .route("/v1/calendar/holidays", get(cal_holidays))
         .route(
             "/v1/calendar/import",
             post(cal_import).layer(DefaultBodyLimit::max(
@@ -2896,6 +2897,11 @@ async fn cal_refresh(
         ));
     }
     refresh_link(&state, id).await.map(Json)
+}
+
+/// The countries whose public holidays can be added, as links to `holidays:<code>`.
+async fn cal_holidays() -> Json<Vec<crate::calendar::holidays::Country>> {
+    Json(crate::calendar::holidays::countries())
 }
 
 #[derive(Deserialize)]

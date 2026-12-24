@@ -464,6 +464,75 @@ class CalendarShots {
         save("light_28_link_event")
     }
 
+    /** Countries picked from the calendars page, and their holidays in the views, joined where countries share one. */
+    @Test
+    fun holidays() {
+        var dark by mutableStateOf(false)
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Calendar, clock = clock) } }
+        advance(1_500)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onNodeWithText("Manage calendars").performClick()
+        advance(1_500)
+        save("light_60_none_yet")
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_500)
+        save("light_61_countries")
+        for (c in listOf("Portugal", "Spain", "Germany")) {
+            compose.onNodeWithTag("country-search").performTextReplacement(c.lowercase())
+            advance(500)
+            compose.onNodeWithText(c).performClick()
+            advance(1_000)
+        }
+        save("light_62_search")
+        org.junit.Assert.assertEquals(setOf("PT", "ES", "DE"), session.calendar.calendars.mapNotNull { it.holidaysOf }.toSet())
+        // Ticked off, a country goes; on again, it's back.
+        compose.onNodeWithText("Germany").performClick()
+        advance(1_000)
+        org.junit.Assert.assertEquals(setOf("PT", "ES"), session.calendar.calendars.mapNotNull { it.holidaysOf }.toSet())
+        compose.onNodeWithText("Germany").performClick()
+        advance(1_000)
+        compose.onNodeWithContentDescription("Back").performClick()
+        advance(1_500)
+        save("light_63_calendars")
+        compose.onNodeWithTag("holidays-row").performScrollTo().performClick()
+        advance(1_500)
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_64_picked")
+        }
+        dark = false
+        repeat(2) { compose.onNodeWithContentDescription("Back").performClick(); advance(1_500) }
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        save("light_65_menu")
+        compose.onNodeWithText("Month").performClick()
+        advance(1_500)
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_66_month")
+        }
+        dark = false
+        view("Agenda")
+        repeat(2) { compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 400f, durationMillis = 600) }; advance(1_500) }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_67_agenda")
+        }
+        dark = false
+        advance(1_000)
+        // One card for the three countries.
+        compose.onAllNodesWithText("Christmas Day").fetchSemanticsNodes().let { org.junit.Assert.assertEquals(1, it.size) }
+        compose.onNodeWithText("Christmas Day").performClick()
+        advance(1_500)
+        save("light_68_holiday")
+    }
+
     /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
     @Test
     fun proposal() {

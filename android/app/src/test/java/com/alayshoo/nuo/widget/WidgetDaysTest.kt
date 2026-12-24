@@ -35,6 +35,19 @@ class WidgetDaysTest {
     private fun WidgetDays.kept() = WidgetDays.parse(json())!!
 
     @Test
+    fun `a holiday two countries share is one card, first in its day`() {
+        fun cal(id: Long, code: String) = Cal(id, "Holidays", EventTint.Holiday, Cal.Kind.Link, "holidays:$code")
+        val day = java.time.LocalDate.of(2026, 12, 25)
+        fun e(id: Long, title: String, calendar: Long, tint: EventTint) = CalEvent(id, title, day.atStartOfDay(), day.atStartOfDay(), allDay = true, tint = tint, calendar = calendar)
+        val cals = listOf(Cal(1, "Personal", EventTint.Pink), cal(2, "PT"), cal(3, "ES"))
+        val events = listOf(e(1, "Dinner at Mum's", 1, EventTint.Pink), e(2, "Christmas Day", 2, EventTint.Holiday), e(3, "Christmas Day", 3, EventTint.Holiday))
+        val snapshot = CalendarSnapshot(cals, events.map { Occurrence(it, it.id, null) }, 0)
+        fun titles(hide: Boolean) = widgetRows(WidgetDays.of(snapshot, day, home, hide), day, home, true).filterIsInstance<WidgetRow.Card>().map { it.title }
+        assertEquals(listOf("Christmas Day", "Dinner at Mum's"), titles(false))
+        assertEquals(listOf("Holiday", "Busy"), titles(true))
+    }
+
+    @Test
     fun onlyWhatTheWidgetShowsIsKept() {
         val d = days(
             timed("Dentist", 0, 9), timed("Hidden one", 0, 10, calendar = 2), timed("Yesterday's", -1, 9), timed("Last day", 14, 9), timed("Too far", 15, 9),

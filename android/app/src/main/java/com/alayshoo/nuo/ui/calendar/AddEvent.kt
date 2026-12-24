@@ -312,7 +312,7 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EventTint.entries.forEach { t -> Swatch(t, on = t == f.tint) { f.tint = t } }
+                EventTint.choices.forEach { t -> Swatch(t, on = t == f.tint) { f.tint = t } }
             }
             AnimatedVisibility(!f.task, enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()) {
                 Column {
