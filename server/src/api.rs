@@ -2276,7 +2276,12 @@ pub async fn run_reminders(state: AppState) {
             && [Domain::Settings, Domain::Calendar, Domain::Chat]
                 .into_iter()
                 .all(|d| state.vaults.state(d) == VaultState::Unlocked);
-        if unlocked && queue_reminders(&state).await > 0 && !state.push.busy() {
+        if !unlocked {
+            continue;
+        }
+        queue_reminders(&state).await;
+        // What's new, and retries (with chat off, nothing else sends them).
+        if !state.push.busy() {
             let (push, vaults) = (state.push.clone(), state.vaults.clone());
             tokio::spawn(async move { push.flush(&vaults).await });
         }
