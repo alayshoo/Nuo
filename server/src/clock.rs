@@ -41,7 +41,7 @@ impl Zone {
     pub fn instant(&self, local: NaiveDateTime) -> Option<i64> {
         (0..=16).find_map(|step| {
             self.0
-                .from_local_datetime(&(local + Duration::minutes(15 * step)))
+                .from_local_datetime(&local.checked_add_signed(Duration::minutes(15 * step))?)
                 .earliest()
                 .map(|t| t.timestamp_millis())
         })
@@ -61,7 +61,7 @@ impl Zone {
         let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
         // A day that starts in a DST gap starts at the first time that exists.
         (0..=24 * 4)
-            .find_map(|q| self.instant(midnight + Duration::minutes(15 * q)))
+            .find_map(|q| self.instant(midnight.checked_add_signed(Duration::minutes(15 * q))?))
             .unwrap_or_else(|| midnight.and_utc().timestamp_millis())
     }
 
@@ -159,5 +159,17 @@ mod tests {
         assert_eq!(ahead(0, 120 * m), "in 2 hours");
         assert_eq!(ahead(0, (3 * 1440 + 4 * 60 + 5) * m), "in 3 days 4 hours");
         assert_eq!(ahead(0, 1440 * m), "in 1 day");
+    }
+
+    #[test]
+    fn the_last_day_there_is_doesnt_panic() {
+        // Dates the model writes are parsed up to the year 262142.
+        for zone in ["Asia/Tokyo", "America/Los_Angeles", "UTC"] {
+            let zone = Zone::parse(zone).unwrap();
+            zone.day_start(NaiveDate::MAX);
+            zone.day_start(NaiveDate::MIN);
+            zone.instant(NaiveDateTime::MAX);
+            zone.instant(NaiveDateTime::MIN);
+        }
     }
 }

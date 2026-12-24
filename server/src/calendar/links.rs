@@ -6,7 +6,7 @@
 //! for a moved occurrence, the start it replaces), so they keep their ids
 //! across refreshes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -100,7 +100,7 @@ pub fn store(
     } else {
         HashMap::new()
     };
-    let mut kept = std::collections::HashSet::new();
+    let mut kept = HashSet::new();
     // The first of a repeating event, by UID, for its moved and cancelled occurrences.
     let mut masters: HashMap<String, Event> = HashMap::new();
     let mut put = |tx: &Connection, mut e: Event, done: &mut Stored| -> rusqlite::Result<Event> {
@@ -129,18 +129,26 @@ pub fn store(
     // Masters first, then what changes their occurrences.
     let (moves, firsts): (Vec<&Item>, Vec<&Item>) =
         parsed.items.iter().partition(|i| i.recurrence_id.is_some());
+    // By UID, not looked for in every one of `moves` for each event: a file can hold thousands of both.
+    let mut cancelled: HashMap<&str, Vec<&str>> = HashMap::new();
+    for m in moves.iter().filter(|m| m.cancelled) {
+        if let Some(rid) = &m.recurrence_id {
+            cancelled.entry(&m.uid).or_default().push(rid);
+        }
+    }
     for item in firsts {
         if item.cancelled || masters.contains_key(&item.uid) {
             continue;
         }
         let mut e = to_event(item, calendar, now);
         // Cancelled occurrences are skipped days.
-        for m in moves.iter().filter(|m| m.uid == item.uid && m.cancelled) {
-            if let Some(rid) = &m.recurrence_id
-                && !e.exdates.contains(rid)
-            {
-                e.exdates.push(rid.clone());
-            }
+        if let Some(rids) = cancelled.get(item.uid.as_str()) {
+            let mut there: HashSet<&str> = item.exdates.iter().map(String::as_str).collect();
+            e.exdates.extend(
+                rids.iter()
+                    .filter(|r| there.insert(r))
+                    .map(|r| r.to_string()),
+            );
         }
         let e = put(&tx, e, &mut done)?;
         masters.insert(item.uid.clone(), e);
@@ -379,12 +387,21 @@ impl Links {
         let rename = cal.name == PLACEHOLDER;
         let v = vaults.clone();
         let result = tokio::task::spawn_blocking(move || {
+            // Read before the vault is taken: a long file, or one that trips the reader up, doesn't hold it.
+            let fetched = fetched.and_then(|got| {
+                got.map(|(text, etag)| {
+                    ics::parse(&text, home)
+                        .map(|p| (p, etag))
+                        .map_err(|e| e.to_string())
+                })
+                .transpose()
+            });
             v.with_conn_try(Domain::Calendar, |c| -> Result<_, RefreshError> {
                 let outcome = match fetched {
                     Ok(None) => Ok((Stored::default(), None, etag)),
-                    Ok(Some((text, etag))) => ics::parse(&text, home)
-                        .map_err(|e| e.to_string())
-                        .and_then(|p| store(c, id, &p, true, now).map(|s| (s, p.name, etag)).map_err(|e| e.to_string())),
+                    Ok(Some((p, etag))) => store(c, id, &p, true, now)
+                        .map(|s| (s, p.name, etag))
+                        .map_err(|e| e.to_string()),
                     Err(why) => Err(why),
                 };
                 match outcome {
@@ -600,5 +617,74 @@ mod tests {
         );
         assert!(fetchable("file:///etc/passwd").is_err());
         assert!(fetchable("ftp://a.b").is_err());
+    }
+
+    #[test]
+    fn a_link_of_ancient_repeats_is_read_quickly_and_hides_nothing_of_the_users() {
+        let c = db();
+        let mine = own(&c, "Mine");
+        super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                calendar: mine,
+                title: "Stand-up".into(),
+                start: "2016-01-04T09:30".into(),
+                rule: serde_json::from_value(serde_json::json!({"freq": "daily"})).unwrap(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let link =
+            super::super::create_link(&c, "Link", "sky", "https://example.com/a.ics", 1).unwrap();
+        let days = (1..=31)
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let events: String = (0..2_000)
+            .map(|i| {
+                format!(
+                    "BEGIN:VEVENT\r\nUID:{i}\r\nDTSTART:00010101T130000\r\n\
+                     RRULE:FREQ=MONTHLY;BYMONTHDAY={days}\r\nEND:VEVENT\r\n"
+                )
+            })
+            .collect();
+        store(
+            &c,
+            link.id,
+            &ics::parse(&file(&events), LISBON).unwrap(),
+            true,
+            1,
+        )
+        .unwrap();
+        let day = super::super::parse_day("2026-12-15").unwrap();
+        let started = std::time::Instant::now();
+        let got = super::super::occurrences(&c, day, day, LISBON, &[]).unwrap();
+        // Without the cap, 48 million months: many minutes.
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        assert!(got.iter().any(|o| o.calendar == mine));
+    }
+
+    #[test]
+    fn many_skipped_days_are_shared_not_copied() {
+        let c = db();
+        let link =
+            super::super::create_link(&c, "Link", "sky", "https://example.com/a.ics", 1).unwrap();
+        let skipped: String = ",19000101T130000".repeat(50_000);
+        let text = file(&format!(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260101T130000\r\nRRULE:FREQ=DAILY\r\n\
+             EXDATE:20260102T130000{skipped}\r\nEND:VEVENT\r\n"
+        ));
+        store(&c, link.id, &ics::parse(&text, LISBON).unwrap(), true, 1).unwrap();
+        let got = super::super::occurrences(
+            &c,
+            super::super::parse_day("2026-01-01").unwrap(),
+            super::super::parse_day("2026-12-31").unwrap(),
+            LISBON,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(got.len(), 364);
+        assert!(std::sync::Arc::ptr_eq(&got[0].exdates, &got[363].exdates));
     }
 }

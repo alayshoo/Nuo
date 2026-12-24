@@ -18,8 +18,9 @@ pub mod links;
 pub mod recur;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -100,6 +101,10 @@ pub const MAX_NOTES_CHARS: usize = 8_000;
 pub const MAX_REMINDERS: usize = 10;
 /// Events read at once, however long the range.
 pub const MAX_OCCURRENCES: usize = 10_000;
+/// Repeats gone through for one calendar in one read. Real calendars need far
+/// fewer; without it, a link full of rules that began centuries ago would hold
+/// the vault for minutes on every read.
+const MAX_STEPS_PER_CALENDAR: usize = 2_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CalendarError {
@@ -118,17 +123,24 @@ fn invalid(s: impl Into<String>) -> CalendarError {
     CalendarError::Invalid(s.into())
 }
 
+/// Years of four digits. The parser also takes `+262142`, so near the end of
+/// what dates can hold that the next sum with one panics.
+fn plain_year(d: NaiveDate) -> bool {
+    (0..=9999).contains(&d.year())
+}
+
 /// A local time as stored: `2026-12-24T19:30`, seconds allowed.
 pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
         .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
         .ok()
+        .filter(|t| plain_year(t.date()))
 }
 
 pub fn parse_day(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .ok()
-        .filter(|d| d.format("%Y-%m-%d").to_string() == s)
+        .filter(|d| plain_year(*d) && d.format("%Y-%m-%d").to_string() == s)
 }
 
 pub fn fmt_local(t: NaiveDateTime) -> String {
@@ -970,9 +982,10 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_start: Option<String>,
     pub read_only: bool,
-    /// The starts its event skips; for Nuo, not the app.
+    /// The starts its event skips; for Nuo, not the app. Shared by the
+    /// event's occurrences: a link's can be as long as its file.
     #[serde(skip)]
-    pub exdates: Vec<String>,
+    pub exdates: Arc<Vec<String>>,
     /// For a moved occurrence: the event it belongs to, and the start it had. For Nuo, not the app.
     #[serde(skip)]
     pub recurrence_of: Option<i64>,
@@ -1037,7 +1050,9 @@ pub fn occurrences(
         moved.entry(of).or_default().insert(rid);
     }
     let mut out = Vec::new();
+    let mut steps: HashMap<i64, usize> = HashMap::new();
     for e in rows {
+        let exdates = Arc::new(e.exdates.clone());
         if !only.is_empty() && !only.contains(&e.calendar) {
             continue;
         }
@@ -1077,7 +1092,7 @@ pub fn occurrences(
             rule: e.rule.clone(),
             first_start: first,
             read_only: cal.read_only,
-            exdates: e.exdates.clone(),
+            exdates: exdates.clone(),
             recurrence_of: e.recurrence_of,
             recurrence_id: e.recurrence_id.clone(),
         };
@@ -1116,7 +1131,8 @@ pub fn occurrences(
                 // Up to two days past the range, for time zones.
                 // From two days before the range, less the event's length, so one already under way shows.
                 let after = lo - length - Duration::days(2);
-                for t in rule.starts(first, after, hi + Duration::days(2), &skip) {
+                let left = steps.entry(e.calendar).or_insert(MAX_STEPS_PER_CALENDAR);
+                for t in rule.starts(first, after, hi + Duration::days(2), &skip, left) {
                     let (s, en) = (fmt(t), fmt(t + length));
                     if span(&s, &en).is_some_and(overlaps) {
                         let later = (t != first).then(|| e.start.clone());
@@ -1198,6 +1214,19 @@ pub(crate) mod tests {
 
     fn day(s: &str) -> NaiveDate {
         parse_day(s).unwrap()
+    }
+
+    #[test]
+    fn years_past_four_digits_are_refused() {
+        assert_eq!(parse_day("+262142-12-31"), None);
+        assert_eq!(parse_day("-262143-01-01"), None);
+        assert_eq!(parse_local("+262142-12-31T23:59"), None);
+        assert!(parse_day("9999-12-31").is_some());
+        let c = db();
+        let cal = own(&c, "Personal");
+        assert!(create_event(&c, input(cal, "End", "+262142-12-31T23:30"), 1).is_err());
+        let last = day("9999-12-31");
+        assert!(occurrences(&c, last, last, chrono_tz::Asia::Tokyo, &[]).is_ok());
     }
 
     #[test]
