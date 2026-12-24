@@ -78,6 +78,12 @@ pub const MIGRATIONS: &[&str] = &[
     crate::push::MIGRATION,
     // Calendar reminders as they fall due, to push (see `reminders`).
     crate::reminders::MIGRATION,
+    // Deleting a conversation deletes its turns, and each turn what points
+    // to it: found by index rather than by reading the whole table each time.
+    "CREATE INDEX messages_turn ON messages(turn_id);
+     CREATE INDEX files_turn ON files(turn_id);
+     CREATE INDEX conversation_skills_turn ON conversation_skills(turn_id);
+     CREATE INDEX proposals_turn ON proposals(turn_id)",
 ];
 
 const CONVERSATIONS: &str = "
@@ -1178,6 +1184,34 @@ mod tests {
             c.execute_batch(m).unwrap();
         }
         c
+    }
+
+    /// Without one, deleting a conversation reads the whole table per turn.
+    #[test]
+    fn whatever_points_to_a_turn_is_indexed_by_it() {
+        let c = db();
+        let columns: Vec<(String, String)> = c
+            .prepare(
+                "SELECT m.name, f.\"from\" FROM sqlite_schema m, pragma_foreign_key_list(m.name) f
+                 WHERE m.type = 'table' AND f.\"table\" = 'turns'",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(columns.len() >= 6, "{columns:?}");
+        for (table, column) in columns {
+            let indexed: bool = c
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1) l, pragma_index_info(l.name) i
+                     WHERE i.seqno = 0 AND i.name = ?2 AND l.partial = 0)",
+                    [&table, &column],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(indexed, "{table}.{column} has no index");
+        }
     }
 
     #[test]
