@@ -117,8 +117,10 @@ impl Fetcher {
             let mut parts = content_type.split(';').map(str::trim);
             let media_type = parts.next().unwrap_or_default().to_string();
             let charset = parts
-                .filter_map(|p| p.strip_prefix("charset="))
-                .map(|c| c.trim_matches('"').to_string())
+                .filter_map(|p| {
+                    let (k, v) = p.split_once('=')?;
+                    (k.trim() == "charset").then(|| v.trim().trim_matches('"').to_string())
+                })
                 .next();
             if res.content_length().is_some_and(|n| n as usize > MAX_BYTES) {
                 return Err(too_large());

@@ -34,6 +34,12 @@ const MAX_URL_CHARS: usize = 2_000;
 /// would overflow the stack and take the server down. Real pages stay far
 /// below it.
 const MAX_DEPTH: usize = 256;
+/// The first look's limit, well above [`MAX_DEPTH`] as it over-counts: past
+/// it the page isn't parsed at all, which keeps parsing (slower the deeper
+/// it nests) quick.
+const MAX_SCAN_DEPTH: usize = 2_000;
+/// The converters' thread: a deep stack, as a backstop to the depth limits.
+const CONVERT_STACK: usize = 64 * 1024 * 1024;
 /// The most HTML parsed for its article: the rest of a huge page is
 /// mostly scripts and markup.
 const MAX_HTML_BYTES: usize = 3 * 1024 * 1024;
@@ -71,9 +77,18 @@ impl WebRead {
             || media == "application/xhtml+xml"
             || (media.is_empty() && looks_html)
         {
-            let (html, url) = (decode(page), page.url.clone());
-            // Seconds of work on a big page: off the async threads.
-            let text = tokio::task::spawn_blocking(move || html_text(&html, &url))
+            let (html, url) = (decode(page, true), page.url.clone());
+            // Seconds of work on a big page: off the async threads, on a
+            // thread of its own with a deep stack.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("web_read".into())
+                .stack_size(CONVERT_STACK)
+                .spawn(move || {
+                    let _ = tx.send(html_text(&html, &url));
+                })
+                .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
+            let text = rx
                 .await
                 .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?;
             return Ok(("web".into(), text));
@@ -113,7 +128,7 @@ impl WebRead {
             || media.ends_with("json")
             || media.ends_with("xml")
             || media.is_empty();
-        let text = decode(page);
+        let text = decode(page, false);
         if texty && !text.contains('\0') {
             return Ok(("web".into(), text));
         }
@@ -126,93 +141,231 @@ impl WebRead {
 
 /// The page as text, in the encoding it says: a byte-order mark, then the
 /// header's charset, then a `<meta charset>` near the top; UTF-8 if none.
-fn decode(page: &Page) -> String {
+fn decode(page: &Page, html: bool) -> String {
     let declared = page
         .charset
         .as_deref()
         .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()))
-        .or_else(|| meta_charset(&page.bytes))
+        .or_else(|| html.then(|| meta_charset(&page.bytes)).flatten())
         .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = declared.decode(&page.bytes);
     text.into_owned()
 }
 
-/// The charset a page's `<meta>` gives, in its first 2 KB.
+/// The charset an HTML page's `<meta>` gives, in its first 2 KB. A page
+/// that says UTF-16 there is read as UTF-8, as browsers do (a real UTF-16
+/// page starts with a byte-order mark).
 fn meta_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
-    let at = head.find("charset=")? + "charset=".len();
-    let label: String = head[at..]
-        .trim_start_matches(['"', '\''])
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    encoding_rs::Encoding::for_label(label.as_bytes())
+    let mut rest = head.as_str();
+    while let Some(i) = rest.find("<meta") {
+        rest = &rest[i + 5..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        let Some(at) = tag.find("charset") else {
+            continue;
+        };
+        let label: String = tag[at + "charset".len()..]
+            .trim_start_matches([' ', '='])
+            .trim_start_matches(['"', '\''])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let found = encoding_rs::Encoding::for_label(label.as_bytes())?;
+        return Some(
+            if found == encoding_rs::UTF_16LE || found == encoding_rs::UTF_16BE {
+                encoding_rs::UTF_8
+            } else {
+                found
+            },
+        );
+    }
+    None
 }
 
-/// How deep the page's elements nest, as a parser would build them, near
-/// enough: tags that close themselves or are closed by the next one don't
-/// count.
-fn depth(html: &str) -> usize {
-    const FLAT: &[&str] = &[
-        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
-        "track", "wbr", "p", "li", "dt", "dd", "option", "tr", "td", "th", "!doctype",
-    ];
-    let (mut now, mut most) = (0usize, 0usize);
-    let mut rest = html;
-    while let Some(i) = rest.find('<') {
-        rest = &rest[i + 1..];
-        if rest.starts_with("!--") {
-            rest = rest.find("-->").map_or("", |e| &rest[e + 3..]);
+/// Elements whose contents are text, not tags.
+const RAW_TEXT: &[&[u8]] = &[
+    b"script",
+    b"style",
+    b"textarea",
+    b"title",
+    b"xmp",
+    b"iframe",
+    b"noembed",
+    b"noframes",
+    b"noscript",
+    b"plaintext",
+];
+/// Elements that never hold others.
+const VOID: &[&[u8]] = &[
+    b"area", b"base", b"br", b"col", b"embed", b"hr", b"img", b"input", b"link", b"meta",
+    b"source", b"track", b"wbr",
+];
+/// Elements the next one of their kind closes.
+const SIBLINGS: &[&[u8]] = &[b"p", b"li", b"dt", b"dd", b"option", b"tr", b"td", b"th"];
+
+/// Where `needle` (lowercase ASCII) next appears in `hay` from `from`, case aside.
+fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || from >= hay.len() {
+        return None;
+    }
+    hay[from..]
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+        .map(|i| from + i)
+}
+
+/// Where the tag starting at `at` (its `<`) ends, past its `>`: quoted
+/// attribute values may hold `>`.
+fn tag_end(b: &[u8], at: usize) -> usize {
+    let mut quote = None;
+    let mut i = at + 1;
+    while i < b.len() {
+        match (quote, b[i]) {
+            (None, b'"' | b'\'') => quote = Some(b[i]),
+            (Some(q), c) if c == q => quote = None,
+            (None, b'>') => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// How deep a parser could nest the page's elements, at most, in one pass:
+/// every start tag but a void one opens (a `/>` doesn't close it, as in
+/// browsers), an end tag closes only an element it matches, raw text and
+/// comments hold no tags. It over-counts rather than under-counts; what's
+/// built is measured again once parsed.
+fn scan_depth(html: &str) -> usize {
+    let b = html.as_bytes();
+    let mut open: Vec<&[u8]> = Vec::new();
+    let mut most = 0;
+    let mut i = 0;
+    while let Some(lt) = memchr(b, i) {
+        i = lt + 1;
+        let rest = &b[i..];
+        if rest.starts_with(b"!--") {
+            i = comment_end(b, lt);
             continue;
         }
-        let closing = rest.starts_with('/');
-        let name: String = rest
-            .trim_start_matches('/')
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '!')
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let end = rest.find('>').unwrap_or(rest.len());
-        let self_closed = rest[..end].ends_with('/');
-        if name.is_empty() || FLAT.contains(&name.as_str()) || self_closed {
+        let closing = rest.first() == Some(&b'/');
+        let name_at = i + usize::from(closing);
+        let name_len = b[name_at..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == b'-')
+            .count();
+        if name_len == 0 || !b[name_at].is_ascii_alphabetic() {
+            // `<!doctype`, `<?xml`, `< ` and such: not an element.
             continue;
         }
+        let name = &b[name_at..name_at + name_len];
+        i = tag_end(b, lt);
+        let is = |set: &[&[u8]]| set.iter().any(|t| t.eq_ignore_ascii_case(name));
         if closing {
-            now = now.saturating_sub(1);
-        } else {
-            now += 1;
-            most = most.max(now);
+            if let Some(at) = open.iter().rposition(|o| o.eq_ignore_ascii_case(name)) {
+                open.truncate(at);
+            }
+            continue;
+        }
+        if is(VOID) {
+            continue;
+        }
+        if is(SIBLINGS) && open.last().is_some_and(|o| o.eq_ignore_ascii_case(name)) {
+            open.pop();
+        }
+        open.push(name);
+        most = most.max(open.len());
+        if is(RAW_TEXT) {
+            let mut close = b"</".to_vec();
+            close.extend(name.iter().map(u8::to_ascii_lowercase));
+            match find_ci(b, i, &close) {
+                Some(c) => i = c,
+                None => break,
+            }
+        }
+    }
+    most
+}
+
+/// Past the comment starting at `lt` (its `<!--`), as parsers end it: at
+/// `-->` or `--!>`, or at once for `<!-->` and `<!--->`.
+fn comment_end(b: &[u8], lt: usize) -> usize {
+    let body = lt + 4;
+    if b[body..].starts_with(b">") {
+        return body + 1;
+    }
+    if b[body..].starts_with(b"->") {
+        return body + 2;
+    }
+    // One pass to whichever ending comes first.
+    let mut i = body;
+    while i + 2 < b.len() {
+        if b[i] == b'-' && b[i + 1] == b'-' {
+            if b[i + 2] == b'>' {
+                return i + 3;
+            }
+            if b[i + 2] == b'!' && b.get(i + 3) == Some(&b'>') {
+                return i + 4;
+            }
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+fn memchr(b: &[u8], from: usize) -> Option<usize> {
+    b.get(from..)?
+        .iter()
+        .position(|&c| c == b'<')
+        .map(|p| from + p)
+}
+
+/// How deep a parsed document's elements go, walked without recursion.
+fn tree_depth(doc: &dom_smoothie::dom_query::Document) -> usize {
+    let mut most = 0;
+    let mut work = vec![(doc.root(), 0usize)];
+    while let Some((node, d)) = work.pop() {
+        most = most.max(d);
+        let mut child = node.first_child();
+        while let Some(c) = child {
+            if c.is_element() {
+                work.push((c, d + 1));
+            }
+            child = c.next_sibling();
         }
     }
     most
 }
 
 /// The text of a page too deep to parse: what's between its tags, without
-/// scripts and styles, read in one pass.
+/// raw text and comments, read in one pass.
 fn bare_text(html: &str) -> String {
+    let b = html.as_bytes();
     let mut out = String::new();
-    let mut rest = html;
-    while let Some(i) = rest.find('<') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let lower = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
-        let skip_to = if lower.starts_with("<script") {
-            Some("</script")
-        } else if lower.starts_with("<style") {
-            Some("</style")
-        } else {
-            None
-        };
-        if let Some(close) = skip_to {
-            let lower_rest = rest.to_ascii_lowercase();
-            rest = lower_rest.find(close).map_or("", |e| &rest[e..]);
-        }
-        rest = rest.find('>').map_or("", |e| &rest[e + 1..]);
+    let mut i = 0;
+    while let Some(lt) = memchr(b, i) {
+        out.push_str(&html[i..lt]);
         out.push(' ');
+        if b[lt + 1..].starts_with(b"!--") {
+            i = comment_end(b, lt);
+            continue;
+        }
+        let name_len = b[lt + 1..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        let name = &b[lt + 1..lt + 1 + name_len];
+        i = tag_end(b, lt);
+        if name_len > 0 && RAW_TEXT.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+            let mut close = b"</".to_vec();
+            close.extend(name.iter().map(u8::to_ascii_lowercase));
+            i = find_ci(b, i, &close).map_or(b.len(), |c| tag_end(b, c));
+        }
     }
-    out.push_str(rest);
-    let words: Vec<&str> = out.split_whitespace().collect();
-    words.join(" ")
+    if i < b.len() {
+        out.push_str(&html[i..]);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// An HTML page's main text, as Markdown.
@@ -222,7 +375,14 @@ pub fn html_text(html: &str, url: &str) -> String {
         cut -= 1;
     }
     let html = &html[..cut];
-    if depth(html) > MAX_DEPTH {
+    // Deep pages are slow to parse and would overflow the converters'
+    // recursion: a first look that can only over-count keeps the parse
+    // bounded, and the tree built is measured before anything walks it.
+    if scan_depth(html) > MAX_SCAN_DEPTH {
+        return bare_text(html);
+    }
+    let doc = dom_smoothie::dom_query::Document::from(html);
+    if tree_depth(&doc) > MAX_DEPTH {
         return bare_text(html);
     }
     let markdown = |html: &str| {
@@ -237,7 +397,7 @@ pub fn html_text(html: &str, url: &str) -> String {
             .unwrap_or_default()
     };
     // The article, found the way browsers' reader views find it.
-    if let Ok(mut r) = dom_smoothie::Readability::new(html, Some(url), None)
+    if let Ok(mut r) = dom_smoothie::Readability::with_document(doc, Some(url), None)
         && let Ok(article) = r.parse()
     {
         let text = markdown(&article.content);
@@ -523,32 +683,56 @@ mod tests {
     }
 
     #[test]
-    fn a_page_nested_too_deep_is_read_without_a_tree() {
-        // Deep enough to overflow a recursive walk: read flat instead.
-        let html = format!(
-            "<html><body>{}hello deep{}</body></html>",
-            "<b><i>".repeat(5_000),
-            "</i></b>".repeat(5_000)
-        );
-        assert!(depth(&html) > MAX_DEPTH);
-        assert_eq!(html_text(&html, "https://example.com/"), "hello deep");
+    fn pages_nested_too_deep_are_read_without_a_tree() {
+        // Each of these nests 20 000 deep once parsed, which would overflow
+        // a recursive walk: read as bare text instead, quickly.
+        let n = 20_000;
+        let attacks = [
+            format!("{}deep", "<b><i>".repeat(n)),
+            format!("{}deep", "<div/>".repeat(n)),
+            format!("{}deep", "<div></span>".repeat(n)),
+            format!("{}deep", "<div><script></div></script>".repeat(n)),
+            format!("<!-- a --!>{}deep", "<div>".repeat(n)),
+            format!("{}deep", "<div title=\"</div>\">".repeat(n)),
+        ];
+        for html in &attacks {
+            let started = std::time::Instant::now();
+            let text = html_text(html, "https://example.com/");
+            assert!(text.ends_with("deep"), "{}", &text[..text.len().min(80)]);
+            assert!(
+                started.elapsed().as_secs() < 5,
+                "slow: {:?}",
+                started.elapsed()
+            );
+        }
         // Just under the limit: parsed and converted, on a test thread's small stack.
         let near = format!(
             "<html><body>{}near the limit{}</body></html>",
             "<b><i>".repeat(MAX_DEPTH / 2 - 4),
             "</i></b>".repeat(MAX_DEPTH / 2 - 4)
         );
-        assert!(depth(&near) <= MAX_DEPTH);
         assert!(html_text(&near, "https://example.com/").contains("near the limit"));
-        // Unclosed flat tags (paragraphs, list items) don't count.
+        // Unclosed list items and scripts full of `<` don't count as nesting.
         let flat = format!(
-            "<html><body><ul>{}</ul></body></html>",
+            "<html><body><script>for(i=0;i<n;i++){{a<b}}</script><ul>{}</ul></body></html>",
             "<li>item".repeat(2_000)
         );
-        assert!(depth(&flat) < 10);
-        let scripted =
-            "<html><body><script>if (a<b) {}</script><style>p{}</style>text</body></html>";
+        assert!(scan_depth(&flat) < 10, "{}", scan_depth(&flat));
+        let scripted = "<html><body><script>if (a<b) {}</script><style>p{}</style>text<!-- x --></body></html>";
         assert_eq!(bare_text(scripted), "text");
+    }
+
+    #[test]
+    fn bare_text_is_quick_on_awkward_pages() {
+        for html in ["<script></script>".repeat(150_000), "<éé>".repeat(500_000)] {
+            let started = std::time::Instant::now();
+            bare_text(&html);
+            assert!(
+                started.elapsed().as_secs() < 3,
+                "slow: {:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[tokio::test]
