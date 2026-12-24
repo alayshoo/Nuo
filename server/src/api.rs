@@ -2257,6 +2257,61 @@ pub async fn run_reports(state: &AppState) -> bool {
     }
 }
 
+/// Calendar reminders, for as long as the server runs: each tick, those
+/// whose time has come are queued and pushed. Apart from [`run_background`],
+/// so a long agent turn there doesn't hold them up, and with or without
+/// chat set up: only the vaults need to be open.
+pub async fn run_reminders(state: AppState) {
+    let mut tick = tokio::time::interval(CHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let unlocked = state.vaults.is_initialized()
+            && [Domain::Settings, Domain::Calendar, Domain::Chat]
+                .into_iter()
+                .all(|d| state.vaults.state(d) == VaultState::Unlocked);
+        if !unlocked {
+            continue;
+        }
+        queue_reminders(&state).await;
+        // What's new, and retries (with chat off, nothing else sends them).
+        if !state.push.busy() {
+            let (push, vaults) = (state.push.clone(), state.vaults.clone());
+            tokio::spawn(async move { push.flush(&vaults).await });
+        }
+    }
+}
+
+/// Calendar reminders whose time has come, queued to push (see `reminders`).
+/// Without a Firebase key there's nothing to push them with: none is queued.
+pub async fn queue_reminders(state: &AppState) -> usize {
+    let now = chrono::Utc::now().timestamp_millis();
+    let v = state.vaults.clone();
+    let found = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let settings = v.with_conn(Domain::Settings, settings::load)?;
+        if settings.firebase_service_account().is_none() {
+            return Ok(0);
+        }
+        let home = settings.time_zone();
+        let due = v.with_conn_try(Domain::Calendar, |c| {
+            crate::reminders::due(c, home, now).map_err(ApiError::from)
+        })?;
+        if due.is_empty() {
+            return Ok(0);
+        }
+        Ok(v.with_conn(Domain::Chat, |c| crate::reminders::queue(c, &due, now))?)
+    })
+    .await;
+    match found {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => {
+            tracing::warn!(error = ?e, "calendar reminders not queued");
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
 /// Run the checks due now, one at a time, each as a turn in its
 /// conversation (the main chat); returns how many ran. One whose
 /// conversation is busy (the user is chatting there) waits for the next
