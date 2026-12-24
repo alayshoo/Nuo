@@ -60,15 +60,16 @@ internal fun choiceMessage(questions: List<NuoQuestion>, picked: List<List<Strin
     if (questions.size == 1) picked.first().joinToString(", ")
     else questions.zip(picked).joinToString("\n") { (q, p) -> "${q.question} ${p.joinToString(", ")}" }
 
-/** The choices the person's reply took, from its text, as it was sent from the card. */
-internal fun answeredChoices(questions: List<NuoQuestion>, reply: String?): List<Set<String>> {
-    if (reply == null) return questions.map { emptySet() }
+/**
+ * Each question's answer in the person's reply, as the card sent it: the
+ * whole reply for a single question (a choice, several, or their own words),
+ * or the line that starts with the question. Null where it isn't there.
+ */
+internal fun answersIn(questions: List<NuoQuestion>, reply: String?): List<String?> {
+    if (reply == null) return questions.map { null }
+    if (questions.size == 1) return listOf(reply.trim().takeIf(String::isNotEmpty))
     val lines = reply.lines().map { it.trim() }
     return questions.map { q ->
-        // The line for this question, or the whole reply when there was one question.
-        val answer = if (questions.size == 1) reply.trim()
-        else lines.firstOrNull { it.startsWith(q.question) }?.removePrefix(q.question)?.trim().orEmpty()
-        val parts = answer.split(", ").map { it.trim() }.toSet()
-        q.choices.filter { it == answer || it in parts }.toSet()
+        lines.firstOrNull { it.startsWith(q.question) }?.removePrefix(q.question)?.trim()?.takeIf(String::isNotEmpty)
     }
 }

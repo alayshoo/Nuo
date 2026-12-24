@@ -31,11 +31,12 @@ class ChoiceTurnTest {
         val qs = questions(listOf(ask()))
         val message = choiceMessage(qs, listOf(listOf("Everything"), listOf("Revolut", "Amex")))
         assertEquals("What should it cover? Everything\nWhich cards? Revolut, Amex", message)
-        assertEquals(listOf(setOf("Everything"), setOf("Revolut", "Amex")), answeredChoices(qs, message))
+        assertEquals(listOf("Everything", "Revolut, Amex"), answersIn(qs, message))
+        assertEquals(listOf("Everything", null), answersIn(qs, "What should it cover? Everything"))
         val one = qs.take(1)
         assertEquals("Day-to-day", choiceMessage(one, listOf(listOf("Day-to-day"))))
-        assertEquals(listOf(setOf("Day-to-day")), answeredChoices(one, "Day-to-day"))
-        assertEquals(listOf(emptySet<String>()), answeredChoices(one, "Something else entirely"))
+        // One question: whatever came back is its answer, a choice or their own words.
+        assertEquals(listOf("Only the card, not cash"), answersIn(one, "Only the card, not cash"))
     }
 
     @Test

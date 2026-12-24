@@ -112,8 +112,6 @@ fun ChatScreen(
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
     var summaryShown by remember { mutableStateOf<com.alayshoo.nuo.server.Compaction?>(null) }
     var composerHeight by remember { mutableIntStateOf(0) }
-    // "Other" under Nuo's questions puts the cursor here.
-    val composerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val density = LocalDensity.current
     val exchanges = chats.exchanges
     val pendingHere = chats.pendingHere
@@ -276,7 +274,6 @@ fun ChatScreen(
                             // Its questions take a tap while they are the last thing said and a message can go.
                             choicesOpen = turn === lastTurn && !turn.working && turn.reply == null && chats.canSend,
                             onChoice = { chats.send(it) },
-                            onOther = { runCatching { composerFocus.requestFocus() } },
                         )
                         is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                         is Turn.Summarizing -> SummarizingDivider()
@@ -367,7 +364,6 @@ fun ChatScreen(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeight = it.height },
-                focus = composerFocus,
             )
         }
         // A memory change, opened from its line in an answer.
@@ -650,7 +646,6 @@ private fun NuoMessage(
     onTask: (Long?) -> Unit = {},
     choicesOpen: Boolean = false,
     onChoice: (String) -> Unit = {},
-    onOther: () -> Unit = {},
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -699,7 +694,7 @@ private fun NuoMessage(
         }
         if (turn.questions.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
-            Choices(turn.key, turn.questions, turn.reply, choicesOpen, onChoice, onOther)
+            Choices(turn.key, turn.questions, turn.reply, choicesOpen, onChoice)
         }
         if (turn.note != null) {
             Spacer(Modifier.height(8.dp))
