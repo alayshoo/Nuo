@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -462,6 +463,273 @@ class CalendarShots {
         compose.onAllNodesWithText("Train to Porto")[0].performClick()
         advance(1_500)
         save("light_28_link_event")
+    }
+
+    /** Saving a changed event leaves the agenda where it was, also when the event moved to another day. */
+    @Test
+    fun agendaKeepsItsPlace() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        advance(1_500)
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 500f, durationMillis = 600) }
+        advance(1_500)
+        fun top(title: String) = compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("agenda"))).fetchSemanticsNode().positionInRoot.y
+        fun edit(title: String, change: () -> Unit) {
+            compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("agenda"))).performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            change()
+            advance(500)
+            button("Save").performClick()
+            advance(2_500)
+        }
+        val before = top("Yoga")
+        edit("Yoga") { compose.onNodeWithTag("event-title").performTextReplacement("Pilates") }
+        org.junit.Assert.assertEquals(before, top("Pilates"), 1f)
+
+        // To the 18th, further down: what was above it hasn't moved.
+        val above = top("Sprint planning")
+        edit("Pilates") {
+            inForm("Thursday, 17 December 2026").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Friday, 18 December 2026").performClick()
+            advance(1_500)
+            button("Done").performClick()
+            advance(1_000)
+        }
+        org.junit.Assert.assertEquals(above, top("Sprint planning"), 1f)
+    }
+
+    /** Opened from the widget before the events are in, each view is on the day asked for once they come. */
+    @Test
+    fun opensOnTheDayBeforeEventsCome() {
+        val today = java.time.LocalDate.now(clock)
+        val all = com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today)
+        val views = com.alayshoo.nuo.ui.calendar.CalendarView.entries
+        var view by mutableStateOf(views[0])
+        var events by mutableStateOf(all)
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        var focus = today
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                com.alayshoo.nuo.ui.calendar.CalendarTab(
+                    view = view, onView = { view = it }, events = events, calendars = emptyList(), onSave = { _, _ -> }, onDelete = {}, onToggle = {},
+                    onOpenMenu = {}, onFocus = { focus = it }, today = today, now = java.time.LocalTime.of(9, 41), home = ZoneOffset.UTC,
+                    request = request, onRequestShown = { request = null },
+                )
+            }
+        }
+        for (v in views) for (day in listOf(null, today.plusDays(1), today.plusDays(3))) {
+            view = v
+            events = emptyList()
+            advance(1_500)
+            request = com.alayshoo.nuo.widget.CalendarRequest(day, add = false)
+            advance(1_500)
+            events = all
+            advance(1_500)
+            org.junit.Assert.assertEquals("$v, $day", day ?: today, focus)
+        }
+
+        // A finger on the list while it's too short to move doesn't let go of the day.
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda
+        events = emptyList()
+        advance(1_500)
+        request = com.alayshoo.nuo.widget.CalendarRequest(null, add = false)
+        advance(1_500)
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.7f, endY = top + 500f, durationMillis = 300) }
+        advance(1_500)
+        events = all
+        advance(1_500)
+        org.junit.Assert.assertEquals(today, focus)
+
+        // Today's button while the list is still empty holds today too.
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda
+        events = emptyList()
+        advance(1_500)
+        compose.onNodeWithContentDescription("Go to today").performClick()
+        advance(2_000)
+        events = all
+        advance(1_500)
+        org.junit.Assert.assertEquals(today, focus)
+        // Scrolled by hand, it's let go: events coming in don't pull it back.
+        compose.onNodeWithTag("agenda").performTouchInput { swipeUp(startY = bottom * 0.85f, endY = top + 500f, durationMillis = 600) }
+        advance(1_500)
+        val at = focus
+        org.junit.Assert.assertTrue("$at", at > today)
+        events = all.filter { it.title != "Friends' dinner" }
+        advance(1_500)
+        org.junit.Assert.assertEquals(at, focus)
+    }
+
+    /** Saving in the week keeps its hours where they were, and slides only to a day that isn't on screen. */
+    @Test
+    fun weekKeepsItsHours() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock)
+            }
+        }
+        advance(1_500)
+        view("Week")
+        fun card() = compose.onNode(hasText("Sprint planning") and hasAnyAncestor(hasTestTag("grid")))
+        fun place() = card().fetchSemanticsNode().positionInRoot
+        val opened = place()
+        compose.onNodeWithTag("grid").performTouchInput { swipeUp(startY = bottom * 0.7f, endY = bottom * 0.6f, durationMillis = 600) }
+        advance(1_500)
+        val before = place()
+        org.junit.Assert.assertTrue(before.y < opened.y - 20f)
+        fun move(from: String, to: String) {
+            card().performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            inForm(from).performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription(to).performClick()
+            advance(1_500)
+            button("Done").performClick()
+            advance(1_000)
+            button("Save").performClick()
+            advance(3_000)
+        }
+        move("Thursday, 17 December 2026", "Wednesday, 16 December 2026")
+        org.junit.Assert.assertEquals(before.y, place().y, 1f)
+        org.junit.Assert.assertTrue(place().x < before.x)
+        // To the week after: it slides there, at the same hours (the all-day strip may be another height).
+        move("Wednesday, 16 December 2026", "Wednesday, 23 December 2026")
+        card().fetchSemanticsNode()
+        org.junit.Assert.assertTrue(place().y < opened.y - 20f)
+        org.junit.Assert.assertTrue(place().x in 0f..1080f)
+    }
+
+    /** A new event is shown where it landed, also on the day the agenda was opened on. */
+    @Test
+    fun newEventIsShown() {
+        val today = java.time.LocalDate.now(clock)
+        var events by mutableStateOf(com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today))
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        var focus = today
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                com.alayshoo.nuo.ui.calendar.CalendarTab(
+                    view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda, onView = {}, events = events,
+                    calendars = com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(0), onSave = { e, _ -> events = events + e.copy(id = 999) }, onDelete = {}, onToggle = {},
+                    onOpenMenu = {}, onFocus = { focus = it }, today = today, now = java.time.LocalTime.of(9, 41), home = ZoneOffset.UTC,
+                    request = request, onRequestShown = { request = null },
+                )
+            }
+        }
+        advance(1_500)
+        compose.onNodeWithContentDescription("New event").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("event-title").performTextInput("Coffee with Ana")
+        // The form stays open over a list that has moved on.
+        compose.onNodeWithTag("agenda").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex) { it(14) }
+        advance(1_500)
+        org.junit.Assert.assertTrue("$focus", focus > today)
+        button("Save").performClick()
+        advance(2_500)
+        org.junit.Assert.assertEquals(today, focus)
+    }
+
+    /** Renaming an event that began before the days on screen keeps the grids on them; a move to later days slides to the first. */
+    @Test
+    fun gridsKeepTheirDays() {
+        val today = java.time.LocalDate.now(clock)
+        val trip = com.alayshoo.nuo.ui.calendar.CalEvent(900, "Road trip", today.minusDays(10).atStartOfDay(), today.plusDays(8).atStartOfDay(), allDay = true)
+        val views = com.alayshoo.nuo.ui.calendar.CalendarView.entries.filter { it.days > 0 }
+        var view by mutableStateOf(views[0])
+        var events by mutableStateOf(listOf(trip))
+        var focus = today
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                com.alayshoo.nuo.ui.calendar.CalendarTab(
+                    view = view, onView = { view = it }, events = events, calendars = com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(0),
+                    onSave = { e, _ -> events = events.map { if (it.id == e.id) e else it } }, onDelete = {}, onToggle = {},
+                    onOpenMenu = {}, onFocus = { focus = it }, today = today, now = java.time.LocalTime.of(9, 41), home = ZoneOffset.UTC,
+                )
+            }
+        }
+        fun edit(title: String, change: () -> Unit) {
+            val bars = compose.onAllNodes(hasText(title) and hasAnyAncestor(hasTestTag("grid")))
+            val i = bars.fetchSemanticsNodes().indexOfFirst { it.positionInRoot.x in 0f..1000f }
+            bars[i].performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            change()
+            advance(500)
+            button("Save").performClick()
+            advance(3_000)
+        }
+        for (v in views) {
+            view = v
+            events = listOf(trip)
+            advance(1_500)
+            edit("Road trip") { compose.onNodeWithTag("event-title").performTextReplacement("Long trip") }
+            compose.onAllNodesWithText("Long trip")[0].fetchSemanticsNode()
+            org.junit.Assert.assertEquals("$v", today, focus)
+        }
+
+        // The week slid to is on the event's day, not its Monday.
+        events = listOf(trip.copy(title = "Errand", start = today.plusDays(2).atStartOfDay(), end = today.plusDays(2).atStartOfDay()))
+        advance(1_500)
+        edit("Errand") {
+            inForm("Thursday, 17 December 2026").performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Wednesday, 23 December 2026").performClick()
+            advance(1_500)
+            button("Done").performClick()
+            advance(1_000)
+        }
+        org.junit.Assert.assertEquals(today.plusDays(8), focus)
+    }
+
+    /** Back after two nights away, a tap on the widget opens on the day it is now. */
+    @Test
+    fun widgetAfterANightAway() {
+        var at = clock.instant()
+        val moving = object : Clock() {
+            override fun getZone() = clock.zone
+            override fun withZone(z: ZoneId) = this
+            override fun instant() = at
+        }
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                NuoTheme(dark = false) {
+                    NuoShell(
+                        remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Calendar,
+                        clock = moving, request = request, onRequestShown = { request = null },
+                    )
+                }
+            }
+        }
+        advance(1_500)
+        fun top(title: String) = compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("agenda"))).fetchSemanticsNode().positionInRoot.y
+        // All-day, so the first card on today's row.
+        val opened = top("Water the plants")
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        at = at.plusSeconds(2 * 86_400)
+        request = com.alayshoo.nuo.widget.CalendarRequest(null, add = false)
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        advance(3_000)
+        org.junit.Assert.assertEquals(opened, top("Sprint planning"), 60f)
     }
 
     /** A proposal from Nuo to change the calendar: its card in the chat, and the review beside it. */
