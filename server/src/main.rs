@@ -243,12 +243,18 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
                 max_results: agent_config.search_max_results,
             },
         )));
-        tools.register(Arc::new(ReadFile::new(
+        let reader = Arc::new(ReadFile::new(
             gateway.clone(),
             ReadConfig {
                 model: settings.reading_model_id().unwrap_or(&model).to_string(),
                 reasoning: settings.reading_reasoning.clone(),
             },
+        ));
+        tools.register(reader.clone());
+        // Web pages: PDFs and pictures at a link are read like a sent file.
+        tools.register(Arc::new(nuo_server::agent::web_read::WebRead::new(
+            nuo_server::web_fetch::Fetcher::new(),
+            Some(reader),
         )));
         let agent = Agent::new(
             gateway,

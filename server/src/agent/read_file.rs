@@ -154,7 +154,7 @@ impl ReadFile {
     }
 
     /// The whole text of `file`, and how it was read.
-    async fn read(
+    pub(crate) async fn read(
         &self,
         ctx: &mut TurnContext,
         file: &File,

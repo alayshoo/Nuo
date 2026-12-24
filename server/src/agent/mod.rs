@@ -25,6 +25,7 @@ pub mod task_tools;
 pub mod time_tool;
 pub mod title;
 pub mod tools;
+pub mod web_read;
 pub mod web_search;
 
 use std::{sync::Arc, time::Duration};
@@ -1268,6 +1269,10 @@ mod tests {
             answer("It's 2%."),
         ]);
         let mut tools = Registry::new();
+        tools.register(Arc::new(web_read::WebRead::new(
+            crate::web_fetch::Fetcher::new(),
+            None,
+        )));
         tools.register(Arc::new(web_search::WebSearch::new(
             model.clone(),
             web_search::SearchConfig {
@@ -1301,6 +1306,10 @@ mod tests {
                    "usage": {"prompt_tokens": 500, "completion_tokens": 20, "cost": 0.05}}),
         ]);
         let mut tools = Registry::new();
+        tools.register(Arc::new(web_read::WebRead::new(
+            crate::web_fetch::Fetcher::new(),
+            None,
+        )));
         tools.register(Arc::new(web_search::WebSearch::new(
             model.clone(),
             web_search::SearchConfig {
