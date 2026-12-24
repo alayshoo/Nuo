@@ -694,6 +694,77 @@ class CalendarShots {
         org.junit.Assert.assertEquals(today.plusDays(8), focus)
     }
 
+    /** After the Today button every view is on today, whatever day it was opened on or an event was saved on. */
+    @Test
+    fun todayIsTheDayAfterItsButton() {
+        val today = java.time.LocalDate.now(clock)
+        val thursday = today.plusDays(2)
+        val views = com.alayshoo.nuo.ui.calendar.CalendarView.entries
+        var view by mutableStateOf(views[0])
+        var events by mutableStateOf(com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today))
+        var request by mutableStateOf<com.alayshoo.nuo.widget.CalendarRequest?>(null)
+        var focus = today
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = false) {
+                com.alayshoo.nuo.ui.calendar.CalendarTab(
+                    view = view, onView = { view = it }, events = events, calendars = com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(0),
+                    onSave = { e, _ -> events = events.map { if (it.id == e.id) e else it } }, onDelete = {}, onToggle = {},
+                    onOpenMenu = {}, onFocus = { focus = it }, today = today, now = java.time.LocalTime.of(9, 41), home = ZoneOffset.UTC,
+                    request = request, onRequestShown = { request = null },
+                )
+            }
+        }
+        fun tapToday() {
+            compose.onNodeWithContentDescription("Go to today").performClick()
+            advance(3_000)
+        }
+        for (v in views) for (swiped in listOf(false, true)) {
+            view = v
+            request = com.alayshoo.nuo.widget.CalendarRequest(thursday, add = false)
+            advance(2_000)
+            org.junit.Assert.assertEquals("$v", thursday, focus)
+            if (swiped && v != com.alayshoo.nuo.ui.calendar.CalendarView.Agenda) {
+                compose.onNodeWithTag(if (v.days > 0) "grid" else "month").performTouchInput { swipeLeft() }
+                advance(2_000)
+                org.junit.Assert.assertNotEquals("$v", thursday, focus)
+            }
+            tapToday()
+            org.junit.Assert.assertEquals("$v, swiped $swiped", today, focus)
+        }
+
+        // An event saved in the week, or in three days, then Today, then the day.
+        for (v in listOf(com.alayshoo.nuo.ui.calendar.CalendarView.Week, com.alayshoo.nuo.ui.calendar.CalendarView.ThreeDays)) {
+            view = v
+            advance(2_000)
+            compose.onNode(hasText("Sprint planning") and hasAnyAncestor(hasTestTag("grid"))).performClick()
+            advance(1_500)
+            compose.onNodeWithContentDescription("Edit").performClick()
+            advance(1_500)
+            button("Save").performClick()
+            advance(2_000)
+            org.junit.Assert.assertEquals("$v", thursday, focus)
+            tapToday()
+            view = com.alayshoo.nuo.ui.calendar.CalendarView.Day
+            advance(2_000)
+            org.junit.Assert.assertEquals("$v", today, focus)
+        }
+
+        // Nothing planned after today: the agenda can't bring it to the top, but is on it all the same.
+        events = (1L..12L).map { com.alayshoo.nuo.ui.calendar.CalEvent(500 + it, "Past $it", today.minusDays(it * 2).atTime(10, 0), today.minusDays(it * 2).atTime(11, 0)) }
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Agenda
+        advance(2_000)
+        org.junit.Assert.assertEquals(today, focus)
+        // Scrolled by hand, it's on what is in view again.
+        compose.onNodeWithTag("agenda").performTouchInput { swipeDown(startY = top + 500f, endY = bottom * 0.85f, durationMillis = 600) }
+        advance(1_500)
+        org.junit.Assert.assertTrue("$focus", focus < today)
+        tapToday()
+        view = com.alayshoo.nuo.ui.calendar.CalendarView.Day
+        advance(2_000)
+        org.junit.Assert.assertEquals(today, focus)
+    }
+
     /** Back after two nights away, a tap on the widget opens on the day it is now. */
     @Test
     fun widgetAfterANightAway() {
