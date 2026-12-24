@@ -3,6 +3,8 @@ package com.alayshoo.nuo.ui.chat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -56,14 +58,14 @@ private val CardShape = RoundedCornerShape(24.dp)
 private val SmallShape = RoundedCornerShape(18.dp)
 
 /**
- * Nuo's questions under its answer: a card each, the question and then its
+ * Nuo's questions under its answer, in one card: a question at a time, its
  * answers one to a line, the last always "Other" to type one's own. A pick
- * folds the card down to the question and the answer; with several
- * questions, the message goes once each has one, and a folded card can be
- * opened again until then.
+ * slides the next question in; a back arrow returns to the one before. Once
+ * the last is answered the message goes, and the card folds down to each
+ * question with its answer.
  *
- * Once sent, or once the conversation has moved on, each card stays folded
- * as a record of what was answered.
+ * Once sent, or once the conversation has moved on, the card stays folded as
+ * a record of what was answered.
  */
 @Composable
 internal fun Choices(
@@ -75,44 +77,77 @@ internal fun Choices(
     open: Boolean,
     onSend: (String) -> Unit,
 ) {
-    // Each question's answer so far, as the message will carry it; and which card is unfolded.
-    var picked by rememberSaveable(key) { mutableStateOf(questions.map { emptyList<String>() }) }
-    var editing by rememberSaveable(key) { mutableStateOf<Int?>(null) }
-    val sent = answersIn(questions, reply)
-    fun answer(qi: Int, now: List<String>) {
-        val all = picked.toMutableList().also { it[qi] = now }
-        picked = all
-        editing = null
-        if (all.all { it.isNotEmpty() }) onSend(choiceMessage(questions, all))
-    }
+    val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    Column(Modifier.testTag("choices"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        questions.forEachIndexed { qi, q ->
-            val answered = if (open) picked[qi].takeIf { it.isNotEmpty() }?.joinToString(", ") else sent[qi]
-            val folded = !open || (answered != null && editing != qi)
-            AnimatedContent(
-                targetState = folded,
-                transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using SizeTransform(clip = false) },
-                label = "fold",
-            ) { isFolded ->
-                if (isFolded) Answered(q.question, answered, onClick = if (open) ({ editing = qi }) else null)
-                else QuestionCard(key = "$key-$qi", question = q, picked = picked[qi], onAnswer = { answer(qi, it) })
+    // Each question's answer so far, as the message will carry it, and the one on show.
+    var picked by rememberSaveable(key) { mutableStateOf(questions.map { emptyList<String>() }) }
+    var step by rememberSaveable(key) { mutableStateOf(0) }
+    val done = picked.all { it.isNotEmpty() }
+    if (!open || done) {
+        val answers = if (open) picked.map { it.joinToString(", ") } else answersIn(questions, reply)
+        Answered(questions.map { it.question }.zip(answers))
+        return
+    }
+    Column(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer).testTag("choices")) {
+        if (questions.size > 1) {
+            Row(Modifier.padding(start = 6.dp, end = 18.dp, top = 6.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (step > 0) {
+                    com.alayshoo.nuo.ui.components.NuoIconButton(
+                        R.drawable.ic_back, "Previous question", { step -= 1 },
+                        tint = colors.onSurfaceVariant, iconSize = 18.dp, modifier = Modifier.size(40.dp).testTag("question-back"),
+                    )
+                } else Spacer(Modifier.width(12.dp))
+                Text("Question ${step + 1} of ${questions.size}", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                // A dot per question: answered ones filled, the one on show wider.
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    questions.indices.forEach { i ->
+                        Box(
+                            Modifier.size(width = if (i == step) 14.dp else 6.dp, height = 6.dp).clip(CircleShape)
+                                .background(if (i == step || picked[i].isNotEmpty()) colors.onSurface else colors.outlineVariant),
+                        )
+                    }
+                }
             }
+        }
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                val forward = targetState > initialState
+                (slideInHorizontally(motion.defaultSpatialSpec()) { w -> if (forward) w else -w } + fadeIn(motion.defaultEffectsSpec()))
+                    .togetherWith(slideOutHorizontally(motion.defaultSpatialSpec()) { w -> if (forward) -w else w } + fadeOut(motion.fastEffectsSpec()))
+                    .using(SizeTransform(clip = true))
+            },
+            label = "question",
+        ) { at ->
+            QuestionBody(
+                key = "$key-$at",
+                question = questions[at],
+                picked = picked[at],
+                top = questions.size == 1,
+                onAnswer = { now ->
+                    val all = picked.toMutableList().also { it[at] = now }
+                    picked = all
+                    // The next one still unanswered, after this one first, then any skipped back over.
+                    val next = (at + 1 until questions.size).firstOrNull { all[it].isEmpty() } ?: all.indexOfFirst { it.isEmpty() }
+                    if (next >= 0) step = next else onSend(choiceMessage(questions, all))
+                },
+            )
         }
     }
 }
 
-/** A question waiting: its answers one to a line, then "Other". */
+/** One question on show: its words, its answers one to a line, then "Other". */
 @Composable
-private fun QuestionCard(key: String, question: NuoQuestion, picked: List<String>, onAnswer: (List<String>) -> Unit) {
+private fun QuestionBody(key: String, question: NuoQuestion, picked: List<String>, top: Boolean, onAnswer: (List<String>) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var ticked by rememberSaveable(key) { mutableStateOf(picked) }
     var typing by rememberSaveable(key) { mutableStateOf(false) }
     var own by rememberSaveable(key) { mutableStateOf(picked.singleOrNull()?.takeIf { it !in question.choices }.orEmpty()) }
-    Column(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer).testTag("question")) {
+    Column(Modifier.fillMaxWidth().testTag("question")) {
         Text(
             question.question, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = if (question.multiple) 2.dp else 8.dp),
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = if (top) 16.dp else 4.dp, bottom = if (question.multiple) 2.dp else 8.dp),
         )
         if (question.multiple) {
             Text("Pick any", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 18.dp, bottom = 8.dp))
@@ -249,34 +284,37 @@ private fun OwnAnswer(text: String, onText: (String) -> Unit, onDone: () -> Unit
     }
 }
 
-/** A question answered, folded small: the question, and the answer under it. Tapped, it opens again while it can change. */
+/** The questions answered, folded small: each question, and its answer under it. */
 @Composable
-private fun Answered(question: String, answer: String?, onClick: (() -> Unit)?) {
+private fun Answered(pairs: List<Pair<String, String?>>) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
-            .widthIn(max = 360.dp)
+            .widthIn(max = 380.dp)
             .clip(SmallShape)
             .background(colors.surfaceContainer)
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Change", onClick = onClick) else Modifier)
-            .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)
+            .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
             .testTag("answered"),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
+        val all = pairs.all { it.second != null }
         Box(
-            Modifier.size(24.dp).clip(CircleShape).background(if (answer != null) colors.onSurface else colors.surfaceContainerHigh),
+            Modifier.size(24.dp).clip(CircleShape).background(if (all) colors.onSurface else colors.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            if (answer != null) Icon(painterResource(R.drawable.ic_check), null, tint = colors.surface, modifier = Modifier.size(14.dp))
+            if (all) Icon(painterResource(R.drawable.ic_check), null, tint = colors.surface, modifier = Modifier.size(14.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column {
-            Text(question, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            Text(
-                answer ?: "Not answered",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (answer != null) FontWeight.SemiBold else FontWeight.Normal),
-                color = if (answer != null) colors.onSurface else colors.onSurfaceVariant,
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            pairs.forEach { (question, answer) ->
+                Column {
+                    Text(question, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text(
+                        answer ?: "Not answered",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (answer != null) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (answer != null) colors.onSurface else colors.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
