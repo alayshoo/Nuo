@@ -73,7 +73,7 @@ fun FinanceDrawer(
 ) {
     val colors = MaterialTheme.colorScheme
     // Until the ledger arrives the rows have no figures.
-    val glance = remember(ledger) { ledger?.let { Analytics(it, Period.All) } }
+    val glance = ledger?.analytics(Period.All)
     val thisMonth = remember(ledger) { ledger?.let { l -> l.transactions.count { it.date.withDayOfMonth(1) == l.today.withDayOfMonth(1) } } }
     Column(
         modifier
