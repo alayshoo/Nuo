@@ -40,7 +40,6 @@ data class Note(
     val items: List<NoteItem> = emptyList(),
     val tint: NoteTint? = null,
     val pinned: Boolean = false,
-    val labels: List<String> = emptyList(),
     /** When Nuo should bring it up. */
     val reminder: LocalDateTime? = null,
     val shelf: NoteShelf = NoteShelf.Notes,
@@ -52,11 +51,10 @@ data class Note(
     val isBlank: Boolean get() = title.isBlank() && body.isBlank() && items.all { it.text.isBlank() }
 }
 
-/** What the wall shows: the main notes, those with a reminder, one label's, the archive or the bin. */
+/** What the wall shows: the main notes, those with a reminder, the archive or the bin. */
 sealed interface NotesView {
     data object All : NotesView
     data object Reminders : NotesView
-    data class Label(val name: String) : NotesView
     data object Archive : NotesView
     data object Trash : NotesView
 }
@@ -65,7 +63,6 @@ val NotesView.title: String
     get() = when (this) {
         NotesView.All -> "Notes"
         NotesView.Reminders -> "Reminders"
-        is NotesView.Label -> name
         NotesView.Archive -> "Archive"
         NotesView.Trash -> "Bin"
     }
@@ -77,20 +74,17 @@ fun List<Note>.shownIn(view: NotesView, query: String): List<Note> {
         when (view) {
             NotesView.All -> n.shelf == NoteShelf.Notes
             NotesView.Reminders -> n.shelf == NoteShelf.Notes && n.reminder != null
-            is NotesView.Label -> n.shelf == NoteShelf.Notes && view.name in n.labels
             NotesView.Archive -> n.shelf == NoteShelf.Archive
             NotesView.Trash -> n.shelf == NoteShelf.Trash
         }
     }.filter { n ->
         q.isEmpty() || n.title.contains(q, true) || n.body.contains(q, true) ||
-            n.items.any { it.text.contains(q, true) } || n.labels.any { it.contains(q, true) }
+            n.items.any { it.text.contains(q, true) }
     }.sortedByDescending { it.edited }
 }
 
 /** A week of notes to draw the shell with, around [now]. */
 object DemoNotes {
-    val labels = listOf("Home", "Ideas", "Recipes", "Travel", "Work")
-
     fun notes(now: LocalDateTime): List<Note> = listOf(
         Note(
             1, "Groceries",
@@ -98,30 +92,30 @@ object DemoNotes {
                 NoteItem("Oat milk"), NoteItem("Eggs"), NoteItem("Spinach"), NoteItem("Sourdough"),
                 NoteItem("Coffee beans", done = true), NoteItem("Lemons", done = true),
             ),
-            tint = NoteTint.Sage, pinned = true, labels = listOf("Home"), edited = now.minusHours(2),
+            tint = NoteTint.Sage, pinned = true, edited = now.minusHours(2),
         ),
         Note(
             2, "Wi-Fi at the flat", body = "Network: Casa-5G\nPassword is on the router, under the sticker.",
-            pinned = true, labels = listOf("Home"), edited = now.minusDays(9),
+            pinned = true, edited = now.minusDays(9),
         ),
         Note(
             3, "Lisbon in March",
             body = "Book the train early. Pastéis de Belém before 10 to skip the queue. Ask Inês about the place in Alfama with the fado nights.",
-            tint = NoteTint.Sky, labels = listOf("Travel"), reminder = now.plusDays(3).withHour(9).withMinute(0), edited = now.minusHours(5),
+            tint = NoteTint.Sky, reminder = now.plusDays(3).withHour(9).withMinute(0), edited = now.minusHours(5),
         ),
         Note(
             4, "", body = "A budget view that shows the month as a river: money flowing in at the top, out along the banks.",
-            tint = NoteTint.Lavender, labels = listOf("Ideas"), edited = now.minusDays(1),
+            tint = NoteTint.Lavender, edited = now.minusDays(1),
         ),
         Note(
             5, "Shakshuka",
             body = "Onion, peppers, garlic. Cumin and paprika. A tin of tomatoes, simmer 10 min. Crack 4 eggs in, lid on for 6.",
-            tint = NoteTint.Amber, labels = listOf("Recipes"), edited = now.minusDays(2),
+            tint = NoteTint.Amber, edited = now.minusDays(2),
         ),
         Note(
             6, "Before the review",
             items = listOf(NoteItem("Numbers for Q4"), NoteItem("Ask about the team offsite"), NoteItem("Send slides to Marta", done = true)),
-            tint = NoteTint.Coral, labels = listOf("Work"), reminder = now.plusDays(1).withHour(8).withMinute(30), edited = now.minusHours(20),
+            tint = NoteTint.Coral, reminder = now.plusDays(1).withHour(8).withMinute(30), edited = now.minusHours(20),
         ),
         Note(
             7, "Books people mentioned", body = "The Overstory\nPiranesi\nKlara and the Sun",
@@ -133,7 +127,7 @@ object DemoNotes {
         ),
         Note(
             9, "Plant care", body = "Monstera: water when the top 3 cm are dry. Fern: mist every other day.",
-            tint = NoteTint.Teal, labels = listOf("Home"), edited = now.minusDays(6),
+            tint = NoteTint.Teal, edited = now.minusDays(6),
         ),
         Note(10, "Old flat inventory", body = "Sofa, desk, two lamps.", shelf = NoteShelf.Archive, edited = now.minusDays(40)),
         Note(11, "Draft", body = "Never mind.", shelf = NoteShelf.Trash, edited = now.minusDays(3)),

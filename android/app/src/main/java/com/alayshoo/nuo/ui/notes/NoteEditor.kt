@@ -55,17 +55,16 @@ import com.alayshoo.nuo.ui.components.NuoIconButton
 import java.time.LocalDateTime
 
 /** Which tray is open above the bottom bar. */
-private enum class Tray { None, Colour, Labels }
+private enum class Tray { None, Colour }
 
 /**
  * A note, full page, in its own colour: title, then its text or its list,
- * with pin, reminder and archive at the top and colour, labels and the
- * list switch at the bottom. Leaving saves it; a new note left blank is dropped.
+ * with pin, reminder and archive at the top and colour and the list
+ * switch at the bottom. Leaving saves it; a new note left blank is dropped.
  */
 @Composable
 internal fun NoteEditor(
     note: Note,
-    labels: List<String>,
     now: LocalDateTime,
     onClose: (Note) -> Unit,
     onDelete: (Note) -> Unit,
@@ -126,7 +125,6 @@ internal fun NoteEditor(
             val chips = buildList {
                 n.reminder?.let { add(R.drawable.ic_bell to reminderLabel(it, now)) }
                 if (n.byNuo) add(R.drawable.ic_tab_nuo to "Kept by Nuo")
-                n.labels.forEach { add(null to it) }
             }
             if (chips.isNotEmpty()) {
                 androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 20.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -139,14 +137,10 @@ internal fun NoteEditor(
         AnimatedVisibility(tray == Tray.Colour, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             ColourTray(n.tint) { n = n.copy(tint = it) }
         }
-        AnimatedVisibility(tray == Tray.Labels, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            LabelTray(labels, n.labels) { l -> n = n.copy(labels = if (l in n.labels) n.labels - l else n.labels + l) }
-        }
 
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!inBin) {
                 NuoIconButton(R.drawable.ic_palette, "Colour", { tray = if (tray == Tray.Colour) Tray.None else Tray.Colour })
-                NuoIconButton(R.drawable.ic_label, "Labels", { tray = if (tray == Tray.Labels) Tray.None else Tray.Labels })
                 NuoIconButton(
                     if (n.isList) R.drawable.ic_notes else R.drawable.ic_checklist,
                     if (n.isList) "Make it a note" else "Make it a list",
@@ -271,32 +265,3 @@ private fun ColourTray(tint: NoteTint?, onTint: (NoteTint?) -> Unit) {
     }
 }
 
-/** Every label as a chip, the note's own filled in. */
-@Composable
-private fun LabelTray(labels: List<String>, on: List<String>, onToggle: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        labels.forEach { l ->
-            val sel = l in on
-            Row(
-                Modifier
-                    .height(36.dp)
-                    .clip(CircleShape)
-                    .background(if (sel) colors.secondaryContainer else Color.Transparent)
-                    .then(if (sel) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
-                    .clickable(role = Role.Checkbox) { onToggle(l) }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (sel) {
-                    Icon(painterResource(R.drawable.ic_check), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                }
-                Text(l, style = MaterialTheme.typography.labelLarge, color = if (sel) colors.onSecondaryContainer else colors.onSurfaceVariant)
-            }
-        }
-    }
-}

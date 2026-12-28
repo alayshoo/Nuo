@@ -214,7 +214,6 @@ private fun Shell(
     // Notes: a shell on demo notes for now, kept while the app is open.
     var notes by remember { mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow)) }
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
-    val noteLabels = com.alayshoo.nuo.ui.notes.DemoNotes.labels
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
@@ -599,7 +598,6 @@ private fun Shell(
                             onDelete = { n -> notes = notes.filter { it.id != n.id } },
                             onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
                             onOpenMenu = { setMenu(true) },
-                            labels = noteLabels,
                             now = calendarNow,
                         )
                     },
@@ -833,8 +831,6 @@ private fun Shell(
                         view = notesView,
                         onView = { notesView = it; setMenu(false) },
                         notes = notes,
-                        labels = noteLabels,
-                        onEditLabels = { setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

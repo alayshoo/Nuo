@@ -74,17 +74,11 @@ class NotesShots {
         compose.onNodeWithTag("note-3").performClick(); advance(1_500)
         compose.onNodeWithContentDescription("Colour").performClick(); advance(1_000)
         save("light_4_text_note_colours")
-        compose.onNodeWithContentDescription("Labels").performClick(); advance(1_000)
-        save("light_5_labels")
         compose.onNodeWithContentDescription("Back").performClick(); advance(500)
 
         compose.onNodeWithContentDescription("New note").performClick(); advance(1_500)
         save("light_6_new_note")
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
-
-        compose.onAllNodesWithText("Recipes")[0].performClick(); advance(1_000)
-        save("light_7_label_filter")
-        compose.onAllNodesWithText("All")[0].performClick(); advance(800)
 
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
         save("light_8_menu")

@@ -79,7 +79,7 @@ internal fun Note.cardColor(): Color {
 
 /**
  * The Notes tab: a wall of notes in two columns (or one), pinned ones first,
- * with search and labels at the top. Tapping a note opens it full page;
+ * with search at the top. Tapping a note opens it full page;
  * the buttons at the bottom start a new note or a new list.
  */
 @Composable
@@ -93,7 +93,6 @@ fun NotesTab(
     onDelete: (Note) -> Unit,
     onEmptyBin: () -> Unit,
     onOpenMenu: () -> Unit,
-    labels: List<String>,
     now: LocalDateTime,
     modifier: Modifier = Modifier,
 ) {
@@ -103,10 +102,10 @@ fun NotesTab(
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
     val shown = notes.shownIn(view, query)
-    val pinned = if (view == NotesView.All || view is NotesView.Label) shown.filter { it.pinned } else emptyList()
+    val pinned = if (view == NotesView.All) shown.filter { it.pinned } else emptyList()
     val others = shown - pinned.toSet()
     val open = openId?.let { id -> notes.firstOrNull { it.id == id } }
-        ?: draft?.let { kind -> Note(id = -1, items = if (kind == "list") listOf(NoteItem("")) else emptyList(), edited = now, labels = (view as? NotesView.Label)?.let { listOf(it.name) }.orEmpty()) }
+        ?: draft?.let { kind -> Note(id = -1, items = if (kind == "list") listOf(NoteItem("")) else emptyList(), edited = now) }
 
     Box(modifier.fillMaxSize().testTag("notes")) {
         val full = StaggeredGridItemSpan.FullLine
@@ -118,9 +117,6 @@ fun NotesTab(
             modifier = Modifier.fillMaxSize().testTag("notes-wall"),
         ) {
             item(key = "search", span = full) { SearchPill(query, { query = it }) }
-            if (view == NotesView.All || view is NotesView.Label) {
-                item(key = "labels", span = full) { LabelChips(labels, (view as? NotesView.Label)?.name) { onView(if (it == null) NotesView.All else NotesView.Label(it)) } }
-            }
             if (view == NotesView.Trash && shown.isNotEmpty()) {
                 item(key = "bin", span = full) { BinLine(onEmptyBin) }
             }
@@ -164,7 +160,6 @@ fun NotesTab(
             last?.let { note ->
                 NoteEditor(
                     note = note,
-                    labels = labels,
                     now = now,
                     onClose = { edited ->
                         val isNew = edited.id < 0
@@ -183,7 +178,7 @@ fun NotesTab(
     }
 }
 
-/** Search across titles, text, list lines and labels. */
+/** Search across titles, text and list lines. */
 @Composable
 private fun SearchPill(query: String, onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -209,35 +204,6 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit) {
             )
         }
         if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, iconSize = 18.dp)
-    }
-}
-
-/** The labels as chips, to narrow the wall to one; "All" goes back. */
-@Composable
-private fun LabelChips(labels: List<String>, selected: String?, onPick: (String?) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Chip("All", selected == null) { onPick(null) }
-        labels.forEach { l -> Chip(l, selected == l) { onPick(if (selected == l) null else l) } }
-    }
-}
-
-@Composable
-private fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .height(36.dp)
-            .clip(CircleShape)
-            .background(if (on) colors.secondaryContainer else Color.Transparent)
-            .then(if (on) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (on) colors.onSecondaryContainer else colors.onSurfaceVariant)
     }
 }
 
@@ -269,7 +235,6 @@ private fun Empty(view: NotesView, query: String) {
         view == NotesView.Reminders -> R.drawable.ic_bell to "Notes with a reminder show up here."
         view == NotesView.Archive -> R.drawable.ic_archive to "Notes you archive wait here, out of the way."
         view == NotesView.Trash -> R.drawable.ic_trash to "The bin is empty."
-        view is NotesView.Label -> R.drawable.ic_label to "No notes with this label yet."
         else -> R.drawable.ic_tab_notes to "Notes you write, and ones Nuo keeps for you, show up here."
     }
     Column(Modifier.fillMaxWidth().padding(top = 72.dp, start = 24.dp, end = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -320,7 +285,6 @@ private fun NoteCard(note: Note, now: LocalDateTime, grid: Boolean, onOpen: () -
         val chips = buildList {
             note.reminder?.let { add(R.drawable.ic_bell to reminderLabel(it, now)) }
             if (note.byNuo) add(R.drawable.ic_tab_nuo to "Nuo")
-            note.labels.forEach { add(null to it) }
         }
         if (chips.isNotEmpty()) {
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
