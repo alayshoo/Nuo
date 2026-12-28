@@ -4276,6 +4276,8 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
         );
         assert_eq!(m["data"]["conversation_id"], main_id.to_string());
         assert_eq!(m["android"]["priority"], "high");
+        assert_eq!(m["android"]["notification"]["icon"], "ic_tab_nuo");
+        assert_eq!(m["android"]["notification"]["color"], "#006574");
     }
     let mut devices = h
         .vaults
@@ -4468,6 +4470,8 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
         soon.format("%Y-%m-%d").to_string()
     );
     assert_eq!(m["android"]["notification"]["channel_id"], "calendar");
+    assert_eq!(m["android"]["notification"]["icon"], "ic_tab_calendar");
+    assert_eq!(m["android"]["notification"]["color"], "#D6407F");
     assert!(
         m["android"]["notification"]["tag"]
             .as_str()

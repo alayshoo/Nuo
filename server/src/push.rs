@@ -67,6 +67,22 @@ impl Queue {
             Queue::Calendar => "calendar",
         }
     }
+    /// The app's drawable shown as its icon. The names and colours are the
+    /// app's (`Push.show`), so a push looks the same drawn by Android (the
+    /// app closed) or by the app (open).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Queue::Nuo => "ic_tab_nuo",
+            Queue::Calendar => "ic_tab_calendar",
+        }
+    }
+    /// Its accent colour, `#rrggbb`.
+    pub fn color(self) -> &'static str {
+        match self {
+            Queue::Nuo => "#006574",
+            Queue::Calendar => "#D6407F",
+        }
+    }
 }
 
 /// One push: its queue and row.
@@ -550,8 +566,13 @@ impl Pusher {
             "android": {
                 "priority": "high",
                 // One per push, so a retry replaces rather than repeats it;
-                // in its kind's channel.
-                "notification": {"tag": n.key.tag(), "channel_id": n.key.queue.channel()},
+                // in its kind's channel, with its icon and colour.
+                "notification": {
+                    "tag": n.key.tag(),
+                    "channel_id": n.key.queue.channel(),
+                    "icon": n.key.queue.icon(),
+                    "color": n.key.queue.color(),
+                },
             },
         }});
         let url = format!(
