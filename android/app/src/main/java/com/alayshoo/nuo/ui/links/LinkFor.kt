@@ -59,7 +59,7 @@ fun LinkPageFor(
                         onNew = {
                             draft = if (month == YearMonth.from(today)) now.toLocalDate().atTime(now.hour, 0).plusHours(1) else month.atDay(1).atTime(9, 0)
                         },
-                        header = { _, query -> if (query.isBlank()) MonthStrip(months, month, today) { month = it } },
+                        header = { _, query -> if (query.isBlank()) MonthWheel(months, month) { month = it } },
                         startAt = { _, query -> calendarStart(events, month, query, today) },
                         startKey = month,
                         list = { _, query ->

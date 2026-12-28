@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -93,6 +95,10 @@ class NotesShots {
         dark = false; advance(1_000)
         compose.onNodeWithTag("pick-event-11").performClick(); advance(1_000)
         save("light_8_link_picked")
+        // The wheel: a flick along it settles on a later month, then a tap brings December back.
+        compose.onNodeWithTag("month-wheel").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 150f, durationMillis = 400) }; advance(2_500)
+        save("light_8b_wheel_moved")
+        compose.onNodeWithContentDescription("December 2026").performClick(); advance(2_500)
         // A new one from the page: the calendar's own form, named after the note.
         compose.onAllNodesWithText("New event or task")[0].performClick(); advance(2_000)
         save("light_9_link_new_form")

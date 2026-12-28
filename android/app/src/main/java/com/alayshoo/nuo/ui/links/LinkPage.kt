@@ -37,8 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -238,23 +241,92 @@ private val MonthShort = DateTimeFormatter.ofPattern("MMM")
 private val DayHead = DateTimeFormatter.ofPattern("EEE d MMM")
 private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
-/** A run of months to pick one from, the picked one filled; a new year shows its number. */
+/**
+ * The months on a wheel: they scroll sideways and settle with one in the
+ * middle, on a pink circle that stays put. That one is the month shown; a
+ * month's name darkens and grows as it slides into the circle, so the pick
+ * is plain while it's still moving. A tap brings a month to the middle.
+ */
 @Composable
-fun MonthStrip(months: List<YearMonth>, selected: YearMonth, today: LocalDate, onPick: (YearMonth) -> Unit) {
-    val state = rememberLazyListState()
-    LaunchedEffect(Unit) { state.scrollToItem((months.indexOf(selected) - 1).coerceAtLeast(0)) }
-    LazyRow(
-        state = state,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().testTag("month-strip"),
-    ) {
-        items(months, key = { it.toString() }) { m ->
-            val label = m.atDay(1).format(MonthShort) + if (m.year != today.year || m.monthValue == 1) " ${m.year}" else ""
-            Chip(label, m == selected) { onPick(m) }
+fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = months.indexOf(selected).coerceAtLeast(0))
+    val fling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state, androidx.compose.foundation.gestures.snapping.SnapPosition.Center)
+    // How near each month sits to the middle, 1 there and 0 a slot away or more.
+    fun nearness(index: Int): Float {
+        val info = state.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return 0f
+        val middle = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+        val d = kotlin.math.abs(item.offset + item.size / 2f - middle) / item.size
+        return (1f - d).coerceIn(0f, 1f)
+    }
+    val centred by androidx.compose.runtime.remember {
+        androidx.compose.runtime.derivedStateOf {
+            val info = state.layoutInfo
+            val middle = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+            info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2f - middle) }?.index
+        }
+    }
+    // The month in the middle is the one shown, as soon as it gets there.
+    LaunchedEffect(centred) { centred?.let { months.getOrNull(it) }?.let { if (it != selected) onPick(it) } }
+    // Picked some other way (a new event saved in another month): the wheel turns to it.
+    LaunchedEffect(selected) {
+        val i = months.indexOf(selected)
+        if (i >= 0 && centred != i && !state.isScrollInProgress) state.animateScrollToItem(i)
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp).testTag("month-wheel")) {
+        val slot = 68.dp
+        val page = colors.surface
+        Box(Modifier.align(Alignment.Center).size(60.dp).clip(CircleShape).background(com.alayshoo.nuo.ui.theme.NuoPalette.Pink))
+        androidx.compose.foundation.lazy.LazyRow(
+            state = state,
+            flingBehavior = fling,
+            contentPadding = PaddingValues(horizontal = (maxWidth - slot) / 2),
+            // The months fade out towards the edges rather than being cut there.
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    drawContent()
+                    // The page's own colour, thickest at the edges, laid over the months there.
+                    drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(0f to page, 0.2f to page.copy(alpha = 0f), 0.8f to page.copy(alpha = 0f), 1f to page))
+                },
+        ) {
+            itemsIndexed(months, key = { _, m -> m.toString() }) { i, m ->
+                val t by androidx.compose.runtime.remember(i) { androidx.compose.runtime.derivedStateOf { nearness(i) } }
+                Column(
+                    Modifier
+                        .width(slot)
+                        .fillMaxSize()
+                        .clickable(androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, role = Role.Button) {
+                            scope.launch { state.animateScrollToItem(i) }
+                        }
+                        .semantics { contentDescription = m.atDay(1).format(MonthLong) }
+                        .graphicsLayer {
+                            val k = 0.86f + 0.14f * t
+                            scaleX = k; scaleY = k
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    // Two of each line, grey under ink: the ink shows as the month nears the middle.
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(m.atDay(1).format(MonthShort), style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.graphicsLayer { alpha = 1f - t })
+                        Text(m.atDay(1).format(MonthShort), style = MaterialTheme.typography.titleSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = Ink, modifier = Modifier.graphicsLayer { alpha = t })
+                    }
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("${m.year}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.graphicsLayer { alpha = 1f - t })
+                        Text("${m.year}", style = MaterialTheme.typography.labelSmall, color = Ink.copy(alpha = 0.75f), modifier = Modifier.graphicsLayer { alpha = t })
+                    }
+                }
+            }
         }
     }
 }
+
+/** Text on Nuo's pink, in both themes. */
+private val Ink = Color(0xFF141414)
+private val MonthLong = DateTimeFormatter.ofPattern("MMMM yyyy")
 
 /** The calendar's events and tasks of one month, by day, or every one matching a search. */
 fun LazyListScope.calendarItems(events: List<CalEvent>, month: YearMonth, query: String, linked: Set<Long>, onToggle: (CalEvent) -> Unit) {
@@ -360,9 +432,9 @@ fun NoteMark(n: Note) {
     }
 }
 
-/** The months the strip offers: a few back, a year ahead, and any the calendar has something in. */
+/** The months the wheel offers: two years back, three ahead, and any the calendar has something in. */
 fun monthsAround(today: LocalDate, events: List<CalEvent>): List<YearMonth> {
     val now = YearMonth.from(today)
-    val span = (-3L..12L).map { now.plusMonths(it) }
+    val span = (-24L..36L).map { now.plusMonths(it) }
     return (span + events.map { YearMonth.from(it.firstDay) }).distinct().sorted()
 }
