@@ -87,10 +87,14 @@ pub struct Proposed {
 
 /// Whether a turn's calendar proposal is applied without asking: it is the
 /// turn's only one and changes a single event. With more than one event
-/// changed in the turn, all of them wait for the user.
+/// changed in the turn, all of them wait for the user. Counted as the card
+/// shows them: a series deleted with its moved occurrences is more than one.
 pub fn applies_itself(proposed: &[Proposed]) -> bool {
     let mut events = proposed.iter().filter_map(|p| match &p.changes {
-        Batch::Calendar(c) => Some(c.len()),
+        Batch::Calendar(c) => Some(
+            c.len()
+                .max(p.view["changes"].as_array().map_or(0, Vec::len)),
+        ),
         Batch::Finance(_) => None,
     });
     events.next() == Some(1) && events.next().is_none()
@@ -255,6 +259,16 @@ pub fn claim(conn: &Connection, id: i64, auto: bool) -> rusqlite::Result<bool> {
     )? == 1)
 }
 
+/// A proposal being applied without approval that couldn't be: it waits for
+/// the user like any other.
+pub fn put_back(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE proposals SET status = 'pending', auto = 0 WHERE id = ?1 AND status = 'applying'",
+        [id],
+    )?;
+    Ok(())
+}
+
 /// Settle a proposal that is in status `from`. False if it isn't (or
 /// doesn't exist).
 pub fn decide(
@@ -366,6 +380,12 @@ mod tests {
         assert!(!applies_itself(&[calendar(2)]));
         assert!(!applies_itself(&[calendar(1), calendar(1)]));
         assert!(!applies_itself(&[finance]));
+        // One change that takes another event with it.
+        let sweeping = Proposed {
+            view: json!({"changes": [{}, {}]}),
+            ..calendar(1)
+        };
+        assert!(!applies_itself(&[sweeping]));
         assert!(!applies_itself(&[]));
     }
 }

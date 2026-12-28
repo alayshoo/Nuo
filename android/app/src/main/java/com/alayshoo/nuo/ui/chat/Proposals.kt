@@ -127,6 +127,9 @@ internal fun Proposal.calendarWords(): String? {
     }
 }
 
+/** Nuo made this change without asking, and it went in (even if undone since). */
+private val Proposal.madeUnasked get() = auto && (status == Proposal.Status.Applied || status == Proposal.Status.Reverted)
+
 /** What [p] changes, as the review says it. */
 private fun dataWords(p: Proposal) = if (p.domain == "calendar") "calendar" else "finances"
 
@@ -262,7 +265,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
                 modifier = Modifier.graphicsLayer { rotationZ = 180f },
             )
             Spacer(Modifier.width(4.dp))
-            Text(if (p.auto) "What changed" else "Review changes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+            Text(if (p.madeUnasked) "What changed" else "Review changes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
             StatusPill(p.status)
         }
         val groups = remember(p) { p.view.changes.groupBy { it.entity }.toList().sortedBy { EntityOrder.indexOf(it.first).let { i -> if (i < 0) 99 else i } } }
@@ -276,7 +279,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
                 Column(Modifier.padding(horizontal = 4.dp)) {
                     Text(p.summary, style = SheetTitle, color = colors.primary)
                     Spacer(Modifier.height(2.dp))
-                    Text("${if (p.auto) "Changed" else "Proposed"} by Nuo ${moment(p.createdAt)}", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+                    Text("${if (p.madeUnasked) "Changed" else "Proposed"} by Nuo ${moment(p.createdAt)}", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
                 }
             }
             item(key = "counts") { Counts(p.view) }

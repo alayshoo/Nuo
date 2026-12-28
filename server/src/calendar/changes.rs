@@ -73,6 +73,13 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
         .map(|k| (k.id, k.name))
         .collect();
     let mut touched = HashSet::new();
+    let deleted: HashSet<i64> = changes
+        .iter()
+        .filter_map(|ch| match ch {
+            Change::Delete { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::with_capacity(changes.len());
     let mut rows = Vec::with_capacity(changes.len());
     let (mut creates, mut updates, mut deletes) = (0, 0, 0);
@@ -134,6 +141,14 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 deletes += 1;
                 rows.push(json!({"op": "delete", "entity": "event", "id": id,
                     "before": readable(&event_view(&before), &names), "after": null, "changed": []}));
+                // Its moved occurrences go with it: shown, unless deleted here by name too.
+                for m in moved_of(c, id).map_err(|e| e.to_string())? {
+                    if !deleted.contains(&m.id) {
+                        deletes += 1;
+                        rows.push(json!({"op": "delete", "entity": "event", "id": m.id,
+                            "before": readable(&event_view(&m), &names), "after": null, "changed": []}));
+                    }
+                }
                 out.push(Change::Delete {
                     id,
                     seen: Some(before.updated_at),
@@ -148,6 +163,30 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
         "changes": rows,
     });
     Ok((out, view))
+}
+
+/// The occurrences of event `id` moved or changed on their own.
+fn moved_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<Event>> {
+    c.prepare(&format!(
+        "{} WHERE recurrence_of = ?1 ORDER BY id",
+        super::EVENT_SELECT
+    ))?
+    .query_map([id], super::event_row)?
+    .collect()
+}
+
+/// Whether `change` is an update that leaves its event as it already is.
+pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
+    let Change::Update { id, set, .. } = change else {
+        return false;
+    };
+    let names = Default::default();
+    super::own_event(c, *id).is_ok_and(|before| {
+        super::check(set.onto(&before)).is_ok_and(|e| {
+            e.calendar == before.calendar
+                && readable(&checked_view(&e), &names) == readable(&event_view(&before), &names)
+        })
+    })
 }
 
 /// The fields a card shows, from what's stored.
@@ -339,13 +378,7 @@ pub fn apply(
                     )));
                 }
                 // Its moved occurrences go with it, and come back with it.
-                let moved: Vec<Event> = tx
-                    .prepare(&format!(
-                        "{} WHERE recurrence_of = ?1 ORDER BY id",
-                        super::EVENT_SELECT
-                    ))?
-                    .query_map([id], super::event_row)?
-                    .collect::<Result<_, _>>()?;
+                let moved = moved_of(&tx, *id)?;
                 // A moved occurrence going leaves its slot skipped, and the series says so.
                 let series = super::skip_slot_of(&tx, &before, now)?;
                 if let Some((was, _)) = &series {
@@ -693,6 +726,42 @@ mod tests {
         revert(&c, record, 3).unwrap();
         assert_eq!(shown(&c), ["2026-12-15T19:00"]);
         assert!(super::super::event(&c, gym.id).unwrap().exdates.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_series_shows_the_moved_occurrences_that_go_with_it() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(&c, input(cal, "Gym", "2026-12-15T07:30"), 1).unwrap();
+        let moved =
+            super::super::create_event(&c, input(cal, "Gym with Ana", "2026-12-16T19:00"), 1)
+                .unwrap();
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-16T07:30' WHERE id = ?2",
+            [gym.id, moved.id],
+        )
+        .unwrap();
+        let shown = |v: Value| {
+            let (_, view) = preview(&c, changes(v)).unwrap();
+            assert_eq!(view["counts"]["delete"], 2);
+            let mut ids: Vec<i64> = view["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_i64().unwrap())
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            shown(json!([{"op": "delete", "id": gym.id}])),
+            [gym.id, moved.id]
+        );
+        // Named too: once each.
+        assert_eq!(
+            shown(json!([{"op": "delete", "id": gym.id}, {"op": "delete", "id": moved.id}])),
+            [gym.id, moved.id]
+        );
     }
 
     #[test]

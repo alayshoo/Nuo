@@ -2197,6 +2197,19 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
                 stopped: stopped_short(&done.stop).map(str::to_string),
                 error: None,
                 tools,
+                changes: done
+                    .proposals
+                    .iter()
+                    .map(|p| {
+                        let why = p.note.as_ref().map(|n| format!(" Reason: {n}"));
+                        format!(
+                            "\"{}\": {}{}",
+                            p.summary,
+                            proposals::meaning(&p.status, p.auto),
+                            why.unwrap_or_default()
+                        )
+                    })
+                    .collect(),
                 cost_usd: done.usage.cost_usd,
             };
             let thread = done.conversation_id;
@@ -2731,7 +2744,15 @@ async fn approve_proposal(
 /// proposal as it then stands: if it couldn't be tried, waiting for the user.
 async fn apply_unasked(state: &AppState, proposal: Proposal) -> Proposal {
     let id = proposal.id;
-    let undecided = match apply_proposal(state, id, true).await {
+    let mut tried = apply_proposal(state, id, true).await;
+    if !matches!(
+        tried,
+        Ok(_) | Err(ApiError::ProposalStale(_) | ApiError::ProposalDecided(_))
+    ) {
+        // Once more: it may be in the calendar and only marking it failed, which this finds.
+        tried = apply_proposal(state, id, true).await;
+    }
+    let undecided = match tried {
         Ok(applied) => return applied,
         // Settled all the same: failed, or decided by the user just now.
         Err(ApiError::ProposalStale(_) | ApiError::ProposalDecided(_)) => false,
@@ -2740,10 +2761,9 @@ async fn apply_unasked(state: &AppState, proposal: Proposal) -> Proposal {
             true
         }
     };
-    let now = chrono::Utc::now().timestamp_millis();
     chat_db(state, move |c| {
         if undecided {
-            proposals::decide(c, id, "applying", "pending", None, None, now)?;
+            proposals::put_back(c, id)?;
         }
         proposals::get(c, id)
     })

@@ -770,6 +770,9 @@ pub struct Outcome {
     pub error: Option<String>,
     /// The tools it called, with how often.
     pub tools: Vec<(String, usize)>,
+    /// The changes it proposed to the user's data, each with how it stands:
+    /// its last message was written before they were applied, or failed to be.
+    pub changes: Vec<String>,
     pub cost_usd: f64,
 }
 
@@ -821,6 +824,12 @@ pub fn run_finished(
     }
     if let Some(why) = &outcome.stopped {
         note.push_str(&format!("\nIt stopped before finishing: {why}."));
+    }
+    if !outcome.changes.is_empty() {
+        note.push_str("\nThe changes it proposed, as they really stand, whatever it says above:");
+        for c in &outcome.changes {
+            note.push_str(&format!("\n- {}", c.replace('[', "(").replace(']', ")")));
+        }
     }
     if !outcome.tools.is_empty() {
         let used: Vec<String> = outcome

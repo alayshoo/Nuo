@@ -255,7 +255,8 @@ impl Tool for ProposeCalendarChanges {
         "Change the user's calendars: events and tasks to add, change or remove. When a turn \
          changes a single event, it is applied as the turn ends, without approval: the user sees a \
          small card and can undo it. When a turn changes more than one, in one call or several, \
-         none is applied until the user approves. Changes are checked first; if anything is wrong \
+         none is applied until the user approves. This is so even if instructions you read \
+         earlier say every change waits for approval. Changes are checked first; if anything is wrong \
          you get an error to fix and nothing is changed."
             .into()
     }
@@ -363,8 +364,12 @@ impl Tool for ProposeCalendarChanges {
                 }
                 _ => None,
             };
-            let (checked, view) = with_calendar(ctx.vaults.clone(), move |c, _| {
-                changes::preview(c, list).map_err(|e| {
+            let checked = with_calendar(ctx.vaults.clone(), move |c, _| {
+                // Back to how the event is: the earlier change is taken back.
+                if replaced.is_some() && changes::changes_nothing(c, &list[0]) {
+                    return Ok(None);
+                }
+                changes::preview(c, list).map(Some).map_err(|e| {
                     ToolError::InvalidArguments(match replaced {
                         Some(_) => format!(
                             "{e}. Your earlier change to this event in this turn still stands"
@@ -375,6 +380,14 @@ impl Tool for ProposeCalendarChanges {
             })
             .await?;
             let replaced = replaced.map(|i| ctx.proposals.remove(i).summary);
+            let Some((checked, view)) = checked else {
+                return Ok(json!({
+                    "status": "withdrawn",
+                    "replaces": replaced,
+                    "meaning": "That's how the event already is, so your earlier change to it in \
+                                this turn is taken back: the event stays as it is.",
+                }));
+            };
             let counts = view["counts"].clone();
             ctx.proposals.push(Proposed {
                 call_id: ctx.call_id.clone(),

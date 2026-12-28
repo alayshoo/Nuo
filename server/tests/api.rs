@@ -19,7 +19,7 @@ use nuo_server::{
         read_file::{ReadConfig, ReadFile},
         search_tools, skill_tools, time_tool,
         title::TITLE_INSTRUCTIONS,
-        tools::{BoxFuture, Registry},
+        tools::{BoxFuture, Registry, Tool, ToolError, TurnContext},
     },
     api::{AgentBuilder, AppState, router, run_due_checks},
     auth::DeviceAuth,
@@ -27,7 +27,7 @@ use nuo_server::{
     keys::KdfParams,
     python::{PythonConfig, Sandbox},
     settings::Settings,
-    vault::Vaults,
+    vault::{Domain, VaultError, Vaults},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -4616,4 +4616,140 @@ async fn a_phone_cut_off_while_registering_isnt_pushed_to() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let left = h.vaults.with_conn(Domain::Chat, push::devices).unwrap();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Stands in for the user editing an event in the app while Nuo is answering.
+struct EditedMeanwhile;
+
+impl Tool for EditedMeanwhile {
+    fn name(&self) -> &'static str {
+        "edited_meanwhile"
+    }
+    fn description(&self) -> String {
+        "x".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        _: Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            ctx.vaults
+                .clone()
+                .unwrap()
+                .with_conn_try(Domain::Calendar, |c| {
+                    c.execute(
+                        "UPDATE events SET title = 'Dentist, Ana', updated_at = updated_at + 1",
+                        [],
+                    )?;
+                    Ok::<_, VaultError>(())
+                })
+                .unwrap();
+            Ok(json!({}))
+        })
+    }
+}
+
+/// A single calendar change that can't be applied is told as it is, in the
+/// chat and in a thread's report; one taken back in its turn does nothing.
+#[tokio::test]
+async fn a_calendar_change_that_failed_or_was_taken_back_is_not_told_as_done() {
+    let move_to = |call: &str, time: &str| {
+        tool_call(
+            call,
+            "propose_calendar_changes",
+            json!({"summary": format!("Dentist at {time}"),
+                   "changes": [{"op": "update", "id": 1, "set": {"start": format!("2026-12-18T{time}")}}]}),
+        )
+    };
+    let load = |call: &str| tool_call(call, "load_skill", json!({"name": "calendar"}));
+    let model = scripted(vec![
+        load("a1"),
+        // Moved, then put back as it was.
+        move_to("a2", "12:00"),
+        move_to("a3", "10:00"),
+        answer("Left as it was."),
+        // Handed to a thread, whose event changes under it.
+        tool_call(
+            "b1",
+            "add_task",
+            json!({"title": "Move the dentist", "next_step": "Move it"}),
+        ),
+        tool_call(
+            "b2",
+            "delegate_task",
+            json!({"task_id": 1, "instructions": "Move the dentist to 15:00"}),
+        ),
+        answer("On it."),
+        load("c1"),
+        move_to("c2", "15:00"),
+        tool_call("c3", "edited_meanwhile", json!({})),
+        answer("Moved the dentist to 15:00."),
+        answer("It couldn't be moved."),
+    ]);
+    let mut tools = calendar_tools();
+    nuo_server::agent::task_tools::register(&mut tools);
+    tools.register(Arc::new(EditedMeanwhile));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Mine", "tint": "pink"})),
+        )
+        .await;
+    let (status, dentist) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(json!({"calendar": cal["id"], "title": "Dentist", "start": "2026-12-18T10:00"})),
+        )
+        .await;
+    assert_eq!((status, &dentist["id"]), (StatusCode::OK, &json!(1)));
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let say = |text: &str| Some(json!({"conversation_id": main["id"], "message": text}));
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", say("Dentist at noon? No, leave it"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["proposals"], json!([]), "{body}");
+
+    let (status, body) = h.authed("POST", "/v1/chat", say("Move the dentist")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(nuo_server::api::run_threads(&h.state).await, 1);
+    let (_, tasks) = h.authed("GET", "/v1/tasks", None).await;
+    let (_, thread) = h
+        .authed(
+            "GET",
+            &format!("/v1/conversations/{}", tasks[0]["thread_id"]),
+            None,
+        )
+        .await;
+    let p = &thread["proposals"][0];
+    assert_eq!(
+        (p["status"].as_str(), p["auto"].as_bool()),
+        (Some("failed"), Some(true)),
+        "{thread}"
+    );
+    assert!(p["note"].as_str().unwrap().contains("changed since"));
+    // The main chat hears what really happened, next to what the thread said.
+    assert!(nuo_server::api::run_reports(&h.state).await);
+    let last = model.seen.lock().unwrap().last().unwrap().clone();
+    let report = last
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.clone())
+        .unwrap();
+    assert!(report.contains("Moved the dentist to 15:00."), "{report}");
+    assert!(
+        report.contains("- \"Dentist at 15:00\": It could not be applied"),
+        "{report}"
+    );
 }
