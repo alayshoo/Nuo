@@ -7,6 +7,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -65,6 +70,9 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 private val CardShape = RoundedCornerShape(20.dp)
+/** The calendar's sheet springs: up softly without overshooting, down a little quicker. */
+private val NoteIn = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
+private val NoteOut = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 1f, stiffness = 650f)
 private val PageInset = 16.dp
 
 /** The page is dark: note colours go deep rather than light. */
@@ -168,11 +176,15 @@ fun NotesTab(
         androidx.compose.runtime.DisposableEffect(Unit) {
             onDispose { onPage.value?.let { n -> keepOnLeave.value?.invoke(n) } }
         }
+        // A note opens as an event does: rising from the bottom over a dimmed wall, on the same springs.
+        com.alayshoo.nuo.ui.calendar.Scrim(open != null, onDismiss = {})
         AnimatedVisibility(
             visible = open != null,
-            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.94f),
-            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.96f),
+            enter = slideInVertically(NoteIn) { it },
+            exit = slideOutVertically(NoteOut) { it },
         ) {
+            // How far up it is: its top corners round off while it travels, and the status bar takes its colour as it arrives.
+            val up by transition.animateFloat({ spring(dampingRatio = 1f, stiffness = 420f) }, label = "noteUp") { if (it == androidx.compose.animation.EnterExitState.Visible) 1f else 0f }
             // Kept while it fades out, so the page doesn't empty as it goes.
             var last by androidx.compose.runtime.remember { mutableStateOf(open) }
             if (open != null) last = open
@@ -193,6 +205,8 @@ fun NotesTab(
                 }
                 keepOnLeave.value = ::keep
                 NoteEditor(
+                    band = up * up * up,
+                    modifier = Modifier.clip(RoundedCornerShape(topStart = 28.dp * (1f - up), topEnd = 28.dp * (1f - up))),
                     note = note,
                     now = now,
                     events = events,
@@ -351,15 +365,20 @@ private fun ListLine(item: NoteItem) {
 internal fun Tick(done: Boolean, size: Int = 20, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape((size * 0.3f).dp)
+    // Ticking fills the box and springs the tick in; unticking drains it.
+    val fill by animateFloatAsState(if (done) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f), label = "tick")
     Box(
         modifier
             .size(size.dp)
             .clip(shape)
-            .background(if (done) colors.onSurfaceVariant else Color.Transparent)
+            .background(colors.onSurfaceVariant.copy(alpha = fill.coerceIn(0f, 1f)))
             .border(1.6.dp, colors.onSurfaceVariant, shape),
         contentAlignment = Alignment.Center,
     ) {
-        if (done) Icon(painterResource(R.drawable.ic_check), null, tint = colors.surface, modifier = Modifier.size((size * 0.7f).dp))
+        if (fill > 0.01f) Icon(
+            painterResource(R.drawable.ic_check), null, tint = colors.surface,
+            modifier = Modifier.size((size * 0.7f).dp).graphicsLayer { scaleX = fill; scaleY = fill },
+        )
     }
 }
 

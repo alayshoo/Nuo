@@ -1,5 +1,10 @@
 package com.alayshoo.nuo.ui.notes
 
+import androidx.compose.runtime.key
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -88,8 +93,30 @@ internal fun NoteEditor(
     onDelete: (Note) -> Unit,
     /** The note as it stands on the page, at every change, so leaving some other way keeps it too. */
     onChange: (Note) -> Unit = {},
+    /** How much of its colour the status bar takes: none while it's still rising into place. */
+    band: Float = 1f,
+    modifier: Modifier = Modifier,
 ) {
     var n by remember(note.id) { mutableStateOf(note) }
+    // Undo and redo: each change, typing run together into one while it keeps on in the same field.
+    val past = remember(note.id) { androidx.compose.runtime.mutableStateListOf<Note>() }
+    val future = remember(note.id) { androidx.compose.runtime.mutableStateListOf<Note>() }
+    var typing by remember(note.id) { mutableStateOf<String?>(null) }
+    var typedAt by remember(note.id) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    fun edit(next: Note, field: String? = null) {
+        if (next == n) return
+        val at = System.currentTimeMillis()
+        if (field == null || field != typing || at - typedAt > 1500) {
+            past.add(n)
+            if (past.size > 200) past.removeAt(0)
+        }
+        future.clear(); typing = field; typedAt = at
+        n = next
+    }
+    fun undo() { past.removeLastOrNull()?.let { future.add(n); n = it; typing = null } }
+    fun redo() { future.removeLastOrNull()?.let { past.add(n); n = it; typing = null } }
+    // Turning a list with ticked lines into a note asks first what becomes of them.
+    var askTicked by remember(note.id) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { onChange(n) }
     var tray by remember(note.id) { mutableStateOf(Tray.None) }
     val colors = MaterialTheme.colorScheme
@@ -98,8 +125,10 @@ internal fun NoteEditor(
     val corner by animateDpAsState(if (tray == Tray.None) 0.dp else Retracted, motion.defaultSpatialSpec(), label = "noteCorner")
     val inBin = n.shelf == NoteShelf.Trash
     fun toggle(t: Tray) { tray = if (tray == t) Tray.None else t }
-    BackHandler { if (tray != Tray.None) tray = Tray.None else onClose(n) }
+    BackHandler { if (askTicked) askTicked = false else if (tray != Tray.None) tray = Tray.None else onClose(n) }
+    com.alayshoo.nuo.ui.components.TintTopBand(bg.copy(alpha = bg.alpha * band))
 
+    Box(modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -109,20 +138,25 @@ internal fun NoteEditor(
             .testTag("note-editor"),
     ) {
         // The note itself, in its colour; it draws back up when a tray opens under it.
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         Column(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .clip(RoundedCornerShape(bottomStart = corner.coerceAtLeast(0.dp), bottomEnd = corner.coerceAtLeast(0.dp)))
                 .background(bg),
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 NuoIconButton(R.drawable.ic_back, "Back", { onClose(n) })
+                if (!inBin) {
+                    val off = colors.onSecondaryContainer.copy(alpha = 0.32f)
+                    NuoIconButton(R.drawable.ic_undo, "Undo", { undo() }, tint = if (past.isEmpty()) off else colors.onSecondaryContainer)
+                    NuoIconButton(R.drawable.ic_redo, "Redo", { redo() }, tint = if (future.isEmpty()) off else colors.onSecondaryContainer)
+                }
                 Spacer(Modifier.weight(1f))
                 if (inBin) {
                     NuoIconButton(R.drawable.ic_revert, "Put back", { onClose(n.copy(shelf = NoteShelf.Notes)) })
                 } else {
-                    ToolButton(R.drawable.ic_pin, if (n.pinned) "Unpin" else "Pin", n.pinned) { n = n.copy(pinned = !n.pinned) }
+                    ToolButton(R.drawable.ic_pin, if (n.pinned) "Unpin" else "Pin", n.pinned) { edit(n.copy(pinned = !n.pinned)) }
                     NuoIconButton(R.drawable.ic_link, "Link", { tray = Tray.None; onLink(n) })
                     NuoIconButton(
                         R.drawable.ic_archive, if (n.shelf == NoteShelf.Archive) "Unarchive" else "Archive",
@@ -139,12 +173,12 @@ internal fun NoteEditor(
                     .padding(horizontal = 24.dp),
             ) {
                 Field(
-                    n.title, { n = n.copy(title = it) }, "Title",
+                    n.title, { edit(n.copy(title = it), "title") }, "Title",
                     MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     Modifier.padding(top = 8.dp, bottom = 12.dp).testTag("note-title"),
                 )
-                if (n.isList) ListEditor(n.items) { n = n.copy(items = it) }
-                else Field(n.body, { n = n.copy(body = it) }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
+                if (n.isList) ListEditor(n.items) { items, field -> edit(n.copy(items = items), field) }
+                else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
                 val linked = linkedTo(note, events, now)
@@ -171,7 +205,11 @@ internal fun NoteEditor(
                     NuoIconButton(
                         if (n.isList) R.drawable.ic_notes else R.drawable.ic_checklist,
                         if (n.isList) "Make it a note" else "Make it a list",
-                        { n = if (n.isList) n.toText() else n.toList() },
+                        {
+                            tray = Tray.None
+                            if (n.isList && n.items.any { it.done && it.text.isNotBlank() }) askTicked = true
+                            else edit(if (n.isList) n.toText(keepTicked = false) else n.toList())
+                        },
                     )
                 } else Spacer(Modifier.width(48.dp))
                 Spacer(Modifier.weight(1f))
@@ -183,6 +221,15 @@ internal fun NoteEditor(
                 if (!inBin) Spacer(Modifier.width(48.dp))
                 ToolButton(R.drawable.ic_trash, if (inBin) "Delete for good" else "Move to bin", tray == Tray.Delete) { toggle(Tray.Delete) }
             }
+        }
+        // With a tray open, a tap anywhere on the note closes it.
+        if (tray != Tray.None) Box(
+            Modifier
+                .matchParentSize()
+                .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { tray = Tray.None }
+                .semantics { contentDescription = "Close" }
+                .testTag("tray-outside"),
+        )
         }
 
         // The tray, on the plain page under the note.
@@ -196,7 +243,7 @@ internal fun NoteEditor(
             if (tray != Tray.None) shown = tray
             AnimatedContent(shown, transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "tray") { t ->
                 when (t) {
-                    Tray.Colour -> ColourTray(n.tint) { n = n.copy(tint = it) }
+                    Tray.Colour -> ColourTray(n.tint) { edit(n.copy(tint = it)) }
                     Tray.Delete -> ConfirmTray(
                         if (inBin) "Delete this note for good? It can't be brought back." else "Move this note to the bin? It stays there for 7 days.",
                         if (inBin) "Delete for good" else "Move to bin",
@@ -204,6 +251,63 @@ internal fun NoteEditor(
                         onConfirm = { if (inBin) onDelete(n) else onClose(n.copy(shelf = NoteShelf.Trash, pinned = false)) },
                     )
                     Tray.None -> Spacer(Modifier.height(1.dp))
+                }
+            }
+        }
+    }
+    if (askTicked || n.isList) TickedModal(
+        visible = askTicked,
+        count = n.items.count { it.done && it.text.isNotBlank() },
+        onKeep = { askTicked = false; edit(n.toText(keepTicked = true)) },
+        onDrop = { askTicked = false; edit(n.toText(keepTicked = false)) },
+        onCancel = { askTicked = false },
+    )
+    }
+}
+
+/**
+ * Turning a list with ticked lines into a note: a small card over the dimmed
+ * note asks whether those lines come along. A tap off it changes nothing.
+ */
+@Composable
+private fun TickedModal(visible: Boolean, count: Int, onKeep: () -> Unit, onDrop: () -> Unit, onCancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    com.alayshoo.nuo.ui.calendar.Scrim(visible, onCancel)
+    AnimatedVisibility(
+        visible,
+        modifier = Modifier.fillMaxSize(),
+        enter = fadeIn(motion.defaultEffectsSpec()) + androidx.compose.animation.scaleIn(motion.defaultSpatialSpec(), initialScale = 0.9f),
+        exit = fadeOut(motion.fastEffectsSpec()) + androidx.compose.animation.scaleOut(motion.fastSpatialSpec(), targetScale = 0.95f),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .padding(horizontal = 28.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {}
+                    .padding(24.dp)
+                    .testTag("ticked-modal"),
+            ) {
+                Text("Keep the ticked lines?", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    if (count == 1) "One line is ticked off. It can come into the note as text, or be left out."
+                    else "$count lines are ticked off. They can come into the note as text, or be left out.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(22.dp))
+                TrayPill("Keep them", null, primary = true, Modifier.fillMaxWidth(), onClick = onKeep)
+                Spacer(Modifier.height(10.dp))
+                TrayPill("Leave them out", null, primary = false, Modifier.fillMaxWidth(), onClick = onDrop)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Cancel", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
+                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onCancel).padding(horizontal = 20.dp, vertical = 14.dp),
+                    )
                 }
             }
         }
@@ -252,8 +356,12 @@ private fun LinkedEvent(e: CalEvent, now: LocalDateTime, onOpen: () -> Unit, onU
     }
 }
 
-/** A list's lines become text, one per line; ticked ones go. */
-private fun Note.toText() = copy(body = items.filter { !it.done && it.text.isNotBlank() }.joinToString("\n") { it.text }, items = emptyList())
+/** A list's lines become text, one per line; ticked ones come too, after the rest, only if [keepTicked]. */
+private fun Note.toText(keepTicked: Boolean) = copy(
+    body = (items.filter { !it.done } + if (keepTicked) items.filter { it.done } else emptyList())
+        .filter { it.text.isNotBlank() }.joinToString("\n") { it.text },
+    items = emptyList(),
+)
 
 /** Each line of the text becomes a line of the list. */
 private fun Note.toList() = copy(items = body.lines().filter { it.isNotBlank() }.map { NoteItem(it.trim()) }.ifEmpty { listOf(NoteItem("")) }, body = "")
@@ -272,45 +380,92 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
     }
 }
 
-/** The lines still to do, a row to add one, then the ticked ones under a line. */
+/**
+ * The lines still to do, a row to add one, then the ticked ones under a line.
+ * Ticking one plays out where it is (the box fills with a bounce, a line
+ * strikes through the words) before it moves down to the ticked ones, and it
+ * eases into its new place; unticking runs the same the other way.
+ */
 @Composable
-private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>) -> Unit) {
+private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val indexed = items.withIndex()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Lines being ticked or unticked, while the strike plays: they stay where they were until it's done.
+    val turning = remember { androidx.compose.runtime.mutableStateMapOf<Long, Boolean>() }
+    // Lines that have just moved between groups: only they ease in; the rest are simply there.
+    val moved = remember { mutableSetOf<Long>() }
+    fun replace(id: Long, f: (NoteItem) -> NoteItem) = items.map { if (it.id == id) f(it) else it }
     @Composable
-    fun line(i: Int, item: NoteItem) {
-        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Checkbox) { onItems(items.toMutableList().also { it[i] = item.copy(done = !item.done) }) }
-                    .semantics { contentDescription = if (item.done) "Untick ${item.text}" else "Tick ${item.text}" },
-                contentAlignment = Alignment.Center,
-            ) { Tick(item.done) }
-            Spacer(Modifier.width(6.dp))
-            Box(Modifier.weight(1f)) {
-                val style = MaterialTheme.typography.bodyLarge.copy(
-                    color = if (item.done) colors.onSurfaceVariant else colors.onSurface,
-                    textDecoration = if (item.done) TextDecoration.LineThrough else null,
-                )
-                if (item.text.isEmpty()) Text("List item", style = style, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
-                BasicTextField(
-                    item.text, { t -> onItems(items.toMutableList().also { it[i] = item.copy(text = t) }) },
-                    singleLine = true, textStyle = style, cursorBrush = SolidColor(colors.primary),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    fun line(item: NoteItem) {
+        val shownDone = turning[item.id] ?: item.done
+        // 0 to 1 as the line is struck: the words' line draws across, the box fills.
+        val strike by animateFloatAsState(
+            if (shownDone) 1f else 0f,
+            androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            label = "strike",
+        )
+        val pop by animateFloatAsState(
+            if (turning.containsKey(item.id)) 1.25f else 1f,
+            androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 700f),
+            label = "tickPop",
+        )
+        // Arriving in its group (a ticked line moving down, or back up), it eases in.
+        val arrive = remember { androidx.compose.animation.core.MutableTransitionState(!moved.remove(item.id)).apply { targetState = true } }
+        AnimatedVisibility(
+            arrive,
+            enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+        ) {
+            Row(Modifier.fillMaxWidth().height(44.dp).testTag("item-${item.text}"), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Checkbox) {
+                            if (turning.containsKey(item.id)) return@clickable
+                            turning[item.id] = !item.done
+                            scope.launch {
+                                kotlinx.coroutines.delay(320)
+                                moved.add(item.id)
+                                onItems(replace(item.id) { it.copy(done = !item.done) }, null)
+                                turning.remove(item.id)
+                            }
+                        }
+                        .semantics { contentDescription = if (shownDone) "Untick ${item.text}" else "Tick ${item.text}" },
+                    contentAlignment = Alignment.Center,
+                ) { Tick(shownDone, modifier = Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) }
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.weight(1f)) {
+                    val ink = androidx.compose.ui.graphics.lerp(colors.onSurface, colors.onSurfaceVariant, strike)
+                    val style = MaterialTheme.typography.bodyLarge.copy(color = ink)
+                    if (item.text.isEmpty()) Text("List item", style = style, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
+                    // The strike: a line drawn across the words, as far as it has got.
+                    var width by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                    BasicTextField(
+                        item.text, { t -> onItems(replace(item.id) { it.copy(text = t) }, "item-${item.id}") },
+                        singleLine = true, textStyle = style, cursorBrush = SolidColor(colors.primary),
+                        onTextLayout = { width = it.size.width.coerceAtMost(it.getLineRight(0).toInt().coerceAtLeast(0)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawWithContent {
+                                drawContent()
+                                if (strike > 0f && width > 0) {
+                                    val y = size.height / 2f
+                                    drawLine(ink, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(width * strike, y), strokeWidth = 1.5.dp.toPx())
+                                }
+                            },
+                    )
+                }
+                NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(items.filter { it.id != item.id }, null) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
             }
-            NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(items.filterIndexed { j, _ -> j != i }) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
         }
     }
-    indexed.filter { !it.value.done }.forEach { (i, item) -> line(i, item) }
+    items.filter { !it.done }.forEach { key(it.id) { line(it) } }
     Row(
         Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button) { onItems(items + NoteItem("")) },
+            .clickable(role = Role.Button) { onItems(items + NoteItem(""), null) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
@@ -319,11 +474,11 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>) -> Unit)
         Spacer(Modifier.width(6.dp))
         Text("List item", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
     }
-    val done = indexed.filter { it.value.done }
+    val done = items.filter { it.done }
     if (done.isNotEmpty()) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.onSurface.copy(alpha = 0.08f))
         Text("${done.size} ticked", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
-        done.forEach { (i, item) -> line(i, item) }
+        done.forEach { key(it.id) { line(it) } }
     }
 }
 

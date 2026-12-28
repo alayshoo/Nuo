@@ -22,11 +22,16 @@ enum class NoteTint(val label: String, private val hue: Long) {
     val swatch: Color get() = Color(hue)
 
     /** The card: the hue over the page's own card colour, lighter by day and deeper by night. */
-    fun card(base: Color, dark: Boolean): Color = lerp(base, Color(hue), if (dark) 0.22f else 0.30f)
+    fun card(base: Color, dark: Boolean): Color = lerp(base, Color(hue), if (dark) 0.42f else 0.46f)
 }
 
-/** One line of a list note. */
-data class NoteItem(val text: String, val done: Boolean = false)
+/** One line of a list note. [id] keeps it the same line while it's edited, ticked and moved. */
+data class NoteItem(val text: String, val done: Boolean = false, val id: Long = NoteItemIds.next())
+
+private object NoteItemIds {
+    private val last = java.util.concurrent.atomic.AtomicLong()
+    fun next() = last.incrementAndGet()
+}
 
 /** Where a note lives: on the main wall, put away, or on its way out. */
 enum class NoteShelf { Notes, Archive, Trash }
