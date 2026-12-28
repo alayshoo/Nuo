@@ -89,6 +89,8 @@ object CalendarJson {
         put("hidden", c.hidden)
     }
 
+    fun calendarsJson(all: List<Cal>): JsonArray = JsonArray(all.map(::calendarJson))
+
     private fun occurrenceJson(o: Occurrence): JsonObject = JsonObject(
         fields(o.event, null) + buildMap {
             put("id", JsonPrimitive(o.eventId))
@@ -100,7 +102,7 @@ object CalendarJson {
 
     fun snapshotJson(s: CalendarSnapshot): JsonObject = buildJsonObject {
         put("saved_at", s.savedAt)
-        put("calendars", JsonArray(s.calendars.map(::calendarJson)))
+        put("calendars", calendarsJson(s.calendars))
         put("events", JsonArray(s.occurrences.map(::occurrenceJson)))
     }
 

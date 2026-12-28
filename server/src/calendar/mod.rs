@@ -86,6 +86,8 @@ pub const MIGRATIONS: &[&str] = &[
     "INSERT INTO calendars (name, tint, kind, position, created_at, updated_at)
         VALUES ('Personal', 'pink', 'own', 1, CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
     INSERT INTO sqlite_sequence (name, seq) VALUES ('records', 1000000000)",
+    // The app's own name for a calendar it made, so one asked for twice is made once (see `create_calendar_once`).
+    "ALTER TABLE calendars ADD COLUMN key TEXT",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -536,6 +538,44 @@ pub fn create_calendar(
     calendar(c, c.last_insert_rowid())
 }
 
+/// The app's own name for something it makes, sent again with every retry.
+fn check_key(key: &str) -> Result<&str, CalendarError> {
+    let sound = (8..=64).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    sound
+        .then_some(key)
+        .ok_or_else(|| invalid("key: 8 to 64 letters, digits and dashes"))
+}
+
+/// As `create_calendar`, but only once for each `key`: asked again, as when
+/// the first answer got lost on its way, it's the calendar made then.
+pub fn create_calendar_once(
+    c: &Connection,
+    n: NewCalendar,
+    key: Option<&str>,
+    now: i64,
+) -> Result<Calendar, CalendarError> {
+    let Some(key) = key.map(check_key).transpose()? else {
+        return create_calendar(c, n, now);
+    };
+    let there: Option<i64> = c
+        .query_row("SELECT id FROM calendars WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if let Some(id) = there {
+        return calendar(c, id);
+    }
+    let tx = c.unchecked_transaction()?;
+    let cal = create_calendar(&tx, n, now)?;
+    tx.execute(
+        "UPDATE calendars SET key = ?2 WHERE id = ?1",
+        params![cal.id, key],
+    )?;
+    tx.commit()?;
+    Ok(cal)
+}
+
 /// A link's calendar, before its first fetch.
 pub fn create_link(
     c: &Connection,
@@ -875,9 +915,36 @@ pub fn restore(c: &Connection, e: &Event) -> rusqlite::Result<()> {
 
 /// An event from the app, into one of Nuo's own calendars.
 pub fn create_event(c: &Connection, i: EventInput, now: i64) -> Result<Event, CalendarError> {
+    create_event_once(c, i, None, now)
+}
+
+/// As `create_event`, but only once for each `key`: asked again, as when the
+/// first answer got lost on its way, it's the event made then, as it is now.
+pub fn create_event_once(
+    c: &Connection,
+    i: EventInput,
+    key: Option<&str>,
+    now: i64,
+) -> Result<Event, CalendarError> {
+    let uid = match key {
+        Some(key) => format!("{}@nuo", check_key(key)?),
+        None => new_uid(),
+    };
+    if key.is_some() {
+        let there = c
+            .query_row(
+                &format!("{EVENT_SELECT} WHERE uid = ?1 AND recurrence_of IS NULL"),
+                [&uid],
+                event_row,
+            )
+            .optional()?;
+        if let Some(e) = there {
+            return Ok(e);
+        }
+    }
     let e = check(i)?;
     own_calendar(c, e.calendar)?;
-    let id = insert(c, &e, &new_uid(), None, now)?;
+    let id = insert(c, &e, &uid, None, now)?;
     event(c, id)
 }
 
@@ -1140,6 +1207,83 @@ pub fn occurrences(
         (start, !o.all_day, o.id)
     });
     Ok(out)
+}
+
+/// An event as the phone keeps it: what changing and repeating it take, and
+/// nothing that's empty.
+#[derive(Debug, Serialize)]
+pub struct Kept {
+    pub id: i64,
+    pub calendar: i64,
+    pub title: String,
+    pub all_day: bool,
+    pub start: String,
+    pub end: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub task: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exdates: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recurrence_of: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recurrence_id: Option<String>,
+}
+
+/// The events themselves, repeats not expanded, that may show between two
+/// days: the copy the phone keeps to work without the server. Moved
+/// occurrences come wherever they are, as each hides a slot of its series.
+pub fn copy(c: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Vec<Kept>, CalendarError> {
+    if to < from {
+        return Err(invalid("to: on or after from"));
+    }
+    // Padded by two days for time zones, as in `occurrences`.
+    let (lo, hi) = (
+        fmt_day(from - Duration::days(2)),
+        fmt_day(to + Duration::days(2)),
+    );
+    let events = c
+        .prepare(&format!(
+            "{EVENT_SELECT} WHERE recurrence_of IS NOT NULL OR (rule IS NOT NULL AND start < ?2 || 'Z')
+                OR (start < ?2 || 'Z' AND end >= ?1) ORDER BY id"
+        ))?
+        .query_map(params![lo, hi], event_row)?
+        .map(|e| {
+            e.map(|e| Kept {
+                id: e.id,
+                calendar: e.calendar,
+                title: e.title,
+                all_day: e.all_day,
+                start: e.start,
+                end: e.end,
+                zone: e.zone,
+                task: e.task,
+                done: e.done,
+                tint: e.tint,
+                place: e.place,
+                notes: e.notes,
+                reminders: e.reminders,
+                rule: e.rule,
+                exdates: e.exdates,
+                recurrence_of: e.recurrence_of,
+                recurrence_id: e.recurrence_id,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(events)
 }
 
 /// Events whose title, place or notes hold `text`, newest first. Public
@@ -1427,5 +1571,80 @@ pub(crate) mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// The app expands repeats and applies changes itself while the server is
+    /// away: both are held to this fixture (the app in `CalendarCopyTest`).
+    #[test]
+    fn the_phones_fixture() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/calendar.json");
+        let mut f: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let c = db();
+        let (one, two) = (own(&c, "One"), own(&c, "Two"));
+        let ours = |id: i64| if id == 1 { one } else { two };
+        for e in f["events"].as_array().unwrap() {
+            let mut e = e.clone();
+            e["calendar"] = ours(e["calendar"].as_i64().unwrap()).into();
+            e["uid"] = format!("{}@nuo", e["id"]).into();
+            e["updated_at"] = 0.into();
+            for (k, v) in [
+                ("task", false.into()),
+                ("done", false.into()),
+                ("reminders", serde_json::json!([])),
+            ] {
+                if e.get(k).is_none() {
+                    e[k] = v;
+                }
+            }
+            restore(&c, &serde_json::from_value(e).unwrap()).unwrap();
+        }
+        let home: chrono_tz::Tz = f["home"].as_str().unwrap().parse().unwrap();
+        let ranges = f["ranges"].clone();
+        let write = std::env::var_os("NUO_WRITE_FIXTURE").is_some();
+        for step in f["steps"].as_array_mut().unwrap() {
+            let id = step["change"]["id"].as_i64().unwrap_or(0);
+            match step["change"]["op"].as_str() {
+                Some("change") => {
+                    let mut p: EventPatch =
+                        serde_json::from_value(step["change"]["patch"].clone()).unwrap();
+                    p.calendar = p.calendar.map(ours);
+                    change_event(&c, id, p, 1).unwrap();
+                }
+                Some("delete") => delete_event(&c, id, 1).unwrap(),
+                _ => {}
+            }
+            let shows: Vec<Vec<String>> = ranges
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let d = |i: usize| day(r[i].as_str().unwrap());
+                    occurrences(&c, d(0), d(1), home, &[])
+                        .unwrap()
+                        .into_iter()
+                        .map(|o| {
+                            format!(
+                                "{} c{} {}..{} first {}",
+                                o.id,
+                                if o.calendar == one { 1 } else { 2 },
+                                o.start,
+                                o.end,
+                                o.first_start.as_deref().unwrap_or("-")
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            let shows = serde_json::to_value(shows).unwrap();
+            if write {
+                step["shows"] = shows;
+            } else {
+                assert_eq!(step["shows"], shows, "after {}", step["change"]);
+            }
+        }
+        if write {
+            std::fs::write(path, serde_json::to_string_pretty(&f).unwrap() + "\n").unwrap();
+        }
     }
 }

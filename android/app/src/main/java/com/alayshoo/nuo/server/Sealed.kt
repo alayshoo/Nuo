@@ -59,7 +59,7 @@ interface SealedFile {
     fun clear()
 }
 
-/** In the app's private files, in the folder backups never copy. Written whole or not at all. */
+/** In the app's private files, in the folder backups never copy. Written whole or not at all, which throws. */
 class PrivateSealedFile(context: Context, name: String) : SealedFile {
     private val file = File(context.noBackupFilesDir, name)
     private val tmp = File(file.parentFile, "$name.tmp")
@@ -68,7 +68,10 @@ class PrivateSealedFile(context: Context, name: String) : SealedFile {
 
     override fun write(blob: ByteArray) {
         tmp.writeBytes(blob)
-        if (!tmp.renameTo(file)) tmp.delete()
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw java.io.IOException("couldn't replace ${file.name}")
+        }
     }
 
     override fun clear() {
