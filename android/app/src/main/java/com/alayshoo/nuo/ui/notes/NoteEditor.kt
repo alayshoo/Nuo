@@ -503,7 +503,7 @@ private fun ColourTray(tint: NoteTint?, onTint: (NoteTint?) -> Unit) {
                     .padding(if (on) 4.dp else 0.dp)
                     .clip(CircleShape)
                     .background(fill)
-                    .then(if (t == null) Modifier.border(1.dp, colors.outlineVariant, CircleShape) else Modifier)
+                    .border(1.dp, colors.onSurface.copy(alpha = 0.22f), CircleShape)
                     .clickable(role = Role.RadioButton) { onTint(t) }
                     .semantics { contentDescription = t?.label ?: "No colour"; selected = on },
             )

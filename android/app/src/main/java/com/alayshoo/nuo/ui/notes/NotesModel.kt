@@ -1,28 +1,29 @@
 package com.alayshoo.nuo.ui.notes
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import java.time.LocalDateTime
 
 /**
- * A note's colour. The same hues as the calendar's events, mixed well into
- * the page so a wall of notes stays calm: light washes by day, deep ones by night.
+ * A note's colour: a clear pastel by day and a deep, rich shade by night,
+ * as solid colours of their own rather than washes over the page. [hue] is
+ * the calendar hue it echoes, for swatches elsewhere.
  */
-enum class NoteTint(val label: String, private val hue: Long) {
-    Pink("Pink", 0xFFF286BB),
-    Teal("Teal", 0xFF5EC3D1),
-    Lavender("Lavender", 0xFFA890F4),
-    Sage("Sage", 0xFF7DBE7A),
-    Amber("Amber", 0xFFE3AB45),
-    Sky("Sky", 0xFF6EA8EE),
-    Coral("Coral", 0xFFF27D72),
-    Stone("Stone", 0xFFBDB5AB),
+enum class NoteTint(val label: String, private val hue: Long, private val light: Long, private val dark: Long) {
+    Pink("Pink", 0xFFF286BB, 0xFFF8C8DC, 0xFF6C394F),
+    Teal("Teal", 0xFF5EC3D1, 0xFFB4DDD3, 0xFF0C625D),
+    Lavender("Lavender", 0xFFA890F4, 0xFFD3BFDB, 0xFF472E5B),
+    Sage("Sage", 0xFF7DBE7A, 0xFFE2F6D3, 0xFF264D3B),
+    Amber("Amber", 0xFFE3AB45, 0xFFFFF5B0, 0xFF7C4A03),
+    Sky("Sky", 0xFF6EA8EE, 0xFFAECCDC, 0xFF256377),
+    Coral("Coral", 0xFFF27D72, 0xFFFAAFA8, 0xFF77172E),
+    Stone("Stone", 0xFFBDB5AB, 0xFFE9E3D4, 0xFF4B443A),
     ;
 
     val swatch: Color get() = Color(hue)
 
-    /** The card: the hue over the page's own card colour, lighter by day and deeper by night. */
-    fun card(base: Color, dark: Boolean): Color = lerp(base, Color(hue), if (dark) 0.42f else 0.46f)
+    /** The card's colour, by day or by night. [base] is the page's card colour, for colours that blend with it. */
+    @Suppress("UNUSED_PARAMETER")
+    fun card(base: Color, dark: Boolean): Color = Color(if (dark) this.dark else light)
 }
 
 /** One line of a list note. [id] keeps it the same line while it's edited, ticked and moved. */
