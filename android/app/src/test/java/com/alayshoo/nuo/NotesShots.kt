@@ -72,25 +72,45 @@ class NotesShots {
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
 
         compose.onNodeWithTag("note-3").performClick(); advance(1_500)
-        compose.onNodeWithContentDescription("Colour").performClick(); advance(1_000)
-        save("light_4_text_note_colours")
-        compose.onNodeWithContentDescription("Back").performClick(); advance(500)
+        save("light_4_linked_note")
+        compose.onNodeWithContentDescription("Colour").performClick(); advance(1_500)
+        save("light_5_colour_tray")
+        compose.onNodeWithContentDescription("Lavender").performClick(); advance(1_500)
+        save("light_5b_colour_picked")
+        compose.onNodeWithContentDescription("Link to the calendar").performClick(); advance(1_500)
+        save("light_6_link_tray")
+        compose.onNodeWithContentDescription("Move to bin").performClick(); advance(1_500)
+        save("light_7_delete_tray")
+        dark = true; advance(1_500)
+        save("dark_7_delete_tray")
+        dark = false; advance(1_000)
+        compose.onAllNodesWithText("Cancel")[0].performClick(); advance(1_500)
+
+        // From the note to the calendar: the event opens there, with the note linked.
+        compose.onNodeWithTag("linked-19").performClick(); advance(3_000)
+        save("light_8_calendar_event_notes")
+        compose.onAllNodesWithText("Add another note")[0].performClick(); advance(1_500)
+        save("light_9_calendar_pick_note")
+        // And back: a new note for the event, opened in Notes.
+        compose.onAllNodesWithText("New note")[0].performClick(); advance(3_000)
+        save("light_10_note_from_event")
+        compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
 
         compose.onNodeWithContentDescription("New note").performClick(); advance(1_500)
-        save("light_6_new_note")
+        save("light_11_new_note")
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
 
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
-        save("light_8_menu")
+        save("light_12_menu")
         dark = true; advance(1_500)
-        save("dark_8_menu")
+        save("dark_12_menu")
         dark = false
         compose.onAllNodesWithText("Bin")[0].performClick(); advance(1_500)
-        save("light_9_bin")
+        save("light_13_bin")
 
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
         compose.onAllNodesWithText("Notes")[0].performClick(); advance(1_000)
-        compose.onNodeWithTag("notes-search").performTextInput("lisbon"); advance(1_000)
-        save("light_10_search")
+        compose.onNodeWithTag("notes-search").performTextInput("porto"); advance(1_000)
+        save("light_14_search")
     }
 }

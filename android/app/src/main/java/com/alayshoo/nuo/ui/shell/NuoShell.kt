@@ -214,6 +214,9 @@ private fun Shell(
     // Notes: a shell on demo notes for now, kept while the app is open.
     var notes by remember { mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow)) }
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
+    // Crossing between a note and the calendar: what the other side is asked to open.
+    var noteToOpen by remember { mutableStateOf<Long?>(null) }
+    var eventToOpen by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.CalEvent?>(null) }
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
@@ -587,6 +590,20 @@ private fun Shell(
                             onUnsavedRead = calendars::clearUnsaved,
                             request = asked?.takeIf { it.file == null },
                             onRequestShown = onRequestShown,
+                            noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
+                                linked = { id -> notes.filter { id in it.events && it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                                candidates = { id -> notes.filter { id !in it.events && it.shelf == com.alayshoo.nuo.ui.notes.NoteShelf.Notes }.sortedByDescending { it.edited } },
+                                onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
+                                onLink = { note, event -> notes = notes.map { if (it.id == note) it.copy(events = it.events + event, edited = calendarNow) else it } },
+                                onUnlink = { note, event -> notes = notes.map { if (it.id == note) it.copy(events = it.events - event) else it } },
+                                onNew = { e ->
+                                    val id = (notes.maxOfOrNull { it.id } ?: 0) + 1
+                                    notes = notes + com.alayshoo.nuo.ui.notes.Note(id, title = e.title, events = listOf(e.id), edited = calendarNow)
+                                    noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes
+                                },
+                            ),
+                            openEvent = eventToOpen,
+                            onOpenEventShown = { eventToOpen = null },
                         )
                     },
                     notes = {
@@ -599,6 +616,11 @@ private fun Shell(
                             onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
                             onOpenMenu = { setMenu(true) },
                             now = calendarNow,
+                            events = shownEvents,
+                            onNewEvent = { calendars.save(it) },
+                            onOpenEvent = { eventToOpen = it; current = Destination.Calendar },
+                            openRequest = noteToOpen,
+                            onOpenRequestShown = { noteToOpen = null },
                         )
                     },
                     health = {

@@ -62,7 +62,6 @@ fun NotesDrawer(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PageRow(R.drawable.ic_tab_notes, "Notes", live.size, view == NotesView.All) { onView(NotesView.All) }
-                PageRow(R.drawable.ic_bell, "Reminders", live.count { it.reminder != null }, view == NotesView.Reminders) { onView(NotesView.Reminders) }
             }
         }
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

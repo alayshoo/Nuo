@@ -40,8 +40,12 @@ data class Note(
     val items: List<NoteItem> = emptyList(),
     val tint: NoteTint? = null,
     val pinned: Boolean = false,
-    /** When Nuo should bring it up. */
-    val reminder: LocalDateTime? = null,
+    /**
+     * The calendar's events and tasks it's linked to, by id. A link goes both
+     * ways: the note shows them, and each of them shows the note. Either can
+     * be made, changed or deleted without the other; unlinking leaves both.
+     */
+    val events: List<Long> = emptyList(),
     val shelf: NoteShelf = NoteShelf.Notes,
     val edited: LocalDateTime,
     /** Written or last changed by Nuo, from a chat. */
@@ -51,10 +55,9 @@ data class Note(
     val isBlank: Boolean get() = title.isBlank() && body.isBlank() && items.all { it.text.isBlank() }
 }
 
-/** What the wall shows: the main notes, those with a reminder, the archive or the bin. */
+/** What the wall shows: the main notes, the archive or the bin. */
 sealed interface NotesView {
     data object All : NotesView
-    data object Reminders : NotesView
     data object Archive : NotesView
     data object Trash : NotesView
 }
@@ -62,7 +65,6 @@ sealed interface NotesView {
 val NotesView.title: String
     get() = when (this) {
         NotesView.All -> "Notes"
-        NotesView.Reminders -> "Reminders"
         NotesView.Archive -> "Archive"
         NotesView.Trash -> "Bin"
     }
@@ -73,7 +75,6 @@ fun List<Note>.shownIn(view: NotesView, query: String): List<Note> {
     return filter { n ->
         when (view) {
             NotesView.All -> n.shelf == NoteShelf.Notes
-            NotesView.Reminders -> n.shelf == NoteShelf.Notes && n.reminder != null
             NotesView.Archive -> n.shelf == NoteShelf.Archive
             NotesView.Trash -> n.shelf == NoteShelf.Trash
         }
@@ -81,6 +82,13 @@ fun List<Note>.shownIn(view: NotesView, query: String): List<Note> {
         q.isEmpty() || n.title.contains(q, true) || n.body.contains(q, true) ||
             n.items.any { it.text.contains(q, true) }
     }.sortedByDescending { it.edited }
+}
+
+/** The demo calendar's events the demo notes link to (see DemoCalendar.events). */
+object DemoLinks {
+    const val PackForPorto = 5L
+    const val DesignReview = 13L
+    const val PortoTrip = 19L
 }
 
 /** A week of notes to draw the shell with, around [now]. */
@@ -99,9 +107,9 @@ object DemoNotes {
             pinned = true, edited = now.minusDays(9),
         ),
         Note(
-            3, "Lisbon in March",
-            body = "Book the train early. Pastéis de Belém before 10 to skip the queue. Ask Inês about the place in Alfama with the fado nights.",
-            tint = NoteTint.Sky, reminder = now.plusDays(3).withHour(9).withMinute(0), edited = now.minusHours(5),
+            3, "Porto weekend",
+            body = "Francesinha at Café Santiago, not the tourist place. Walk across the bridge at sunset. Ask Inês about the port cellar she liked in Gaia.",
+            tint = NoteTint.Sky, events = listOf(DemoLinks.PortoTrip, DemoLinks.PackForPorto), edited = now.minusHours(5),
         ),
         Note(
             4, "", body = "A budget view that shows the month as a river: money flowing in at the top, out along the banks.",
@@ -115,7 +123,7 @@ object DemoNotes {
         Note(
             6, "Before the review",
             items = listOf(NoteItem("Numbers for Q4"), NoteItem("Ask about the team offsite"), NoteItem("Send slides to Marta", done = true)),
-            tint = NoteTint.Coral, reminder = now.plusDays(1).withHour(8).withMinute(30), edited = now.minusHours(20),
+            tint = NoteTint.Coral, events = listOf(DemoLinks.DesignReview), edited = now.minusHours(20),
         ),
         Note(
             7, "Books people mentioned", body = "The Overstory\nPiranesi\nKlara and the Sun",
@@ -133,3 +141,20 @@ object DemoNotes {
         Note(11, "Draft", body = "Never mind.", shelf = NoteShelf.Trash, edited = now.minusDays(3)),
     )
 }
+
+/**
+ * How the calendar reaches notes: the notes linked to one of its events or
+ * tasks, the ones that could be, and what to do on opening, linking or
+ * starting one. The calendar keeps no notes of its own.
+ */
+class NoteLinks(
+    /** The notes linked to the event with this id. */
+    val linked: (Long) -> List<Note>,
+    /** Notes that could be linked to it: the most recent, not in the bin, not linked already. */
+    val candidates: (Long) -> List<Note>,
+    val onOpen: (Long) -> Unit,
+    val onLink: (note: Long, event: Long) -> Unit,
+    val onUnlink: (note: Long, event: Long) -> Unit,
+    /** A new note for the event, linked to it and opened. */
+    val onNew: (com.alayshoo.nuo.ui.calendar.CalEvent) -> Unit,
+)

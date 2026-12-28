@@ -83,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.notes.NoteLinks
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.finance.SyncBadge
@@ -204,6 +205,11 @@ fun CalendarTab(
     /** What a tap on the Home Screen widget, or another app, asked for. */
     request: CalendarRequest? = null,
     onRequestShown: () -> Unit = {},
+    /** The notes linked to events, both ways; none on a calendar without notes. */
+    noteLinks: com.alayshoo.nuo.ui.notes.NoteLinks? = null,
+    /** An event or task to open, asked for from a note. */
+    openEvent: CalEvent? = null,
+    onOpenEventShown: () -> Unit = {},
 ) = androidx.compose.runtime.CompositionLocalProvider(LocalCalendars provides calendars) {
     // Where a view opens; the views report back what they show, so switching keeps the place.
     var anchor by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
@@ -235,6 +241,14 @@ fun CalendarTab(
         // A form already open stays, with what was typed in it.
         if (request.add && draft == null) { editing = null; fill = request.event; draft = request.event?.start ?: today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
+    }
+    // An event asked for from a note: the views go to its day and it opens there.
+    androidx.compose.runtime.LaunchedEffect(openEvent) {
+        val e = openEvent ?: return@LaunchedEffect
+        anchor = e.firstDay.toEpochDay(); focus = anchor
+        openings++
+        opened = e.id
+        onOpenEventShown()
     }
     // The days of the event last saved, for the grids to slide to.
     var follow by remember { mutableStateOf<Follow?>(null) }
@@ -292,7 +306,17 @@ fun CalendarTab(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
         )
 
-        EventSheet(shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null })
+        EventSheet(
+            shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null },
+            noteLinks = noteLinks?.let { links ->
+                NoteLinks(
+                    links.linked, links.candidates,
+                    onOpen = { opened = null; links.onOpen(it) },
+                    onLink = links.onLink, onUnlink = links.onUnlink,
+                    onNew = { opened = null; links.onNew(it) },
+                )
+            },
+        )
         AddEventSheet(
             draft, today, home,
             onSave = { e, was ->
@@ -507,7 +531,10 @@ internal fun BottomSheet(
  * the small views can't tick it in place.
  */
 @Composable
-private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDismiss: () -> Unit) {
+private fun EventSheet(
+    event: CalEvent?, today: LocalDate, home: java.time.ZoneId, onToggle: (CalEvent) -> Unit, onEdit: (CalEvent) -> Unit, onDismiss: () -> Unit,
+    noteLinks: NoteLinks? = null,
+) {
     // Kept through the closing slide, so the sheet doesn't empty as it leaves.
     var last by remember { mutableStateOf(event) }
     if (event != null) last = event
@@ -560,6 +587,7 @@ private fun EventSheet(event: CalEvent?, today: LocalDate, home: java.time.ZoneI
             e.reminders.forEach { DetailRow(R.drawable.ic_bell, reminderLabel(it), ink, quiet) }
             DetailRow(R.drawable.ic_cal_month, LocalCalendars.current.of(e.calendar).let { if (e.holiday) "Public holiday in ${e.place ?: countryName(it.holidaysOf.orEmpty())}" else if (it.readOnly) "${it.name}  ·  from a link, read only" else it.name }, ink, quiet)
             e.notes?.let { DetailRow(R.drawable.ic_notes, it, ink, quiet) }
+            if (noteLinks != null && !e.holiday) LinkedNotes(e, noteLinks, ink, quiet, veil)
             if (e.task) {
                 Spacer(Modifier.height(20.dp))
                 CardPill(if (e.done) "Not done yet" else "Mark as done", Modifier.fillMaxWidth(), fill = ink, text = Color.White) { onToggle(e) }
@@ -622,5 +650,77 @@ internal fun SheetPill(label: String, primary: Boolean, modifier: Modifier = Mod
                 else -> colors.onSecondaryContainer
             },
         )
+    }
+}
+
+/**
+ * The notes an event or task is linked to, each a tap away in the Notes tab,
+ * and a way to link one more: a new note, or one of the latest.
+ */
+@Composable
+private fun LinkedNotes(e: CalEvent, links: NoteLinks, ink: Color, quiet: Color, veil: Color) {
+    val linked = links.linked(e.id)
+    var picking by remember(e.id) { mutableStateOf(false) }
+    Text("Notes", style = MaterialTheme.typography.labelLarge, color = quiet, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        linked.forEach { n ->
+            NoteRow(n, ink, quiet, veil, onClick = { links.onOpen(n.id) }) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button) { links.onUnlink(n.id, e.id) }
+                        .semantics { contentDescription = "Unlink ${n.title.ifBlank { "note" }}" },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(painterResource(R.drawable.ic_close), null, tint = quiet, modifier = Modifier.size(16.dp)) }
+            }
+        }
+        if (!picking) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(veil)
+                    .clickable(role = Role.Button) { picking = true }.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_plus), null, tint = ink, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(if (linked.isEmpty()) "Add a note" else "Add another note", style = MaterialTheme.typography.labelLarge, color = ink)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(ink)
+                    .clickable(role = Role.Button) { picking = false; links.onNew(e) }.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_plus), null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("New note", style = MaterialTheme.typography.labelLarge, color = Color.White)
+            }
+            val choices = links.candidates(e.id).take(4)
+            if (choices.isNotEmpty()) Text("Or link one of your latest", style = MaterialTheme.typography.labelMedium, color = quiet, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+            choices.forEach { n -> NoteRow(n, ink, quiet, veil, onClick = { picking = false; links.onLink(n.id, e.id) }) {} }
+        }
+    }
+}
+
+/** A note in a row: a square of its colour, its title or first line, and a taste of the rest. */
+@Composable
+private fun NoteRow(n: com.alayshoo.nuo.ui.notes.Note, ink: Color, quiet: Color, veil: Color, onClick: () -> Unit, end: @Composable () -> Unit) {
+    val first = n.title.ifBlank { n.body.lineSequence().firstOrNull { it.isNotBlank() } ?: n.items.firstOrNull()?.text ?: "Empty note" }
+    val rest = if (n.title.isBlank()) null else if (n.isList) "${n.items.count { !it.done }} to do" else n.body.lineSequence().firstOrNull { it.isNotBlank() }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(veil).clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp).testTag("note-link-${n.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(RoundedCornerShape(9.dp))
+                .background(n.tint?.card(Color.White, false) ?: Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(if (n.isList) R.drawable.ic_checklist else R.drawable.ic_notes), null, tint = Color(0xFF141414).copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+            Text(first, style = MaterialTheme.typography.bodyLarge, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            rest?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = quiet, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+        }
+        end()
     }
 }

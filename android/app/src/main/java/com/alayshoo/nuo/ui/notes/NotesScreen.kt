@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
@@ -94,6 +95,15 @@ fun NotesTab(
     onEmptyBin: () -> Unit,
     onOpenMenu: () -> Unit,
     now: LocalDateTime,
+    /** The calendar's events and tasks, to show and pick the ones a note is linked to. */
+    events: List<CalEvent> = emptyList(),
+    /** A new event or task, made from a note and linked to it. */
+    onNewEvent: (CalEvent) -> Unit = {},
+    /** Opens an event or task in the calendar. */
+    onOpenEvent: (CalEvent) -> Unit = {},
+    /** A note to open, asked for from the calendar. */
+    openRequest: Long? = null,
+    onOpenRequestShown: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var grid by rememberSaveable { mutableStateOf(true) }
@@ -101,6 +111,9 @@ fun NotesTab(
     // The note open full page: an existing one by id, or a new one being written.
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(openRequest) {
+        if (openRequest != null) { draft = null; openId = openRequest; onOpenRequestShown() }
+    }
     val shown = notes.shownIn(view, query)
     val pinned = if (view == NotesView.All) shown.filter { it.pinned } else emptyList()
     val others = shown - pinned.toSet()
@@ -125,10 +138,10 @@ fun NotesTab(
             }
             if (pinned.isNotEmpty()) {
                 item(key = "pinned-head", span = full) { SectionHead("Pinned") }
-                items(pinned, key = { it.id }) { NoteCard(it, now, grid) { openId = it.id } }
+                items(pinned, key = { it.id }) { NoteCard(it, events, now, grid) { openId = it.id } }
                 if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others") }
             }
-            items(others, key = { it.id }) { NoteCard(it, now, grid) { openId = it.id } }
+            items(others, key = { it.id }) { NoteCard(it, events, now, grid) { openId = it.id } }
         }
         NuoTopBar(
             title = view.title,
@@ -161,6 +174,9 @@ fun NotesTab(
                 NoteEditor(
                     note = note,
                     now = now,
+                    events = events,
+                    onNewEvent = onNewEvent,
+                    onOpenEvent = { e -> onOpenEvent(e) },
                     onClose = { edited ->
                         val isNew = edited.id < 0
                         when {
@@ -232,7 +248,6 @@ private fun Empty(view: NotesView, query: String) {
     val colors = MaterialTheme.colorScheme
     val (icon, line) = when {
         query.isNotBlank() -> R.drawable.ic_search to "Nothing matches \u201c${query.trim()}\u201d."
-        view == NotesView.Reminders -> R.drawable.ic_bell to "Notes with a reminder show up here."
         view == NotesView.Archive -> R.drawable.ic_archive to "Notes you archive wait here, out of the way."
         view == NotesView.Trash -> R.drawable.ic_trash to "The bin is empty."
         else -> R.drawable.ic_tab_notes to "Notes you write, and ones Nuo keeps for you, show up here."
@@ -248,7 +263,7 @@ private fun Empty(view: NotesView, query: String) {
 
 /** One note on the wall: its title, a taste of its text or its first lines, and what's attached. */
 @Composable
-private fun NoteCard(note: Note, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
+private fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier
@@ -283,7 +298,7 @@ private fun NoteCard(note: Note, now: LocalDateTime, grid: Boolean, onOpen: () -
             )
         }
         val chips = buildList {
-            note.reminder?.let { add(R.drawable.ic_bell to reminderLabel(it, now)) }
+            linkedTo(note, events).forEach { add((if (it.task) R.drawable.ic_kind_task else R.drawable.ic_kind_event) to whenLabel(it, now)) }
             if (note.byNuo) add(R.drawable.ic_tab_nuo to "Nuo")
         }
         if (chips.isNotEmpty()) {
@@ -381,16 +396,27 @@ private val DayMonth = DateTimeFormatter.ofPattern("d MMM")
 private val Weekday = DateTimeFormatter.ofPattern("EEE")
 private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
-/** "Today, 18:00", "Tomorrow, 08:30", "Thu, 09:00", or "31 Dec, 09:00" further out. */
-internal fun reminderLabel(at: LocalDateTime, now: LocalDateTime): String {
-    val days = ChronoUnit.DAYS.between(now.toLocalDate(), at.toLocalDate())
-    val day = when {
+/** The events and tasks [note] is linked to that the calendar has, soonest first. */
+internal fun linkedTo(note: Note, events: List<CalEvent>): List<CalEvent> =
+    note.events.mapNotNull { id -> events.firstOrNull { it.id == id } }.sortedBy { it.start }
+
+/** "Today", "Tomorrow", "Thu", or "31 Dec" further out. */
+internal fun dayLabel(day: java.time.LocalDate, now: LocalDateTime): String {
+    val days = ChronoUnit.DAYS.between(now.toLocalDate(), day)
+    return when {
         days == 0L -> "Today"
         days == 1L -> "Tomorrow"
-        days in 2..6 -> at.format(Weekday)
-        else -> at.format(DayMonth)
+        days == -1L -> "Yesterday"
+        days in 2..6 -> day.format(Weekday)
+        else -> day.format(DayMonth)
     }
-    return "$day, ${at.format(Clock)}"
+}
+
+/** When an event or task is, in a few words: "Tomorrow, 08:30", "Thu", or "Thu – Sat" for days on end. */
+internal fun whenLabel(e: CalEvent, now: LocalDateTime): String = when {
+    e.allDay && e.lastDay != e.firstDay -> "${dayLabel(e.firstDay, now)} – ${dayLabel(e.lastDay, now)}"
+    e.allDay -> dayLabel(e.firstDay, now)
+    else -> "${dayLabel(e.firstDay, now)}, ${e.start.format(Clock)}"
 }
 
 /** "Edited 14:20", "Edited yesterday", "Edited 12 Dec". */
