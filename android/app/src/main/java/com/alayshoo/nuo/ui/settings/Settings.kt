@@ -384,7 +384,11 @@ private fun ServerPage(session: Session) {
             Card {
                 Line(
                     if (forgetting) "Tap again to forget" else "Forget this server",
-                    "Signs this phone out. Pair it again with the passphrase.",
+                    when (val n = session.calendar.waiting) {
+                        0 -> "Signs this phone out. Pair it again with the passphrase."
+                        1 -> "Signs this phone out, and loses 1 calendar change the server doesn't have yet."
+                        else -> "Signs this phone out, and loses $n calendar changes the server doesn't have yet."
+                    },
                     leading = null,
                     onClick = { if (forgetting) session.forget() else forgetting = true },
                 )

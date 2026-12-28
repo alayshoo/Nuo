@@ -24,7 +24,8 @@ import org.robolectric.annotation.Config
 class SharedFilesTest {
     private val app = ApplicationProvider.getApplicationContext<Context>()
     private val dir = File(app.cacheDir, "shared")
-    private fun kept() = dir.walk().filter { it.isFile }.map { it.name }.toList()
+    // Not walk(), which fails if a folder goes while it looks, as they do here.
+    private fun kept() = dir.listFiles().orEmpty().flatMap { it.listFiles().orEmpty().toList() }.map { it.name }
     private fun put(name: String) = SharedFiles.copy(app, ChatFile(1, name, "text/csv", 3), "abc".toByteArray())
 
     private fun waitFor(done: () -> Boolean) {

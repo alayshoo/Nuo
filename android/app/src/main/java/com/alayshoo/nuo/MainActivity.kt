@@ -53,6 +53,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
 
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
+        calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
         healthKept = { key -> com.alayshoo.nuo.health.SealedHealthStore(app, key) },
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
@@ -78,7 +79,14 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** A widget placed while the app is open behind the launcher is filled at once. */
     private val fillWidget: () -> Unit = { session.republish() }
 
+    /** On a network again, or on Tailscale: changes made meanwhile can be sent. */
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { viewModelScope.launch { session.reconnected() } }
+    }
+    private val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
+
     init {
+        runCatching { connectivity.registerDefaultNetworkCallback(network) }
         CalendarWidget.placed = fillWidget
         com.alayshoo.nuo.push.Push.ensureChannels(app)
         // Any left by a restart of the phone, which forgets alarms.
@@ -86,6 +94,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { connectivity.unregisterNetworkCallback(network) }
         if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null
         // The background timer goes with this: nothing else would wipe the master key.
         session.lockApp()
