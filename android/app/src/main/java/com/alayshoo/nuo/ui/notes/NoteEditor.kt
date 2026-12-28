@@ -147,12 +147,14 @@ internal fun NoteEditor(
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 NuoIconButton(R.drawable.ic_back, "Back", { onClose(n) })
+                Spacer(Modifier.weight(1f))
                 if (!inBin) {
                     val off = colors.onSecondaryContainer.copy(alpha = 0.32f)
                     NuoIconButton(R.drawable.ic_undo, "Undo", { undo() }, tint = if (past.isEmpty()) off else colors.onSecondaryContainer)
                     NuoIconButton(R.drawable.ic_redo, "Redo", { redo() }, tint = if (future.isEmpty()) off else colors.onSecondaryContainer)
+                    // Undo and redo, apart from what acts on the note as a whole.
+                    Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 24.dp).background(colors.onSurface.copy(alpha = 0.12f)))
                 }
-                Spacer(Modifier.weight(1f))
                 if (inBin) {
                     NuoIconButton(R.drawable.ic_revert, "Put back", { onClose(n.copy(shelf = NoteShelf.Notes)) })
                 } else {
