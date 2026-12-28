@@ -12,7 +12,7 @@ enum class NoteTint(val label: String, private val hue: Long, private val light:
     Pink("Pink", 0xFFF286BB, 0xFFF8C8DC, 0xFF6C394F),
     Teal("Teal", 0xFF5EC3D1, 0xFFB4DDD3, 0xFF0C625D),
     Lavender("Lavender", 0xFFA890F4, 0xFFD3BFDB, 0xFF472E5B),
-    Sage("Sage", 0xFF7DBE7A, 0xFFE2F6D3, 0xFF264D3B),
+    Sage("Sage", 0xFF7DBE7A, 0xFFCFE3C2, 0xFF264D3B),
     Amber("Amber", 0xFFE3AB45, 0xFFFFF5B0, 0xFF7C4A03),
     Sky("Sky", 0xFF6EA8EE, 0xFFAECCDC, 0xFF256377),
     Coral("Coral", 0xFFF27D72, 0xFFFAAFA8, 0xFF77172E),
