@@ -23,6 +23,7 @@ import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.server.authenticate
 import com.alayshoo.nuo.ui.connect.ConnectFlow
 import com.alayshoo.nuo.ui.shell.NuoShell
+import com.alayshoo.nuo.ui.chat.SharedFiles
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import com.alayshoo.nuo.widget.CalendarRequest
 import com.alayshoo.nuo.widget.CalendarWidget
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,7 +55,9 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
+        healthKept = { key -> com.alayshoo.nuo.health.SealedHealthStore(app, key) },
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
+        clearHandedOver = { SharedFiles.clear(app) },
         pushToken = { com.alayshoo.nuo.push.Push.token() },
     ).apply {
         authenticate = { title ->
@@ -85,11 +89,15 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         runCatching { connectivity.registerDefaultNetworkCallback(network) }
         CalendarWidget.placed = fillWidget
         com.alayshoo.nuo.push.Push.ensureChannels(app)
+        // Any left by a restart of the phone, which forgets alarms.
+        viewModelScope.launch(Dispatchers.IO) { SharedFiles.sweep(app) }
     }
 
     override fun onCleared() {
         runCatching { connectivity.unregisterNetworkCallback(network) }
         if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null
+        // The background timer goes with this: nothing else would wipe the master key.
+        session.lockApp()
     }
 
     /**
@@ -116,14 +124,11 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         screenLock?.complete(ok)
     }
 
-    /** When the app went to the background, to lock it again after a while away. */
-    var stoppedAt = 0L
+    /** Locks the app again after a while away: the master key leaves memory, and a fingerprint opens it. */
+    val relock = Relock(viewModelScope) { session.lockApp() }
 }
 
 /** A FragmentActivity, since the fingerprint prompt is a fragment. */
-/** How long the app can sit in the background before it asks for a fingerprint again. */
-private const val RelockAfterMs = 5 * 60_000L
-
 class MainActivity : FragmentActivity() {
     private val model: SessionModel by viewModels()
 
@@ -186,10 +191,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Away for a while: the master key leaves memory, and a fingerprint opens the app again.
-        val stoppedAt = model.stoppedAt
-        if (stoppedAt != 0L && System.currentTimeMillis() - stoppedAt > RelockAfterMs) model.session.lockApp()
-        model.stoppedAt = 0L
+        model.relock.back()
     }
 
     override fun onResume() {
@@ -207,7 +209,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) model.stoppedAt = System.currentTimeMillis()
+        if (!isChangingConfigurations) model.relock.away()
     }
 
     /**
