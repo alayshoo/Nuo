@@ -96,7 +96,11 @@ class NotesShots {
         compose.onNodeWithTag("pick-event-11").performClick(); advance(1_000)
         save("light_8_link_picked")
         // The wheel: a flick along it settles on a later month, then a tap brings December back.
-        compose.onNodeWithTag("month-wheel").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 150f, durationMillis = 400) }; advance(2_500)
+        compose.onNodeWithTag("month-wheel").performTouchInput {
+            down(center); moveBy(androidx.compose.ui.geometry.Offset(-60f, 0f)); moveBy(androidx.compose.ui.geometry.Offset(-60f, 0f))
+        }; advance(200)
+        save("light_8a_wheel_moving")
+        compose.onNodeWithTag("month-wheel").performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(-40f, 0f)); up() }; advance(2_500)
         save("light_8b_wheel_moved")
         compose.onNodeWithContentDescription("December 2026").performClick(); advance(2_500)
         // A new one from the page: the calendar's own form, named after the note.

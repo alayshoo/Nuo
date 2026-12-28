@@ -246,6 +246,11 @@ private val Clock = DateTimeFormatter.ofPattern("HH:mm")
  * middle, on a pink circle that stays put. That one is the month shown; a
  * month's name darkens and grows as it slides into the circle, so the pick
  * is plain while it's still moving. A tap brings a month to the middle.
+ *
+ * The month on the circle is Expressive about it: in Poppins at its
+ * heaviest and much larger than the rest, it swells a little further while
+ * the wheel turns under it and pops back into place on a bouncy spring as it
+ * settles. The others stay small and light, so the one picked carries the row.
  */
 @Composable
 fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth) -> Unit) {
@@ -275,10 +280,16 @@ fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth)
         val i = months.indexOf(selected)
         if (i >= 0 && centred != i && !state.isScrollInProgress) state.animateScrollToItem(i)
     }
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp).testTag("month-wheel")) {
-        val slot = 68.dp
+    // The picked month's pop: a touch bigger on the move, then a bouncy spring back as the wheel lands.
+    val pop by androidx.compose.animation.core.animateFloatAsState(
+        if (state.isScrollInProgress) 1.12f else 1f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.35f, stiffness = 420f),
+        label = "pop",
+    )
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(88.dp).testTag("month-wheel")) {
+        val slot = 76.dp
         val page = colors.surface
-        Box(Modifier.align(Alignment.Center).size(60.dp).clip(CircleShape).background(com.alayshoo.nuo.ui.theme.NuoPalette.Pink))
+        Box(Modifier.align(Alignment.Center).size(72.dp).clip(CircleShape).background(com.alayshoo.nuo.ui.theme.NuoPalette.Pink))
         androidx.compose.foundation.lazy.LazyRow(
             state = state,
             flingBehavior = fling,
@@ -303,26 +314,61 @@ fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth)
                         }
                         .semantics { contentDescription = m.atDay(1).format(MonthLong) }
                         .graphicsLayer {
-                            val k = 0.86f + 0.14f * t
+                            // On the circle the month pops as the wheel moves and lands.
+                            val k = 1f + (pop - 1f) * t
                             scaleX = k; scaleY = k
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    // Two of each line, grey under ink: the ink shows as the month nears the middle.
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(m.atDay(1).format(MonthShort), style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.graphicsLayer { alpha = 1f - t })
-                        Text(m.atDay(1).format(MonthShort), style = MaterialTheme.typography.titleSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = Ink, modifier = Modifier.graphicsLayer { alpha = t })
-                    }
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("${m.year}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.graphicsLayer { alpha = 1f - t })
-                        Text("${m.year}", style = MaterialTheme.typography.labelSmall, color = Ink.copy(alpha = 0.75f), modifier = Modifier.graphicsLayer { alpha = t })
-                    }
+                    // One label each: its colour follows the middle in, and it snaps to the heavy weight halfway there.
+                    // Its size grows smoothly whatever the weight, as each weight is drawn at the scale that keeps it so.
+                    val heavy = t > 0.5f
+                    val ink = androidx.compose.ui.graphics.lerp(colors.onSurfaceVariant.copy(alpha = 0.7f), Ink, t)
+                    val want = 14f + 8f * t
+                    Text(
+                        m.atDay(1).format(MonthShort),
+                        style = if (heavy) Picked else Plain,
+                        color = ink,
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.graphicsLayer { val k = want / if (heavy) 22f else 14f; scaleX = k; scaleY = k },
+                    )
+                    Text(
+                        "${m.year}",
+                        style = if (heavy) PickedYear else PlainYear,
+                        color = ink.copy(alpha = ink.alpha * 0.8f),
+                        maxLines = 1, softWrap = false,
+                    )
                 }
             }
         }
     }
 }
+
+/** The picked month: Poppins at its heaviest, big and tight. */
+private val Picked = androidx.compose.ui.text.TextStyle(
+    fontFamily = com.alayshoo.nuo.ui.theme.Poppins, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+    fontSize = androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp),
+    lineHeight = androidx.compose.ui.unit.TextUnit(24f, androidx.compose.ui.unit.TextUnitType.Sp),
+    letterSpacing = androidx.compose.ui.unit.TextUnit(-0.4f, androidx.compose.ui.unit.TextUnitType.Sp),
+)
+private val PickedYear = androidx.compose.ui.text.TextStyle(
+    fontFamily = com.alayshoo.nuo.ui.theme.Poppins, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+    fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
+    lineHeight = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+)
+
+/** The months off the circle: small and light. */
+private val Plain = androidx.compose.ui.text.TextStyle(
+    fontFamily = com.alayshoo.nuo.ui.theme.Figtree, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+    fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp),
+    lineHeight = androidx.compose.ui.unit.TextUnit(24f, androidx.compose.ui.unit.TextUnitType.Sp),
+)
+private val PlainYear = androidx.compose.ui.text.TextStyle(
+    fontFamily = com.alayshoo.nuo.ui.theme.Figtree,
+    fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
+    lineHeight = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+)
 
 /** Text on Nuo's pink, in both themes. */
 private val Ink = Color(0xFF141414)
