@@ -3092,12 +3092,18 @@ struct RangeQuery {
     calendars: Option<String>,
 }
 
+#[derive(Serialize)]
+struct CalEvents {
+    events: Vec<crate::calendar::Occurrence>,
+    time_zone: &'static str,
+}
+
 /// Every occurrence between two days (inclusive, in the user's time zone),
 /// repeats expanded, each in its own time zone.
 async fn cal_events(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<RangeQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CalEvents>, ApiError> {
     let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidCalendar(e.body_text()))?;
     let day = |s: &str| {
         crate::calendar::parse_day(s)
@@ -3117,7 +3123,10 @@ async fn cal_events(
         Ok(crate::calendar::occurrences(c, from, to, home, &only)?)
     })
     .await?;
-    Ok(Json(json!({"time_zone": home.name(), "events": events})))
+    Ok(Json(CalEvents {
+        events,
+        time_zone: home.name(),
+    }))
 }
 
 async fn cal_event_create(

@@ -329,7 +329,10 @@ pub fn apply(
                 }
                 // Its moved occurrences go with it, and come back with it.
                 let moved: Vec<Event> = tx
-                    .prepare(&format!("{} WHERE recurrence_of = ?1", super::EVENT_SELECT))?
+                    .prepare(&format!(
+                        "{} WHERE recurrence_of = ?1 ORDER BY id",
+                        super::EVENT_SELECT
+                    ))?
                     .query_map([id], super::event_row)?
                     .collect::<Result<_, _>>()?;
                 // A moved occurrence going leaves its slot skipped, and the series says so.

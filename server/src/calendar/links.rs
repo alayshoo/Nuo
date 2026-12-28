@@ -59,19 +59,6 @@ fn to_event(item: &Item, calendar: i64, now: i64) -> Event {
     }
 }
 
-/// The same event, apart from its id and when it last changed.
-fn same(a: &Event, b: &Event) -> bool {
-    Event {
-        id: 0,
-        updated_at: 0,
-        ..a.clone()
-    } == Event {
-        id: 0,
-        updated_at: 0,
-        ..b.clone()
-    }
-}
-
 /// Writes `items` into `calendar`. `replace`: the calendar is the link they
 /// come from, so events no longer in it go, and those still there keep
 /// their ids; otherwise they're added as new events.
@@ -110,15 +97,16 @@ pub fn store(
                 e.id = old.id;
                 // Nuo's own colour for it, if the user gave one, stays.
                 e.tint = old.tint.clone();
-                if !same(old, &e) {
+                // The same but for when it last changed: nothing to write.
+                let now = std::mem::replace(&mut e.updated_at, old.updated_at);
+                if e != *old {
+                    e.updated_at = now;
                     super::restore(tx, &e)?;
                     done.changed += 1;
-                } else {
-                    e.updated_at = old.updated_at;
                 }
             }
             None => {
-                super::restore(tx, &Event { id: 0, ..e.clone() })?;
+                super::restore(tx, &e)?;
                 e.id = tx.last_insert_rowid();
                 done.added += 1;
             }
@@ -129,16 +117,20 @@ pub fn store(
     // Masters first, then what changes their occurrences.
     let (moves, firsts): (Vec<&Item>, Vec<&Item>) =
         parsed.items.iter().partition(|i| i.recurrence_id.is_some());
+    let mut cancelled: HashMap<&str, Vec<&String>> = HashMap::new();
+    for m in moves.iter().filter(|m| m.cancelled) {
+        if let Some(rid) = &m.recurrence_id {
+            cancelled.entry(&m.uid).or_default().push(rid);
+        }
+    }
     for item in firsts {
         if item.cancelled || masters.contains_key(&item.uid) {
             continue;
         }
         let mut e = to_event(item, calendar, now);
         // Cancelled occurrences are skipped days.
-        for m in moves.iter().filter(|m| m.uid == item.uid && m.cancelled) {
-            if let Some(rid) = &m.recurrence_id
-                && !e.exdates.contains(rid)
-            {
+        for &rid in cancelled.get(item.uid.as_str()).into_iter().flatten() {
+            if !e.exdates.contains(rid) {
                 e.exdates.push(rid.clone());
             }
         }
@@ -172,8 +164,9 @@ pub fn store(
             .filter(|(id, _)| !kept.contains(id))
             .collect();
         gone.sort_by_key(|(_, master)| *master);
+        let mut delete = tx.prepare("DELETE FROM events WHERE id = ?1")?;
         for (id, _) in gone {
-            tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
+            delete.execute([id])?;
             done.removed += 1;
         }
     }
