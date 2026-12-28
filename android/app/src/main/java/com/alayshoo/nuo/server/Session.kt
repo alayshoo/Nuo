@@ -1182,6 +1182,7 @@ class Session(
             followCurrency()
             this.models = ModelsState.Loaded(models)
             demoMode = true
+            notesShell = null
             sync = LedgerSync.Synced
             calendar = CalendarStore(
                 MemoryCalendarBackend { today, now -> com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now) to com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today) },
@@ -1265,4 +1266,7 @@ class Session(
     /** A demo session has no server: goal changes apply to the ledger in memory. */
     private var demoMode = false
     val isDemo: Boolean get() = demoMode
+
+    /** The Notes tab's notes, a shell in memory for now: kept here so locking and unlocking doesn't reset them. */
+    var notesShell: List<com.alayshoo.nuo.ui.notes.Note>? = null
 }

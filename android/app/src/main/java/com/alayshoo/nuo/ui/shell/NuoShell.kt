@@ -214,8 +214,9 @@ private fun Shell(
     // Notes: a shell on demo notes for now, kept while the app is open.
     // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
     var notes by remember {
-        mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
+        mutableStateOf(session.notesShell ?: com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
     }
+    androidx.compose.runtime.SideEffect { session.notesShell = notes }
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
@@ -791,7 +792,8 @@ private fun Shell(
                                 calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                            onBack = { linking = null },
+                            // The wheel may have taken the calendar's window months away: back to today, for the notes' links.
+                            onBack = { linking = null; calendars.near(today) },
                             active = linking != null,
                             onMonth = { calendars.near(it.atDay(15)) },
                         )

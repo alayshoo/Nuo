@@ -202,7 +202,7 @@ fun NotesTab(
                     onLink = { edited ->
                         // A new note is kept first, so there's something to link.
                         val kept = if (edited.id < 0) edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now) else edited.copy(events = note.events)
-                        if (edited.id < 0) onSave(kept) else if (kept != note) onSave(kept.copy(edited = now))
+                        if (edited.id < 0) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
                         openId = kept.id; draft = null
                         onLink(kept.id)
                     },
