@@ -239,13 +239,21 @@ class Analytics(val ledger: Ledger, val period: Period) {
 
     private fun bucketOf(d: LocalDate) = period.bucket.start(d)
 
+    private val byBucket: Map<LocalDate, List<Transaction>> by lazy { inRange.groupBy { bucketOf(it.date) } }
+
+    /** What was worked out so far. The ledger never changes, and the widgets ask again each time they are composed. */
+    private val kept = HashMap<Any, Any>()
+
+    @Suppress("UNCHECKED_CAST")
+    private inline fun <T : Any> once(vararg key: Any, work: () -> T): T = kept.getOrPut(key.asList()) { work() } as T
+
     /** A flow metric summed per bucket. */
-    fun flow(metric: Metric.Flow): List<Point> {
-        val sums = inRange.groupBy { bucketOf(it.date) }.mapValues { (_, t) -> t.sumOf { it.counts(metric) } }
-        return buckets.map { Point(it, sums[it] ?: 0.0) }
+    fun flow(metric: Metric.Flow): List<Point> = once("flow", metric) {
+        val sums = byBucket.mapValues { (_, t) -> t.sumOf { it.counts(metric) } }
+        buckets.map { Point(it, sums[it] ?: 0.0) }
     }
 
-    fun total(metric: Metric.Flow): Double = inRange.sumOf { it.counts(metric) }
+    fun total(metric: Metric.Flow): Double = once("total", metric) { inRange.sumOf { it.counts(metric) } }
 
     /** Any metric over time: balances at each snapshot, flows and ratios per bucket. */
     fun series(metric: Metric): List<Point> = when (metric) {
@@ -268,8 +276,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
     }
 
     /** The most recent expenses and income, newest first. */
-    fun latest(n: Int): List<Transaction> =
+    fun latest(n: Int): List<Transaction> = once("latest", n) {
         ledger.transactions.filter { it.kind == TxKind.Expense || it.kind == TxKind.Income }.sortedByDescending { it.date }.take(n)
+    }
 
     /** Share of income kept over the range, capped at −100% on very little income. */
     val rate: Rate get() = savingsRate(total(Metric.Income), total(Metric.Saved))
@@ -278,7 +287,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
     // Breakdowns.
 
     /** How the whole splits up today (balances) or over the range (flows), largest first. */
-    fun slices(breakdown: Breakdown): List<Slice> = when (breakdown) {
+    fun slices(breakdown: Breakdown): List<Slice> = once("slices", breakdown) { slicesOf(breakdown) }
+
+    private fun slicesOf(breakdown: Breakdown): List<Slice> = when (breakdown) {
         Breakdown.AssetClass -> {
             ledger.assetClasses.filter { !it.isLiability }.sortedBy { it.sortOrder }.map { c ->
                 Slice("class-${c.id}", c.name, c.series, latest.entries.sumOf { (id, v) -> if (products[id]?.assetClassId == c.id) v else 0.0 })
@@ -300,7 +311,11 @@ class Analytics(val ledger: Ledger, val period: Period) {
             .sortedBy { s -> ledger.categories.indexOfFirst { "cat-${it.id}" == s.key } }
 
     /** The breakdown per bucket: balances at each bucket's end, flows summed within it. */
-    fun stack(breakdown: Breakdown): Stack = when (breakdown) {
+    fun stack(breakdown: Breakdown): Stack = once("stack", breakdown) { stackOf(breakdown) }
+
+    private val byTopCategory: Map<Long?, List<Transaction>> by lazy { inRange.groupBy { ledger.topCategory(it.categoryId)?.id } }
+
+    private fun stackOf(breakdown: Breakdown): Stack = when (breakdown) {
         Breakdown.AssetClass, Breakdown.Institution -> {
             val keys = slices(breakdown)
             // Each bucket's balances as they stood on its last day.
@@ -321,7 +336,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
                 keys.map { s ->
                     val id = s.key.removePrefix("cat-").toLong()
                     val sign = if (breakdown == Breakdown.IncomeSource) -1 else 1
-                    val sums = inRange.filter { ledger.topCategory(it.categoryId)?.id == id }
+                    val sums = byTopCategory[id].orEmpty()
                         .groupBy { bucketOf(it.date) }.mapValues { (_, t) -> -sign * t.sumOf { x -> x.inMain } }
                     Stack.Layer(s.key, s.label, s.series, buckets.map { sums[it] ?: 0.0 })
                 },
@@ -377,8 +392,9 @@ class Analytics(val ledger: Ledger, val period: Period) {
     }
 
     /** The biggest one-off expenses in range; recurring bills are left out, or rent would fill the list. */
-    fun largestExpenses(n: Int): List<Transaction> =
+    fun largestExpenses(n: Int): List<Transaction> = once("largest", n) {
         inRange.filter { it.kind == TxKind.Expense && it.description !in recurring }.sortedBy { it.amount }.take(n)
+    }
 
     private companion object {
         /** Longest range drawn day by day; longer ones go week by week. */
