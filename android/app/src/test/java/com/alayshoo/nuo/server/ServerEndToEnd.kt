@@ -220,6 +220,7 @@ class ServerEndToEnd {
         api.deleteEvent(id)
         api.deleteCalendar(work.id)
         assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
+        calendarKeptOnThePhone(api, day)
 
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
         kotlinx.coroutines.delay(1_500)
@@ -443,5 +444,39 @@ class ServerEndToEnd {
         scope.cancel()
         thread.shutdown()
         api.lock()
+    }
+
+    /** The same calendar kept on the phone: made and changed with the server away, sent once it's back. */
+    private suspend fun calendarKeptOnThePhone(api: ServerApi, day: java.time.LocalDate) {
+        var away = false
+        val far = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = if (away) throw Unreachable(java.io.IOException()) else block(api) }
+        val offline = OfflineCalendar(far, object : CalendarFiles {
+            override suspend fun copy(): CalendarCopy? = null
+            override suspend fun changes(): CalendarChanges? = null
+            override suspend fun keepCopy(copy: CalendarCopy) {}
+            override suspend fun keepChanges(changes: CalendarChanges) {}
+        })
+        offline.sync()
+        away = true
+        val trips = offline.createCalendar("E2E trips", com.alayshoo.nuo.ui.calendar.EventTint.Sky)
+        val train = com.alayshoo.nuo.ui.calendar.CalEvent(
+            0, "Train", day.atTime(9, 30), day.atTime(9, 45), calendar = trips.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
+            repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
+        )
+        val made = offline.createEvent(train, trips.tint)
+        offline.changeEvent(made, train, train.copy(title = "Night train"), trips.tint, moved = false)
+        val here = offline.kept(day, day.plusDays(60))!!.occurrences.filter { it.event.title == "Night train" }
+        assertEquals(9, here.size)
+        assertEquals(3, offline.waiting)
+        away = false
+        offline.sync()
+        assertEquals(0, offline.waiting)
+        val there = api.calendars().single { it.name == "E2E trips" }
+        val sent = far.occurrences(day, day.plusDays(60)) { null }.filter { it.event.calendar == there.id }
+        assertEquals(here.map { it.event.start }, sent.map { it.event.start })
+        assertEquals(sent, offline.kept(day, day.plusDays(60))!!.occurrences.filter { it.event.calendar == there.id }.map { it.copy(event = it.event.copy(tint = sent[0].event.tint)) })
+        offline.deleteCalendar(there.id)
+        offline.sync()
+        assertTrue(api.calendars().none { it.id == there.id })
     }
 }

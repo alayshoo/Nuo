@@ -15,9 +15,11 @@ import com.alayshoo.nuo.ui.calendar.PickedIcs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
 import java.time.Duration
 import java.time.LocalDate
 
@@ -39,6 +41,23 @@ interface CalendarBackend {
     /** Changes event [id] from [was] to [now]: only what differs is sent, but its times and zone always when it was [moved]. */
     suspend fun changeEvent(id: Long, was: CalEvent, now: CalEvent, calendarTint: EventTint?, moved: Boolean)
     suspend fun deleteEvent(id: Long)
+
+    // For one that keeps the calendar on the phone too (see OfflineCalendar); the rest have nothing to add.
+
+    /** What the phone has for those days, with the changes made here; null when it keeps none. */
+    suspend fun kept(from: LocalDate, to: LocalDate): CalendarSnapshot? = null
+    /** Sends the changes waiting here, then gets what changed on the server. */
+    suspend fun sync() {}
+    /** How many changes made here the server doesn't have yet. */
+    val waiting: Int get() = 0
+    /** The changes the server wouldn't have, each named, with why, until the user has read of them. */
+    val refused: List<String> get() = emptyList()
+    /** The first [count] of [refused] have been read. */
+    suspend fun refusedRead(count: Int) {}
+    /** The server's ids for what was made here under another. */
+    val standIns: Map<Long, Long> get() = emptyMap()
+    /** Forgets what it has in memory, as when the app locks. */
+    fun close() {}
 }
 
 /** The calendars and the events around today, as the server sent them at [savedAt] (epoch ms). */
@@ -57,6 +76,9 @@ interface CalendarKeeper {
  * days around what the views show, fetched again as they move past it.
  * Changes show at once and go to the backend in order; a change that
  * fails goes back to what the server last had, and [unsaved] says why.
+ * With a backend that keeps the calendar on the phone, changes are saved
+ * there and sent when the server can be reached: only one the server won't
+ * have fails.
  *
  * What the server sends for the days around today is also handed to
  * [keeper], and shows at once the next time the app opens, or while the
@@ -97,6 +119,9 @@ class CalendarStore(
     var unsaved: String? by mutableStateOf(null)
         internal set
 
+    /** How many changes made here the server doesn't have yet. */
+    val waiting: Int get() = backend.waiting
+
     /** Opens the phone's file picker; set by the screen, which has one. */
     var chooser: ((PickedIcs?) -> Unit) -> Unit = { it(null) }
 
@@ -114,6 +139,13 @@ class CalendarStore(
     private var generation = 0
     private var fetch: Job? = null
     private val writes = Mutex()
+    /** What only the server can do can take minutes: changes don't wait behind it. */
+    private val errands = Mutex()
+    /** How many of the backend's refused changes [unsaved] tells of. */
+    private var told = 0
+    /** Tries again by itself while changes wait to be sent, less often each time. */
+    private var retry: Job? = null
+    private var retries = 0
     private var pending = 0
 
     /**
@@ -136,16 +168,56 @@ class CalendarStore(
         val gen = generation
         scope.launch {
             val kept = keeper.read() ?: return@launch
-            if (gen != generation || loaded || pending > 0) return@launch
+            if (gen != generation || loaded || pending > 0 || confirmed != null) return@launch
             confirmed = kept.calendars to kept.occurrences
             show(kept.calendars, kept.occurrences)
             asOf = kept.savedAt.takeIf { it > 0 }
         }
     }
 
-    /** Fetches again if the last fetch is more than a few minutes old, as when the app comes back. */
+    /** Fetches again if the last fetch is more than a few minutes old or changes wait to be sent, as when the app comes back. */
     fun refreshIfStale() {
-        if (range != null && fetch?.isActive != true && System.currentTimeMillis() - (asOf ?: 0L) > StaleAfterMs) reload()
+        if (range != null && fetch?.isActive != true && (System.currentTimeMillis() - (asOf ?: 0L) > StaleAfterMs || backend.waiting > 0)) reload()
+    }
+
+    /** The phone is on a network again: what couldn't be synced may be now. */
+    fun reconnected() {
+        if (range == null || sync != LedgerSync.Failed) return
+        retries = 0
+        reload()
+    }
+
+    private fun retryLater() {
+        retry?.cancel()
+        retry = scope.launch {
+            delay(minOf(FirstRetryMs shl minOf(retries, 5), LastRetryMs))
+            retries++
+            reload(quiet = true)
+        }
+    }
+
+    /** Says which changes made here the server wouldn't have: they've just gone from the screen. */
+    private fun tellRefused() {
+        val refused = backend.refused
+        if (refused.size <= told) return
+        // After what is still to be read, never in its place.
+        val more = refused.drop(told).joinToString("\n")
+        unsaved = listOfNotNull(unsaved, if (told == 0) "The server didn't take this:\n$more" else more).joinToString("\n")
+        told = refused.size
+    }
+
+    /** What is shown and kept is what the phone has, with the changes made here. */
+    private suspend fun showOwn(r: ClosedRange<LocalDate>, gen: Int) {
+        val own = backend.kept(r.start, r.endInclusive) ?: return
+        if (gen != generation) return
+        // Refused before the app was closed or locked, and not read of yet.
+        tellRefused()
+        if (pending > 0) return
+        confirmed = own.calendars to own.occurrences
+        show(own.calendars, own.occurrences)
+        asOf = own.savedAt.takeIf { it > 0 }
+        // The widget shows them too, without waiting on the server.
+        if (backend.waiting > 0) keep(own.calendars, own.occurrences, r, own.savedAt) { from, to -> backend.kept(from, to)?.occurrences.orEmpty() }
     }
 
     /** Fetches the calendars and the events around [day]. */
@@ -163,15 +235,21 @@ class CalendarStore(
         if (r == null || day < r.start.plusDays(Margin) || day > r.endInclusive.minusDays(Margin)) load(day)
     }
 
-    /** Fetches again what is on screen, as after Nuo changed it. */
-    fun reload() {
+    /** Shows what the phone has, then syncs with the server, as after Nuo changed something. [quiet]: nobody asked, so it isn't shown to be trying. */
+    fun reload() = reload(quiet = false)
+
+    private fun reload(quiet: Boolean) {
         val r = range ?: return
         if (!unlocked()) return
         val gen = generation
         fetch?.cancel()
-        sync = LedgerSync.Syncing
+        retry?.cancel()
+        if (!quiet) sync = LedgerSync.Syncing
         fetch = scope.launch {
             try {
+                showOwn(r, gen)
+                backend.sync()
+                if (gen == generation) tellRefused()
                 val cals = backend.calendars()
                 val tints = cals.associate { it.id to it.tint }
                 val occ = backend.occurrences(r.start, r.endInclusive) { tints[it] }
@@ -185,14 +263,22 @@ class CalendarStore(
                 asOf = at
                 sync = LedgerSync.Synced
                 syncProblem = null
+                retries = 0
                 keep(cals, occ, r, at) { from, to -> backend.occurrences(from, to) { tints[it] } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
+                    tellRefused()
                     sync = LedgerSync.Failed
-                    syncProblem = describe(e)
+                    val n = backend.waiting
+                    syncProblem = describe(e) + when (n) {
+                        0 -> ""
+                        1 -> " 1 change you made is kept on this phone, and is sent once it can be."
+                        else -> " $n changes you made are kept on this phone, and are sent once they can be."
+                    }
+                    if (n > 0) retryLater()
                 }
             }
         }
@@ -215,14 +301,21 @@ class CalendarStore(
     }
 
     /** An id for one occurrence of a repeating event, the same at every fetch, and for a form restored after the app was closed. */
-    private fun entryId(o: Occurrence): Long =
-        (1L shl 60) or ((o.eventId and 0xFFFFFFFFL) shl 28) or (o.event.start.toEpochSecond(java.time.ZoneOffset.UTC) / 60 and 0xFFFFFFFL)
+    private fun entryId(o: Occurrence, eventId: Long = o.eventId): Long =
+        (1L shl 60) or ((eventId and 0xFFFFFFFFL) shl 28) or (o.event.start.toEpochSecond(java.time.ZoneOffset.UTC) / 60 and 0xFFFFFFFL)
+
+    private fun shownId(o: Occurrence, eventId: Long = o.eventId): Long =
+        if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) eventId else entryId(o, eventId)
+
+    /** What was shown as [id] before the server gave it an id of its own, for a form brought back after the app was closed. */
+    private fun renamed(id: Long): Occurrence? = backend.standIns.firstNotNullOfOrNull { (stand, real) ->
+        sources.values.firstOrNull { it.eventId == real && shownId(it, stand) == id }
+    }
 
     private fun show(cals: List<Cal>, occ: List<Occurrence>) {
         val src = HashMap<Long, Occurrence>()
         events = occ.map { o ->
-            val id = if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) o.eventId
-            else entryId(o)
+            val id = shownId(o)
             src[id] = o
             o.event.copy(id = id)
         }
@@ -237,6 +330,9 @@ class CalendarStore(
         openedIcs = null
         generation++
         fetch?.cancel()
+        retry?.cancel()
+        retries = 0
+        backend.close()
         events = emptyList()
         sources = emptyMap()
         seen.clear()
@@ -248,6 +344,7 @@ class CalendarStore(
         syncProblem = null
         asOf = null
         unsaved = null
+        told = 0
         notice = null
         loaded = false
         pending = 0
@@ -279,10 +376,15 @@ class CalendarStore(
         }
     }
 
-    private fun notSaved(why: String) { unsaved = why }
+    private fun notSaved(why: String) { unsaved = if (told > 0) "$unsaved\n$why" else why }
 
     /** The message about the change that wasn't saved has been read. */
-    fun clearUnsaved() { unsaved = null }
+    fun clearUnsaved() {
+        unsaved = null
+        val read = told
+        told = 0
+        if (read > 0) scope.launch { backend.refusedRead(read) }
+    }
 
     // Events.
 
@@ -292,7 +394,7 @@ class CalendarStore(
      * a fetch that came meanwhile isn't undone.
      */
     fun save(e: CalEvent, opened: CalEvent? = null) {
-        val src = sources[e.id] ?: opened?.let { seen[it.id] }
+        val src = sources[e.id] ?: opened?.let { seen[it.id] ?: renamed(it.id) }
         val was = opened ?: src?.event
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
@@ -322,7 +424,7 @@ class CalendarStore(
 
     /** Deletes [e]'s event: every occurrence of it. */
     fun delete(e: CalEvent) {
-        val src = sources[e.id] ?: seen[e.id]
+        val src = sources[e.id] ?: seen[e.id] ?: renamed(e.id)
         if (src == null) { events = events.filter { it.id != e.id }; return }
         events = events.filter { sources[it.id]?.eventId != src.eventId }
         write(::notSaved) { backend.deleteEvent(src.eventId) }
@@ -348,9 +450,27 @@ class CalendarStore(
 
     private fun act(done: (String?) -> Unit, block: suspend () -> Unit) = write(onError = { done(it) }, onDone = { done(null) }, block = block)
 
+    /** Runs what only the server can do, one at a time, then fetches again. Nothing was shown ahead of it, so what is shown goes on changing meanwhile. */
+    private fun errand(done: (String?) -> Unit, block: suspend () -> Unit) {
+        val gen = generation
+        scope.launch {
+            try {
+                errands.withLock { if (gen == generation) block() }
+                if (gen == generation) { notice = null; done(null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Session.SignedOut) {
+            } catch (e: Exception) {
+                if (gen == generation) describe(e).let { notice = it; done(it) }
+            } finally {
+                if (gen == generation) reload()
+            }
+        }
+    }
+
     override fun create(name: String, tint: EventTint, done: (String?) -> Unit) = act(done) { backend.createCalendar(name, tint) }
 
-    override fun subscribe(url: String, name: String, tint: EventTint, done: (String?) -> Unit) = act(done) { backend.subscribe(url, name, tint) }
+    override fun subscribe(url: String, name: String, tint: EventTint, done: (String?) -> Unit) = errand(done) { backend.subscribe(url, name, tint) }
 
     override fun holidayCountries(done: (List<HolidayCountry>?, String?) -> Unit) {
         val gen = generation
@@ -368,7 +488,7 @@ class CalendarStore(
     }
 
     override fun import(file: PickedIcs, into: Long?, name: String, tint: EventTint, done: (String?) -> Unit) =
-        act(done) { backend.import(file.text, into, name, tint) }
+        errand(done) { backend.import(file.text, into, name, tint) }
 
     override fun change(cal: Cal, done: (String?) -> Unit) {
         val was = calendars.firstOrNull { it.id == cal.id }
@@ -378,7 +498,7 @@ class CalendarStore(
         }
     }
 
-    override fun refresh(id: Long, done: (String?) -> Unit) = act(done) {
+    override fun refresh(id: Long, done: (String?) -> Unit) = errand(done) {
         // A fetch that failed comes back on the calendar: say so on the page too.
         backend.refreshCalendar(id).error?.let { throw IllegalStateException(it) }
     }
@@ -394,11 +514,13 @@ class CalendarStore(
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
         private const val StaleAfterMs = 5 * 60_000L
+        private const val FirstRetryMs = 30_000L
+        private const val LastRetryMs = 10 * 60_000L
     }
 }
 
 /** The calendar on the server; [call] reaches it, unlocking it first if it has to. */
-abstract class ServerCalendarBackend : CalendarBackend {
+abstract class ServerCalendarBackend : CalendarServer {
     protected abstract suspend fun <T> call(block: suspend (ServerApi) -> T): T
 
     override suspend fun calendars() = call { it.calendars() }
@@ -418,6 +540,16 @@ abstract class ServerCalendarBackend : CalendarBackend {
         if (patch.isNotEmpty()) call { it.changeEvent(id, patch) }
     }
     override suspend fun deleteEvent(id: Long) = call { it.deleteEvent(id) }
+
+    override suspend fun copy(from: LocalDate, to: LocalDate, have: String?) = try {
+        call { it.calendarCopy(from, to, have) }
+    } catch (e: ServerError) {
+        // No such route: a server from before copies.
+        if (e.code == "http_404") null else throw e
+    }
+    override suspend fun sendEvent(key: String, body: JsonObject) = call { it.createEvent(body, key) }
+    override suspend fun sendCalendar(key: String, name: String, tint: String) = call { it.createCalendar(name, tint, key) }.id
+    override suspend fun sendChange(id: Long, patch: JsonObject) = call { it.changeEvent(id, patch) }
 }
 
 /**

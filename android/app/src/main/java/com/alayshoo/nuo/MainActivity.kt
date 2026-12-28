@@ -36,6 +36,7 @@ import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /** Holds the session across rotations, so a turn of the phone doesn't ask for a fingerprint again. */
 class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
@@ -50,6 +51,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
 
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
+        calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,
         pushToken = { com.alayshoo.nuo.push.Push.token() },
@@ -73,12 +75,22 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** A widget placed while the app is open behind the launcher is filled at once. */
     private val fillWidget: () -> Unit = { session.republish() }
 
+    /** On a network again, or on Tailscale: changes made meanwhile can be sent. */
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { viewModelScope.launch { session.reconnected() } }
+    }
+    private val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
+
     init {
+        runCatching { connectivity.registerDefaultNetworkCallback(network) }
         CalendarWidget.placed = fillWidget
         com.alayshoo.nuo.push.Push.ensureChannels(app)
     }
 
-    override fun onCleared() { if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null }
+    override fun onCleared() {
+        runCatching { connectivity.unregisterNetworkCallback(network) }
+        if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null
+    }
 
     /**
      * The system's confirm-screen-lock screen, for phones before Android 11
