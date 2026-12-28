@@ -307,6 +307,17 @@ class CalendarStore(
     private fun shownId(o: Occurrence, eventId: Long = o.eventId): Long =
         if (o.event.rule == null && o.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never) eventId else entryId(o, eventId)
 
+    /**
+     * What a note keeps to stay linked to the event shown as [shown]: the
+     * event itself, so a link to a repeating one covers every occurrence and
+     * outlives a change to the series, and its own id once the server has
+     * given it one.
+     */
+    fun linkKey(shown: Long): Long = settled(sources[shown]?.eventId ?: shown)
+
+    /** [id] as the server knows it, if it was a stand-in made while offline. */
+    fun settled(id: Long): Long = backend.standIns[id] ?: id
+
     /** What was shown as [id] before the server gave it an id of its own, for a form brought back after the app was closed. */
     private fun renamed(id: Long): Occurrence? = backend.standIns.firstNotNullOfOrNull { (stand, real) ->
         sources.values.firstOrNull { it.eventId == real && shownId(it, stand) == id }
@@ -391,15 +402,17 @@ class CalendarStore(
     /**
      * Saves [e]: a new event, or the one with its id changed. [opened] is what
      * the form would have saved had nothing been changed on it: only what was changed on it since is sent, so
-     * a fetch that came meanwhile isn't undone.
+     * a fetch that came meanwhile isn't undone. A new one is shown under a
+     * stand-in id until the server gives it its own: [onCreated] hears that
+     * id, for whatever held on to the stand-in (a note linked to it, say).
      */
-    fun save(e: CalEvent, opened: CalEvent? = null) {
+    fun save(e: CalEvent, opened: CalEvent? = null, onCreated: (Long) -> Unit = {}) {
         val src = sources[e.id] ?: opened?.let { seen[it.id] ?: renamed(it.id) }
         val was = opened ?: src?.event
         val tint = tintOf(e.calendar)
         if (was == null || src == null) {
             events = events + e
-            write(::notSaved) { backend.createEvent(e, tint) }
+            write(::notSaved) { onCreated(backend.createEvent(e, tint)) }
             return
         }
         // Its times and their zone go together: left alone on the form none are sent, and changed they all

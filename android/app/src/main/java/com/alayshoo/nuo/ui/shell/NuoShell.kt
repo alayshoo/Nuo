@@ -211,6 +211,18 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
+    // Notes: a shell on demo notes for now, kept while the app is open.
+    // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
+    var notes by remember {
+        mutableStateOf(session.notesShell ?: com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
+    }
+    androidx.compose.runtime.SideEffect { session.notesShell = notes }
+    var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
+    // Crossing between a note and the calendar: what the other side is asked to open.
+    var noteToOpen by remember { mutableStateOf<Long?>(null) }
+    var eventToOpen by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.CalEvent?>(null) }
+    // The link page, over whichever tab asked for it.
+    var linking by remember { mutableStateOf<com.alayshoo.nuo.ui.links.LinkFrom?>(null) }
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
@@ -220,6 +232,31 @@ private fun Shell(
             val shown = calendarList.filterNot { it.hidden }.map { it.id }.toSet()
             calendars.events.filter { it.calendar in shown }.map { it.local(clock.zone) }.joinHolidays(calendarList)
         }
+    }
+    // Notes keep links as linkKey has them (a repeating event once, for all its occurrences); the pages
+    // work on what's shown, so a note goes to them with every occurrence of what it's linked to, and comes
+    // back with what was ticked or unticked there turned back into keys.
+    fun linkedShown(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
+        val keys = n.events.map(calendars::settled).toSet()
+        val hits = shownEvents.filter { calendars.linkKey(it.id) in keys }
+        val found = hits.map { calendars.linkKey(it.id) }.toSet()
+        return n.copy(events = hits.map { it.id } + n.events.filter { calendars.settled(it) !in found })
+    }
+    fun linkedKept(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
+        val old = notes.firstOrNull { it.id == n.id } ?: return n.copy(events = n.events.map(calendars::linkKey).distinct())
+        val was = linkedShown(old).events
+        val gone = (was - n.events.toSet()).map(calendars::linkKey).toSet()
+        val added = (n.events - was.toSet()).map(calendars::linkKey)
+        return n.copy(events = (old.events.filter { calendars.settled(it) !in gone } + added).distinctBy(calendars::settled))
+    }
+    val notesShown = remember(notes, shownEvents) { notes.map(::linkedShown) }
+    fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
+        val kept = linkedKept(n)
+        notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) kept else it } else notes + kept
+    }
+    // A new event's stand-in id, which a note may already be linked to, becomes the one the server gave it.
+    fun renameLinks(stand: Long, real: Long) {
+        notes = notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) }
     }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
@@ -331,7 +368,7 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar && current != Destination.Notes) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -568,7 +605,7 @@ private fun Shell(
                             events = shownEvents,
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onSave = calendars::save,
+                            onSave = { e, opened -> calendars.save(e, opened) { real -> renameLinks(e.id, real) } },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,
@@ -584,6 +621,31 @@ private fun Shell(
                             onUnsavedRead = calendars::clearUnsaved,
                             request = asked?.takeIf { it.file == null },
                             onRequestShown = onRequestShown,
+                            noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
+                                linked = { id -> val key = calendars.linkKey(id); notes.filter { n -> n.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash && n.events.any { calendars.settled(it) == key } } },
+                                onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
+                                onUnlink = { note, event -> val key = calendars.linkKey(event); notes = notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it } },
+                                onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
+                            ),
+                            openEvent = eventToOpen,
+                            onOpenEventShown = { eventToOpen = null },
+                        )
+                    },
+                    notes = {
+                        com.alayshoo.nuo.ui.notes.NotesTab(
+                            notes = notesShown,
+                            view = notesView,
+                            onView = { notesView = it },
+                            onSave = ::keepNote,
+                            onDelete = { n -> notes = notes.filter { it.id != n.id } },
+                            onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                            onOpenMenu = { setMenu(true) },
+                            now = calendarNow,
+                            events = shownEvents,
+                            onLink = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromNote(it) },
+                            onOpenEvent = { eventToOpen = it; current = Destination.Calendar },
+                            openRequest = noteToOpen,
+                            onOpenRequestShown = { noteToOpen = null },
                         )
                     },
                     health = {
@@ -707,6 +769,38 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.SkillsScreen(session.chats, onBack = { skillsOpen = false })
                 }
+                // The link page, from a note's or an event's chain button.
+                androidx.compose.animation.AnimatedVisibility(
+                    linking != null,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    var last by remember { mutableStateOf(linking) }
+                    if (linking != null) last = linking
+                    last?.let { from ->
+                        com.alayshoo.nuo.ui.links.LinkPageFor(
+                            from = from,
+                            notes = notesShown,
+                            onNotes = { list -> notes = list.map(::linkedKept) },
+                            events = shownEvents,
+                            calendars = calendarList,
+                            today = today,
+                            now = calendarNow,
+                            home = clock.zone,
+                            onSaveEvent = { e ->
+                                // Notes linked to its stand-in id follow it to the one the server gives it.
+                                calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
+                            },
+                            onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
+                            // The wheel may have taken the calendar's window months away: back to today, for the notes' links.
+                            onBack = { linking = null; calendars.near(today) },
+                            active = linking != null,
+                            onMonth = { calendars.near(it.atDay(15)) },
+                        )
+                    }
+                }
+                // Leaving the tab that asked for it closes it.
+                androidx.compose.runtime.LaunchedEffect(current) { linking = null }
                 // And the calendars, from the Calendar menu.
                 androidx.compose.animation.AnimatedVisibility(
                     calendarsOpen,
@@ -811,6 +905,13 @@ private fun Shell(
                         notice = calendars.notice,
                         modifier = drawerModifier,
                     )
+                } else if (current == Destination.Notes) {
+                    NotesDrawer(
+                        view = notesView,
+                        onView = { notesView = it; setMenu(false) },
+                        notes = notes,
+                        modifier = drawerModifier,
+                    )
                 } else if (current == Destination.Finance) {
                     FinanceDrawer(
                         records = ledger?.records.orEmpty(),
@@ -872,7 +973,7 @@ private fun Shell(
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, notes: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -889,6 +990,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
         when (destination) {
             Destination.Nuo -> chat()
             Destination.Calendar -> calendar()
+            Destination.Notes -> notes()
             Destination.Finance -> finance()
             Destination.Health -> health()
         }
