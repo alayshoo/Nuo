@@ -359,6 +359,7 @@ class Session(
         current = null
         masterKey?.fill(0)
         masterKey = null
+        healthOpen = null
         finance = FinanceState.Loading
         sync = LedgerSync.Syncing
         syncProblem = null
@@ -1194,8 +1195,13 @@ class Session(
     }
 
     /** What the phone keeps of Health Connect. Only while the app is unlocked: locked, there's no key to open it with. */
-    fun healthStore(): com.alayshoo.nuo.health.HealthStore =
-        healthKept?.let { open -> masterKey?.let(open) } ?: com.alayshoo.nuo.health.MemoryHealthStore()
+    fun healthStore(): com.alayshoo.nuo.health.HealthStore {
+        healthOpen?.let { return it }
+        return healthKept?.let { open -> masterKey?.let(open) }?.also { healthOpen = it } ?: com.alayshoo.nuo.health.MemoryHealthStore()
+    }
+
+    /** The one store while the app is unlocked: a rotation goes on with it, rather than open the file twice. */
+    private var healthOpen: com.alayshoo.nuo.health.HealthStore? = null
 
     /** Where the Health tab backs up to: the health vault, or for a demo, memory. */
     val healthBackup: com.alayshoo.nuo.health.HealthBackupServer = object : com.alayshoo.nuo.health.HealthBackupServer {

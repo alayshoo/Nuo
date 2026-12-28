@@ -85,7 +85,11 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { SharedFiles.sweep(app) }
     }
 
-    override fun onCleared() { if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null }
+    override fun onCleared() {
+        if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null
+        // The background timer goes with this: nothing else would wipe the master key.
+        session.lockApp()
+    }
 
     /**
      * The system's confirm-screen-lock screen, for phones before Android 11

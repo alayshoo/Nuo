@@ -55,6 +55,26 @@ class HealthStoreTest {
     }
 
     @Test
+    fun twoStoresOpenedAtOnceTakeTheOldRowsOverOnce() {
+        repeat(20) { n ->
+            file.delete()
+            old.parentFile!!.mkdirs()
+            SQLiteDatabase.openOrCreateDatabase(old, null).use { db ->
+                db.execSQL("CREATE TABLE row (kind TEXT, key TEXT, date TEXT, data TEXT, sent TEXT)")
+                for (i in 0 until 300) {
+                    val d = today.minusDays(i.toLong())
+                    db.execSQL("INSERT INTO row VALUES ('steps', ?, ?, '{\"value\":1}', NULL)", arrayOf(d.toString(), d.toString()))
+                }
+            }
+            val counts = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            List(2) { kotlin.concurrent.thread { counts += open().rows(LocalDate.MIN, LocalDate.MAX).size } }.forEach { it.join() }
+            assertEquals("round $n", listOf(300, 300), counts.toList())
+            assertEquals(300, open().rows(LocalDate.MIN, LocalDate.MAX).size)
+            assertFalse(old.exists())
+        }
+    }
+
+    @Test
     fun theFileSaysNothing() {
         fill(open())
         val text = file.readBytes().toString(Charsets.ISO_8859_1)

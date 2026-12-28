@@ -240,7 +240,7 @@ class SealedHealthStore(private val context: Context, masterKey: ByteArray) : He
 
     private fun name(id: ItemId): ByteArray = names.doFinal(listOf(id.type, id.kind, id.key).joinToString("\u0000").toByteArray())
 
-    private fun save(changes: Map<ItemId, JsonObject?>) {
+    private fun save(changes: Map<ItemId, JsonObject?>): Unit = synchronized(OnFile) {
         if (changes.isEmpty()) return
         db.beginTransaction()
         try {
@@ -254,7 +254,9 @@ class SealedHealthStore(private val context: Context, masterKey: ByteArray) : He
         }
     }
 
-    private fun load(): MemoryHealthStore {
+    // Another store may still be busy with the file: one from before the app was locked, say.
+    // Without the lock, one could empty it just after the other took the old rows over.
+    private fun load(): MemoryHealthStore = synchronized(OnFile) {
         val m = MemoryHealthStore()
         db.query("item", arrayOf("sealed"), null, null, null, null, null).use { q ->
             while (q.moveToNext()) {
@@ -318,6 +320,8 @@ class SealedHealthStore(private val context: Context, masterKey: ByteArray) : He
     override fun meta(key: String) = use { meta(key) }
 
     companion object {
+        /** Held by whichever store is reading or writing the file. */
+        private val OnFile = Any()
         const val FileName = "health.sealed"
         /** The unsealed database of Nuos before this. */
         const val OldName = "health.db"
