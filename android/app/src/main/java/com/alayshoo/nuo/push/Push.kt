@@ -33,6 +33,14 @@ object Push {
     /** Calendar reminders. */
     const val CALENDAR_CHANNEL = "calendar"
 
+    /**
+     * Each kind's accent colour: the brand teal, and the palette's magenta.
+     * The server's pushes name the same colours and icons (`Queue` in its
+     * `push`), for when Android draws them; change them together.
+     */
+    private const val COLOR = 0xFF006574.toInt()
+    private const val CALENDAR_COLOR = 0xFFD6407F.toInt()
+
     /** The channels pushes arrive in; made once, harmless again. */
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -86,6 +94,7 @@ object Push {
         )
         val notification = NotificationCompat.Builder(context, if (calendar) CALENDAR_CHANNEL else CHANNEL)
             .setSmallIcon(if (calendar) R.drawable.ic_tab_calendar else R.drawable.ic_tab_nuo)
+            .setColor(if (calendar) CALENDAR_COLOR else COLOR)
             .apply { if (calendar) setCategory(NotificationCompat.CATEGORY_REMINDER) }
             .setContentTitle(title)
             .apply { if (!body.isNullOrBlank()) setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body)) }
