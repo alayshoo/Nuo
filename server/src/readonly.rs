@@ -5,17 +5,20 @@
 //! that allows reading and nothing else (no writes, no `ATTACH`, no
 //! `PRAGMA`, no transactions, no extension loading, nothing in another
 //! database), then `sqlite3_stmt_readonly` on the prepared statement as a
-//! second lock. A progress handler stops a query that runs too long, and a
-//! length limit stops one that builds huge strings or blobs. All three are
-//! set for the query only and cleared before the connection goes back.
+//! second lock. A progress handler stops a query that runs too long, and
+//! length limits stop one that builds huge strings, blobs or patterns. All are
+//! set for the query only and cleared before the connection goes back (but
+//! for `trim(X, Y)`, which stays replaced: see [`TRIMS`]).
 
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use rusqlite::{
     Connection,
+    functions::{Context, FunctionFlags},
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
     types::ValueRef,
@@ -28,9 +31,10 @@ use serde_json::Value;
 pub struct Limits {
     pub timeout: Duration,
     pub max_rows: usize,
-    /// Longest string or blob a query may build, in bytes.
+    /// Longest string or blob a query may read or build, in bytes. The cost of a
+    /// single step (a search, a JSON merge) can grow with its square.
     pub max_value_bytes: i32,
-    /// Most text and blob bytes a whole result may hold.
+    /// Most bytes a whole result may take: its text and blobs, and each value itself.
     pub max_total_bytes: usize,
 }
 
@@ -39,7 +43,7 @@ impl Default for Limits {
         Self {
             timeout: Duration::from_secs(5),
             max_rows: 100_000,
-            max_value_bytes: 1_000_000,
+            max_value_bytes: 250_000,
             max_total_bytes: 50_000_000,
         }
     }
@@ -66,8 +70,66 @@ pub enum QueryError {
     Sql(String),
 }
 
+/// How many of SQLite's steps pass between looks at the clock. One step can
+/// search a string as long as the limits allow, so only a few: the vault is
+/// held, and can't be locked, while a query runs. SQLite looks only between
+/// rows, so a row that is much work, or a large sort, can overrun the limit.
+const CLOCK_STEPS: i32 = 10;
+
+/// Longest `LIKE` or `GLOB` pattern, in bytes: matching a long one against a
+/// long string is a single step that takes minutes.
+const MAX_PATTERN_BYTES: i32 = 1_000;
+
+/// SQLite's own `trim(X, Y)` compares every character of X with every one of
+/// Y, all in one step: minutes for two long strings. These take their place,
+/// and cost the sum of the two instead.
+const TRIMS: [(&str, bool, bool); 3] = [
+    ("trim", true, true),
+    ("ltrim", true, false),
+    ("rtrim", false, true),
+];
+
+fn trim(ctx: &Context<'_>, left: bool, right: bool) -> rusqlite::Result<Option<String>> {
+    let text = |i: usize| match ctx.get_raw(i) {
+        ValueRef::Null => Ok(None),
+        ValueRef::Integer(n) => Ok(Some(n.to_string())),
+        ValueRef::Text(b) => Ok(Some(String::from_utf8_lossy(b).into_owned())),
+        ValueRef::Real(_) | ValueRef::Blob(_) => Err(rusqlite::Error::UserFunctionError(
+            "trim(X, Y) takes text: CAST it AS TEXT first".into(),
+        )),
+    };
+    let (Some(s), Some(set)) = (text(0)?, text(1)?) else {
+        return Ok(None);
+    };
+    let set: HashSet<char> = set.chars().collect();
+    let mut s = s.as_str();
+    if left {
+        s = s.trim_start_matches(|c| set.contains(&c));
+    }
+    if right {
+        s = s.trim_end_matches(|c| set.contains(&c));
+    }
+    Ok(Some(s.to_owned()))
+}
+
+/// Puts [`TRIMS`] on a connection, for good: SQLite doesn't go back to its own
+/// once they are removed. Only when they aren't there yet, as adding them makes
+/// every kept statement be prepared again.
+fn replace_trims(conn: &Connection) -> rusqlite::Result<()> {
+    // SQLite's own trims a number; these refuse to.
+    let own = conn.query_row("SELECT trim(0.5, '')", [], |_| Ok(()));
+    if own.is_err() {
+        return Ok(());
+    }
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    TRIMS.iter().try_for_each(|&(name, left, right)| {
+        conn.create_scalar_function(name, 2, flags, move |ctx| trim(ctx, left, right))
+    })
+}
+
 /// Run `sql` and return every row, or an error saying why not.
 pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
+    replace_trims(conn).map_err(sql_error)?;
     let refused: Arc<Mutex<Option<String>>> = Arc::default();
     {
         let refused = refused.clone();
@@ -85,7 +147,7 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
     {
         let timed_out = timed_out.clone();
         conn.progress_handler(
-            10_000,
+            CLOCK_STEPS,
             Some(move || {
                 let over = Instant::now() >= deadline;
                 if over {
@@ -99,11 +161,15 @@ pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, Q
     let old_length = conn
         .set_limit(Limit::SQLITE_LIMIT_LENGTH, limits.max_value_bytes)
         .map_err(sql_error)?;
+    let old_pattern = conn
+        .set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_PATTERN_BYTES)
+        .map_err(sql_error)?;
 
     let result = run(conn, sql, limits);
 
     // Cleared whatever happened: the connection is shared with everything else.
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, old_length);
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, old_pattern);
     let _ = conn.progress_handler(0, None::<fn() -> bool>);
     let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
 
@@ -140,11 +206,12 @@ fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError>
         let mut values = Vec::with_capacity(n);
         for i in 0..n {
             let v = row.get_ref(i).map_err(sql_error)?;
+            bytes += size_of::<Value>();
             if let ValueRef::Text(b) | ValueRef::Blob(b) = v {
                 bytes += b.len();
-                if bytes > limits.max_total_bytes {
-                    return Err(QueryError::TooLarge(limits.max_total_bytes));
-                }
+            }
+            if bytes > limits.max_total_bytes {
+                return Err(QueryError::TooLarge(limits.max_total_bytes));
             }
             values.push(match v {
                 ValueRef::Null => Value::Null,
@@ -163,6 +230,11 @@ fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError>
 
 fn sql_error(e: rusqlite::Error) -> QueryError {
     QueryError::Sql(match e {
+        rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::TooBig => {
+            "a value is too long to read or build: leave out long columns, such as \
+             records.revert_json"
+                .into()
+        }
         rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
         e => e.to_string(),
     })
@@ -188,7 +260,14 @@ fn allowed(ctx: &AuthContext<'_>) -> Result<(), String> {
         },
         AuthAction::Function { function_name } => {
             let f = function_name.to_ascii_lowercase();
-            if f == "load_extension" || f.starts_with("sqlcipher") || f.starts_with("sqlite_") {
+            // `unhex(X, Y)` costs X times Y in one step, as `trim` did, and isn't worth
+            // replacing; nor are the JSON ones, which can also take gigabytes.
+            if matches!(
+                f.as_str(),
+                "load_extension" | "unhex" | "json_patch" | "jsonb_patch" | "json_pretty"
+            ) || f.starts_with("sqlcipher")
+                || f.starts_with("sqlite_")
+            {
                 Err(format!("function {function_name}"))
             } else {
                 Ok(())
@@ -260,6 +339,27 @@ mod tests {
     }
 
     #[test]
+    fn wide_results_of_numbers_and_nulls_count_too() {
+        let mut c = Connection::open_in_memory().unwrap();
+        let limits = Limits {
+            max_total_bytes: 100_000,
+            ..Limits::default()
+        };
+        for cell in ["1", "NULL", "0.5"] {
+            let sql = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) \
+                 SELECT {} FROM n",
+                vec![cell; 1000].join(", ")
+            );
+            assert_eq!(
+                query(&mut c, &sql, limits).unwrap_err(),
+                QueryError::TooLarge(100_000),
+                "{cell}"
+            );
+        }
+    }
+
+    #[test]
     fn reads_tables_views_and_the_schema() {
         let mut c = db();
         let r = q(&mut c, "SELECT id, name, amount, r, b FROM t ORDER BY id").unwrap();
@@ -286,6 +386,73 @@ mod tests {
     }
 
     #[test]
+    fn a_query_of_slow_steps_is_stopped_in_time() {
+        // Few steps, each one searching a long string: the clock has to be
+        // looked at between them, not every so many thousand steps.
+        let mut c = db();
+        let trims = ["trim", "ltrim", "rtrim"].map(|f| {
+            format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+                 SELECT sum(length({f}(replace(hex(zeroblob(100000 + i % 2)), '0', 'a'),
+                                       replace(hex(zeroblob(40000)), '0', 'b') || 'a'))) FROM n"
+            )
+        });
+        for sql in trims.iter().map(String::as_str).chain([
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+             SELECT sum(instr(replace(hex(zeroblob(50000 + i % 2)), '0', 'a'),
+                              replace(hex(zeroblob(25000)), '0', 'a') || 'b')) FROM n",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+             SELECT sum(replace(hex(zeroblob(50000 + i % 2)), '0', 'a')
+                        LIKE '%' || replace(hex(zeroblob(10000)), '0', 'a') || 'b') FROM n",
+        ]) {
+            let started = Instant::now();
+            let limits = Limits {
+                timeout: Duration::from_millis(100),
+                ..Limits::default()
+            };
+            assert!(query(&mut c, sql, limits).is_err(), "{sql}");
+            assert!(started.elapsed() < Duration::from_secs(5), "{sql}");
+        }
+    }
+
+    #[test]
+    fn trimming_is_as_sqlite_does_it() {
+        let (mut c, plain) = (db(), db());
+        for args in [
+            "'xxhixx', 'x'",
+            "'  hi ', ' '",
+            "'abcba', 'ab'",
+            "'éèaé', 'éè'",
+            "'aaa', 'a'",
+            "'aaa', ''",
+            "'', 'a'",
+            "NULL, 'a'",
+            "'a', NULL",
+            "1001, 1",
+        ] {
+            for f in ["trim", "ltrim", "rtrim"] {
+                let sql = format!("SELECT {f}({args}), typeof({f}({args})), {f}('  a ')");
+                let theirs: (Option<String>, String, String) = plain
+                    .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap();
+                let ours = q(&mut c, &sql).unwrap().rows.remove(0);
+                let theirs = [
+                    theirs.0.map_or(Value::Null, Value::from),
+                    theirs.1.into(),
+                    theirs.2.into(),
+                ];
+                assert_eq!(ours, theirs, "{sql}");
+            }
+        }
+        assert!(q(&mut c, "SELECT trim(1.5, '5')").is_err());
+        // There for whatever else uses the connection too.
+        let after: String = c
+            .query_row("SELECT rtrim('1.50', '0')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after, "1.5");
+    }
+
+    #[test]
     fn refuses_anything_but_reading() {
         let mut c = db();
         for sql in [
@@ -299,6 +466,9 @@ mod tests {
             "ATTACH 'x.db' AS x",
             "BEGIN",
             "SELECT load_extension('x')",
+            "SELECT unhex('00', 'x')",
+            "SELECT json_patch('{}', '{}')",
+            "SELECT json_pretty('{}', ' ')",
             "SELECT sqlcipher_export('x')",
         ] {
             let e = q(&mut c, sql).unwrap_err();
@@ -346,7 +516,7 @@ mod tests {
         );
         assert!(matches!(
             q(&mut c, "SELECT zeroblob(5000000)"),
-            Err(QueryError::Sql(_))
+            Err(QueryError::Sql(why)) if why.contains("leave out long columns")
         ));
         let tight = Limits {
             max_total_bytes: 1000,

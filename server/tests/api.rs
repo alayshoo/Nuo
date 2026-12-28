@@ -1675,6 +1675,46 @@ async fn the_phone_sets_up_the_server_and_is_paired() {
     );
 }
 
+#[tokio::test]
+async fn pairing_a_phone_stops_pushes_to_the_old_one() {
+    use nuo_server::{push, vault::Domain};
+    let mut h = harness(true);
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    // With the vaults open, and locked.
+    for locked in [false, true] {
+        h.unlock().await;
+        let (status, _) = h
+            .authed(
+                "POST",
+                "/v1/push/devices",
+                Some(json!({"token": "lost-phone"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        if locked {
+            h.vaults.lock_all();
+        }
+        let (status, b) = h
+            .call(
+                "POST",
+                "/v1/pair",
+                None,
+                Some(json!({"master_key": STANDARD.encode(*master)})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+        h.token = b["device_token"].as_str().unwrap().to_string();
+        h.unlock().await;
+        let left = h.vaults.with_conn(Domain::Chat, push::devices).unwrap();
+        assert!(left.is_empty(), "locked {locked}: {left:?}");
+    }
+}
+
 /// A new phone pairs with the master key; wrong keys slow down guessing.
 #[tokio::test]
 async fn a_phone_pairs_with_the_master_key() {
@@ -4436,4 +4476,42 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
     );
     // Pushed: not again.
     h.state.push.flush(&h.state.vaults).await;
+}
+
+/// A registration waiting for the vault while another phone pairs is refused.
+#[tokio::test]
+async fn a_phone_cut_off_while_registering_isnt_pushed_to() {
+    use nuo_server::{push, vault::Domain};
+    let h = harness(true);
+    h.unlock().await;
+    let (held, wait) = std::sync::mpsc::channel();
+    let (go, release) = std::sync::mpsc::channel::<()>();
+    let vaults = h.vaults.clone();
+    let holder = std::thread::spawn(move || {
+        vaults
+            .with_conn(Domain::Chat, |_| {
+                held.send(()).unwrap();
+                release.recv().unwrap();
+                Ok(())
+            })
+            .unwrap()
+    });
+    wait.recv().unwrap();
+    let registering = h.authed(
+        "POST",
+        "/v1/push/devices",
+        Some(json!({"token": "lost-phone"})),
+    );
+    let pairing = async {
+        // Past the first check by now, and waiting for the vault.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let new = nuo_server::auth::DeviceAuth::new(h._dir.path()).pair();
+        assert!(new.is_ok());
+        go.send(()).unwrap();
+    };
+    let ((status, _), ()) = tokio::join!(registering, pairing);
+    holder.join().unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let left = h.vaults.with_conn(Domain::Chat, push::devices).unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }

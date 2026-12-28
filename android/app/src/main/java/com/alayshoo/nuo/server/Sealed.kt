@@ -15,34 +15,41 @@ import javax.crypto.spec.SecretKeySpec
  * all of them can be read only while the app is unlocked.
  */
 class Seal(private val label: String) {
-    fun seal(masterKey: ByteArray, plain: ByteArray): ByteArray {
-        val iv = ByteArray(IvLength).also(random::nextBytes)
-        val sealed = cipher(masterKey, Cipher.ENCRYPT_MODE, iv).run { updateAAD(byteArrayOf(Version)); doFinal(plain) }
-        return byteArrayOf(Version) + iv + sealed
-    }
+    fun seal(masterKey: ByteArray, plain: ByteArray): ByteArray = under(masterKey).seal(plain)
 
     /** Null if it was sealed under another key or label, or changed since. */
-    fun open(masterKey: ByteArray, blob: ByteArray): ByteArray? {
-        if (blob.size <= 1 + IvLength || blob[0] != Version) return null
-        return try {
-            cipher(masterKey, Cipher.DECRYPT_MODE, blob.copyOfRange(1, 1 + IvLength)).run {
-                updateAAD(byteArrayOf(Version))
-                doFinal(blob, 1 + IvLength, blob.size - 1 - IvLength)
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
+    fun open(masterKey: ByteArray, blob: ByteArray): ByteArray? = under(masterKey).open(blob)
 
-    private fun cipher(masterKey: ByteArray, mode: Int, iv: ByteArray): Cipher {
+    /** This seal's own key from [masterKey], to seal or open many things with. */
+    fun under(masterKey: ByteArray): Keyed {
         val key = Mac.getInstance("HmacSHA256").run {
             init(SecretKeySpec(masterKey, "HmacSHA256"))
             doFinal(label.toByteArray())
         }
-        return Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-            key.fill(0)
+        return Keyed(SecretKeySpec(key, "AES")).also { key.fill(0) }
+    }
+
+    class Keyed internal constructor(private val key: SecretKeySpec) {
+        fun seal(plain: ByteArray): ByteArray {
+            val iv = ByteArray(IvLength).also(random::nextBytes)
+            val sealed = cipher(Cipher.ENCRYPT_MODE, iv).run { updateAAD(byteArrayOf(Version)); doFinal(plain) }
+            return byteArrayOf(Version) + iv + sealed
         }
+
+        fun open(blob: ByteArray): ByteArray? {
+            if (blob.size <= 1 + IvLength || blob[0] != Version) return null
+            return try {
+                cipher(Cipher.DECRYPT_MODE, blob.copyOfRange(1, 1 + IvLength)).run {
+                    updateAAD(byteArrayOf(Version))
+                    doFinal(blob, 1 + IvLength, blob.size - 1 - IvLength)
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun cipher(mode: Int, iv: ByteArray): Cipher =
+            Cipher.getInstance("AES/GCM/NoPadding").apply { init(mode, key, GCMParameterSpec(128, iv)) }
     }
 
     private companion object {

@@ -96,8 +96,12 @@ class Session(
     private val calendarChangesFile: SealedFile = MemorySealedFile(),
     /** And for the last messages of the main chat and the latest side chats. */
     chatFile: SealedFile = MemorySealedFile(),
+    /** What was read from Health Connect, kept on the phone under the master key it's given; in memory only where there's none. */
+    private val healthKept: ((ByteArray) -> com.alayshoo.nuo.health.HealthStore)? = null,
     /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
     val shared: SharedCalendar? = null,
+    /** Deletes the copies of files handed to other apps, which aren't sealed. */
+    private val clearHandedOver: () -> Unit = {},
     /** The phone's time zone, as an IANA name. */
     private val phoneZone: () -> String = { java.time.ZoneId.systemDefault().id },
     /** This phone's FCM token, to register for pushed notifications; null where there's none (tests, no Play services). */
@@ -363,6 +367,7 @@ class Session(
         current = null
         masterKey?.fill(0)
         masterKey = null
+        healthOpen = null
         finance = FinanceState.Loading
         sync = LedgerSync.Syncing
         syncProblem = null
@@ -937,8 +942,9 @@ class Session(
         key.fill(0)
     }
 
-    /** Empties what the widget shows, after any write already on its way. */
+    /** Empties what the widget shows, after any write already on its way, and what other apps were handed. */
     private fun clearShared() {
+        scope.launch(cacheWriter) { runCatching(clearHandedOver) }
         val shared = shared ?: return
         scope.launch(cacheWriter) { runCatching { shared.clear() } }
     }
@@ -1230,6 +1236,15 @@ class Session(
             else -> e.message ?: "Something went wrong."
         }
     }
+
+    /** What the phone keeps of Health Connect. Only while the app is unlocked: locked, there's no key to open it with. */
+    fun healthStore(): com.alayshoo.nuo.health.HealthStore {
+        healthOpen?.let { return it }
+        return healthKept?.let { open -> masterKey?.let(open) }?.also { healthOpen = it } ?: com.alayshoo.nuo.health.MemoryHealthStore()
+    }
+
+    /** The one store while the app is unlocked: a rotation goes on with it, rather than open the file twice. */
+    private var healthOpen: com.alayshoo.nuo.health.HealthStore? = null
 
     /** Where the Health tab backs up to: the health vault, or for a demo, memory. */
     val healthBackup: com.alayshoo.nuo.health.HealthBackupServer = object : com.alayshoo.nuo.health.HealthBackupServer {
