@@ -209,6 +209,10 @@ pub fn public(ip: IpAddr) -> bool {
                 return public_v4(v4);
             }
             let s = v6.segments();
+            // IPv4-translated (::ffff:0:a.b.c.d), which can name a private v4.
+            if s[..6] == [0, 0, 0, 0, 0xffff, 0] {
+                return false;
+            }
             // IPv4-compatible (::a.b.c.d), deprecated: never public.
             if s[..6].iter().all(|&x| x == 0) {
                 return false;
@@ -222,6 +226,7 @@ pub fn public(ip: IpAddr) -> bool {
                 || (s[0] == 0x2001 && s[1] == 0) // Teredo, which carries a v4
                 || (s[0] == 0x0100 && s[1..4].iter().all(|&x| x == 0)) // discard
                 || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+                || (s[0] == 0x3fff && s[1] < 0x1000) // documentation
                 || (s[0] == 0x0064 && s[1] == 0xff9b) // NAT64, which can name a private v4
                 || (s[0] == 0x2002)) // 6to4, likewise
         }
@@ -240,6 +245,7 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || o[0] == 0
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // shared (CGNAT)
         || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 6to4 relays
         || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking
         || o[0] >= 240) // reserved
 }
@@ -258,6 +264,9 @@ mod tests {
             "169.254.169.254",
             "100.64.0.1",
             "0.0.0.0",
+            "192.88.99.1",
+            "::ffff:0:7f00:1",
+            "3fff::1",
             "255.255.255.255",
             "::1",
             "fd00::1",

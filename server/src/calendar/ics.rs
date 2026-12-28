@@ -199,10 +199,10 @@ pub fn zone_of(tzid: &str) -> Option<chrono_tz::Tz> {
         return iana.parse().ok();
     }
     // Some writers prefix a path: "/mozilla.org/20050126_1/Europe/Lisbon".
-    let parts: Vec<&str> = t.split('/').collect();
-    (1..parts.len())
-        .rev()
-        .find_map(|i| parts[parts.len() - i - 1..].join("/").parse().ok())
+    // An IANA name has at most three parts, whatever comes before it.
+    let mut parts: Vec<&str> = t.rsplitn(4, '/').take(3).collect();
+    parts.reverse();
+    (0..parts.len().saturating_sub(1)).find_map(|i| parts[i..].join("/").parse().ok())
 }
 
 /// A DATE or DATE-TIME value.
@@ -213,7 +213,18 @@ enum When {
     Local(NaiveDateTime, Option<chrono_tz::Tz>),
 }
 
-fn parse_when(value: &str, tzid: Option<&str>, date_only: bool) -> Option<When> {
+/// Its year has four digits: chrono also reads `+262142`, the last it can
+/// hold, and moving that to another zone panics.
+fn parse_when(value: &str, zone: Option<chrono_tz::Tz>, date_only: bool) -> Option<When> {
+    any_year(value, zone, date_only).filter(|w| {
+        super::plain_year(match w {
+            When::Day(d) => *d,
+            When::Local(t, _) => t.date(),
+        })
+    })
+}
+
+fn any_year(value: &str, zone: Option<chrono_tz::Tz>, date_only: bool) -> Option<When> {
     let v = value.trim();
     if date_only || v.len() == 8 {
         return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d")
@@ -228,7 +239,7 @@ fn parse_when(value: &str, tzid: Option<&str>, date_only: bool) -> Option<When> 
     let t = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
         .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M"))
         .ok()?;
-    Some(When::Local(t, tzid.and_then(zone_of)))
+    Some(When::Local(t, zone))
 }
 
 /// A DURATION: `PT1H30M`, `P1D`, `-PT15M`, `P1W`. Negative is before.
@@ -249,14 +260,16 @@ fn parse_duration(s: &str) -> Option<Duration> {
             _ => {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                total += match (ch, in_time) {
-                    ('W', false) => Duration::weeks(n),
-                    ('D', false) => Duration::days(n),
-                    ('H', true) => Duration::hours(n),
-                    ('M', true) => Duration::minutes(n),
-                    ('S', true) => Duration::seconds(n),
+                // Checked: the plain ones panic on a length out of range.
+                let part = match (ch, in_time) {
+                    ('W', false) => Duration::try_weeks(n),
+                    ('D', false) => Duration::try_days(n),
+                    ('H', true) => Duration::try_hours(n),
+                    ('M', true) => Duration::try_minutes(n),
+                    ('S', true) => Duration::try_seconds(n),
                     _ => return None,
                 };
+                total = total.checked_add(&part?)?;
             }
         }
     }
@@ -317,7 +330,12 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
                                 .naive_local(),
                             _ => t,
                         };
-                        fmt_local(t)
+                        // "No end" as the last second of 9999 is the next year further east.
+                        if super::plain_year(t.date()) {
+                            fmt_local(t)
+                        } else {
+                            "9999-12-31".into()
+                        }
                     }
                 })
             }
@@ -343,6 +361,7 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
         for d in &mut rule.by_day {
             *d = d
                 .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+                .trim()
                 .to_string();
         }
     }
@@ -384,8 +403,8 @@ struct Draft {
     place: Option<String>,
     notes: Option<String>,
     rrule: Option<String>,
-    exdates: Vec<(String, Option<String>, bool)>,
-    recurrence_id: Option<(String, Option<String>, bool)>,
+    exdates: Vec<When>,
+    recurrence_id: Option<(String, Option<chrono_tz::Tz>, bool)>,
     status: Option<String>,
     reminders: Vec<i64>,
 }
@@ -470,25 +489,27 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
         let date_only = line
             .param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
-        let tzid = line.param("TZID").map(str::to_string);
+        // Once a line, however many values it has.
+        let zone = line.param("TZID").and_then(zone_of);
         match line.name.as_str() {
             "UID" => d.uid = Some(line.value.trim().to_string()),
             "SUMMARY" => d.title = Some(unescape(line.value)),
             "LOCATION" => d.place = Some(unescape(line.value)).filter(|s| !s.is_empty()),
             "DESCRIPTION" => d.notes = Some(unescape(line.value)).filter(|s| !s.is_empty()),
-            "DTSTART" => d.start = parse_when(line.value, tzid.as_deref(), date_only),
-            "DTEND" => d.end = parse_when(line.value, tzid.as_deref(), date_only),
-            "DUE" => d.due = parse_when(line.value, tzid.as_deref(), date_only),
+            "DTSTART" => d.start = parse_when(line.value, zone, date_only),
+            "DTEND" => d.end = parse_when(line.value, zone, date_only),
+            "DUE" => d.due = parse_when(line.value, zone, date_only),
             "DURATION" => d.duration = parse_duration(line.value),
             "RRULE" => d.rrule = Some(line.value.trim().to_string()),
             "EXDATE" => {
-                for v in line.value.split(',') {
-                    d.exdates
-                        .push((v.trim().to_string(), tzid.clone(), date_only));
-                }
+                d.exdates.extend(
+                    line.value
+                        .split(',')
+                        .filter_map(|v| parse_when(v, zone, date_only)),
+                );
             }
             "RECURRENCE-ID" => {
-                d.recurrence_id = Some((line.value.trim().to_string(), tzid, date_only))
+                d.recurrence_id = Some((line.value.trim().to_string(), zone, date_only))
             }
             "STATUS" => d.status = Some(line.value.trim().to_ascii_uppercase()),
             _ => {}
@@ -516,9 +537,9 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
             // DTEND is the day after the last.
             let last = match (task, d.end, d.duration) {
                 (false, Some(When::Day(e)), _) if e > s => e - Duration::days(1),
-                (false, None, Some(len)) if len.num_days() > 1 => {
-                    s + Duration::days(len.num_days() - 1)
-                }
+                (false, None, Some(len)) if len.num_days() > 1 => s
+                    .checked_add_signed(Duration::days(len.num_days() - 1))
+                    .unwrap_or(s),
                 _ => s,
             };
             (fmt_day(s), fmt_day(last))
@@ -534,7 +555,7 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
                     _ => e,
                 },
                 (false, Some(When::Day(e)), _) => e.and_time(s.time()),
-                (false, None, Some(len)) => s + len,
+                (false, None, Some(len)) => s.checked_add_signed(len).unwrap_or(s),
                 (false, None, None) => s,
             };
             (fmt_local(s), fmt_local(end.max(s)))
@@ -544,12 +565,10 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
     let exdates = d
         .exdates
         .iter()
-        .filter_map(|(v, tz, date_only)| {
-            parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
-        })
+        .map(|w| stored(*w, all_day, zone))
         .collect();
     let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
-        parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
+        parse_when(v, *tz, *date_only).map(|w| stored(w, all_day, zone))
     });
     // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
     let (start_s, end_s, zone) = match zone {
@@ -760,5 +779,116 @@ mod tests {
             Some(chrono_tz::America::Los_Angeles)
         );
         assert_eq!(zone_of("Nowhere"), None);
+    }
+
+    #[test]
+    fn lengths_out_of_range_are_left_out_not_a_panic() {
+        for length in [
+            "P9223372036854775807W",
+            "P99999999999999D",
+            "PT9223372036854775807S",
+            "P15250284452471W15250284452471W",
+            // In range on its own, past the calendar's end from its start.
+            "P100000000D",
+        ] {
+            for start in ["DTSTART:20261215T130000", "DTSTART;VALUE=DATE:20261215"] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\n{start}\r\nDURATION:{length}\r\n\
+                     BEGIN:VALARM\r\nTRIGGER:-{length}\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                assert_eq!(p.items[0].end, p.items[0].start, "{length}");
+                assert!(p.items[0].reminders.is_empty(), "{length}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_that_never_ends_keeps_repeating_in_every_zone() {
+        for zone in ["Europe/Berlin", "Asia/Tokyo", "America/New_York"] {
+            for until in ["99991231T235959Z", "99991231T235959", "99991231"] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID={zone}:20260105T090000\r\n\
+                     RRULE:FREQ=WEEKLY;UNTIL={until}\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                let rule = p.items[0].rule.as_ref().expect("still repeats");
+                assert!(rule.until.as_deref().unwrap().starts_with("9999-12-31"));
+            }
+        }
+        // As stored before: still a rule that can be used.
+        assert!(super::super::recur::until_time("+10000-01-01T00:59").is_some());
+    }
+
+    #[test]
+    fn years_at_the_end_of_time_are_left_out_not_a_panic() {
+        for (zone, far) in [
+            ("Asia/Tokyo", "+262142 1231T235959Z"),
+            ("America/Los_Angeles", "-262143 0101T000000Z"),
+        ] {
+            for line in [
+                "DTEND:",
+                "EXDATE:",
+                "RECURRENCE-ID:",
+                "RRULE:FREQ=DAILY;UNTIL=",
+            ] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID={zone}:20260105T090000\r\n\
+                     {line}{far}\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                assert_eq!(p.items.len(), 1, "{line}{far}");
+                assert_eq!(p.items[0].start, "2026-01-05T09:00", "{line}{far}");
+            }
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{far}\r\nEND:VEVENT\r\n"
+            ));
+            assert_eq!(parse(&text, LISBON).unwrap().skipped, 1);
+        }
+    }
+
+    #[test]
+    fn a_weekday_that_isnt_one_is_no_rule_not_a_panic() {
+        let text = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\n\
+             RRULE:FREQ=WEEKLY;BYDAY=€\r\nEND:VEVENT\r\n");
+        assert_eq!(parse(&text, LISBON).unwrap().items[0].rule, None);
+    }
+
+    #[test]
+    fn a_rule_is_never_kept_long() {
+        let (zeros, spaces) = ("0".repeat(100_000), " ".repeat(100_000));
+        for rule in [
+            format!("FREQ=MONTHLY;BYDAY={zeros}1MO"),
+            format!("FREQ=MONTHLY;BYDAY=1{spaces}MO"),
+            format!("FREQ=WEEKLY;BYDAY=1{spaces}MO"),
+            format!("FREQ=WEEKLY;BYDAY={spaces}MO{spaces}"),
+            format!("FREQ=DAILY;UNTIL={spaces}20270101T000000Z{spaces}"),
+        ] {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\nRRULE:{rule}\r\nEND:VEVENT\r\n"
+            ));
+            let p = parse(&text, LISBON).unwrap();
+            let kept = serde_json::to_string(&p.items[0].rule).unwrap();
+            assert!(kept.len() < 200, "{} bytes", kept.len());
+        }
+    }
+
+    #[test]
+    fn a_long_zone_name_costs_no_more_than_its_line() {
+        let zone = "a/".repeat(500_000);
+        let text = ics(&format!(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261215T130000\r\nRRULE:FREQ=DAILY\r\n\
+             EXDATE;TZID={zone}Europe/Lisbon:20261216T130000{}\r\nEND:VEVENT\r\n",
+            ",20261217T130000".repeat(100_000)
+        ));
+        let started = std::time::Instant::now();
+        let p = parse(&text, LISBON).unwrap();
+        assert_eq!(p.items[0].exdates.len(), 100_001);
+        assert_eq!(p.items[0].exdates[0], "2026-12-16T13:00");
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(
+            zone_of("/mozilla.org/20050126_1/America/Argentina/Salta"),
+            Some(chrono_tz::America::Argentina::Salta)
+        );
     }
 }

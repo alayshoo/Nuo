@@ -18,6 +18,7 @@ pub mod links;
 pub mod recur;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -106,6 +107,10 @@ pub const MAX_NOTES_CHARS: usize = 8_000;
 pub const MAX_REMINDERS: usize = 10;
 /// Events read at once, however long the range.
 pub const MAX_OCCURRENCES: usize = 10_000;
+/// Work done on one calendar's repeats in one read (see [`Rule::starts`]). Real calendars need far
+/// fewer; without it, a link full of rules that began centuries ago would hold
+/// the vault for minutes on every read.
+const MAX_STEPS_PER_CALENDAR: usize = 2_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CalendarError {
@@ -124,12 +129,19 @@ fn invalid(s: impl Into<String>) -> CalendarError {
     CalendarError::Invalid(s.into())
 }
 
+/// Years of four digits. The parser also takes `+262142`, so near the end of
+/// what dates can hold that the next sum with one panics.
+fn plain_year(d: NaiveDate) -> bool {
+    (0..=9999).contains(&d.year())
+}
+
 /// A local time as stored: `2026-12-24T19:30`, seconds allowed.
 pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
     plain_local(s).or_else(|| {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
             .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
             .ok()
+            .filter(|t| plain_year(t.date()))
     })
 }
 
@@ -137,7 +149,7 @@ pub fn parse_day(s: &str) -> Option<NaiveDate> {
     plain_day(s.as_bytes()).or_else(|| {
         NaiveDate::parse_from_str(s, "%Y-%m-%d")
             .ok()
-            .filter(|d| d.format("%Y-%m-%d").to_string() == s)
+            .filter(|d| plain_year(*d) && d.format("%Y-%m-%d").to_string() == s)
     })
 }
 
@@ -754,7 +766,8 @@ fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         reminders: json_col(r.get(13)?),
         rule: r
             .get::<_, Option<String>>(14)?
-            .and_then(|s| serde_json::from_str(&s).ok()),
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(Rule::stored),
         exdates: json_col(r.get(15)?),
         recurrence_of: r.get(16)?,
         recurrence_id: r.get(17)?,
@@ -1093,9 +1106,10 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_start: Option<String>,
     pub read_only: bool,
-    /// The starts its event skips; for Nuo, not the app.
+    /// The starts its event skips; for Nuo, not the app. Shared by the
+    /// event's occurrences: a link's can be as long as its file.
     #[serde(skip)]
-    pub exdates: Vec<String>,
+    pub exdates: Arc<Vec<String>>,
     /// For a moved occurrence: the event it belongs to, and the start it had. For Nuo, not the app.
     #[serde(skip)]
     pub recurrence_of: Option<i64>,
@@ -1189,7 +1203,9 @@ fn occurrences_where(
         moved.entry(of).or_default().insert(rid);
     }
     let mut out = Vec::new();
+    let mut steps: HashMap<i64, usize> = HashMap::new();
     for e in rows {
+        let exdates = Arc::new(e.exdates.clone());
         if !only.is_empty() && !only.contains(&e.calendar) {
             continue;
         }
@@ -1229,7 +1245,7 @@ fn occurrences_where(
             rule: e.rule.clone(),
             first_start: first,
             read_only,
-            exdates: e.exdates.clone(),
+            exdates: exdates.clone(),
             recurrence_of: e.recurrence_of,
             recurrence_id: e.recurrence_id.clone(),
         };
@@ -1268,7 +1284,8 @@ fn occurrences_where(
                 // Up to two days past the range, for time zones.
                 // From two days before the range, less the event's length, so one already under way shows.
                 let after = lo - length - Duration::days(2);
-                for t in rule.starts(first, after, hi + Duration::days(2), &skip) {
+                let left = steps.entry(e.calendar).or_insert(MAX_STEPS_PER_CALENDAR);
+                for t in rule.starts(first, after, hi + Duration::days(2), &skip, left) {
                     let (s, en) = (fmt(t), fmt(t + length));
                     if span(&s, &en).is_some_and(overlaps) {
                         let later = (t != first).then(|| e.start.clone());
@@ -1282,6 +1299,9 @@ fn occurrences_where(
                 }
             }
         }
+    }
+    for (id, _) in steps.iter().filter(|(_, left)| **left == 0) {
+        tracing::warn!(calendar = id, "too many repeats: some of them are left out");
     }
     out.sort_by_cached_key(|o| {
         let start = if o.all_day {
@@ -1430,6 +1450,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn years_past_four_digits_are_refused() {
+        assert_eq!(parse_day("+262142-12-31"), None);
+        assert_eq!(parse_day("-262143-01-01"), None);
+        assert_eq!(parse_local("+262142-12-31T23:59"), None);
+        assert!(parse_day("9999-12-31").is_some());
+        let c = db();
+        let cal = own(&c, "Personal");
+        assert!(create_event(&c, input(cal, "End", "+262142-12-31T23:30"), 1).is_err());
+        let last = day("9999-12-31");
+        assert!(occurrences(&c, last, last, chrono_tz::Asia::Tokyo, &[]).is_ok());
+    }
+
+    #[test]
     fn events_are_checked_and_get_sensible_ends() {
         let c = db();
         let cal = own(&c, "Personal");
@@ -1546,18 +1579,24 @@ pub(crate) mod tests {
         let days = (-800_000..3_400_000).step_by(997).chain(-3..3);
         let days = days.filter_map(NaiveDate::from_num_days_from_ce_opt);
         for (i, d) in days.enumerate() {
+            // Only years of four digits are read.
+            let read = plain_year(d);
             let text = d.format("%Y-%m-%d").to_string();
             assert_eq!(fmt_day(d), text);
             assert_eq!(
                 parse_day(&text),
-                NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()
+                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                    .ok()
+                    .filter(|_| read)
             );
             let t = d.and_hms_opt(i as u32 % 24, i as u32 % 60, 0).unwrap();
             let text = t.format("%Y-%m-%dT%H:%M").to_string();
             assert_eq!(fmt_local(t), text);
             assert_eq!(
                 parse_local(&text),
-                NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M").ok()
+                NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M")
+                    .ok()
+                    .filter(|_| read)
             );
         }
         for odd in [

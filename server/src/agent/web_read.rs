@@ -283,7 +283,7 @@ impl WebRead {
             let text = truncate(&match converted {
                 Some(t) => t,
                 None => {
-                    tracing::warn!(url, "page conversion failed; reading its bare text");
+                    tracing::warn!("page conversion failed; reading its bare text");
                     tokio::task::spawn_blocking(move || bare_text(cut(&html, MAX_HTML_BYTES)))
                         .await
                         .map_err(|_| ToolError::Failed("the page couldn't be read".into()))?
