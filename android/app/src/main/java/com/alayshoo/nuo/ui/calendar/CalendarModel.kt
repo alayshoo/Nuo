@@ -220,8 +220,23 @@ fun CalEvent.inOwnZone(t: LocalDateTime, home: java.time.ZoneId): LocalDateTime 
     if (zone == null) t else t.atZone(home).withZoneSameInstant(zone).toLocalDateTime()
 
 /** Events touching [day]: public holidays first, then the other all-day ones, then by start. */
-fun List<CalEvent>.on(day: LocalDate): List<CalEvent> =
-    filter { it.occursOn(day) }.sortedWith(compareBy<CalEvent>({ !it.holiday }, { !it.allDay && !it.multiDay }, { it.start }))
+fun List<CalEvent>.on(day: LocalDate): List<CalEvent> = filter { it.occursOn(day) }.sortedWith(InADay)
+
+private val InADay = compareBy<CalEvent>({ !it.holiday }, { !it.allDay && !it.multiDay }, { it.start })
+
+/** The days from [first] to [last], both included, that have something on, each with what [on] gives for it: for many days at once. */
+fun List<CalEvent>.byDay(first: LocalDate, last: LocalDate): Map<LocalDate, List<CalEvent>> {
+    val days = HashMap<LocalDate, MutableList<CalEvent>>()
+    for (e in this) {
+        var d = maxOf(e.firstDay, first)
+        val until = minOf(e.lastDay, last)
+        while (d <= until) {
+            days.getOrPut(d) { mutableListOf() } += e
+            d = d.plusDays(1)
+        }
+    }
+    return days.mapValues { (_, l) -> l.sortedWith(InADay) }
+}
 
 private val Hm = java.time.format.DateTimeFormatter.ofPattern("H:mm")
 

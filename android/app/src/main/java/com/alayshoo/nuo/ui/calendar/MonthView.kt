@@ -101,8 +101,11 @@ internal fun MonthView(
                 )
             }
         }
+        // One function for as long as the month is up: a new one would compose every day again.
+        val picked by androidx.compose.runtime.rememberUpdatedState(onPick)
+        val pick = remember { { d: LocalDate -> picked(d) } }
         HorizontalPager(pager, Modifier.fillMaxSize().testTag("month"), beyondViewportPageCount = 0) { page ->
-            MonthPage(month(page), events, today, onPick)
+            MonthPage(month(page), events, today, pick)
         }
     }
 }
@@ -111,6 +114,7 @@ internal fun MonthView(
 private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate, onPick: (LocalDate) -> Unit) {
     val first = month.atDay(1).weekStart()
     val weeks = ((ChronoUnit.DAYS.between(first, month.atEndOfMonth()) / 7) + 1).toInt()
+    val days = remember(events, month) { events.byDay(first, first.plusDays(weeks * 7L - 1)) }
     val line = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     // Room at the foot for the add button, so it never covers a day.
     Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, bottom = 84.dp)) {
@@ -123,7 +127,7 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
             ) {
                 for (i in 0 until 7) {
                     val d = first.plusDays(w * 7L + i)
-                    MonthCell(d, d.month == month.month, events.on(d), today, Modifier.weight(1f).fillMaxHeight()) { onPick(d) }
+                    MonthCell(d, d.month == month.month, days[d].orEmpty(), today, Modifier.weight(1f).fillMaxHeight()) { onPick(d) }
                 }
             }
         }
