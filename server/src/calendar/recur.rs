@@ -161,10 +161,12 @@ impl Rule {
         Ok(())
     }
 
-    /// A rule as stored, less any weekday too long to be one: kept from before
-    /// they were refused.
+    /// A rule as stored, less any weekday too long to be one and days past
+    /// the most it can list: kept from before they were refused.
     pub fn stored(mut self) -> Rule {
         self.by_day.retain(|d| d.len() <= MAX_DAY_BYTES);
+        self.by_day.truncate(MAX_DAYS);
+        self.by_month_day.truncate(MAX_DAYS);
         self
     }
 
@@ -531,6 +533,18 @@ mod tests {
             assert!(r.check().is_err());
         }
         assert!(serde_json::from_value::<Rule>(serde_json::json!({"freq": "hourly"})).is_err());
+    }
+
+    #[test]
+    fn a_long_rule_stored_before_is_cut() {
+        let mut by_day = vec!["MO".to_string(); 1000];
+        by_day.push(format!("{}1TU", "0".repeat(1000)));
+        let r: Rule = serde_json::from_value(serde_json::json!(
+            {"freq": "monthly", "by_day": by_day, "by_month_day": vec![1; 1000]}))
+        .unwrap();
+        let r = r.stored();
+        assert!(r.check().is_ok());
+        assert_eq!((r.by_day.len(), r.by_month_day.len()), (MAX_DAYS, MAX_DAYS));
     }
 
     #[test]
