@@ -671,7 +671,7 @@ private fun LinkedNotes(e: CalEvent, links: NoteLinks, ink: Color, quiet: Color,
         linked.forEach { n ->
             NoteRow(n, ink, quiet, veil, onClick = { links.onOpen(n.id) }) {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button) { links.onUnlink(n.id, e.id) }
+                    Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { links.onUnlink(n.id, e.id) }
                         .semantics { contentDescription = "Unlink ${n.title.ifBlank { "note" }}" },
                     contentAlignment = Alignment.Center,
                 ) { Icon(painterResource(R.drawable.ic_close), null, tint = quiet, modifier = Modifier.size(16.dp)) }

@@ -212,7 +212,10 @@ private fun Shell(
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
     // Notes: a shell on demo notes for now, kept while the app is open.
-    var notes by remember { mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow)) }
+    // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
+    var notes by remember {
+        mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
+    }
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
@@ -228,6 +231,30 @@ private fun Shell(
             val shown = calendarList.filterNot { it.hidden }.map { it.id }.toSet()
             calendars.events.filter { it.calendar in shown }.map { it.local(clock.zone) }.joinHolidays(calendarList)
         }
+    }
+    // Notes keep links as linkKey has them (a repeating event once, for all its occurrences); the pages
+    // work on what's shown, so a note goes to them with every occurrence of what it's linked to, and comes
+    // back with what was ticked or unticked there turned back into keys.
+    fun linkedShown(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
+        val keys = n.events.map(calendars::settled).toSet()
+        val hits = shownEvents.filter { calendars.linkKey(it.id) in keys }
+        val found = hits.map { calendars.linkKey(it.id) }.toSet()
+        return n.copy(events = hits.map { it.id } + n.events.filter { calendars.settled(it) !in found })
+    }
+    fun linkedKept(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
+        val old = notes.firstOrNull { it.id == n.id } ?: return n.copy(events = n.events.map(calendars::linkKey).distinct())
+        val was = linkedShown(old).events
+        val gone = (was - n.events.toSet()).map(calendars::linkKey).toSet()
+        val added = (n.events - was.toSet()).map(calendars::linkKey)
+        return n.copy(events = (old.events.filter { calendars.settled(it) !in gone } + added).distinctBy(calendars::settled))
+    }
+    fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
+        val kept = linkedKept(n)
+        notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) kept else it } else notes + kept
+    }
+    // A new event's stand-in id, which a note may already be linked to, becomes the one the server gave it.
+    fun renameLinks(stand: Long, real: Long) {
+        notes = notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) }
     }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
@@ -576,7 +603,7 @@ private fun Shell(
                             events = shownEvents,
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onSave = calendars::save,
+                            onSave = { e, opened -> calendars.save(e, opened) { real -> renameLinks(e.id, real) } },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,
@@ -593,9 +620,9 @@ private fun Shell(
                             request = asked?.takeIf { it.file == null },
                             onRequestShown = onRequestShown,
                             noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
-                                linked = { id -> notes.filter { id in it.events && it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                                linked = { id -> val key = calendars.linkKey(id); notes.filter { n -> n.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash && n.events.any { calendars.settled(it) == key } } },
                                 onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                                onUnlink = { note, event -> notes = notes.map { if (it.id == note) it.copy(events = it.events - event) else it } },
+                                onUnlink = { note, event -> val key = calendars.linkKey(event); notes = notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it } },
                                 onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
                             ),
                             openEvent = eventToOpen,
@@ -604,10 +631,10 @@ private fun Shell(
                     },
                     notes = {
                         com.alayshoo.nuo.ui.notes.NotesTab(
-                            notes = notes,
+                            notes = notes.map(::linkedShown),
                             view = notesView,
                             onView = { notesView = it },
-                            onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                            onSave = ::keepNote,
                             onDelete = { n -> notes = notes.filter { it.id != n.id } },
                             onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
                             onOpenMenu = { setMenu(true) },
@@ -751,8 +778,8 @@ private fun Shell(
                     last?.let { from ->
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
-                            notes = notes,
-                            onNotes = { notes = it },
+                            notes = notes.map(::linkedShown),
+                            onNotes = { list -> notes = list.map(::linkedKept) },
                             events = shownEvents,
                             calendars = calendarList,
                             today = today,
@@ -760,15 +787,16 @@ private fun Shell(
                             home = clock.zone,
                             onSaveEvent = { e ->
                                 // Notes linked to its stand-in id follow it to the one the server gives it.
-                                calendars.save(e, onCreated = { real -> notes = notes.map { n -> n.copy(events = n.events.map { if (it == e.id) real else it }) } })
+                                calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
                             onBack = { linking = null },
+                            active = linking != null,
                         )
                     }
                 }
                 // Leaving the tab that asked for it closes it.
-                androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Notes && current != Destination.Calendar) linking = null }
+                androidx.compose.runtime.LaunchedEffect(current) { linking = null }
                 // And the calendars, from the Calendar menu.
                 androidx.compose.animation.AnimatedVisibility(
                     calendarsOpen,

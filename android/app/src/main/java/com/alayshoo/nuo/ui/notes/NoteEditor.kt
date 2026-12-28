@@ -85,8 +85,11 @@ internal fun NoteEditor(
     onUnlink: (CalEvent) -> Unit,
     onClose: (Note) -> Unit,
     onDelete: (Note) -> Unit,
+    /** The note as it stands on the page, at every change, so leaving some other way keeps it too. */
+    onChange: (Note) -> Unit = {},
 ) {
     var n by remember(note.id) { mutableStateOf(note) }
+    androidx.compose.runtime.SideEffect { onChange(n) }
     var tray by remember(note.id) { mutableStateOf(Tray.None) }
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
@@ -143,7 +146,7 @@ internal fun NoteEditor(
                 else Field(n.body, { n = n.copy(body = it) }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
-                val linked = linkedTo(note, events)
+                val linked = linkedTo(note, events, now)
                 if (linked.isNotEmpty()) {
                     Text(
                         "Linked", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,

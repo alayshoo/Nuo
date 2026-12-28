@@ -39,6 +39,8 @@ fun LinkPageFor(
     onSaveEvent: (CalEvent) -> Unit,
     onOpenNote: (Long) -> Unit,
     onBack: () -> Unit,
+    /** False while it fades out: Back then belongs to what's under it. */
+    active: Boolean = true,
 ) {
     fun change(id: Long, f: (Note) -> Note) = onNotes(notes.map { if (it.id == id) f(it) else it })
     when (from) {
@@ -52,6 +54,7 @@ fun LinkPageFor(
             CompositionLocalProvider(LocalCalendars provides calendars) {
                 Box(Modifier.fillMaxSize()) {
                     LinkPage(
+                        active = active,
                         subject = subject,
                         kinds = listOf(LinkKind.Calendar),
                         onBack = onBack,
@@ -86,6 +89,7 @@ fun LinkPageFor(
         is LinkFrom.FromEvent -> {
             val e = from.event
             LinkPage(
+                active = active,
                 subject = e.title,
                 kinds = listOf(LinkKind.Notes),
                 onBack = onBack,

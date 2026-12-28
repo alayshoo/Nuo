@@ -162,6 +162,12 @@ fun NotesTab(
             )
         }
 
+        // The open note as it stands, kept if the tab is left from the Dock with it open.
+        val onPage = androidx.compose.runtime.remember { mutableStateOf<Note?>(null) }
+        val keepOnLeave = androidx.compose.runtime.remember { mutableStateOf<((Note) -> Unit)?>(null) }
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { onPage.value?.let { n -> keepOnLeave.value?.invoke(n) } }
+        }
         AnimatedVisibility(
             visible = open != null,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.94f),
@@ -171,11 +177,26 @@ fun NotesTab(
             var last by androidx.compose.runtime.remember { mutableStateOf(open) }
             if (open != null) last = open
             last?.let { note ->
+                // Keeps what's on the page and closes it, however it's left.
+                fun keep(closed: Note) {
+                    // Links were made and unmade on the link page, against the note as saved.
+                    val edited = closed.copy(events = note.events)
+                    val isNew = edited.id < 0
+                    when {
+                        isNew && edited.isBlank -> {}
+                        isNew -> onSave(edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now))
+                        edited != note -> onSave(edited.copy(edited = now))
+                    }
+                    openId = null; draft = null; onPage.value = null
+                }
+                keepOnLeave.value = ::keep
                 NoteEditor(
                     note = note,
                     now = now,
                     events = events,
-                    onOpenEvent = { e -> onOpenEvent(e) },
+                    onChange = { if (open != null) onPage.value = it },
+                    // Saved before going: the tab, and the editor with it, is left behind.
+                    onOpenEvent = { e -> onPage.value?.let(::keep); onOpenEvent(e) },
                     onLink = { edited ->
                         // A new note is kept first, so there's something to link.
                         val kept = if (edited.id < 0) edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now) else edited.copy(events = note.events)
@@ -184,18 +205,8 @@ fun NotesTab(
                         onLink(kept.id)
                     },
                     onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
-                    onClose = { closed ->
-                        // Links were made and unmade on the link page, against the note as saved.
-                        val edited = closed.copy(events = note.events)
-                        val isNew = edited.id < 0
-                        when {
-                            isNew && edited.isBlank -> {}
-                            isNew -> onSave(edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now))
-                            edited != note -> onSave(edited.copy(edited = now))
-                        }
-                        openId = null; draft = null
-                    },
-                    onDelete = { if (it.id >= 0) onDelete(it); openId = null; draft = null },
+                    onClose = ::keep,
+                    onDelete = { if (it.id >= 0) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
             }
         }
@@ -307,7 +318,7 @@ private fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, gri
             )
         }
         val chips = buildList {
-            linkedTo(note, events).forEach { add((if (it.task) R.drawable.ic_kind_task else R.drawable.ic_kind_event) to whenLabel(it, now)) }
+            linkedTo(note, events, now).forEach { add((if (it.task) R.drawable.ic_kind_task else R.drawable.ic_kind_event) to whenLabel(it, now)) }
             if (note.byNuo) add(R.drawable.ic_tab_nuo to "Nuo")
         }
         if (chips.isNotEmpty()) {
@@ -405,9 +416,17 @@ private val DayMonth = DateTimeFormatter.ofPattern("d MMM")
 private val Weekday = DateTimeFormatter.ofPattern("EEE")
 private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
-/** The events and tasks [note] is linked to that the calendar has, soonest first. */
-internal fun linkedTo(note: Note, events: List<CalEvent>): List<CalEvent> =
-    note.events.mapNotNull { id -> events.firstOrNull { it.id == id } }.sortedBy { it.start }
+/**
+ * The events and tasks [note] is linked to that the calendar has, soonest
+ * first. A repeating one comes once, as its next occurrence (or its last
+ * one shown, when they're all past).
+ */
+internal fun linkedTo(note: Note, events: List<CalEvent>, now: LocalDateTime): List<CalEvent> =
+    note.events.mapNotNull { id -> events.firstOrNull { it.id == id } }
+        .sortedBy { it.start }
+        .groupBy { e -> if (e.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Never && e.rule == null) e.id else Triple(e.title, e.calendar, e.repeat to e.rule) }
+        .values.map { same -> same.firstOrNull { it.end > now } ?: same.last() }
+        .sortedBy { it.start }
 
 /** "Today", "Tomorrow", "Thu", or "31 Dec" further out. */
 internal fun dayLabel(day: java.time.LocalDate, now: LocalDateTime): String {

@@ -47,6 +47,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,12 +100,14 @@ fun LinkPage(
     /** Where the list starts, by index, whenever [startKey] changes: today's place in the month, say. */
     startAt: (LinkKind, query: String) -> Int = { _, _ -> 0 },
     startKey: Any? = null,
+    /** False while it fades out: Back then belongs to what's under it. */
+    active: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var kind by rememberSaveable { mutableStateOf(kinds.first()) }
     var query by rememberSaveable { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
-    BackHandler { if (query.isNotEmpty()) query = "" else onBack() }
+    BackHandler(active) { if (query.isNotEmpty()) query = "" else onBack() }
     Column(modifier.fillMaxSize().background(colors.surface).testTag("link-page")) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             NuoIconButton(R.drawable.ic_back, "Back", onBack)
@@ -218,7 +222,10 @@ private fun LinkRow(linked: Boolean, onToggle: () -> Unit, tag: String, mark: @C
             .clip(RoundedCornerShape(18.dp))
             .background(if (linked) colors.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
             .clickable(role = Role.Checkbox, onClick = onToggle)
-            .semantics { contentDescription = (if (linked) "Unlink " else "Link ") + title }
+            .semantics {
+                contentDescription = (if (linked) "Unlink " else "Link ") + title
+                toggleableState = androidx.compose.ui.state.ToggleableState(linked)
+            }
             .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -273,12 +280,17 @@ fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth)
             info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2f - middle) }?.index
         }
     }
+    // Turning to a month picked some other way: the months it passes on the way aren't picks.
+    var steering by androidx.compose.runtime.remember { mutableStateOf(false) }
     // The month in the middle is the one shown, as soon as it gets there.
-    LaunchedEffect(centred) { centred?.let { months.getOrNull(it) }?.let { if (it != selected) onPick(it) } }
+    LaunchedEffect(centred) { if (!steering) centred?.let { months.getOrNull(it) }?.let { if (it != selected) onPick(it) } }
     // Picked some other way (a new event saved in another month): the wheel turns to it.
     LaunchedEffect(selected) {
         val i = months.indexOf(selected)
-        if (i >= 0 && centred != i && !state.isScrollInProgress) state.animateScrollToItem(i)
+        if (i >= 0 && centred != i && !state.isScrollInProgress) {
+            steering = true
+            try { state.animateScrollToItem(i) } finally { steering = false }
+        }
     }
     // The picked month's pop: a touch bigger on the move, then a bouncy spring back as the wheel lands.
     val pop by androidx.compose.animation.core.animateFloatAsState(
@@ -293,7 +305,7 @@ fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth)
         androidx.compose.foundation.lazy.LazyRow(
             state = state,
             flingBehavior = fling,
-            contentPadding = PaddingValues(horizontal = (maxWidth - slot) / 2),
+            contentPadding = PaddingValues(horizontal = ((maxWidth - slot) / 2).coerceAtLeast(0.dp)),
             // The months fade out towards the edges rather than being cut there.
             modifier = Modifier
                 .fillMaxSize()
@@ -312,7 +324,7 @@ fun MonthWheel(months: List<YearMonth>, selected: YearMonth, onPick: (YearMonth)
                         .clickable(androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, role = Role.Button) {
                             scope.launch { state.animateScrollToItem(i) }
                         }
-                        .semantics { contentDescription = m.atDay(1).format(MonthLong) }
+                        .semantics { contentDescription = m.atDay(1).format(MonthLong); this.selected = m == selected }
                         .graphicsLayer {
                             // On the circle the month pops as the wheel moves and lands.
                             val k = 1f + (pop - 1f) * t
