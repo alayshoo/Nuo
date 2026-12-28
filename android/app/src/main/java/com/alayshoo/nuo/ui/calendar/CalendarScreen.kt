@@ -201,7 +201,7 @@ fun CalendarTab(
     /** Why the last change wasn't saved, until it's been read. */
     unsaved: String? = null,
     onUnsavedRead: () -> Unit = {},
-    /** What a tap on the Home Screen widget asked for. */
+    /** What a tap on the Home Screen widget, or another app, asked for. */
     request: CalendarRequest? = null,
     onRequestShown: () -> Unit = {},
 ) = androidx.compose.runtime.CompositionLocalProvider(LocalCalendars provides calendars) {
@@ -213,6 +213,8 @@ fun CalendarTab(
     var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
     // The event or task the form is changing, when it isn't a new one.
     var editing by rememberSaveable { mutableStateOf<CalEvent?>(null) }
+    // What another app filled a new one in with. Only read as the form opens, which then keeps it.
+    var fill by remember { mutableStateOf<EventFill?>(null) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     // A view picked from the menu opens on the day the last one was showing.
     var shownView by rememberSaveable { mutableStateOf(view) }
@@ -222,14 +224,16 @@ fun CalendarTab(
     val shown = events.firstOrNull { it.id == opened }
     // Goes up with each request, so a view already anchored on its day opens there afresh.
     var openings by rememberSaveable { mutableIntStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(request) {
+    androidx.compose.runtime.LaunchedEffect(request, draft == null) {
         if (request == null) return@LaunchedEffect
+        // Another app's event waits for a form already open, so neither is lost: it comes up once that one closes.
+        if (request.event != null && draft != null) return@LaunchedEffect
         val day = request.day ?: today
         opened = null
         anchor = day.toEpochDay(); focus = anchor
         openings++
         // A form already open stays, with what was typed in it.
-        if (request.add && draft == null) { editing = null; draft = today.atTime(now.hour, 0).plusHours(1) }
+        if (request.add && draft == null) { editing = null; fill = request.event; draft = request.event?.start ?: today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
     // The days of the event last saved, for the grids to slide to.
@@ -305,11 +309,12 @@ fun CalendarTab(
                     // Opened afresh where it landed, even on the day it was last opened on.
                     else -> { focus = day.toEpochDay(); anchor = focus; openings++ }
                 }
-                draft = null; editing = null
+                draft = null; editing = null; fill = null
             },
-            onDismiss = { draft = null; editing = null },
+            onDismiss = { draft = null; editing = null; fill = null },
             editing = editing,
-            onDelete = { onDelete(it); draft = null; editing = null },
+            fill = fill,
+            onDelete = { onDelete(it); draft = null; editing = null; fill = null },
         )
         // A change that came to nothing is said right away: what it did on screen has just been undone.
         SyncProblem(unsaved != null, unsaved, asOf, onRetry = onSync, onDismiss = onUnsavedRead, title = "That change wasn't saved", retry = "Sync again")

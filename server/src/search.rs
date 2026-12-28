@@ -45,7 +45,7 @@ pub const MAX_CONVERSATIONS: usize = 20;
 /// Matching messages shown per conversation.
 const HITS_PER_CONVERSATION: usize = 3;
 /// Matches looked at before grouping them by conversation.
-const CANDIDATES: i64 = 300;
+const CANDIDATES: usize = 300;
 /// Words around a match in a snippet.
 const SNIPPET_WORDS: i64 = 16;
 
@@ -152,66 +152,90 @@ fn matching(
     (open, close): (&str, &str),
 ) -> rusqlite::Result<Vec<Found>> {
     let (from, to) = range(filter);
-    let mut stmt = conn.prepare(
-        "SELECT m.conversation_id, c.title, c.created_at, c.updated_at,
-                m.id, m.role, m.created_at,
-                snippet(message_search, 0, ?2, ?3, '…', ?4)
-         FROM message_search
-         JOIN messages m ON m.id = message_search.rowid
-         JOIN conversations c ON c.id = m.conversation_id
-         WHERE message_search MATCH ?1
-           AND (?5 IS NULL OR m.conversation_id <> ?5)
-           AND (?6 IS NULL OR m.created_at >= ?6)
-           AND (?7 IS NULL OR m.created_at < ?7)
-         ORDER BY bm25(message_search), m.id DESC
-         LIMIT ?8",
+    // Ranking needs only the index. Each match's message is then looked up
+    // best first, no further than needed: joined and sorted in one query,
+    // every match's message would be read and its snippet made.
+    let mut ranked = conn.prepare(
+        "SELECT rowid FROM message_search WHERE message_search MATCH ?1
+         ORDER BY bm25(message_search), rowid DESC",
     )?;
-    let rows = stmt.query_map(
-        params![
-            fts,
-            open,
-            close,
-            SNIPPET_WORDS,
-            filter.exclude,
-            from,
-            to,
-            CANDIDATES
-        ],
-        |r| {
-            Ok((
-                Found {
-                    conversation_id: r.get(0)?,
-                    title: r.get(1)?,
-                    created_at: r.get(2)?,
-                    updated_at: r.get(3)?,
-                    hits: Vec::new(),
-                },
-                Hit {
-                    message_id: r.get(4)?,
-                    role: r.get(5)?,
-                    created_at: r.get(6)?,
-                    snippet: r.get(7)?,
-                },
-            ))
-        },
-    )?;
+    let mut ranked = ranked.query([fts])?;
+    let mut message =
+        conn.prepare("SELECT conversation_id, role, created_at FROM messages WHERE id = ?1")?;
     // Grouped by conversation, in the order of each one's best match.
     let mut found: Vec<Found> = Vec::new();
     let mut at: HashMap<i64, usize> = HashMap::new();
-    for row in rows {
-        let (conversation, hit) = row?;
-        let i = match at.get(&conversation.conversation_id) {
+    let mut candidates = 0;
+    while candidates < CANDIDATES
+        && let Some(row) = ranked.next()?
+    {
+        let message_id: i64 = row.get(0)?;
+        let Some((conversation_id, role, created_at)) = message
+            .query_row([message_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, i64>(2)?))
+            })
+            .optional()?
+        else {
+            continue;
+        };
+        if filter.exclude == Some(conversation_id)
+            || from.is_some_and(|t| created_at < t)
+            || to.is_some_and(|t| created_at >= t)
+        {
+            continue;
+        }
+        candidates += 1;
+        let i = match at.get(&conversation_id) {
             Some(&i) => i,
             None if found.len() < limit => {
-                at.insert(conversation.conversation_id, found.len());
-                found.push(conversation);
+                let Some((title, created_at, updated_at)) = header(conn, conversation_id)? else {
+                    continue;
+                };
+                at.insert(conversation_id, found.len());
+                found.push(Found {
+                    conversation_id,
+                    title,
+                    created_at,
+                    updated_at,
+                    hits: Vec::new(),
+                });
                 found.len() - 1
             }
             None => continue,
         };
         if found[i].hits.len() < HITS_PER_CONVERSATION {
-            found[i].hits.push(hit);
+            found[i].hits.push(Hit {
+                message_id,
+                role,
+                created_at,
+                snippet: String::new(),
+            });
         }
+    }
+    // Snippets for those shown, in one pass over the matches ("+": looking
+    // each up by id would expand the query's prefixes every time).
+    let shown: Vec<i64> = found
+        .iter()
+        .flat_map(|f| f.hits.iter().map(|h| h.message_id))
+        .collect();
+    let mut snippets: HashMap<i64, String> = conn
+        .prepare(
+            "SELECT rowid, snippet(message_search, 0, ?2, ?3, '…', ?4) FROM message_search
+             WHERE message_search MATCH ?1 AND +rowid IN (SELECT value FROM json_each(?5))",
+        )?
+        .query_map(
+            params![
+                fts,
+                open,
+                close,
+                SNIPPET_WORDS,
+                serde_json::json!(shown).to_string()
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    for hit in found.iter_mut().flat_map(|f| &mut f.hits) {
+        hit.snippet = snippets.remove(&hit.message_id).unwrap_or_default();
     }
     Ok(found)
 }
@@ -249,6 +273,9 @@ fn by_date(conn: &Connection, filter: &Filter, limit: usize) -> rusqlite::Result
 const BEFORE: usize = 4;
 /// Messages a read returns, at most.
 pub const READ_MESSAGES: usize = 20;
+/// Messages loaded each way from where a page starts or ends: a whole page
+/// and those before it, and one more to tell whether there are others.
+const REACH: usize = READ_MESSAGES + BEFORE + 1;
 /// Characters a read returns, at most.
 pub const READ_CHARS: usize = 12_000;
 /// Characters of each message a page shows; the rest is read with
@@ -329,6 +356,16 @@ pub fn read(
     conversation_id: i64,
     page: Page,
 ) -> rusqlite::Result<Read<Excerpt>> {
+    read_within(conn, conversation_id, page, REACH)
+}
+
+/// [`read`], looking at `reach` messages each way from the page's.
+fn read_within(
+    conn: &Connection,
+    conversation_id: i64,
+    page: Page,
+    reach: usize,
+) -> rusqlite::Result<Read<Excerpt>> {
     let Some((title, created_at, updated_at)) = header(conn, conversation_id)? else {
         return Ok(Read::NoConversation);
     };
@@ -337,17 +374,27 @@ pub fn read(
     {
         return Ok(Read::NoMessage);
     }
-    let all: Vec<Row> = conn
-        .prepare(
+    // Only the messages near the page, so a long conversation isn't loaded
+    // for each: enough to fill it either way and see there are more.
+    let from = match page {
+        Page::Start => 0,
+        Page::Around(id) | Page::Before(id) => id,
+        Page::After(id) => id.saturating_add(1),
+    };
+    let near = |side: &str| -> rusqlite::Result<Vec<Row>> {
+        conn.prepare(&format!(
             "SELECT id, role, created_at, content FROM messages
              WHERE conversation_id = ?1 AND role IN ('user', 'assistant')
-               AND content IS NOT NULL AND content <> ''
-             ORDER BY id",
-        )?
-        .query_map([conversation_id], |r| {
+               AND content IS NOT NULL AND content <> '' AND id {side} LIMIT ?3"
+        ))?
+        .query_map(params![conversation_id, from, reach as i64], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect()
+    };
+    let mut all = near("< ?2 ORDER BY id DESC")?;
+    all.reverse();
+    all.extend(near(">= ?2 ORDER BY id")?);
     // Ids are positions in `all`: a tool message's id still lands where it was.
     let first_from = |id: i64| all.iter().position(|m| m.0 >= id).unwrap_or(all.len());
     let first_after = |id: i64| all.iter().position(|m| m.0 > id).unwrap_or(all.len());
@@ -510,6 +557,160 @@ mod tests {
         Filter {
             limit: 10,
             ..Filter::default()
+        }
+    }
+
+    /// What [`matching`] does, as one plain query over every match.
+    fn matching_plainly(c: &Connection, fts: &str, f: &Filter, limit: usize) -> Vec<Found> {
+        let (from, to) = range(f);
+        let rows: Vec<(i64, String, i64, i64, Hit)> = c
+            .prepare(
+                "SELECT c.id, c.title, c.created_at, c.updated_at, m.id, m.role, m.created_at,
+                        snippet(message_search, 0, '[', ']', '…', ?2)
+                 FROM message_search
+                 JOIN messages m ON m.id = message_search.rowid
+                 JOIN conversations c ON c.id = m.conversation_id
+                 WHERE message_search MATCH ?1
+                   AND (?3 IS NULL OR m.conversation_id <> ?3)
+                   AND (?4 IS NULL OR m.created_at >= ?4)
+                   AND (?5 IS NULL OR m.created_at < ?5)
+                 ORDER BY bm25(message_search), m.id DESC LIMIT ?6",
+            )
+            .unwrap()
+            .query_map(
+                params![fts, SNIPPET_WORDS, f.exclude, from, to, CANDIDATES as i64],
+                |r| {
+                    let hit = Hit {
+                        message_id: r.get(4)?,
+                        role: r.get(5)?,
+                        created_at: r.get(6)?,
+                        snippet: r.get(7)?,
+                    };
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, hit))
+                },
+            )
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut found: Vec<Found> = Vec::new();
+        for (conversation_id, title, created_at, updated_at, hit) in rows {
+            let i = match found
+                .iter()
+                .position(|f| f.conversation_id == conversation_id)
+            {
+                Some(i) => i,
+                None if found.len() == limit => continue,
+                None => {
+                    found.push(Found {
+                        conversation_id,
+                        title,
+                        created_at,
+                        updated_at,
+                        hits: Vec::new(),
+                    });
+                    found.len() - 1
+                }
+            };
+            if found[i].hits.len() < HITS_PER_CONVERSATION {
+                found[i].hits.push(hit);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_page_is_the_same_however_far_it_looks() {
+        let c = db();
+        let long = "x".repeat(MESSAGE_CHARS);
+        let messages: Vec<(&str, &str)> = (0..150)
+            .map(|i| match i % 5 {
+                0 => ("user", "a question"),
+                1 | 2 => ("tool", "a result"),
+                3 => ("assistant", ""),
+                // Short ones first (pages of 20), then long (pages by size).
+                _ if i < 100 => ("assistant", "an answer"),
+                _ => ("assistant", long.as_str()),
+            })
+            .collect();
+        conversation(&c, "another", 0, &messages);
+        let id = conversation(&c, "long", 0, &messages);
+        conversation(&c, "a third", 0, &messages);
+        let pages = (151..=300).flat_map(|m| [Page::Around(m), Page::After(m), Page::Before(m)]);
+        for page in pages.chain([Page::Start]) {
+            assert_eq!(
+                read(&c, id, page).unwrap(),
+                read_within(&c, id, page, 1000).unwrap(),
+                "{page:?}"
+            );
+        }
+        let Read::Found(first) = read(&c, id, Page::Start).unwrap() else {
+            panic!()
+        };
+        assert_eq!(first.messages.len(), READ_MESSAGES);
+        assert!(first.more_after && !first.more_before);
+    }
+
+    #[test]
+    fn matches_are_those_of_one_plain_query() {
+        let c = db();
+        const DAY: i64 = 86_400_000;
+        let words = [
+            "train", "Tráin", "trainer", "ticket", "to", "Porto", "delay",
+        ];
+        let mut n = 7usize;
+        // One long conversation (more matches than are looked at), then short ones.
+        for chat in 0..40 {
+            let messages: Vec<String> = (0..if chat == 0 { 400 } else { 5 })
+                .map(|_| {
+                    let mut text = String::new();
+                    for _ in 0..(3 + n % 40) {
+                        n = (n * 1_103_515_245 + 12_345) % (1 << 31);
+                        text.push_str(words[(n >> 16) % words.len()]);
+                        text.push(' ');
+                    }
+                    text
+                })
+                .collect();
+            let messages: Vec<(&str, &str)> = messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (["user", "tool", "assistant"][i % 3], m.as_str()))
+                .collect();
+            conversation(&c, &format!("chat {chat}"), chat * DAY, &messages);
+        }
+        let day =
+            |n: i64| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap() + chrono::Days::new(n as u64);
+        for filter in [
+            filter(),
+            Filter {
+                exclude: Some(1),
+                ..filter()
+            },
+            Filter {
+                since: Some(day(10)),
+                until: Some(day(30)),
+                exclude: Some(20),
+                ..filter()
+            },
+        ] {
+            for q in [
+                "train",
+                "to",
+                "\"ticket to\" port",
+                "delay trainer",
+                "absent",
+            ] {
+                for joiner in [" AND ", " OR "] {
+                    for limit in [1, 3, 20] {
+                        let fts = fts_query(q, joiner).unwrap();
+                        assert_eq!(
+                            matching(&c, &fts, &filter, limit, ("[", "]")).unwrap(),
+                            matching_plainly(&c, &fts, &filter, limit),
+                            "{fts} {filter:?} {limit}"
+                        );
+                    }
+                }
+            }
         }
     }
 

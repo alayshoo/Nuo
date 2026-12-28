@@ -42,7 +42,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** The activity in front, if any. A prompt waits for one, so it never starts on a stopped or destroyed activity. */
     val resumed = MutableStateFlow<FragmentActivity?>(null)
 
-    /** What a tap on the widget asked for, until the app is unlocked and has shown it. */
+    /** What a tap on the widget, or another app, asked for, until the app is unlocked and has shown it. */
     var request by mutableStateOf<CalendarRequest?>(null)
 
     /** The conversation a tapped notification came from, until the app is unlocked and has opened it. */

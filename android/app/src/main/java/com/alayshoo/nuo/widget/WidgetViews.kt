@@ -10,7 +10,6 @@ import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import androidx.compose.ui.graphics.toArgb
-import com.alayshoo.nuo.MainActivity
 import com.alayshoo.nuo.R
 import java.time.LocalDate
 import java.time.ZoneId
@@ -99,11 +98,7 @@ object WidgetViews {
 
     private fun open(context: Context, ask: String, code: Int, fillIn: Boolean = false): PendingIntent = PendingIntent.getActivity(
         context, code,
-        // The same intent as the launcher icon's but for its extra, and back to the app if it's open: an
-        // action of its own would make the icon start a second Nuo on top of the first, with its own session.
-        Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .putExtra(CalendarRequest.ExtraAsk, ask)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        CalendarRequest.intent(context, ask),
         // Only the list's has blanks to fill in, and its activity is named, so it can't be sent elsewhere.
         PendingIntent.FLAG_UPDATE_CURRENT or if (!fillIn) PendingIntent.FLAG_IMMUTABLE else if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
     )
