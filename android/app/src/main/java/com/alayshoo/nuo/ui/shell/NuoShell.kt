@@ -58,6 +58,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -495,6 +496,7 @@ private fun Shell(
             val openScale = 1f - (statusBar + MenuGap) / maxHeight
             val cornerPx = with(density) { SheetCorner.toPx() }
             val statusBarPx = with(density) { statusBar.toPx() }
+            val topBand = remember { com.alayshoo.nuo.ui.components.TopBand() }
 
             val drag = rememberDraggableState { delta ->
                 scope.launch { menu.snapTo((menu.value + delta / travelPx).coerceIn(0f, 1f)) }
@@ -559,6 +561,12 @@ private fun Shell(
                         clip = true
                     }
                     .background(MaterialTheme.colorScheme.surface)
+                    // The band under the status bar takes on what covers the top of the page: a scrim, an open note.
+                    .drawWithContent {
+                        drawContent()
+                        val inset = statusBarPx * (1f - progress())
+                        if (inset > 0f) topBand.colors.forEach { drawRect(it, size = androidx.compose.ui.geometry.Size(size.width, inset)) }
+                    }
                     // The status-bar inset fades out as the menu opens: inset, the sheet sits
                     // below the status bar already, so keeping it would leave an empty band on top.
                     .layout { measurable, constraints ->
@@ -567,6 +575,7 @@ private fun Shell(
                         layout(placeable.width, placeable.height + inset) { placeable.place(0, inset) }
                     },
             ) {
+                androidx.compose.runtime.CompositionLocalProvider(com.alayshoo.nuo.ui.components.LocalTopBand provides topBand) {
                 DestinationContent(
                     current,
                     chat = {
@@ -736,6 +745,7 @@ private fun Shell(
                             }
                         }
                     }
+                }
                 }
                 // Settings cover the whole sheet, from the chat menu.
                 androidx.compose.animation.AnimatedVisibility(

@@ -3,6 +3,7 @@ package com.alayshoo.nuo.ui.calendar
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -391,6 +392,9 @@ private fun AddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 internal fun Scrim(visible: Boolean, onDismiss: () -> Unit, fade: () -> Float = { 1f }) {
     val motion = MaterialTheme.motionScheme
     AnimatedVisibility(visible, enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.defaultEffectsSpec())) {
+        // The status bar dims with the page.
+        val shown by transition.animateFloat({ motion.defaultEffectsSpec() }, label = "scrimBand") { if (it == androidx.compose.animation.EnterExitState.Visible) 1f else 0f }
+        com.alayshoo.nuo.ui.components.TintTopBand(Color.Black.copy(alpha = 0.32f * shown * fade()))
         Box(
             Modifier
                 .fillMaxSize()
