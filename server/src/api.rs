@@ -2497,12 +2497,16 @@ async fn register_device(
 ) -> Result<StatusCode, ApiError> {
     let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
     let now = chrono::Utc::now().timestamp_millis();
-    // Checked again with the vault held: another phone may have been paired
-    // while this waited for it, and forgotten this one's pushes.
+    // Checked again in the transaction that saves it: another phone may have been
+    // paired while this waited. If it is paired after the check, forgetting this
+    // one's pushes waits for the transaction, and finds what it saved.
     let auth = state.auth.clone();
-    let paired = move || bearer(&headers).is_some_and(|t| auth.verify(t));
     chat_db(&state, move |c| {
-        Ok(paired().then(|| crate::push::register(c, &token, now)))
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+        let paired = bearer(&headers).is_some_and(|t| auth.verify(t));
+        let saved = paired.then(|| crate::push::register(&tx, &token, now));
+        tx.commit()?;
+        Ok(saved)
     })
     .await?
     .ok_or(ApiError::Unauthorized)?

@@ -72,7 +72,8 @@ pub enum QueryError {
 
 /// How many of SQLite's steps pass between looks at the clock. One step can
 /// search a string as long as the limits allow, so only a few: the vault is
-/// held, and can't be locked, while a query runs.
+/// held, and can't be locked, while a query runs. SQLite looks only between
+/// rows, so a row that is much work, or a large sort, can overrun the limit.
 const CLOCK_STEPS: i32 = 10;
 
 /// Longest `LIKE` or `GLOB` pattern, in bytes: matching a long one against a
@@ -229,6 +230,11 @@ fn run(conn: &Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError>
 
 fn sql_error(e: rusqlite::Error) -> QueryError {
     QueryError::Sql(match e {
+        rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::TooBig => {
+            "a value is too long to read or build: leave out long columns, such as \
+             records.revert_json"
+                .into()
+        }
         rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
         e => e.to_string(),
     })
@@ -254,9 +260,12 @@ fn allowed(ctx: &AuthContext<'_>) -> Result<(), String> {
         },
         AuthAction::Function { function_name } => {
             let f = function_name.to_ascii_lowercase();
-            // `unhex(X, Y)` costs X times Y in one step, as `trim` did, and isn't worth replacing.
-            if matches!(f.as_str(), "load_extension" | "unhex")
-                || f.starts_with("sqlcipher")
+            // `unhex(X, Y)` costs X times Y in one step, as `trim` did, and isn't worth
+            // replacing; nor are the JSON ones, which can also take gigabytes.
+            if matches!(
+                f.as_str(),
+                "load_extension" | "unhex" | "json_patch" | "jsonb_patch" | "json_pretty"
+            ) || f.starts_with("sqlcipher")
                 || f.starts_with("sqlite_")
             {
                 Err(format!("function {function_name}"))
@@ -388,12 +397,7 @@ mod tests {
                                        replace(hex(zeroblob(40000)), '0', 'b') || 'a'))) FROM n"
             )
         });
-        let objects =
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000),
-                 o(j) AS (SELECT json_group_object('k' || i, i) FROM n)
-             SELECT length(json_patch(j, replace(j, 'k', 'q'))) FROM o, n";
         for sql in trims.iter().map(String::as_str).chain([
-            objects,
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
              SELECT sum(instr(replace(hex(zeroblob(50000 + i % 2)), '0', 'a'),
                               replace(hex(zeroblob(25000)), '0', 'a') || 'b')) FROM n",
@@ -463,6 +467,8 @@ mod tests {
             "BEGIN",
             "SELECT load_extension('x')",
             "SELECT unhex('00', 'x')",
+            "SELECT json_patch('{}', '{}')",
+            "SELECT json_pretty('{}', ' ')",
             "SELECT sqlcipher_export('x')",
         ] {
             let e = q(&mut c, sql).unwrap_err();
@@ -510,7 +516,7 @@ mod tests {
         );
         assert!(matches!(
             q(&mut c, "SELECT zeroblob(5000000)"),
-            Err(QueryError::Sql(_))
+            Err(QueryError::Sql(why)) if why.contains("leave out long columns")
         ));
         let tight = Limits {
             max_total_bytes: 1000,
