@@ -213,7 +213,18 @@ enum When {
     Local(NaiveDateTime, Option<chrono_tz::Tz>),
 }
 
+/// Its year has four digits: chrono also reads `+262142`, the last it can
+/// hold, and moving that to another zone panics.
 fn parse_when(value: &str, zone: Option<chrono_tz::Tz>, date_only: bool) -> Option<When> {
+    any_year(value, zone, date_only).filter(|w| {
+        super::plain_year(match w {
+            When::Day(d) => *d,
+            When::Local(t, _) => t.date(),
+        })
+    })
+}
+
+fn any_year(value: &str, zone: Option<chrono_tz::Tz>, date_only: bool) -> Option<When> {
     let v = value.trim();
     if date_only || v.len() == 8 {
         return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d")
@@ -806,6 +817,33 @@ mod tests {
         }
         // As stored before: still a rule that can be used.
         assert!(super::super::recur::until_time("+10000-01-01T00:59").is_some());
+    }
+
+    #[test]
+    fn years_at_the_end_of_time_are_left_out_not_a_panic() {
+        for (zone, far) in [
+            ("Asia/Tokyo", "+262142 1231T235959Z"),
+            ("America/Los_Angeles", "-262143 0101T000000Z"),
+        ] {
+            for line in [
+                "DTEND:",
+                "EXDATE:",
+                "RECURRENCE-ID:",
+                "RRULE:FREQ=DAILY;UNTIL=",
+            ] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID={zone}:20260105T090000\r\n\
+                     {line}{far}\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                assert_eq!(p.items.len(), 1, "{line}{far}");
+                assert_eq!(p.items[0].start, "2026-01-05T09:00", "{line}{far}");
+            }
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{far}\r\nEND:VEVENT\r\n"
+            ));
+            assert_eq!(parse(&text, LISBON).unwrap().skipped, 1);
+        }
     }
 
     #[test]
