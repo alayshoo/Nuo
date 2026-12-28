@@ -88,6 +88,8 @@ pub const MIGRATIONS: &[&str] = &[
     // alone, as a turn's row is large (its trace).
     "DROP INDEX turns_conversation;
      CREATE INDEX turns_conversation ON turns(conversation_id, id, cost_usd)",
+    // A turn's single calendar change is applied without approval.
+    crate::proposals::AUTO_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -847,8 +849,15 @@ pub fn save_turn(
     let proposals = crate::proposals::insert(&tx, conversation_id, turn_id, &turn.proposals, now)?;
     let mut known = frozen.known.clone();
     known.learn(&turn.seen);
+    // One that is applied as soon as this is stored was said to be: only
+    // its not being so is news to the model.
+    let applies = crate::proposals::applies_itself(&turn.proposals);
     for p in &proposals {
-        known.proposals.insert(p.id, p.status.clone());
+        let told = match p.domain.as_str() {
+            "calendar" if applies => "applied".into(),
+            _ => p.status.clone(),
+        };
+        known.proposals.insert(p.id, told);
     }
     tx.execute(
         "UPDATE conversations SET known = ?2 WHERE id = ?1",

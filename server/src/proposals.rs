@@ -4,6 +4,10 @@
 //! (`finance::changes`) or the calendar vault (`calendar::changes`), as the
 //! proposal's domain says.
 //!
+//! One kind doesn't wait: when a turn changes a single calendar event and
+//! nothing else in the calendar ([`applies_itself`]), it is applied as the
+//! turn is stored, and the user can undo it like any other.
+//!
 //! The model learns the outcome in a note before the user's next message
 //! (`notes`); the result of its `propose_changes` call is replayed as it
 //! was sent ([`status_for_model`] wrote it), except in conversations from
@@ -45,6 +49,9 @@ CREATE INDEX proposals_status ON proposals(status);
 pub const DOMAIN_MIGRATION: &str =
     "ALTER TABLE proposals ADD COLUMN domain TEXT NOT NULL DEFAULT 'finance'";
 
+/// Applied by the chat vault: whether a proposal was applied without the user's approval.
+pub const AUTO_MIGRATION: &str = "ALTER TABLE proposals ADD COLUMN auto INTEGER NOT NULL DEFAULT 0";
+
 /// What approving a proposal applies, and to which vault.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Batch {
@@ -78,6 +85,21 @@ pub struct Proposed {
     pub view: Value,
 }
 
+/// Whether a turn's calendar proposal is applied without asking: it is the
+/// turn's only one and changes a single event. With more than one event
+/// changed in the turn, all of them wait for the user. Counted as the card
+/// shows them: a series deleted with its moved occurrences is more than one.
+pub fn applies_itself(proposed: &[Proposed]) -> bool {
+    let mut events = proposed.iter().filter_map(|p| match &p.changes {
+        Batch::Calendar(c) => Some(
+            c.len()
+                .max(p.view["changes"].as_array().map_or(0, Vec::len)),
+        ),
+        Batch::Finance(_) => None,
+    });
+    events.next() == Some(1) && events.next().is_none()
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Proposal {
     pub id: i64,
@@ -90,6 +112,8 @@ pub struct Proposal {
     /// `pending`, `applying` (approved, being applied), `applied`,
     /// `rejected`, `failed` or `reverted` (applied, then undone).
     pub status: String,
+    /// Applied without the user's approval (see [`applies_itself`]).
+    pub auto: bool,
     pub note: Option<String>,
     pub record_id: Option<i64>,
     pub created_at: i64,
@@ -132,6 +156,7 @@ pub fn insert(
             call_id: p.call_id.clone(),
             summary: p.summary.clone(),
             status: "pending".into(),
+            auto: false,
             note: None,
             record_id: None,
             created_at: now,
@@ -144,7 +169,7 @@ pub fn insert(
 
 const SELECT: &str =
     "SELECT id, conversation_id, turn_id, call_id, summary, status, note, record_id,
-                             created_at, decided_at, view, domain FROM proposals";
+                             created_at, decided_at, view, domain, auto FROM proposals";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
     let view: String = r.get(10)?;
@@ -156,6 +181,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         call_id: r.get(3)?,
         summary: r.get(4)?,
         status: r.get(5)?,
+        auto: r.get(12)?,
         note: r.get(6)?,
         record_id: r.get(7)?,
         created_at: r.get(8)?,
@@ -225,12 +251,22 @@ pub fn mark_reverted(
 
 /// Mark a proposal as being applied, so a rejection can't land while it
 /// is. True if it was pending (or a lost earlier approval left it
-/// `applying`): the caller then applies it.
-pub fn claim(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+/// `applying`): the caller then applies it. `auto`: without the user's approval.
+pub fn claim(conn: &Connection, id: i64, auto: bool) -> rusqlite::Result<bool> {
     Ok(conn.execute(
-        "UPDATE proposals SET status = 'applying' WHERE id = ?1 AND status IN ('pending', 'applying')",
-        [id],
+        "UPDATE proposals SET status = 'applying', auto = ?2 WHERE id = ?1 AND status IN ('pending', 'applying')",
+        params![id, auto],
     )? == 1)
+}
+
+/// A proposal being applied without approval that couldn't be: it waits for
+/// the user like any other.
+pub fn put_back(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE proposals SET status = 'pending', auto = 0 WHERE id = ?1 AND status = 'applying'",
+        [id],
+    )?;
+    Ok(())
 }
 
 /// Settle a proposal that is in status `from`. False if it isn't (or
@@ -251,9 +287,17 @@ pub fn decide(
     )? == 1)
 }
 
-/// What a proposal's status means, for the model.
-pub fn meaning(status: &str) -> &'static str {
+/// What a proposal's status means, for the model. `auto`: it was applied without approval.
+pub fn meaning(status: &str, auto: bool) -> &'static str {
     match status {
+        "applying" if auto => "It is being applied. Don't propose it again.",
+        "applied" if auto => "It is applied; as a single calendar change it needed no approval.",
+        "reverted" if auto => {
+            "It was applied without approval, then the user undid it: none of it is in the data any more."
+        }
+        "failed" if auto => {
+            "It could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense."
+        }
         "pending" => "Waiting for the user's review: nothing is applied yet.",
         "applying" => "The user approved it and it is being applied. Don't propose it again.",
         "applied" => "The user approved it and it is applied.",
@@ -270,7 +314,7 @@ pub fn meaning(status: &str) -> &'static str {
 pub fn status_for_model(p: &Proposal) -> String {
     let mut v = json!({ "proposal": p.id, "summary": p.summary });
     v["status"] = p.status.clone().into();
-    v["meaning"] = meaning(&p.status).into();
+    v["meaning"] = meaning(&p.status, p.auto).into();
     if let Some(n) = &p.note {
         v[if p.status == "rejected" {
             "user_note"
@@ -301,6 +345,7 @@ mod tests {
                 call_id: "c".into(),
                 summary: "s".into(),
                 status: status.into(),
+                auto: false,
                 note: None,
                 record_id: None,
                 created_at: 0,
@@ -311,5 +356,36 @@ mod tests {
             assert_eq!(v["status"], status);
             assert!(!v["meaning"].as_str().unwrap().is_empty(), "{status}");
         }
+        // Nothing says the user approved what they weren't asked about.
+        for status in ["applying", "applied", "failed", "reverted"] {
+            assert!(!meaning(status, true).contains("pproved"), "{status}");
+        }
+    }
+
+    #[test]
+    fn only_a_turns_single_calendar_change_applies_itself() {
+        use crate::calendar::changes::Change as Cal;
+        let calendar = |n: i64| Proposed {
+            call_id: "c".into(),
+            summary: "s".into(),
+            changes: Batch::Calendar((1..=n).map(|id| Cal::Delete { id, seen: None }).collect()),
+            view: Value::Null,
+        };
+        let finance = Proposed {
+            changes: Batch::Finance(vec![]),
+            ..calendar(0)
+        };
+        assert!(applies_itself(&[calendar(1)]));
+        assert!(applies_itself(&[finance.clone(), calendar(1)]));
+        assert!(!applies_itself(&[calendar(2)]));
+        assert!(!applies_itself(&[calendar(1), calendar(1)]));
+        assert!(!applies_itself(&[finance]));
+        // One change that takes another event with it.
+        let sweeping = Proposed {
+            view: json!({"changes": [{}, {}]}),
+            ..calendar(1)
+        };
+        assert!(!applies_itself(&[sweeping]));
+        assert!(!applies_itself(&[]));
     }
 }

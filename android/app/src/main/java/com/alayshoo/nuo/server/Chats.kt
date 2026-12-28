@@ -188,6 +188,15 @@ class Chats(
     /** The data [p] changes was changed: what shows it fetches it again. */
     private fun changed(p: Proposal) = if (p.domain == "calendar") onCalendarChanged() else onLedgerChanged()
 
+    /** Nuo changes a single event without asking: once an answer that did [came], the calendar is read again. */
+    private fun calendarAfter(came: List<Exchange>) {
+        if (came.any { e -> e.proposals.any { it.domain == "calendar" && it.status == Proposal.Status.Applied } }) onCalendarChanged()
+    }
+
+    /** The answers in [c] that aren't on screen yet, when some of the conversation is. */
+    private fun newIn(c: Conversation): List<Exchange> =
+        if (exchanges.isEmpty()) emptyList() else c.exchanges.filter { e -> exchanges.none { it.turnId == e.turnId } }
+
     var list: ChatListState by mutableStateOf(ChatListState.Loading)
         private set
 
@@ -370,6 +379,7 @@ class Chats(
                 if (openId != written.id || opening || pending != null) return@quietly
                 if (fromKept) arrived(c)
                 else {
+                    calendarAfter(newIn(c))
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
                     read(written.id, c.exchanges.lastOrNull()?.turnId)
@@ -515,6 +525,7 @@ class Chats(
     private fun show(c: Conversation) {
         title = c.title
         openTaskId = c.taskId
+        calendarAfter(newIn(c))
         exchanges = merge(c.exchanges, exchanges)
         compactions = c.compactions
         earlierCostUsd = c.earlierCostUsd
@@ -1108,10 +1119,11 @@ class Chats(
             fresh.firstOrNull { c -> backend.conversation(c.id).exchanges.firstOrNull { it.check == null && it.wake == null }?.message == p.message }?.id
         } ?: return false
         val c = backend.conversation(id)
-        answered(c, p) ?: return false
+        val answer = answered(c, p) ?: return false
         if (pending?.id != p.id) return true
         pending = null
-        answered(c, p)?.let { landed = landed + (it.turnId to p.id) }
+        landed = landed + (answer.turnId to p.id)
+        calendarAfter(listOf(answer))
         if (openId == p.conversationId && !opening) {
             openId = id
             title = c.title
@@ -1167,6 +1179,7 @@ class Chats(
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)
+        calendarAfter(listOf(reply.exchange))
         // The files sent are already here: no need to fetch them back to show them.
         reply.exchange.uploads.zip(p.attachments).forEach { (f, a) ->
             if (files.size >= 32) files.clear()

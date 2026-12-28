@@ -46,6 +46,15 @@ class AgentJsonTest {
     }
 
     @Test
+    fun a_proposal_says_whether_it_was_applied_without_asking() {
+        fun auto(more: String) = AgentJson.proposal(ChatJson.parse("""{"id": 3, "status": "applied", "domain": "calendar"$more}""")).auto
+        assertEquals(true, auto(""", "auto": true"""))
+        assertEquals(false, auto(""", "auto": false"""))
+        // A server from before.
+        assertEquals(false, auto(""))
+    }
+
+    @Test
     fun a_memory_reads_with_its_versions() {
         val h = AgentJson.history(ChatJson.parse("""
             {"id": 2, "text": "Under 400", "summary": "Groceries budget", "pinned": true, "created_at": 1, "updated_at": 3,

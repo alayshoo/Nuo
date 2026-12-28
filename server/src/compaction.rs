@@ -627,7 +627,7 @@ fn proposals_section(proposals: &[crate::proposals::Proposal]) -> String {
             out.push_str(&format!(
                 "\n- \"{}\": {}",
                 p.summary,
-                crate::proposals::meaning(&p.status)
+                crate::proposals::meaning(&p.status, p.auto)
             ));
         }
     }

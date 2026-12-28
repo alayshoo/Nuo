@@ -19,7 +19,7 @@ use nuo_server::{
         read_file::{ReadConfig, ReadFile},
         search_tools, skill_tools, time_tool,
         title::TITLE_INSTRUCTIONS,
-        tools::{BoxFuture, Registry},
+        tools::{BoxFuture, Registry, Tool, ToolError, TurnContext},
     },
     api::{AgentBuilder, AppState, router, run_due_checks},
     auth::DeviceAuth,
@@ -27,7 +27,7 @@ use nuo_server::{
     keys::KdfParams,
     python::{PythonConfig, Sandbox},
     settings::Settings,
-    vault::Vaults,
+    vault::{Domain, VaultError, Vaults},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -3321,7 +3321,7 @@ async fn calendars_events_imports_and_nuos_proposals() {
     assert_eq!(titles, ["Gym", "Bouldering", "Gym"]);
     assert_eq!(week["time_zone"], "Europe/Lisbon");
 
-    // Nuo proposes moving the gym; nothing changes until it's approved, and it can be undone.
+    // Nuo moves the gym, a single event: applied without asking, and it can be undone.
     let gym_id = gym["id"].as_i64().unwrap();
     let model = scripted(vec![
         tool_call("c1", "load_skill", json!({"name": "calendar"})),
@@ -3335,7 +3335,31 @@ async fn calendars_events_imports_and_nuos_proposals() {
             "propose_calendar_changes",
             json!({"summary": "Gym in the evenings", "changes": [{"op": "update", "id": gym_id, "set": {"start": "2026-12-15T19:00"}}]}),
         ),
-        answer("I proposed moving the gym to the evening."),
+        answer("The gym is in the evening now."),
+        // Two events in one turn, over two calls: neither is applied until approved.
+        tool_call(
+            "c4",
+            "propose_calendar_changes",
+            json!({"summary": "Gym at noon", "changes": [{"op": "update", "id": gym_id, "set": {"start": "2026-12-15T12:00"}}]}),
+        ),
+        tool_call(
+            "c5",
+            "propose_calendar_changes",
+            json!({"summary": "Add lunch", "changes": [{"op": "create", "event": {"calendar": personal, "title": "Lunch", "start": "2026-12-15T13:00"}}]}),
+        ),
+        answer("I proposed both."),
+        // The same event twice: the second change takes the first's place, and is applied.
+        tool_call(
+            "c6",
+            "propose_calendar_changes",
+            json!({"summary": "Gym at eight", "changes": [{"op": "update", "id": gym_id, "set": {"start": "2026-12-15T20:00"}}]}),
+        ),
+        tool_call(
+            "c7",
+            "propose_calendar_changes",
+            json!({"summary": "Gym at nine", "changes": [{"op": "update", "id": gym_id, "set": {"start": "2026-12-15T21:00"}}]}),
+        ),
+        answer("Done."),
     ]);
     let state2 = AppState::new(h.vaults.clone(), DeviceAuth::new(h._dir.path()), {
         let agent = Arc::new(agent_with(model.clone(), calendar_tools()));
@@ -3362,23 +3386,20 @@ async fn calendars_events_imports_and_nuos_proposals() {
         p["view"]["changes"][0]["after"]["start"],
         "2026-12-15T19:00"
     );
-    let id = p["id"].as_i64().unwrap();
-    let (_, still) = h2
-        .authed(
-            "GET",
-            "/v1/calendar/events?from=2026-12-15&to=2026-12-15",
-            None,
-        )
-        .await;
-    assert_eq!(still["events"][0]["start"], "2026-12-15T07:30");
-    let (status, approved) = h2
-        .authed("POST", &format!("/v1/proposals/{id}/approve"), None)
-        .await;
     assert_eq!(
-        (status, approved["status"].as_str()),
-        (StatusCode::OK, Some("applied")),
-        "{approved}"
+        (p["status"].as_str(), p["auto"].as_bool()),
+        (Some("applied"), Some(true)),
+        "{p}"
     );
+    let id = p["id"].as_i64().unwrap();
+    let chat = body["conversation_id"].as_i64().unwrap();
+    let (_, waiting) = h2.authed("GET", "/v1/proposals", None).await;
+    assert_eq!(waiting, json!([]));
+    // Decided: there is nothing left to approve or reject.
+    let (status, _) = h2
+        .authed("POST", &format!("/v1/proposals/{id}/reject"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let (_, moved) = h2
         .authed(
             "GET",
@@ -3387,7 +3408,7 @@ async fn calendars_events_imports_and_nuos_proposals() {
         )
         .await;
     assert_eq!(moved["events"][0]["start"], "2026-12-17T19:00");
-    let record = approved["record_id"].as_i64().unwrap();
+    let record = p["record_id"].as_i64().unwrap();
     // Its id is apart from the finance vault's: an older app undoing it there finds nothing.
     assert!(record > 1_000_000_000);
     let (status, _) = h2
@@ -3416,6 +3437,87 @@ async fn calendars_events_imports_and_nuos_proposals() {
     assert_eq!(back["events"][0]["start"], "2026-12-17T07:30");
     let (_, after) = h2.authed("GET", &format!("/v1/proposals/{id}"), None).await;
     assert_eq!(after["status"], "reverted");
+
+    let gym_start = async || {
+        let (_, day) = h2
+            .authed(
+                "GET",
+                "/v1/calendar/events?from=2026-12-15&to=2026-12-15",
+                None,
+            )
+            .await;
+        let events = day["events"].as_array().unwrap().clone();
+        (
+            events.len(),
+            events[0]["start"].as_str().unwrap().to_owned(),
+        )
+    };
+    let ask = |text: &str| Some(json!({"message": text, "conversation_id": chat}));
+    let (status, body) = h2
+        .authed("POST", "/v1/chat", ask("Gym at noon, then lunch"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let two = body["proposals"].as_array().unwrap();
+    assert_eq!(two.len(), 2);
+    assert!(
+        two.iter()
+            .all(|p| p["status"] == "pending" && p["auto"] == false),
+        "{body}"
+    );
+    assert_eq!(gym_start().await, (1, "2026-12-15T07:30".into()));
+    for p in two {
+        let (status, done) = h2
+            .authed("POST", &format!("/v1/proposals/{}/approve", p["id"]), None)
+            .await;
+        assert_eq!(
+            (status, done["status"].as_str(), done["auto"].as_bool()),
+            (StatusCode::OK, Some("applied"), Some(false)),
+            "{done}"
+        );
+    }
+    assert_eq!(gym_start().await, (2, "2026-12-15T12:00".into()));
+
+    let (status, body) = h2
+        .authed("POST", "/v1/chat", ask("Gym at eight, no, nine"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let one = body["proposals"].as_array().unwrap();
+    assert_eq!(one.len(), 1, "{body}");
+    assert_eq!(
+        (one[0]["summary"].as_str(), one[0]["status"].as_str()),
+        (Some("Gym at nine"), Some("applied"))
+    );
+    let (_, day) = h2
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2026-12-15&to=2026-12-15",
+            None,
+        )
+        .await;
+    assert!(
+        day["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["start"] == "2026-12-15T21:00"),
+        "{day}"
+    );
+    // The notes before each message: told of the undoing and the approvals, never that the
+    // user approved what they weren't asked about.
+    let (_, conv) = h2
+        .authed("GET", &format!("/v1/conversations/{chat}"), None)
+        .await;
+    assert_eq!(conv["proposals"].as_array().unwrap().len(), 4);
+    let last = model.seen.lock().unwrap().last().unwrap().clone();
+    let notes: Vec<&str> = last
+        .messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .filter_map(|m| m.content.as_deref())
+        .collect();
+    assert!(notes[1].contains("then the user undid it"), "{notes:?}");
+    assert!(!notes[1].contains("user approved"), "{notes:?}");
+    assert!(notes[2].contains("The user approved it"), "{notes:?}");
 
     // Removing a calendar takes its events.
     let climbing = imported["calendar"]["id"].as_i64().unwrap();
@@ -4518,4 +4620,140 @@ async fn a_phone_cut_off_while_registering_isnt_pushed_to() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let left = h.vaults.with_conn(Domain::Chat, push::devices).unwrap();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Stands in for the user editing an event in the app while Nuo is answering.
+struct EditedMeanwhile;
+
+impl Tool for EditedMeanwhile {
+    fn name(&self) -> &'static str {
+        "edited_meanwhile"
+    }
+    fn description(&self) -> String {
+        "x".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut TurnContext,
+        _: Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            ctx.vaults
+                .clone()
+                .unwrap()
+                .with_conn_try(Domain::Calendar, |c| {
+                    c.execute(
+                        "UPDATE events SET title = 'Dentist, Ana', updated_at = updated_at + 1",
+                        [],
+                    )?;
+                    Ok::<_, VaultError>(())
+                })
+                .unwrap();
+            Ok(json!({}))
+        })
+    }
+}
+
+/// A single calendar change that can't be applied is told as it is, in the
+/// chat and in a thread's report; one taken back in its turn does nothing.
+#[tokio::test]
+async fn a_calendar_change_that_failed_or_was_taken_back_is_not_told_as_done() {
+    let move_to = |call: &str, time: &str| {
+        tool_call(
+            call,
+            "propose_calendar_changes",
+            json!({"summary": format!("Dentist at {time}"),
+                   "changes": [{"op": "update", "id": 1, "set": {"start": format!("2026-12-18T{time}")}}]}),
+        )
+    };
+    let load = |call: &str| tool_call(call, "load_skill", json!({"name": "calendar"}));
+    let model = scripted(vec![
+        load("a1"),
+        // Moved, then put back as it was.
+        move_to("a2", "12:00"),
+        move_to("a3", "10:00"),
+        answer("Left as it was."),
+        // Handed to a thread, whose event changes under it.
+        tool_call(
+            "b1",
+            "add_task",
+            json!({"title": "Move the dentist", "next_step": "Move it"}),
+        ),
+        tool_call(
+            "b2",
+            "delegate_task",
+            json!({"task_id": 1, "instructions": "Move the dentist to 15:00"}),
+        ),
+        answer("On it."),
+        load("c1"),
+        move_to("c2", "15:00"),
+        tool_call("c3", "edited_meanwhile", json!({})),
+        answer("Moved the dentist to 15:00."),
+        answer("It couldn't be moved."),
+    ]);
+    let mut tools = calendar_tools();
+    nuo_server::agent::task_tools::register(&mut tools);
+    tools.register(Arc::new(EditedMeanwhile));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Mine", "tint": "pink"})),
+        )
+        .await;
+    let (status, dentist) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(json!({"calendar": cal["id"], "title": "Dentist", "start": "2026-12-18T10:00"})),
+        )
+        .await;
+    assert_eq!((status, &dentist["id"]), (StatusCode::OK, &json!(1)));
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let say = |text: &str| Some(json!({"conversation_id": main["id"], "message": text}));
+
+    let (status, body) = h
+        .authed("POST", "/v1/chat", say("Dentist at noon? No, leave it"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["proposals"], json!([]), "{body}");
+
+    let (status, body) = h.authed("POST", "/v1/chat", say("Move the dentist")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(nuo_server::api::run_threads(&h.state).await, 1);
+    let (_, tasks) = h.authed("GET", "/v1/tasks", None).await;
+    let (_, thread) = h
+        .authed(
+            "GET",
+            &format!("/v1/conversations/{}", tasks[0]["thread_id"]),
+            None,
+        )
+        .await;
+    let p = &thread["proposals"][0];
+    assert_eq!(
+        (p["status"].as_str(), p["auto"].as_bool()),
+        (Some("failed"), Some(true)),
+        "{thread}"
+    );
+    assert!(p["note"].as_str().unwrap().contains("changed since"));
+    // The main chat hears what really happened, next to what the thread said.
+    assert!(nuo_server::api::run_reports(&h.state).await);
+    let last = model.seen.lock().unwrap().last().unwrap().clone();
+    let report = last
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.clone())
+        .unwrap();
+    assert!(report.contains("Moved the dentist to 15:00."), "{report}");
+    assert!(
+        report.contains("- \"Dentist at 15:00\": It could not be applied"),
+        "{report}"
+    );
 }
