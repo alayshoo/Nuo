@@ -101,7 +101,7 @@ fun WidgetDetail(
     val opened = openedGoal?.let { ledger.goal(it) }
     BackHandler(onBack = { if (editing) editing = false else if (opened != null) openedGoal = null else onBack() })
     var period by rememberSaveable { mutableStateOf(initialPeriod) }
-    val data = remember(ledger, period) { Analytics(ledger, period) }
+    val data = ledger.analytics(period)
     // A goal deleted from here leaves nothing to show: back to where it was opened from.
     val goalGone = (widget.kind as? WidgetKind.Goal)?.let { ledger.goal(it.id) == null } == true
     androidx.compose.runtime.LaunchedEffect(goalGone) { if (goalGone) onBack() }
@@ -532,8 +532,8 @@ private fun BarsCard(data: Analytics, names: List<String>, values: List<List<Dou
 private fun DashboardChoice(widget: Widget, ledger: Ledger, dashboard: Period, onChange: (Widget) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val range = remember(ledger, dashboard) { Analytics(ledger, dashboard) }
-    val month = remember(ledger) { Analytics(ledger, Period.LastMonth) }
+    val range = ledger.analytics(dashboard)
+    val month = ledger.analytics(Period.LastMonth)
     val metric = (widget.kind as? WidgetKind.Stat)?.metric
     Column {
         Text("On your dashboard", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)

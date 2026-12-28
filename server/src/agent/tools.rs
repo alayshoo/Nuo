@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     gateway::{FunctionSpec, ToolSpec},
     python::File,
-    vault::Vaults,
+    vault::{Domain, Vaults},
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -133,6 +133,10 @@ impl From<Workspace> for TurnContext {
 #[derive(Debug, Default)]
 pub struct Workspace {
     files: Vec<File>,
+    /// Those of `files` still to be read from the chat vault, by name, with
+    /// their ids: their bytes are empty until [`Workspace::load`]. Most turns
+    /// open no earlier file, and they can be tens of MB.
+    unread: BTreeMap<String, i64>,
     /// Names written during this turn (as opposed to carried over).
     changed: BTreeSet<String>,
     /// Earlier files left out because the carried-over budget was spent.
@@ -144,14 +148,94 @@ pub struct Workspace {
 pub const WORKSPACE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl Workspace {
+    #[cfg(test)]
     pub fn files(&self) -> &[File] {
+        assert!(self.unread.is_empty(), "load them first");
         &self.files
+    }
+
+    /// The names of its files, read or not.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|f| f.name.as_str())
+    }
+
+    /// Start from files earlier turns stored, newest first, by name and id,
+    /// and the names of those left out (see `chat::earlier_file_ids`). They
+    /// are read when a tool needs them; until the turn ends its conversation
+    /// is busy, so they can't change. They don't count as changed or against
+    /// the budget for new files.
+    pub fn stored(newest_first: Vec<(String, i64)>, left_out: Vec<String>) -> Self {
+        Self {
+            files: newest_first
+                .iter()
+                .map(|(name, _)| File {
+                    name: name.clone(),
+                    bytes: Vec::new(),
+                })
+                .collect(),
+            unread: newest_first.into_iter().collect(),
+            left_out,
+            ..Self::default()
+        }
+    }
+
+    /// Every file, with those not read yet read from the chat vault.
+    pub async fn load(&mut self, vaults: Option<&Arc<Vaults>>) -> Result<&[File], ToolError> {
+        self.read(vaults, self.unread.clone()).await?;
+        Ok(&self.files)
+    }
+
+    /// The file called `name`, read if it wasn't yet.
+    pub async fn open(
+        &mut self,
+        vaults: Option<&Arc<Vaults>>,
+        name: &str,
+    ) -> Result<Option<&File>, ToolError> {
+        if let Some((name, &id)) = self.unread.get_key_value(name) {
+            let one = BTreeMap::from([(name.clone(), id)]);
+            self.read(vaults, one).await?;
+        }
+        Ok(self.files.iter().find(|f| f.name == name))
+    }
+
+    async fn read(
+        &mut self,
+        vaults: Option<&Arc<Vaults>>,
+        wanted: BTreeMap<String, i64>,
+    ) -> Result<(), ToolError> {
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let failed = || ToolError::Failed("the conversation's files can't be read now".into());
+        let vaults = vaults.cloned().ok_or_else(failed)?;
+        let read = tokio::task::spawn_blocking(move || {
+            vaults.with_conn(Domain::Chat, |c| {
+                wanted
+                    .into_iter()
+                    .map(|(name, id)| Ok((name, crate::chat::file_bytes(c, id)?)))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+        })
+        .await
+        .map_err(|_| failed())?
+        .map_err(|e| {
+            tracing::error!(error = %e, "reading a conversation's files");
+            failed()
+        })?;
+        for (name, bytes) in read {
+            self.unread.remove(&name);
+            if let Some(f) = self.files.iter_mut().find(|f| f.name == name) {
+                f.bytes = bytes;
+            }
+        }
+        Ok(())
     }
 
     /// Start from files earlier turns produced, newest first, and the names
     /// of those already left out (see `chat::earlier_files`). They don't
     /// count as changed or against the budget for new files; past their own
     /// budget, older ones are left out too (see [`Workspace::left_out`]).
+    #[cfg(test)]
     pub fn seeded(newest_first: Vec<File>, left_out: Vec<String>) -> Self {
         let mut ws = Self {
             left_out,
@@ -174,6 +258,7 @@ impl Workspace {
     /// (`chat::save_turn`). Names are already unique in the conversation.
     pub fn add_uploads(&mut self, uploads: &[File]) {
         for f in uploads {
+            self.unread.remove(&f.name);
             match self.files.iter().position(|e| e.name == f.name) {
                 Some(i) => self.files[i] = f.clone(),
                 None => self.files.push(f.clone()),
@@ -215,6 +300,7 @@ impl Workspace {
             return false;
         }
         self.changed.insert(file.name.clone());
+        self.unread.remove(&file.name);
         match existing {
             Some(i) => self.files[i] = file,
             None => self.files.push(file),
@@ -307,6 +393,75 @@ mod tests {
         assert_eq!(names, ["newest", "small"]);
         // The full budget is still there for this turn's files.
         assert!(ws.put(file("new", WORKSPACE_MAX_BYTES)));
+    }
+
+    #[tokio::test]
+    async fn stored_files_are_read_when_needed_and_stay_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let vaults = Arc::new(Vaults::new(dir.path()));
+        vaults.unlock(Domain::Chat, &[7; 32], true).unwrap();
+        vaults
+            .with_conn(Domain::Chat, |c| {
+                c.execute_batch(
+                    "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (1, 'x', 0, 0);
+                     INSERT INTO turns (id, conversation_id, model, stop, started_at, finished_at,
+                        model_calls, prompt_tokens, completion_tokens, cost_usd, trace)
+                     VALUES (1, 1, 'm', 'done', 0, 0, 1, 0, 0, 0, '[]');
+                     INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at)
+                     VALUES (1, 1, 'a', 't', x'00', 0), (1, 1, 'b', 't', x'62', 0),
+                            (1, 1, 'c', 't', x'63', 0), (1, 1, 'a', 't', x'61', 0),
+                            (1, 1, 'big', 't', zeroblob(9), 0);",
+                )
+            })
+            .unwrap();
+        let stored = || {
+            let (files, left_out) = vaults
+                .with_conn(Domain::Chat, |c| crate::chat::earlier_file_ids(c, 1, 5))
+                .unwrap();
+            Workspace::stored(files, left_out)
+        };
+        let seen = |files: &[File]| -> Vec<(String, Vec<u8>)> {
+            files
+                .iter()
+                .map(|f| (f.name.clone(), f.bytes.clone()))
+                .collect()
+        };
+        let v = Some(&vaults);
+
+        // The same files, in the same order, as reading them all at once.
+        let all = vaults
+            .with_conn(Domain::Chat, |c| crate::chat::earlier_files(c, 1, 5))
+            .unwrap();
+        let mut ws = stored();
+        assert_eq!(ws.left_out(), ["big"]);
+        assert_eq!(ws.names().collect::<Vec<_>>(), ["a", "c", "b"]);
+        assert_eq!(seen(ws.load(v).await.unwrap()), seen(&all.0));
+        assert!(ws.into_changed().is_empty());
+
+        // One at a time; what this turn wrote or was sent isn't read over.
+        let mut ws = stored();
+        assert_eq!(ws.open(v, "b").await.unwrap().unwrap().bytes, b"b");
+        assert_eq!(ws.unread.len(), 2);
+        assert!(ws.open(v, "nope").await.unwrap().is_none());
+        assert!(ws.put(file("a", 3)));
+        ws.add_uploads(&[file("c", 2)]);
+        assert_eq!(ws.open(v, "a").await.unwrap().unwrap().bytes, [0; 3]);
+        assert_eq!(
+            seen(ws.load(v).await.unwrap()),
+            [
+                ("a".into(), vec![0; 3]),
+                ("c".into(), vec![0; 2]),
+                ("b".into(), b"b".to_vec())
+            ]
+        );
+        assert_eq!(seen(&ws.into_changed()), [("a".into(), vec![0; 3])]);
+
+        // Never an empty file in place of one that can't be read.
+        let mut ws = stored();
+        vaults.lock(Domain::Chat);
+        assert!(ws.load(v).await.is_err());
+        assert!(ws.open(v, "b").await.is_err());
+        assert!(ws.load(None).await.is_err());
     }
 
     #[test]

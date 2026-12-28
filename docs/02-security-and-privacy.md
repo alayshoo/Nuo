@@ -45,6 +45,8 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 - **What was read from Health Connect** (a year of it, what is still to go up to the server, and how far the reads have got) is sealed the same way, row by row, in `health.sealed`: the rows' names are keyed hashes, so the file doesn't say which kinds or days it holds. It stays when the server is forgotten, unreadable without the passphrase's key; paired with a server that has another master key, it is emptied and the year is read again. Nuos before this kept it unsealed in `health.db`, which is taken over and deleted the first time the app is unlocked after the update.
 - **The exception: files handed to other apps.** Opening or sharing a file from a chat puts an unsealed copy in the app's cache, as the other app has to read it. It is deleted ten minutes later, by an alarm that works with Nuo closed, and at once on "Lock now" and "Forget this server".
 
+- **Events from other apps** ("Add to calendar", or an `.ics` file opened or shared) come in one way: any app can ask Nuo to add one, and the form opens filled in, after the fingerprint as usual. A file opens the import page instead. Only the fields the form has are read, nothing is saved until the user taps Save or Import, and nothing goes back to the app that asked. Nuo's events aren't put in Android's shared calendar, where every app with the calendar permission could read them.
+
 ### The open bucket
 
 Some things have to work while Nuo is locked and can't ask for a fingerprint, such as the Home Screen widget. What they need goes in a second, separate store, `OpenBucket`. **Nothing may be put in it that isn't listed here.**

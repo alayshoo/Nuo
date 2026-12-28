@@ -5,24 +5,29 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import com.alayshoo.nuo.MainActivity
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.CalendarSnapshot
 import com.alayshoo.nuo.server.SharedCalendar
+import com.alayshoo.nuo.ui.calendar.EventFill
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.concurrent.thread
 
-/** What a tap on the widget asks the app for: a day, or a new event on it. */
-data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
+/** What a tap on the widget, or another app, asks for: a day; a new event, filled in with [event] when there's one to add; or an .ics [file] to import. */
+data class CalendarRequest(val day: LocalDate?, val add: Boolean, val event: EventFill? = null, val file: Uri? = null) {
     companion object {
         const val ExtraAsk = "com.alayshoo.nuo.CALENDAR"
         const val AskDay = "day"
         const val AskAdd = "add"
+        private const val AskFile = "file"
         const val ExtraDay = "day"
 
         fun of(intent: Intent?): CalendarRequest? = when (intent?.getStringExtra(ExtraAsk)) {
@@ -30,9 +35,35 @@ data class CalendarRequest(val day: LocalDate?, val add: Boolean) {
                 intent.getLongExtra(ExtraDay, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() },
                 add = false,
             )
-            AskAdd -> CalendarRequest(null, add = true)
+            AskAdd -> {
+                val home = ZoneId.systemDefault()
+                val event = EventFill.of(intent, home)
+                CalendarRequest(event?.day(home), add = true, event)
+            }
+            // Only what another app hands over, never a path. Empty when there's none to read, which the import page says.
+            AskFile -> CalendarRequest(null, add = false, file = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" } ?: Uri.EMPTY)
             else -> null
         }
+
+        /**
+         * Opens the app to import an .ics [file]. It goes as clip data, which hands on the leave to read it
+         * while keeping the intent the icon's, as below.
+         */
+        fun intent(context: Context, file: Uri?): Intent = intent(context, AskFile).apply {
+            if (file?.scheme != "content") return@apply
+            clipData = ClipData.newRawUri(null, file)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        /**
+         * Opens the app with a request. The same intent as the launcher icon's but for its extras, and back to
+         * the app if it's open: an action of its own would make the icon start a second Nuo on top of the
+         * first, with its own session.
+         */
+        fun intent(context: Context, ask: String): Intent =
+            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .putExtra(ExtraAsk, ask)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }
 
