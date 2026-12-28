@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -77,40 +78,57 @@ class NotesShots {
         save("light_5_colour_tray")
         compose.onNodeWithContentDescription("Lavender").performClick(); advance(1_500)
         save("light_5b_colour_picked")
-        compose.onNodeWithContentDescription("Link to the calendar").performClick(); advance(1_500)
-        save("light_6_link_tray")
         compose.onNodeWithContentDescription("Move to bin").performClick(); advance(1_500)
-        save("light_7_delete_tray")
+        save("light_6_delete_tray")
         dark = true; advance(1_500)
-        save("dark_7_delete_tray")
+        save("dark_6_delete_tray")
         dark = false; advance(1_000)
         compose.onAllNodesWithText("Cancel")[0].performClick(); advance(1_500)
 
-        // From the note to the calendar: the event opens there, with the note linked.
+        // The link page from a note: the calendar by month.
+        compose.onNodeWithContentDescription("Link").performClick(); advance(2_000)
+        save("light_7_link_calendar")
+        dark = true; advance(1_500)
+        save("dark_7_link_calendar")
+        dark = false; advance(1_000)
+        compose.onNodeWithTag("pick-event-11").performClick(); advance(1_000)
+        save("light_8_link_picked")
+        // A new one from the page: the calendar's own form, named after the note.
+        compose.onAllNodesWithText("New event or task")[0].performClick(); advance(2_000)
+        save("light_9_link_new_form")
+        compose.onAllNodesWithText("Save")[0].performClick(); advance(2_000)
+        save("light_10_link_new_saved")
+        // The link page's back, over the note's own.
+        compose.onAllNodesWithContentDescription("Back").let { it[it.fetchSemanticsNodes().size - 1] }.performClick(); advance(1_500)
+        save("light_11_note_more_links")
+
+        // From the note to the calendar: the event opens there, with its chain button.
         compose.onNodeWithTag("linked-19").performClick(); advance(3_000)
-        save("light_8_calendar_event_notes")
-        compose.onAllNodesWithText("Add another note")[0].performClick(); advance(1_500)
-        save("light_9_calendar_pick_note")
-        // And back: a new note for the event, opened in Notes.
+        save("light_12_calendar_event")
+        compose.onNodeWithContentDescription("Link").performClick(); advance(2_000)
+        save("light_13_link_notes")
+        compose.onNodeWithTag("pick-note-1").performClick(); advance(1_000)
+        save("light_14_link_note_picked")
+        // And a new note for the event, opened in Notes.
         compose.onAllNodesWithText("New note")[0].performClick(); advance(3_000)
-        save("light_10_note_from_event")
+        save("light_15_note_from_event")
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
 
         compose.onNodeWithContentDescription("New note").performClick(); advance(1_500)
-        save("light_11_new_note")
+        save("light_16_new_note")
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
 
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
-        save("light_12_menu")
+        save("light_17_menu")
         dark = true; advance(1_500)
-        save("dark_12_menu")
+        save("dark_17_menu")
         dark = false
         compose.onAllNodesWithText("Bin")[0].performClick(); advance(1_500)
-        save("light_13_bin")
+        save("light_18_bin")
 
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
         compose.onAllNodesWithText("Notes")[0].performClick(); advance(1_000)
         compose.onNodeWithTag("notes-search").performTextInput("porto"); advance(1_000)
-        save("light_14_search")
+        save("light_19_search")
     }
 }

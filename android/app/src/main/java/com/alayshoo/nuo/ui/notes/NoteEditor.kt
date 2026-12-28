@@ -57,22 +57,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
-import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import java.time.LocalDateTime
 
 /** Which tray is open under the note. */
-private enum class Tray { None, Colour, Link, Delete }
+private enum class Tray { None, Colour, Delete }
 
 /** How round the note's lower corners go as it draws back from a tray. */
 private val Retracted = 28.dp
 
 /**
  * A note, full page, in its own colour: title, then its text or its list,
- * then what it's linked to in the calendar. Pin, calendar and archive sit at
- * the top; colour, the list switch and the bin at the bottom. Colour, the
- * calendar and the bin each open a tray: the note's colour draws back up
- * and the tray sits on the plain page under it. Leaving saves the note; a
+ * then what it's linked to. Pin, link and archive sit at the top; colour,
+ * the list switch and the bin at the bottom. Colour and the bin each open a
+ * tray: the note's colour draws back up and the tray sits on the plain page
+ * under it. Leaving saves the note; a
  * new one left blank is dropped.
  */
 @Composable
@@ -80,8 +79,10 @@ internal fun NoteEditor(
     note: Note,
     now: LocalDateTime,
     events: List<CalEvent>,
-    onNewEvent: (CalEvent) -> Unit,
     onOpenEvent: (CalEvent) -> Unit,
+    /** Opens the link page for the note as it stands. */
+    onLink: (Note) -> Unit,
+    onUnlink: (CalEvent) -> Unit,
     onClose: (Note) -> Unit,
     onDelete: (Note) -> Unit,
 ) {
@@ -118,7 +119,7 @@ internal fun NoteEditor(
                     NuoIconButton(R.drawable.ic_revert, "Put back", { onClose(n.copy(shelf = NoteShelf.Notes)) })
                 } else {
                     ToolButton(R.drawable.ic_pin, if (n.pinned) "Unpin" else "Pin", n.pinned) { n = n.copy(pinned = !n.pinned) }
-                    ToolButton(R.drawable.ic_tab_calendar, "Link to the calendar", tray == Tray.Link) { toggle(Tray.Link) }
+                    NuoIconButton(R.drawable.ic_link, "Link", { tray = Tray.None; onLink(n) })
                     NuoIconButton(
                         R.drawable.ic_archive, if (n.shelf == NoteShelf.Archive) "Unarchive" else "Archive",
                         { onClose(n.copy(shelf = if (n.shelf == NoteShelf.Archive) NoteShelf.Notes else NoteShelf.Archive, pinned = false)) },
@@ -141,15 +142,16 @@ internal fun NoteEditor(
                 if (n.isList) ListEditor(n.items) { n = n.copy(items = it) }
                 else Field(n.body, { n = n.copy(body = it) }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
 
-                val linked = linkedTo(n, events)
+                // Links are made and unmade on the link page, so they're read from the note as saved.
+                val linked = linkedTo(note, events)
                 if (linked.isNotEmpty()) {
                     Text(
-                        "In the calendar", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
+                        "Linked", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(top = 28.dp, bottom = 8.dp),
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         linked.forEach { e ->
-                            LinkedEvent(e, now, onOpen = { onOpenEvent(e) }, onUnlink = if (inBin) null else ({ n = n.copy(events = n.events - e.id) }))
+                            LinkedEvent(e, now, onOpen = { onOpenEvent(e) }, onUnlink = if (inBin) null else ({ onUnlink(e) }))
                         }
                     }
                 }
@@ -191,25 +193,6 @@ internal fun NoteEditor(
             AnimatedContent(shown, transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "tray") { t ->
                 when (t) {
                     Tray.Colour -> ColourTray(n.tint) { n = n.copy(tint = it) }
-                    Tray.Link -> LinkTray(
-                        events.filter { it.id !in n.events && !it.holiday && (if (it.allDay) it.lastDay >= now.toLocalDate() else it.end > now) && !(it.task && it.done) }
-                            .sortedBy { it.start }.take(4),
-                        now,
-                        onNew = { task ->
-                            val day = now.toLocalDate().plusDays(1)
-                            val start = day.atTime(if (task) 9 else 10, 0)
-                            val e = CalEvent(
-                                id = System.nanoTime(),
-                                title = n.title.ifBlank { n.body.lineSequence().firstOrNull { it.isNotBlank() } ?: n.items.firstOrNull()?.text ?: "" }.ifBlank { "Note" }.take(80),
-                                start = start, end = start.plusMinutes(if (task) 30 else 60),
-                                tint = n.tint?.let { t -> EventTint.entries.firstOrNull { it.name == t.name } } ?: EventTint.Pink,
-                                task = task,
-                            )
-                            onNewEvent(e)
-                            n = n.copy(events = n.events + e.id); tray = Tray.None
-                        },
-                        onPick = { e -> n = n.copy(events = n.events + e.id); tray = Tray.None },
-                    )
                     Tray.Delete -> ConfirmTray(
                         if (inBin) "Delete this note for good? It can't be brought back." else "Move this note to the bin? It stays there for 7 days.",
                         if (inBin) "Delete for good" else "Move to bin",
@@ -248,7 +231,7 @@ private fun LinkedEvent(e: CalEvent, now: LocalDateTime, onOpen: () -> Unit, onU
             .testTag("linked-${e.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        EventMark(e)
+        com.alayshoo.nuo.ui.links.EventMark(e)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -262,14 +245,6 @@ private fun LinkedEvent(e: CalEvent, now: LocalDateTime, onOpen: () -> Unit, onU
         }
         if (onUnlink != null) NuoIconButton(R.drawable.ic_close, "Unlink ${e.title}", onUnlink, tint = colors.onSurfaceVariant, iconSize = 16.dp)
         else Spacer(Modifier.height(48.dp))
-    }
-}
-
-/** A task's ring or an event's dot, in its colour. */
-@Composable
-private fun EventMark(e: CalEvent) {
-    Box(Modifier.size(32.dp).clip(CircleShape).background(e.tint.color.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
-        Icon(painterResource(if (e.task) R.drawable.ic_kind_task else R.drawable.ic_kind_event), null, tint = e.tint.color, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -371,37 +346,6 @@ private fun ColourTray(tint: NoteTint?, onTint: (NoteTint?) -> Unit) {
                     .clickable(role = Role.RadioButton) { onTint(t) }
                     .semantics { contentDescription = t?.label ?: "No colour" },
             )
-        }
-    }
-}
-
-/** A new task or event from the note, or one already in the calendar to link it to. */
-@Composable
-private fun LinkTray(upcoming: List<CalEvent>, now: LocalDateTime, onNew: (task: Boolean) -> Unit, onPick: (CalEvent) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 12.dp).testTag("link-tray")) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TrayPill("New task", R.drawable.ic_kind_task, primary = true, Modifier.weight(1f)) { onNew(true) }
-            TrayPill("New event", R.drawable.ic_kind_event, primary = true, Modifier.weight(1f)) { onNew(false) }
-        }
-        if (upcoming.isNotEmpty()) {
-            Text("Or link one coming up", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 4.dp))
-            upcoming.forEach { e ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(role = Role.Button) { onPick(e) }
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EventMark(e)
-                    Spacer(Modifier.width(12.dp))
-                    Text(e.title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text(whenLabel(e, now), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                }
-            }
         }
     }
 }

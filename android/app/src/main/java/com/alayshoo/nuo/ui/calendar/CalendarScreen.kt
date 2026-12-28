@@ -309,12 +309,7 @@ fun CalendarTab(
         EventSheet(
             shown, today, home, onToggle = onToggle, onEdit = { e -> opened = null; editing = e; draft = e.start }, onDismiss = { opened = null },
             noteLinks = noteLinks?.let { links ->
-                NoteLinks(
-                    links.linked, links.candidates,
-                    onOpen = { opened = null; links.onOpen(it) },
-                    onLink = links.onLink, onUnlink = links.onUnlink,
-                    onNew = { opened = null; links.onNew(it) },
-                )
+                NoteLinks(links.linked, onOpen = { opened = null; links.onOpen(it) }, onUnlink = links.onUnlink, onLinkPage = links.onLinkPage)
             },
         )
         AddEventSheet(
@@ -559,7 +554,20 @@ private fun EventSheet(
                     Spacer(Modifier.height(4.dp))
                     Text(whenLong(e, today), style = MaterialTheme.typography.bodyMedium, color = quiet)
                 }
-                // Edit, in a soft round button beside the title; a link's events are only read, so they have none.
+                // Link, in a soft round button beside the title: notes now, files later. A link's events can still be linked to.
+                if (noteLinks != null && !e.holiday) Box(
+                    Modifier
+                        .padding(start = 8.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(veil)
+                        .clickable(role = Role.Button) { noteLinks.onLinkPage(e) }
+                        .semantics { contentDescription = "Link" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.ic_link), null, tint = ink, modifier = Modifier.size(20.dp))
+                }
+                // Then edit; a link's events are only read, so they have none.
                 if (!LocalCalendars.current.of(e.calendar).readOnly) Box(
                     Modifier
                         .padding(start = 8.dp)
@@ -653,15 +661,12 @@ internal fun SheetPill(label: String, primary: Boolean, modifier: Modifier = Mod
     }
 }
 
-/**
- * The notes an event or task is linked to, each a tap away in the Notes tab,
- * and a way to link one more: a new note, or one of the latest.
- */
+/** What an event or task is linked to, each a tap away; the chain button by its title links more. */
 @Composable
 private fun LinkedNotes(e: CalEvent, links: NoteLinks, ink: Color, quiet: Color, veil: Color) {
     val linked = links.linked(e.id)
-    var picking by remember(e.id) { mutableStateOf(false) }
-    Text("Notes", style = MaterialTheme.typography.labelLarge, color = quiet, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+    if (linked.isEmpty()) return
+    Text("Linked", style = MaterialTheme.typography.labelLarge, color = quiet, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         linked.forEach { n ->
             NoteRow(n, ink, quiet, veil, onClick = { links.onOpen(n.id) }) {
@@ -671,30 +676,6 @@ private fun LinkedNotes(e: CalEvent, links: NoteLinks, ink: Color, quiet: Color,
                     contentAlignment = Alignment.Center,
                 ) { Icon(painterResource(R.drawable.ic_close), null, tint = quiet, modifier = Modifier.size(16.dp)) }
             }
-        }
-        if (!picking) {
-            Row(
-                Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(veil)
-                    .clickable(role = Role.Button) { picking = true }.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.ic_plus), null, tint = ink, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(if (linked.isEmpty()) "Add a note" else "Add another note", style = MaterialTheme.typography.labelLarge, color = ink)
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(ink)
-                    .clickable(role = Role.Button) { picking = false; links.onNew(e) }.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.ic_plus), null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("New note", style = MaterialTheme.typography.labelLarge, color = Color.White)
-            }
-            val choices = links.candidates(e.id).take(4)
-            if (choices.isNotEmpty()) Text("Or link one of your latest", style = MaterialTheme.typography.labelMedium, color = quiet, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-            choices.forEach { n -> NoteRow(n, ink, quiet, veil, onClick = { picking = false; links.onLink(n.id, e.id) }) {} }
         }
     }
 }

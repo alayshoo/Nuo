@@ -144,17 +144,14 @@ object DemoNotes {
 
 /**
  * How the calendar reaches notes: the notes linked to one of its events or
- * tasks, the ones that could be, and what to do on opening, linking or
- * starting one. The calendar keeps no notes of its own.
+ * tasks, and what to do on opening or unlinking one, or on asking for the
+ * link page. The calendar keeps no notes of its own.
  */
 class NoteLinks(
     /** The notes linked to the event with this id. */
     val linked: (Long) -> List<Note>,
-    /** Notes that could be linked to it: the most recent, not in the bin, not linked already. */
-    val candidates: (Long) -> List<Note>,
     val onOpen: (Long) -> Unit,
-    val onLink: (note: Long, event: Long) -> Unit,
     val onUnlink: (note: Long, event: Long) -> Unit,
-    /** A new note for the event, linked to it and opened. */
-    val onNew: (com.alayshoo.nuo.ui.calendar.CalEvent) -> Unit,
+    /** Opens the link page for the event. */
+    val onLinkPage: (com.alayshoo.nuo.ui.calendar.CalEvent) -> Unit,
 )

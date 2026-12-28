@@ -97,8 +97,8 @@ fun NotesTab(
     now: LocalDateTime,
     /** The calendar's events and tasks, to show and pick the ones a note is linked to. */
     events: List<CalEvent> = emptyList(),
-    /** A new event or task, made from a note and linked to it. */
-    onNewEvent: (CalEvent) -> Unit = {},
+    /** Opens the link page for the note with this id. */
+    onLink: (Long) -> Unit = {},
     /** Opens an event or task in the calendar. */
     onOpenEvent: (CalEvent) -> Unit = {},
     /** A note to open, asked for from the calendar. */
@@ -175,9 +175,18 @@ fun NotesTab(
                     note = note,
                     now = now,
                     events = events,
-                    onNewEvent = onNewEvent,
                     onOpenEvent = { e -> onOpenEvent(e) },
-                    onClose = { edited ->
+                    onLink = { edited ->
+                        // A new note is kept first, so there's something to link.
+                        val kept = if (edited.id < 0) edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now) else edited.copy(events = note.events)
+                        if (edited.id < 0) onSave(kept) else if (kept != note) onSave(kept.copy(edited = now))
+                        openId = kept.id; draft = null
+                        onLink(kept.id)
+                    },
+                    onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
+                    onClose = { closed ->
+                        // Links were made and unmade on the link page, against the note as saved.
+                        val edited = closed.copy(events = note.events)
                         val isNew = edited.id < 0
                         when {
                             isNew && edited.isBlank -> {}

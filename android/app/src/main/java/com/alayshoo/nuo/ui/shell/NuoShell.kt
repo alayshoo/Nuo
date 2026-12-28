@@ -217,6 +217,8 @@ private fun Shell(
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
     var eventToOpen by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.CalEvent?>(null) }
+    // The link page, over whichever tab asked for it.
+    var linking by remember { mutableStateOf<com.alayshoo.nuo.ui.links.LinkFrom?>(null) }
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
@@ -592,15 +594,9 @@ private fun Shell(
                             onRequestShown = onRequestShown,
                             noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
                                 linked = { id -> notes.filter { id in it.events && it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
-                                candidates = { id -> notes.filter { id !in it.events && it.shelf == com.alayshoo.nuo.ui.notes.NoteShelf.Notes }.sortedByDescending { it.edited } },
                                 onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                                onLink = { note, event -> notes = notes.map { if (it.id == note) it.copy(events = it.events + event, edited = calendarNow) else it } },
                                 onUnlink = { note, event -> notes = notes.map { if (it.id == note) it.copy(events = it.events - event) else it } },
-                                onNew = { e ->
-                                    val id = (notes.maxOfOrNull { it.id } ?: 0) + 1
-                                    notes = notes + com.alayshoo.nuo.ui.notes.Note(id, title = e.title, events = listOf(e.id), edited = calendarNow)
-                                    noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes
-                                },
+                                onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
                             ),
                             openEvent = eventToOpen,
                             onOpenEventShown = { eventToOpen = null },
@@ -617,7 +613,7 @@ private fun Shell(
                             onOpenMenu = { setMenu(true) },
                             now = calendarNow,
                             events = shownEvents,
-                            onNewEvent = { calendars.save(it) },
+                            onLink = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromNote(it) },
                             onOpenEvent = { eventToOpen = it; current = Destination.Calendar },
                             openRequest = noteToOpen,
                             onOpenRequestShown = { noteToOpen = null },
@@ -744,6 +740,35 @@ private fun Shell(
                 ) {
                     com.alayshoo.nuo.ui.chat.SkillsScreen(session.chats, onBack = { skillsOpen = false })
                 }
+                // The link page, from a note's or an event's chain button.
+                androidx.compose.animation.AnimatedVisibility(
+                    linking != null,
+                    enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                    exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
+                ) {
+                    var last by remember { mutableStateOf(linking) }
+                    if (linking != null) last = linking
+                    last?.let { from ->
+                        com.alayshoo.nuo.ui.links.LinkPageFor(
+                            from = from,
+                            notes = notes,
+                            onNotes = { notes = it },
+                            events = shownEvents,
+                            calendars = calendarList,
+                            today = today,
+                            now = calendarNow,
+                            home = clock.zone,
+                            onSaveEvent = { e ->
+                                // Notes linked to its stand-in id follow it to the one the server gives it.
+                                calendars.save(e, onCreated = { real -> notes = notes.map { n -> n.copy(events = n.events.map { if (it == e.id) real else it }) } })
+                            },
+                            onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
+                            onBack = { linking = null },
+                        )
+                    }
+                }
+                // Leaving the tab that asked for it closes it.
+                androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Notes && current != Destination.Calendar) linking = null }
                 // And the calendars, from the Calendar menu.
                 androidx.compose.animation.AnimatedVisibility(
                     calendarsOpen,
