@@ -73,7 +73,8 @@ fn parse_by_day(s: &str) -> Option<(Option<i32>, Weekday)> {
     if s.len() < 2 {
         return None;
     }
-    let (n, day) = s.split_at(s.len() - 2);
+    // Checked: two bytes from the end may be inside a character that isn't a letter.
+    let (n, day) = s.split_at_checked(s.len() - 2)?;
     let day = weekday(day)?;
     if n.is_empty() {
         return Some((None, day));
@@ -99,7 +100,11 @@ pub fn until_time(s: &str) -> Option<NaiveDateTime> {
     if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
         return d.and_hms_opt(23, 59, 59);
     }
-    super::parse_local(s)
+    // Any year: "no end" is often written as the last second of 9999 in UTC, which
+    // is in the year 10000 further east. It is only compared, never added to.
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
 }
 
 impl Rule {
@@ -193,8 +198,9 @@ impl Rule {
     /// The starts of every occurrence from `start` (the first, which the
     /// rule always includes) that begin from `after` and before `before`,
     /// in order, minus those in `skip`. `count` counts skipped and earlier
-    /// ones too, as RFC 5545 says. Each repeat gone through takes one from
-    /// `budget`; it stops when none are left.
+    /// ones too, as RFC 5545 says. The work done is taken from `budget`: one
+    /// for each repeat gone through, and for each day a monthly rule lists; it
+    /// stops when none is left.
     pub fn starts(
         &self,
         start: NaiveDateTime,
@@ -222,12 +228,21 @@ impl Rule {
             out.len() < MAX_OCCURRENCES
         };
         let time = start.time();
-        let days: Vec<(Option<i32>, Weekday)> =
+        let mut days: Vec<(Option<i32>, Weekday)> =
             self.by_day.iter().filter_map(|d| parse_by_day(d)).collect();
+        days.sort_by_key(|(n, w)| (*n, w.num_days_from_monday()));
+        days.dedup();
         let step = i64::from(self.interval);
+        // Without a count to keep, a long series needn't be gone through from its
+        // start: how many whole steps of `len` days fit before the range.
+        let ahead = |from: NaiveDate, len: i64| match self.count {
+            None => ((after.date() - from).num_days() / len - 1).max(0) * len,
+            Some(_) => 0,
+        };
         match self.freq {
             Freq::Daily => {
                 let mut d = start.date();
+                d += Duration::days(ahead(d, step));
                 loop {
                     steps += 1;
                     if steps > max_steps {
@@ -254,6 +269,7 @@ impl Rule {
                 wanted.dedup();
                 let mut monday = start.date()
                     - Duration::days(i64::from(start.weekday().num_days_from_monday()));
+                monday += Duration::days(ahead(monday, 7 * step));
                 'weeks: loop {
                     steps += 1;
                     if steps > max_steps || monday.and_time(time) >= before {
@@ -274,8 +290,11 @@ impl Rule {
             }
             Freq::Monthly => {
                 let (mut y, mut m) = (start.year(), start.month());
+                let mut month_day = self.by_month_day.clone();
+                month_day.sort();
+                month_day.dedup();
                 'months: loop {
-                    steps += 1;
+                    steps += 1 + month_day.len() + days.len();
                     let first = match NaiveDate::from_ymd_opt(y, m, 1) {
                         Some(d) => d,
                         None => break,
@@ -283,7 +302,7 @@ impl Rule {
                     if steps > max_steps || first.and_time(time) >= before {
                         break;
                     }
-                    let mut these = month_days(first, start.date(), &self.by_month_day, &days);
+                    let mut these = month_days(first, start.date(), &month_day, &days);
                     these.sort();
                     these.dedup();
                     for d in these {
@@ -342,18 +361,18 @@ fn month_days(
         }
     }
     for &(n, w) in by_day {
-        let all: Vec<NaiveDate> = (0..len)
-            .map(|i| first + Duration::days(i64::from(i)))
-            .filter(|d| d.weekday() == w)
-            .collect();
+        // The first such weekday, and how many the month has.
+        let day = 1 + w.days_since(first.weekday());
+        let many = ((len - day) / 7 + 1) as i32;
+        let mut pick = |i: i32| {
+            if (0..many).contains(&i) {
+                out.push(first.with_day(day + 7 * i as u32).expect("in the month"));
+            }
+        };
         match n {
-            None => out.extend(all),
-            Some(n) if n > 0 => out.extend(all.get(n as usize - 1)),
-            Some(n) => out.extend(
-                all.len()
-                    .checked_sub(n.unsigned_abs() as usize)
-                    .and_then(|i| all.get(i)),
-            ),
+            None => (0..many).for_each(pick),
+            Some(n) if n > 0 => pick(n - 1),
+            Some(n) => pick(many + n),
         }
     }
     if by_month_day.is_empty() && by_day.is_empty() {
@@ -475,6 +494,10 @@ mod tests {
             serde_json::json!({"freq": "weekly", "interval": 0}),
             serde_json::json!({"freq": "weekly", "by_day": ["2MO"]}),
             serde_json::json!({"freq": "daily", "by_month_day": [3]}),
+            // Not a panic: the last two bytes aren't a character of their own.
+            serde_json::json!({"freq": "weekly", "by_day": ["€"]}),
+            serde_json::json!({"freq": "monthly", "by_day": ["1€"]}),
+            serde_json::json!({"freq": "monthly", "by_day": ["😀"]}),
             serde_json::json!({"freq": "monthly", "until": "soon"}),
             serde_json::json!({"freq": "daily", "by_day": vec!["MO"; 1000]}),
             serde_json::json!({"freq": "monthly", "by_month_day": vec![1; 1000]}),
@@ -483,6 +506,68 @@ mod tests {
             assert!(r.check().is_err());
         }
         assert!(serde_json::from_value::<Rule>(serde_json::json!({"freq": "hourly"})).is_err());
+    }
+
+    #[test]
+    fn numbered_weekdays_of_every_month() {
+        // Against a day-by-day count, over months of every length and first weekday.
+        for i in 0..12 * 28 {
+            let first = NaiveDate::from_ymd_opt(2000 + i / 12, i as u32 % 12 + 1, 1).unwrap();
+            for w in ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] {
+                let (_, w) = parse_by_day(w).unwrap();
+                let all: Vec<NaiveDate> = first
+                    .iter_days()
+                    .take_while(|d| d.month() == first.month())
+                    .filter(|d| d.weekday() == w)
+                    .collect();
+                assert_eq!(month_days(first, first, &[], &[(None, w)]), all);
+                for n in 1..=5usize {
+                    let pick = |n: i32| month_days(first, first, &[], &[(Some(n), w)]);
+                    let from_start: Vec<_> = all.iter().skip(n - 1).take(1).copied().collect();
+                    let from_end: Vec<_> = all.iter().rev().skip(n - 1).take(1).copied().collect();
+                    assert_eq!(pick(n as i32), from_start);
+                    assert_eq!(pick(-(n as i32)), from_end);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn starting_near_the_range_changes_nothing() {
+        // The same rule with a count too high to matter is gone through from its start.
+        for freq in ["daily", "weekly"] {
+            for interval in [1, 2, 3, 7, 10] {
+                for by_day in [vec![], vec!["MO"], vec!["TU", "SA", "SU"]] {
+                    let short = rule(serde_json::json!(
+                        {"freq": freq, "interval": interval, "by_day": by_day}));
+                    let long = Rule {
+                        count: Some(1_000_000),
+                        ..short.clone()
+                    };
+                    for after in ["2019-12-30", "2020-01-02", "2020-01-09", "2026-12-14"] {
+                        let after = at(&format!("{after}T10:00"));
+                        let get = |r: &Rule| {
+                            let before = after + Duration::days(60);
+                            let from = at("2020-01-02T09:30");
+                            r.starts(from, after, before, &|_| false, &mut { MAX_STEPS })
+                        };
+                        assert_eq!(get(&short), get(&long), "{short:?} {after}");
+                    }
+                }
+            }
+        }
+        // And costs next to nothing.
+        let mut budget = 100;
+        let r = rule(serde_json::json!({"freq": "daily"}));
+        let (from, after) = (at("0001-01-01T08:00"), at("2026-12-14T00:00"));
+        let got = r.starts(
+            from,
+            after,
+            after + Duration::days(3),
+            &|_| false,
+            &mut budget,
+        );
+        assert_eq!((got.len(), budget > 90), (3, true));
     }
 
     #[test]

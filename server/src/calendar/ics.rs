@@ -213,7 +213,7 @@ enum When {
     Local(NaiveDateTime, Option<chrono_tz::Tz>),
 }
 
-fn parse_when(value: &str, tzid: Option<&str>, date_only: bool) -> Option<When> {
+fn parse_when(value: &str, zone: Option<chrono_tz::Tz>, date_only: bool) -> Option<When> {
     let v = value.trim();
     if date_only || v.len() == 8 {
         return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d")
@@ -228,7 +228,7 @@ fn parse_when(value: &str, tzid: Option<&str>, date_only: bool) -> Option<When> 
     let t = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
         .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M"))
         .ok()?;
-    Some(When::Local(t, tzid.and_then(zone_of)))
+    Some(When::Local(t, zone))
 }
 
 /// A DURATION: `PT1H30M`, `P1D`, `-PT15M`, `P1W`. Negative is before.
@@ -319,7 +319,12 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
                                 .naive_local(),
                             _ => t,
                         };
-                        fmt_local(t)
+                        // "No end" as the last second of 9999 is the next year further east.
+                        if super::plain_year(t.date()) {
+                            fmt_local(t)
+                        } else {
+                            "9999-12-31".into()
+                        }
                     }
                 })
             }
@@ -387,7 +392,7 @@ struct Draft {
     notes: Option<String>,
     rrule: Option<String>,
     exdates: Vec<When>,
-    recurrence_id: Option<(String, Option<String>, bool)>,
+    recurrence_id: Option<(String, Option<chrono_tz::Tz>, bool)>,
     status: Option<String>,
     reminders: Vec<i64>,
 }
@@ -472,26 +477,27 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
         let date_only = line
             .param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
-        let tzid = line.param("TZID").map(str::to_string);
+        // Once a line, however many values it has.
+        let zone = line.param("TZID").and_then(zone_of);
         match line.name.as_str() {
             "UID" => d.uid = Some(line.value.trim().to_string()),
             "SUMMARY" => d.title = Some(unescape(line.value)),
             "LOCATION" => d.place = Some(unescape(line.value)).filter(|s| !s.is_empty()),
             "DESCRIPTION" => d.notes = Some(unescape(line.value)).filter(|s| !s.is_empty()),
-            "DTSTART" => d.start = parse_when(line.value, tzid.as_deref(), date_only),
-            "DTEND" => d.end = parse_when(line.value, tzid.as_deref(), date_only),
-            "DUE" => d.due = parse_when(line.value, tzid.as_deref(), date_only),
+            "DTSTART" => d.start = parse_when(line.value, zone, date_only),
+            "DTEND" => d.end = parse_when(line.value, zone, date_only),
+            "DUE" => d.due = parse_when(line.value, zone, date_only),
             "DURATION" => d.duration = parse_duration(line.value),
             "RRULE" => d.rrule = Some(line.value.trim().to_string()),
             "EXDATE" => {
                 d.exdates.extend(
                     line.value
                         .split(',')
-                        .filter_map(|v| parse_when(v, tzid.as_deref(), date_only)),
+                        .filter_map(|v| parse_when(v, zone, date_only)),
                 );
             }
             "RECURRENCE-ID" => {
-                d.recurrence_id = Some((line.value.trim().to_string(), tzid, date_only))
+                d.recurrence_id = Some((line.value.trim().to_string(), zone, date_only))
             }
             "STATUS" => d.status = Some(line.value.trim().to_ascii_uppercase()),
             _ => {}
@@ -550,7 +556,7 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
         .map(|w| stored(*w, all_day, zone))
         .collect();
     let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
-        parse_when(v, tz.as_deref(), *date_only).map(|w| stored(w, all_day, zone))
+        parse_when(v, *tz, *date_only).map(|w| stored(w, all_day, zone))
     });
     // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
     let (start_s, end_s, zone) = match zone {
@@ -786,16 +792,41 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_that_never_ends_keeps_repeating_in_every_zone() {
+        for zone in ["Europe/Berlin", "Asia/Tokyo", "America/New_York"] {
+            for until in ["99991231T235959Z", "99991231T235959", "99991231"] {
+                let text = ics(&format!(
+                    "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID={zone}:20260105T090000\r\n\
+                     RRULE:FREQ=WEEKLY;UNTIL={until}\r\nEND:VEVENT\r\n"
+                ));
+                let p = parse(&text, LISBON).unwrap();
+                let rule = p.items[0].rule.as_ref().expect("still repeats");
+                assert!(rule.until.as_deref().unwrap().starts_with("9999-12-31"));
+            }
+        }
+        // As stored before: still a rule that can be used.
+        assert!(super::super::recur::until_time("+10000-01-01T00:59").is_some());
+    }
+
+    #[test]
+    fn a_weekday_that_isnt_one_is_no_rule_not_a_panic() {
+        let text = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\n\
+             RRULE:FREQ=WEEKLY;BYDAY=€\r\nEND:VEVENT\r\n");
+        assert_eq!(parse(&text, LISBON).unwrap().items[0].rule, None);
+    }
+
+    #[test]
     fn a_long_zone_name_costs_no_more_than_its_line() {
         let zone = "a/".repeat(500_000);
         let text = ics(&format!(
             "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261215T130000\r\nRRULE:FREQ=DAILY\r\n\
              EXDATE;TZID={zone}Europe/Lisbon:20261216T130000{}\r\nEND:VEVENT\r\n",
-            ",x".repeat(500_000)
+            ",20261217T130000".repeat(100_000)
         ));
         let started = std::time::Instant::now();
         let p = parse(&text, LISBON).unwrap();
-        assert_eq!(p.items[0].exdates, ["2026-12-16T13:00"]);
+        assert_eq!(p.items[0].exdates.len(), 100_001);
+        assert_eq!(p.items[0].exdates[0], "2026-12-16T13:00");
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
         assert_eq!(
             zone_of("/mozilla.org/20050126_1/America/Argentina/Salta"),

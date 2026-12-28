@@ -279,7 +279,7 @@ impl reqwest::dns::Resolve for PublicOnly {
 }
 
 /// Up to five redirects, never to a private IP address other than the
-/// link's own (names are checked by [`PublicOnly`], but IP addresses aren't looked up).
+/// link's own, which may move to https (names are checked by [`PublicOnly`], but IP addresses aren't looked up).
 fn redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|to| {
         let private = match to.url().host() {
@@ -287,8 +287,11 @@ fn redirects() -> reqwest::redirect::Policy {
             Some(url::Host::Ipv6(ip)) => !public(ip.into()),
             _ => false,
         };
-        let from = to.previous().first();
-        if private && from.is_none_or(|f| f.origin() != to.url().origin()) {
+        let own = to.previous().first().is_some_and(|f| {
+            f.origin() == to.url().origin()
+                || (f.host() == to.url().host() && to.url().scheme() == "https")
+        });
+        if private && !own {
             to.error(Private)
         } else if to.previous().len() > 5 {
             to.error("too many redirects")
@@ -699,11 +702,24 @@ mod tests {
             .map(|d| d.to_string())
             .collect::<Vec<_>>()
             .join(",");
+        // The same weekdays over and over, and every numbered one.
+        let weekdays = ["MO"; 100].join(",");
+        let numbered = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+            .iter()
+            .flat_map(|d| (1..=5).flat_map(move |n| [format!("{n}{d}"), format!("-{n}{d}")]))
+            .collect::<Vec<_>>()
+            .join(",");
+        let rules = [
+            format!("BYMONTHDAY={days}"),
+            format!("BYDAY={weekdays}"),
+            format!("BYDAY={numbered};BYMONTHDAY={days}"),
+        ];
         let events: String = (0..2_000)
             .map(|i| {
                 format!(
                     "BEGIN:VEVENT\r\nUID:{i}\r\nDTSTART:00010101T130000\r\n\
-                     RRULE:FREQ=MONTHLY;BYMONTHDAY={days}\r\nEND:VEVENT\r\n"
+                     RRULE:FREQ=MONTHLY;{}\r\nEND:VEVENT\r\n",
+                    rules[i % rules.len()]
                 )
             })
             .collect();
@@ -719,7 +735,7 @@ mod tests {
         let started = std::time::Instant::now();
         let got = super::super::occurrences(&c, day, day, LISBON, &[]).unwrap();
         // Without the cap, 48 million months: many minutes.
-        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
         assert!(got.iter().any(|o| o.calendar == mine));
     }
 

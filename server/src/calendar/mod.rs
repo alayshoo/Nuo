@@ -101,7 +101,7 @@ pub const MAX_NOTES_CHARS: usize = 8_000;
 pub const MAX_REMINDERS: usize = 10;
 /// Events read at once, however long the range.
 pub const MAX_OCCURRENCES: usize = 10_000;
-/// Repeats gone through for one calendar in one read. Real calendars need far
+/// Work done on one calendar's repeats in one read (see [`Rule::starts`]). Real calendars need far
 /// fewer; without it, a link full of rules that began centuries ago would hold
 /// the vault for minutes on every read.
 const MAX_STEPS_PER_CALENDAR: usize = 2_000_000;
@@ -1146,6 +1146,9 @@ pub fn occurrences(
                 }
             }
         }
+    }
+    for (id, _) in steps.iter().filter(|(_, left)| **left == 0) {
+        tracing::warn!(calendar = id, "too many repeats: some of them are left out");
     }
     out.sort_by_cached_key(|o| {
         let start = if o.all_day {
