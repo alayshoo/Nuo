@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -150,8 +152,14 @@ internal fun NoteEditor(
                 Spacer(Modifier.weight(1f))
                 if (!inBin) {
                     val off = colors.onSecondaryContainer.copy(alpha = 0.32f)
-                    NuoIconButton(R.drawable.ic_undo, "Undo", { undo() }, tint = if (past.isEmpty()) off else colors.onSecondaryContainer)
-                    NuoIconButton(R.drawable.ic_redo, "Redo", { redo() }, tint = if (future.isEmpty()) off else colors.onSecondaryContainer)
+                    NuoIconButton(
+                        R.drawable.ic_undo, "Undo", { undo() }, tint = if (past.isEmpty()) off else colors.onSecondaryContainer,
+                        modifier = Modifier.semantics { if (past.isEmpty()) disabled() },
+                    )
+                    NuoIconButton(
+                        R.drawable.ic_redo, "Redo", { redo() }, tint = if (future.isEmpty()) off else colors.onSecondaryContainer,
+                        modifier = Modifier.semantics { if (future.isEmpty()) disabled() },
+                    )
                     // Undo and redo, apart from what acts on the note as a whole.
                     Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 24.dp).background(colors.onSurface.copy(alpha = 0.12f)))
                 }
@@ -392,14 +400,16 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
 private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // Lines being ticked or unticked, while the strike plays: they stay where they were until it's done.
+    // Lines just ticked or unticked, by the group they were in: the change is made at once (so saving,
+    // undo and quick taps all see it) but the line stays in its old group while the strike plays.
     val turning = remember { androidx.compose.runtime.mutableStateMapOf<Long, Boolean>() }
+    fun groupOf(item: NoteItem) = turning[item.id] ?: item.done
     // Lines that have just moved between groups: only they ease in; the rest are simply there.
     val moved = remember { mutableSetOf<Long>() }
     fun replace(id: Long, f: (NoteItem) -> NoteItem) = items.map { if (it.id == id) f(it) else it }
     @Composable
     fun line(item: NoteItem) {
-        val shownDone = turning[item.id] ?: item.done
+        val shownDone = item.done
         // 0 to 1 as the line is struck: the words' line draws across, the box fills.
         val strike by animateFloatAsState(
             if (shownDone) 1f else 0f,
@@ -423,16 +433,21 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
                         .size(36.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Checkbox) {
-                            if (turning.containsKey(item.id)) return@clickable
-                            turning[item.id] = !item.done
+                            val was = groupOf(item)
+                            turning[item.id] = was
+                            onItems(replace(item.id) { it.copy(done = !item.done) }, null)
                             scope.launch {
                                 kotlinx.coroutines.delay(320)
-                                moved.add(item.id)
-                                onItems(replace(item.id) { it.copy(done = !item.done) }, null)
-                                turning.remove(item.id)
+                                if (turning[item.id] == was) {
+                                    turning.remove(item.id)
+                                    moved.add(item.id)
+                                }
                             }
                         }
-                        .semantics { contentDescription = if (shownDone) "Untick ${item.text}" else "Tick ${item.text}" },
+                        .semantics {
+                            contentDescription = if (shownDone) "Untick ${item.text}" else "Tick ${item.text}"
+                            toggleableState = androidx.compose.ui.state.ToggleableState(shownDone)
+                        },
                     contentAlignment = Alignment.Center,
                 ) { Tick(shownDone, modifier = Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) }
                 Spacer(Modifier.width(6.dp))
@@ -461,7 +476,7 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
             }
         }
     }
-    items.filter { !it.done }.forEach { key(it.id) { line(it) } }
+    items.filter { !groupOf(it) }.forEach { key(it.id) { line(it) } }
     Row(
         Modifier
             .fillMaxWidth()
@@ -476,7 +491,7 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
         Spacer(Modifier.width(6.dp))
         Text("List item", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
     }
-    val done = items.filter { it.done }
+    val done = items.filter { groupOf(it) }
     if (done.isNotEmpty()) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.onSurface.copy(alpha = 0.08f))
         Text("${done.size} ticked", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
