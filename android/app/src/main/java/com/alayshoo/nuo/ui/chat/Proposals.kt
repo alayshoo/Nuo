@@ -116,6 +116,20 @@ private fun Proposal.Status.chipWords(): String = when (this) {
     Proposal.Status.Reverted -> "Changes undone"
 }
 
+/** "Event added", "Task updated": what a single calendar change did; null for any other proposal, or one not in place. */
+internal fun Proposal.calendarWords(): String? {
+    val change = view.changes.singleOrNull()?.takeIf { domain == "calendar" && status == Proposal.Status.Applied } ?: return null
+    val what = if (change.row.text("kind") == "task") "Task" else "Event"
+    return when (change.op) {
+        ProposedChange.Op.Create -> "$what added"
+        ProposedChange.Op.Update -> "$what updated"
+        ProposedChange.Op.Delete -> "$what removed"
+    }
+}
+
+/** What [p] changes, as the review says it. */
+private fun dataWords(p: Proposal) = if (p.domain == "calendar") "calendar" else "finances"
+
 // In the chat.
 
 /**
@@ -177,11 +191,16 @@ private fun OpCount(op: ProposedChange.Op, n: Int, word: String) {
     }
 }
 
-/** A decided proposal, quietly in the answer that made it: how it ended. Opens the review. */
+/**
+ * A decided proposal, quietly in the answer that made it: how it ended. A
+ * single calendar change, which Nuo makes without asking, says what it did.
+ * Opens the review, where it can be undone.
+ */
 @Composable
 internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val icon = when (p.status) {
+    val calendar = p.calendarWords()
+    val icon = if (calendar != null) R.drawable.ic_tab_calendar else when (p.status) {
         Proposal.Status.Applied, Proposal.Status.Applying -> R.drawable.ic_check
         Proposal.Status.Reverted -> R.drawable.ic_revert
         else -> R.drawable.ic_minus
@@ -200,7 +219,7 @@ internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
         Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) {
-                    append(p.status.chipWords())
+                    append(calendar ?: p.status.chipWords())
                 }
                 withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  ${p.summary}") }
             },
@@ -243,7 +262,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
                 modifier = Modifier.graphicsLayer { rotationZ = 180f },
             )
             Spacer(Modifier.width(4.dp))
-            Text("Review changes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+            Text(if (p.auto) "What changed" else "Review changes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
             StatusPill(p.status)
         }
         val groups = remember(p) { p.view.changes.groupBy { it.entity }.toList().sortedBy { EntityOrder.indexOf(it.first).let { i -> if (i < 0) 99 else i } } }
@@ -257,7 +276,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
                 Column(Modifier.padding(horizontal = 4.dp)) {
                     Text(p.summary, style = SheetTitle, color = colors.primary)
                     Spacer(Modifier.height(2.dp))
-                    Text("Proposed by Nuo ${moment(p.createdAt)}", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+                    Text("${if (p.auto) "Changed" else "Proposed"} by Nuo ${moment(p.createdAt)}", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
                 }
             }
             item(key = "counts") { Counts(p.view) }
@@ -537,7 +556,7 @@ private fun Footer(
             }
             Proposal.Status.Applied -> {
                 Text(
-                    "Applied ${p.decidedAt?.let(::moment) ?: ""}. Your finances have these changes now.".replace("  ", " "),
+                    "Applied ${p.decidedAt?.let(::moment) ?: ""}. Your ${dataWords(p)} ${if (p.domain == "calendar") "has" else "have"} these changes now.".replace("  ", " "),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
                 )
                 if (p.recordId != null) ConfirmPill(if (busy) "Undoing…" else "Undo these changes", "Only these changes are undone.", enabled = !busy, onConfirm = onRevert)
@@ -548,7 +567,7 @@ private fun Footer(
             }
             Proposal.Status.Rejected -> ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
             Proposal.Status.Reverted -> {
-                Text("Applied, then undone. Your finances are as they were before.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+                Text("Applied, then undone. Your ${dataWords(p)} ${if (p.domain == "calendar") "is as it was" else "are as they were"} before.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
                 ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
             }
             Proposal.Status.Failed -> {

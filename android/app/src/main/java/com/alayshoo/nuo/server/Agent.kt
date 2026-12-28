@@ -102,7 +102,7 @@ data class SkillChange(
     val at: Long,
 )
 
-/** A batch of ledger changes Nuo proposed, and where it stands. */
+/** A batch of ledger or calendar changes Nuo proposed, and where it stands. */
 data class Proposal(
     val id: Long,
     val conversationId: Long,
@@ -116,6 +116,8 @@ data class Proposal(
     val view: ProposalView,
     /** "finance" or "calendar": the data it changes. */
     val domain: String = "finance",
+    /** Applied without asking: the only calendar event its answer changed. */
+    val auto: Boolean = false,
 ) {
     enum class Status { Pending, Applying, Applied, Rejected, Failed, Reverted;
         companion object {
@@ -243,6 +245,7 @@ object AgentJson {
             o.longOrNull("record_id"), o.longOrNull("created_at") ?: 0, o.longOrNull("decided_at"),
             view(o["view"] as? JsonObject ?: JsonObject(emptyMap())),
             o.strOrNull("domain") ?: "finance",
+            (o["auto"] as? JsonPrimitive)?.content == "true",
         )
     }
 

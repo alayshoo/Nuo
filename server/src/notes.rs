@@ -290,7 +290,7 @@ impl Known {
             let mut line = format!(
                 "- Your proposal \"{}\": {}",
                 p.summary,
-                crate::proposals::meaning(&p.status)
+                crate::proposals::meaning(&p.status, p.auto)
             );
             if let Some(n) = &p.note {
                 line.push_str(&if p.status == "rejected" {
@@ -409,6 +409,7 @@ mod tests {
             call_id: "c".into(),
             summary: "Add rent".into(),
             status: status.into(),
+            auto: false,
             note: note.map(str::to_owned),
             record_id: None,
             created_at: 0,
@@ -546,7 +547,7 @@ mod tests {
             note.unwrap(),
             format!(
                 "[System: Changed since you last saw it:\n- Your proposal \"Add rent\": {} Their note: wrong month]",
-                crate::proposals::meaning("rejected")
+                crate::proposals::meaning("rejected", false)
             )
         );
         assert_eq!(

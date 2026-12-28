@@ -1841,7 +1841,7 @@ async fn start_turn_for(
         let turn = Arc::new(turn);
 
         let model = agent.model_id().to_string();
-        let saved = {
+        let mut saved = {
             let turn = turn.clone();
             chat_db(&state, move |c| {
                 chat::save_turn(
@@ -1860,6 +1860,12 @@ async fn start_turn_for(
             })
             .await?
         };
+        // Stored first, so the change is never made without its card.
+        if proposals::applies_itself(&turn.proposals)
+            && let Some(p) = saved.proposals.iter_mut().find(|p| p.domain == "calendar")
+        {
+            *p = apply_unasked(&state, p.clone()).await;
+        }
         // Long enough now: the start is summarized after the reply, which
         // doesn't wait for it. The conversation stays busy until it's done.
         let threshold = agent.compaction_tokens();
@@ -2714,21 +2720,50 @@ async fn get_proposal(
         .ok_or(ApiError::ProposalNotFound)
 }
 
-/// Apply a pending proposal to the finance vault, as one record. If a row
-/// it touches changed since it was proposed, nothing is applied and the
-/// proposal is marked failed (`proposal_stale`), so the model proposes it
-/// again from the data as it is.
 async fn approve_proposal(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<Json<Proposal>, ApiError> {
-    let id = proposal_id(id)?;
+    Ok(Json(apply_proposal(&state, proposal_id(id)?, false).await?))
+}
+
+/// Apply a turn's single calendar change, which needs no approval. The
+/// proposal as it then stands: if it couldn't be tried, waiting for the user.
+async fn apply_unasked(state: &AppState, proposal: Proposal) -> Proposal {
+    let id = proposal.id;
+    let undecided = match apply_proposal(state, id, true).await {
+        Ok(applied) => return applied,
+        // Settled all the same: failed, or decided by the user just now.
+        Err(ApiError::ProposalStale(_) | ApiError::ProposalDecided(_)) => false,
+        Err(_) => {
+            tracing::warn!("a calendar change couldn't be applied; it waits for the user");
+            true
+        }
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    chat_db(state, move |c| {
+        if undecided {
+            proposals::decide(c, id, "applying", "pending", None, None, now)?;
+        }
+        proposals::get(c, id)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(proposal)
+}
+
+/// Apply a pending proposal to its vault, as one record. `auto`: without
+/// the user's approval. If a row it touches changed since it was proposed,
+/// nothing is applied and the proposal is marked failed (`proposal_stale`),
+/// so the model proposes it again from the data as it is.
+async fn apply_proposal(state: &AppState, id: i64, auto: bool) -> Result<Proposal, ApiError> {
     // Claimed first (`applying`), so a rejection can't land in between.
-    let (claimed, proposal, batch) = chat_db(&state, move |c| {
+    let (claimed, proposal, batch) = chat_db(state, move |c| {
         // Read (and parsed) before claiming, so a proposal that can't be
         // read isn't left `applying`.
         let batch = proposals::changes(c, id)?;
-        let claimed = batch.is_some() && proposals::claim(c, id)?;
+        let claimed = batch.is_some() && proposals::claim(c, id, auto)?;
         Ok((claimed, proposals::get(c, id)?, batch))
     })
     .await?;
@@ -2741,7 +2776,7 @@ async fn approve_proposal(
     let chat_id = proposal.conversation_id;
     let applied = match batch {
         proposals::Batch::Finance(batch) => {
-            finance_db(&state, move |c| {
+            finance_db(state, move |c| {
                 // Applied already, but the answer (or marking it) was lost.
                 if let Some(found) = changes::record_of_proposal(c, id, chat_id, &summary)? {
                     return Ok(Ok(found));
@@ -2756,7 +2791,7 @@ async fn approve_proposal(
         }
         proposals::Batch::Calendar(batch) => {
             use crate::calendar::changes as cal;
-            vault_db(&state, Domain::Calendar, move |c| {
+            vault_db(state, Domain::Calendar, move |c| {
                 if let Some(found) = cal::record_of_proposal(c, id, chat_id, &summary)? {
                     return Ok(Ok(found));
                 }
@@ -2775,7 +2810,7 @@ async fn approve_proposal(
         Ok((record, false)) => ("applied", None, Some(*record)),
         Err(why) => ("failed", Some(why.clone()), None),
     };
-    let decided = chat_db(&state, move |c| {
+    let decided = chat_db(state, move |c| {
         proposals::decide(c, id, "applying", status, note.as_deref(), record, now)?;
         proposals::get(c, id)
     })
@@ -2783,13 +2818,14 @@ async fn approve_proposal(
     // Its conversation was deleted meanwhile: say what happened all the same.
     .unwrap_or(Proposal {
         status: status.into(),
+        auto,
         note: applied.as_ref().err().cloned(),
         record_id: applied.as_ref().ok().map(|(r, _)| *r),
         decided_at: Some(now),
         ..proposal
     });
     match applied {
-        Ok(_) => Ok(Json(decided)),
+        Ok(_) => Ok(decided),
         Err(why) => Err(ApiError::ProposalStale(why)),
     }
 }

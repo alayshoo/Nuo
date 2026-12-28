@@ -115,7 +115,7 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | POST | `/v1/skills/{id}/restore` | `{"version_id": 3}` | the skill as that version left it, as a new version by the user |
 | GET | `/v1/memories/changes` | `?limit=50` (1 to 500) | the latest changes to any memory, newest first: `memory_id`, `version_id`, `action` (`created`, `updated`, `deleted`), `summary`, `author`, `conversation_id`, `turn_id`, `at` |
 | GET | `/v1/proposals` | | every proposal not yet settled (`pending`, or `applying`), oldest first |
-| GET | `/v1/proposals/{id}` | | the proposal: `id`, `conversation_id`, `turn_id`, `call_id`, `summary`, `status` (`pending`, `applying` while an approval is being applied, `applied`, `rejected`, `failed`, `reverted` once its record is undone), `note`, `record_id`, `created_at`, `decided_at`, and `view` (below); `proposal_not_found` 404 |
+| GET | `/v1/proposals/{id}` | | the proposal: `id`, `conversation_id`, `turn_id`, `call_id`, `summary`, `status` (`pending`, `applying` while it is being applied, `applied`, `rejected`, `failed`, `reverted` once its record is undone), `auto` (applied without approval: a turn's single calendar change), `note`, `record_id`, `created_at`, `decided_at`, and `view` (below); `proposal_not_found` 404 |
 | POST | `/v1/proposals/{id}/approve` | | the proposal, now `applied` with its `record_id`; `proposal_decided` 409 (`detail`: its status), `proposal_stale` 409 (`detail`: what changed since; the proposal is now `failed` and nothing was applied) |
 | POST | `/v1/proposals/{id}/reject` | `{"note": "..."}` (optional, up to 2000 characters) | the proposal, now `rejected`; `proposal_decided` 409 |
 | GET | `/v1/calendar/calendars` | | every calendar, Nuo's own first: `id`, `name`, `tint`, `kind` (`own` or `link`), `url`, `refreshed_at`, `error` (why a link's last fetch failed), `hidden`, `count` (events, a repeating one once), `read_only` |
@@ -131,7 +131,7 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | PATCH | `/v1/calendar/events/{id}` | any of the fields above; `null` clears `zone`, `tint`, `place`, `notes`, `rule`; a new `start` without an `end` keeps the length | the event, every occurrence changed |
 | DELETE | `/v1/calendar/events/{id}` | | 204 |
 | GET | `/v1/calendar/copy` | `?from=2021-12-28&to=2031-12-28`, `&have=<version>` (optional) | what the phone keeps to work offline: `version`, `calendars`, and `events`, each once with its `rule`, `exdates`, `recurrence_of` and `recurrence_id`, empty fields left out; `events` is null when they are still `have`'s |
-| POST | `/v1/calendar/records/{id}/revert` | | 204: an approved calendar proposal undone, its proposal now `reverted`; `revert_conflict` 409 if an event changed since |
+| POST | `/v1/calendar/records/{id}/revert` | | 204: an applied calendar proposal undone, its proposal now `reverted`; `revert_conflict` 409 if an event changed since |
 
 The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 
@@ -171,7 +171,7 @@ Events keep their times as written: a local time in their own time zone (from th
 
 Reminders are pushed to the phone when they fall due, through Firebase like Nuo's notifications (once a `firebase_service_account` is set), in the app's Calendar channel; done tasks and hidden calendars stay quiet. See `docs/04-agent-and-routines.md`.
 
-The model reads calendars with `calendar_query` and proposes changes with `propose_calendar_changes` (the `calendar` skill). Its proposals are like finance ones, with `domain: "calendar"` and a `view` whose `changes` read each event with its calendar's name, `start`, `end`, `colour` (null: the calendar's), `repeat` and `reminders` in words; approving applies them to the calendar vault and keeps a record to undo them. Changing a repeating event changes every occurrence but those moved on their own; deleting it deletes those too.
+The model reads calendars with `calendar_query` and changes them with `propose_calendar_changes` (the `calendar` skill). A turn that changes a single event needs no approval: the change is applied as the turn is stored, so the reply carries its proposal already `applied`, with `auto: true` (`failed` if the event changed meanwhile, or `pending`, waiting for the user as before, if it couldn't be tried). When a turn changes more than one event, in one call or several, all of them wait for approval. A second change to the same event in a turn replaces the first. Its proposals are like finance ones, with `domain: "calendar"` and a `view` whose `changes` read each event with its calendar's name, `start`, `end`, `colour` (null: the calendar's), `repeat` and `reminders` in words; approving applies them to the calendar vault and keeps a record to undo them. Changing a repeating event changes every occurrence but those moved on their own; deleting it deletes those too.
 
 ## Importing from Strata
 

@@ -231,6 +231,34 @@ class ChatsTest {
 
     private suspend fun settle() = repeat(5) { delay(1) }
 
+    /** Nuo changes a single event without asking: the calendar is read again when the answer comes, not for one still waiting. */
+    @Test
+    fun anAnswerThatChangedTheCalendarHasItReadAgain() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "One")
+        fun with(turn: Long, s: Proposal.Status) = ex(turn, "Move it").copy(
+            proposals = listOf(Proposal(turn, 1, turn, "Gym", s, null, 5, 0, null, ProposalView(0, 1, 0, emptyList(), emptyList(), emptyList()), "calendar", auto = true)),
+        )
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        var read = 0
+        val chats = Chats(fake, scope, onCalendarChanged = { read++ })
+        fun answer(e: Exchange) { fake.convos[1] = fake.convos.getValue(1).let { it.copy(exchanges = it.exchanges + e) } }
+        answer(with(50, Proposal.Status.Applied))
+        // Opening a chat with an old change in it is not news.
+        chats.open(1); settle()
+        assertEquals(0, read)
+        answer(with(51, Proposal.Status.Pending))
+        chats.resync(); settle()
+        assertEquals(0, read)
+        answer(with(52, Proposal.Status.Applied))
+        chats.resync(); settle()
+        assertEquals(1, read)
+        chats.resync(); settle()
+        assertEquals(1, read)
+        chats.reset()
+        scope.coroutineContext[Job]!!.cancel()
+    }
+
     @Test
     fun aDroppedNewChatIsWatchedForNotSentAgain() = test { fake, chats ->
         fake.onChat = { throw Unreachable(java.net.SocketException("Connection reset")) }

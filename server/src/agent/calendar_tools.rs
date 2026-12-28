@@ -1,5 +1,6 @@
 //! Calendar tools: the model reads the user's calendars and proposes changes
-//! to them, which the user approves or rejects as a card, as with finance.
+//! to them. A single event changed in a turn is applied when the turn ends;
+//! more wait for the user to approve or reject as a card, as with finance.
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::calendar::{self, CalendarError, changes};
-use crate::proposals::{Batch, Proposed};
+use crate::proposals::{self, Batch, Proposed};
 use crate::vault::{Domain, VaultError, Vaults};
 
 pub struct CalendarQuery;
@@ -251,9 +252,11 @@ impl Tool for ProposeCalendarChanges {
     }
 
     fn description(&self) -> String {
-        "Propose changes to the user's calendars: events and tasks to add, change or remove. \
-         Nothing is applied: the user sees them as a card and approves or rejects them together. \
-         They're checked first; if anything is wrong you get an error to fix and nothing is proposed."
+        "Change the user's calendars: events and tasks to add, change or remove. When a turn \
+         changes a single event, it is applied as the turn ends, without approval: the user sees a \
+         small card and can undo it. When a turn changes more than one, in one call or several, \
+         none is applied until the user approves. Changes are checked first; if anything is wrong \
+         you get an error to fix and nothing is changed."
             .into()
     }
 
@@ -350,10 +353,28 @@ impl Tool for ProposeCalendarChanges {
                      {{\"op\": \"update\", \"id\": 12, \"set\": {{...}}}} or {{\"op\": \"delete\", \"id\": 12}}"
                 ))
             })?;
+            // The turn's only change so far, to the same event: this one takes its place, as
+            // both can't apply to the event as it is now.
+            let replaced = match &list[..] {
+                [only] if only.event_id().is_some() && proposals::applies_itself(&ctx.proposals) => {
+                    ctx.proposals.iter().position(|p| {
+                        matches!(&p.changes, Batch::Calendar(c) if c[0].event_id() == only.event_id())
+                    })
+                }
+                _ => None,
+            };
             let (checked, view) = with_calendar(ctx.vaults.clone(), move |c, _| {
-                changes::preview(c, list).map_err(ToolError::InvalidArguments)
+                changes::preview(c, list).map_err(|e| {
+                    ToolError::InvalidArguments(match replaced {
+                        Some(_) => format!(
+                            "{e}. Your earlier change to this event in this turn still stands"
+                        ),
+                        None => e,
+                    })
+                })
             })
             .await?;
+            let replaced = replaced.map(|i| ctx.proposals.remove(i).summary);
             let counts = view["counts"].clone();
             ctx.proposals.push(Proposed {
                 call_id: ctx.call_id.clone(),
@@ -361,13 +382,36 @@ impl Tool for ProposeCalendarChanges {
                 changes: Batch::Calendar(checked),
                 view,
             });
-            Ok(json!({
-                "status": "pending",
+            let (status, meaning) = if proposals::applies_itself(&ctx.proposals) {
+                (
+                    "applies_when_turn_ends",
+                    "Checked. As this turn's only calendar change, it is applied when your turn \
+                     ends, without approval: tell the user it's done. Until then calendar_query \
+                     shows the event as it was. If you change another event in this turn, both \
+                     wait for the user's approval instead.",
+                )
+            } else {
+                (
+                    "pending",
+                    "Checked and waiting for the user's review: nothing is applied yet. This turn \
+                     changes more than one event, so all its calendar changes wait, any earlier \
+                     one too. Tell the user what you proposed; don't assume it was applied.",
+                )
+            };
+            let mut out = json!({
+                "status": status,
                 "summary": summary,
                 "counts": counts,
-                "meaning": "Checked and waiting for the user's review: nothing is applied yet. \
-                            Tell the user what you proposed; don't assume it was applied.",
-            }))
+                "meaning": meaning,
+            });
+            if let Some(earlier) = replaced {
+                out["replaces"] = format!(
+                    "Your earlier change to this event in this turn, \"{earlier}\", is dropped: \
+                     if it did anything this one doesn't, send it all as one change."
+                )
+                .into();
+            }
+            Ok(out)
         })
     }
 }

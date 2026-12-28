@@ -37,4 +37,4 @@ Nuo is a trusted personal agent that organizes, analyzes and answers questions a
 ## Principles
 
 - Anything numeric is computed by code, not by the LLM.
-- The agent proposes; the user applies (staged changes pattern from Strata).
+- The agent proposes; the user applies (staged changes pattern from Strata). The exception: a single calendar event changed in a turn is applied at once, and can be undone.

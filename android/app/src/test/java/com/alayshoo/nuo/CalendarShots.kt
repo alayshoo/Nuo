@@ -1020,6 +1020,17 @@ class CalendarShots {
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) {
                         com.alayshoo.nuo.ui.chat.ProposalCard(p) {}
                     }
+                    // A single event, changed without asking: a small chip, its kind of change in words.
+                    androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(horizontal = 16.dp), androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                        p.view.changes.drop(1).forEach { c ->
+                            com.alayshoo.nuo.ui.chat.ProposalChip(
+                                p.copy(
+                                    summary = (c.row.getValue("title") as kotlinx.serialization.json.JsonPrimitive).content, status = com.alayshoo.nuo.server.Proposal.Status.Applied, auto = true,
+                                    view = p.view.copy(changes = listOf(c)),
+                                ),
+                            ) {}
+                        }
+                    }
                     com.alayshoo.nuo.ui.chat.ProposalReview(p, chats, null, onClose = {})
                 }
             }
@@ -1028,6 +1039,9 @@ class CalendarShots {
             dark = theme == "dark"
             advance(1_500)
             save("${theme}_30_proposal")
+        }
+        for (words in listOf("Task added", "Event updated", "Event removed")) {
+            compose.onNodeWithText(words, substring = true).assertExists()
         }
     }
 }

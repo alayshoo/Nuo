@@ -1,6 +1,7 @@
 //! Changes to the calendar that Nuo proposes: checked and shown to the user
-//! as a proposal, applied (all or none) when they approve it, and kept as a
-//! record so they can be undone.
+//! as a proposal, applied (all or none) when they approve it (or without
+//! asking, when a turn changes a single event), and kept as a record so
+//! they can be undone.
 //!
 //! A change is `{"op": "create", "event": {...}}`, `{"op": "update", "id":
 //! 12, "set": {...}}` (only the fields that change) or `{"op": "delete",
@@ -37,6 +38,16 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<i64>,
     },
+}
+
+impl Change {
+    /// The event it changes or removes; none for a new one.
+    pub fn event_id(&self) -> Option<i64> {
+        match self {
+            Change::Create { .. } => None,
+            Change::Update { id, .. } | Change::Delete { id, .. } => Some(*id),
+        }
+    }
 }
 
 /// One event before and after a change applied: what undoing puts back.
