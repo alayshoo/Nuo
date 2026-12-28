@@ -234,11 +234,14 @@ pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger
             })
         },
     )?;
-    let transactions = rows(
+    // Read in the order they are stored and sorted here: by the date index,
+    // SQLite would go back and forth between pages, each decrypted again
+    // once it has left the page cache.
+    let mut transactions = rows(
         conn,
         "SELECT id, product_id, date, amount, description, counterparty, kind, category_id,
                 transfer_group, quantity, fx_rate, record_id
-         FROM transactions ORDER BY date, id",
+         FROM transactions",
         |r| {
             Ok(Transaction {
                 id: r.get(0)?,
@@ -256,6 +259,7 @@ pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger
             })
         },
     )?;
+    transactions.sort_unstable_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
 
     let mut added: HashMap<i64, u64> = HashMap::new();
     for id in products
@@ -266,16 +270,16 @@ pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger
     {
         *added.entry(id).or_default() += 1;
     }
-    let records = rows(
+    // Sorted here too: SQLite would carry the revert data through its sort.
+    let mut records = rows(
         conn,
-        "SELECT id, at, summary, source, chat_id, reverted_at, revert_json
-         FROM records ORDER BY at DESC, id DESC",
+        "SELECT id, at, summary, source, chat_id, reverted_at, revert_json FROM records",
         |r| {
             let id: i64 = r.get(0)?;
-            let revert: Option<String> = r.get(6)?;
+            let revert = r.get_ref(6)?.as_str_or_null()?;
             // Only counts are needed. A row that doesn't parse costs its
             // counts, not the whole ledger.
-            let revert = match revert.map(|j| serde_json::from_str::<RevertCounts>(&j)) {
+            let revert = match revert.map(serde_json::from_str::<RevertCounts>) {
                 Some(Ok(c)) => c,
                 Some(Err(e)) => {
                     tracing::warn!(record = id, error = %e, "record's revert data unreadable");
@@ -296,6 +300,8 @@ pub fn read(conn: &Connection, currencies: &[String]) -> rusqlite::Result<Ledger
             })
         },
     )?;
+
+    records.sort_unstable_by_key(|r| std::cmp::Reverse((r.at, r.id)));
 
     let (goals, commitments) = goals::list_all(conn)?;
     Ok(Ledger {

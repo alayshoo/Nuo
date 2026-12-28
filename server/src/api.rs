@@ -1626,11 +1626,11 @@ async fn start_turn_for(
                         return Ok(None);
                     }
                     let (files, left_out) =
-                        chat::earlier_files(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
+                        chat::earlier_file_ids(c, id, crate::agent::tools::WORKSPACE_MAX_BYTES)?;
                     Ok(Some((
                         chat::history(c, id)?,
                         TurnContext {
-                            workspace: Workspace::seeded(files, left_out),
+                            workspace: Workspace::stored(files, left_out),
                             skills: chat::loaded_skills(c, id)?,
                             file_texts: chat::file_texts(c, id)?,
                             main: chat::is_main(c, id)?,
@@ -3119,12 +3119,18 @@ struct RangeQuery {
     calendars: Option<String>,
 }
 
+#[derive(Serialize)]
+struct CalEvents {
+    events: Vec<crate::calendar::Occurrence>,
+    time_zone: &'static str,
+}
+
 /// Every occurrence between two days (inclusive, in the user's time zone),
 /// repeats expanded, each in its own time zone.
 async fn cal_events(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<RangeQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CalEvents>, ApiError> {
     let q = cal_query(q)?;
     let (from, to) = (cal_day(&q.from)?, cal_day(&q.to)?);
     let only: Vec<i64> = match q.calendars.as_deref().filter(|s| !s.is_empty()) {
@@ -3140,7 +3146,10 @@ async fn cal_events(
         Ok(crate::calendar::occurrences(c, from, to, home, &only)?)
     })
     .await?;
-    Ok(Json(json!({"time_zone": home.name(), "events": events})))
+    Ok(Json(CalEvents {
+        events,
+        time_zone: home.name(),
+    }))
 }
 
 #[derive(Deserialize)]

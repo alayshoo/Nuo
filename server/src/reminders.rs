@@ -70,15 +70,14 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
     };
     let here = now_utc.with_timezone(&home).naive_local();
     // Hidden calendars stay quiet, and aren't read at all.
-    let shown: Vec<i64> = calendar::calendars(cal)?
-        .into_iter()
-        .filter(|c| !c.hidden)
-        .map(|c| c.id)
-        .collect();
+    let shown: Vec<i64> = cal
+        .prepare_cached("SELECT id FROM calendars WHERE hidden = 0")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     if shown.is_empty() {
         return Ok(Vec::new());
     }
-    let occurrences = calendar::occurrences(
+    let occurrences = calendar::occurrences_with_reminders(
         cal,
         here.date() - Duration::days(1),
         here.date() + Duration::days(AHEAD_DAYS),

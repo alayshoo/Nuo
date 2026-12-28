@@ -79,14 +79,11 @@ impl Tool for RunPython {
                     "code is over {MAX_CODE_BYTES} bytes"
                 )));
             }
-            let r = self
-                .sandbox
-                .run(&code, ctx.workspace.files())
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, "python sandbox");
-                    ToolError::Failed("the sandbox could not run the script".into())
-                })?;
+            let files = ctx.workspace.load(ctx.vaults.as_ref()).await?;
+            let r = self.sandbox.run(&code, files).await.map_err(|e| {
+                tracing::error!(error = %e, "python sandbox");
+                ToolError::Failed("the sandbox could not run the script".into())
+            })?;
             tracing::info!(
                 exit_code = r.exit_code,
                 timed_out = r.timed_out,

@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig};
 
 use crate::keys::{KdfParams, KeyError, vault_key};
 use serde::{Deserialize, Serialize};
@@ -428,6 +428,11 @@ fn open_conn(path: &Path, flags: OpenFlags, key: &[u8]) -> Result<Connection, Va
     conn.execute_batch(&key_pragma(key))?;
     // Ask SQLCipher to wipe the memory it frees, key material included.
     conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
+    // Without this, SQLite throws a statement's program away and parses it
+    // again whenever other values are bound to it, so a prepared statement
+    // saves nothing. It does so to plan for the values, from statistics
+    // (ANALYZE) no vault has.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     // Another process (`import-strata` beside the server) may hold the
     // write lock for a moment: wait for it rather than fail.
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -560,6 +565,23 @@ mod tests {
 
     fn key(b: u8) -> [u8; KEY_LEN] {
         [b; KEY_LEN]
+    }
+
+    #[test]
+    fn prepared_statements_are_kept_when_other_values_are_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vaults::new(dir.path());
+        v.unlock(Domain::Finance, &[7; KEY_LEN], true).unwrap();
+        v.with_conn(Domain::Finance, |c| {
+            // A view of five joined tables.
+            let mut s = c.prepare("SELECT * FROM v_transactions WHERE id = ?1")?;
+            for id in 1..=5 {
+                assert!(!s.exists([id])?);
+            }
+            assert_eq!(s.get_status(rusqlite::StatementStatus::RePrepare), 0);
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// `import-strata` opens the finance vault beside a running server: it

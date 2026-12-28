@@ -457,12 +457,12 @@ private fun DayColumn(
     val density = LocalDensity.current
     // A task's capsule is one line tall, a little more with a large font.
     val capsule = with(density) { 16.sp.toDp() } + 6.dp
+    val mine = remember(day, events) { events.filter { !it.allDay && !it.multiDay && it.firstDay == day } }
     // Tasks take as much of the day as their capsule covers, so a card just after one shares the column rather than hide under it.
-    val placed = remember(day, events, hour, capsule) {
+    val placed = remember(mine, hour, capsule) {
         val capsuleMinutes = (capsule / hour * 60).toLong() + 1
         columns(
-            events.filter { !it.allDay && !it.multiDay && it.firstDay == day }
-                .map { if (it.task) it.copy(end = it.start.plusMinutes(maxOf(capsuleMinutes, ChronoUnit.MINUTES.between(it.start, it.end)))) else it },
+            mine.map { if (it.task) it.copy(end = it.start.plusMinutes(maxOf(capsuleMinutes, ChronoUnit.MINUTES.between(it.start, it.end)))) else it },
         )
     }
     BoxWithConstraints(
