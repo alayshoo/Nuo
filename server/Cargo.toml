@@ -22,7 +22,7 @@ pbkdf2 = "0.13.0"
 ring = "0.17.14"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2"] }
 rpassword = "7.5.5"
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "limits"] }
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "functions", "hooks", "limits"] }
 rust_decimal = "1.43.0"
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
