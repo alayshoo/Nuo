@@ -211,6 +211,10 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
+    // Notes: a shell on demo notes for now, kept while the app is open.
+    var notes by remember { mutableStateOf(com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow)) }
+    var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
+    val noteLabels = com.alayshoo.nuo.ui.notes.DemoNotes.labels
     // The calendars and events, from the server (or memory, for a demo); opened on today.
     val calendars = session.calendar
     val calendarList = calendars.calendars
@@ -331,7 +335,7 @@ private fun Shell(
         // Closing also ends any search, so the keyboard goes with the menu.
         if (!open) focus.clearFocus()
         // Opening the chats shows them as they are now; a rename or delete notice is for the time it was open.
-        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
+        if (open && !menuOpen && current != Destination.Finance && current != Destination.Health && current != Destination.Calendar && current != Destination.Notes) { session.chats.refreshList(); session.chats.clearNotice(); session.chats.refreshMemories(); session.chats.refreshSkills(); session.chats.refreshChecks() }
         menuOpen = open
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
@@ -586,6 +590,19 @@ private fun Shell(
                             onRequestShown = onRequestShown,
                         )
                     },
+                    notes = {
+                        com.alayshoo.nuo.ui.notes.NotesTab(
+                            notes = notes,
+                            view = notesView,
+                            onView = { notesView = it },
+                            onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                            onDelete = { n -> notes = notes.filter { it.id != n.id } },
+                            onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                            onOpenMenu = { setMenu(true) },
+                            labels = noteLabels,
+                            now = calendarNow,
+                        )
+                    },
                     health = {
                         HealthTab(
                             state = health.state,
@@ -811,6 +828,15 @@ private fun Shell(
                         notice = calendars.notice,
                         modifier = drawerModifier,
                     )
+                } else if (current == Destination.Notes) {
+                    NotesDrawer(
+                        view = notesView,
+                        onView = { notesView = it; setMenu(false) },
+                        notes = notes,
+                        labels = noteLabels,
+                        onEditLabels = { setMenu(false) },
+                        modifier = drawerModifier,
+                    )
                 } else if (current == Destination.Finance) {
                     FinanceDrawer(
                         records = ledger?.records.orEmpty(),
@@ -872,7 +898,7 @@ private fun Shell(
  * top-start rather than centre, so the page title does not drift.
  */
 @Composable
-private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, notes: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -889,6 +915,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
         when (destination) {
             Destination.Nuo -> chat()
             Destination.Calendar -> calendar()
+            Destination.Notes -> notes()
             Destination.Finance -> finance()
             Destination.Health -> health()
         }
