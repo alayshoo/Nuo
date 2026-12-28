@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -347,7 +348,7 @@ private fun ColourTray(tint: NoteTint?, onTint: (NoteTint?) -> Unit) {
                     .background(fill)
                     .then(if (t == null) Modifier.border(1.dp, colors.outlineVariant, CircleShape) else Modifier)
                     .clickable(role = Role.RadioButton) { onTint(t) }
-                    .semantics { contentDescription = t?.label ?: "No colour" },
+                    .semantics { contentDescription = t?.label ?: "No colour"; selected = on },
             )
         }
     }

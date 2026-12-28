@@ -179,13 +179,15 @@ fun NotesTab(
             last?.let { note ->
                 // Keeps what's on the page and closes it, however it's left.
                 fun keep(closed: Note) {
+                    // Once only: a second Back as it fades out would keep a new note twice.
+                    if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
                     val edited = closed.copy(events = note.events)
                     val isNew = edited.id < 0
                     when {
                         isNew && edited.isBlank -> {}
                         isNew -> onSave(edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now))
-                        edited != note -> onSave(edited.copy(edited = now))
+                        edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
                     }
                     openId = null; draft = null; onPage.value = null
                 }
@@ -206,7 +208,7 @@ fun NotesTab(
                     },
                     onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
                     onClose = ::keep,
-                    onDelete = { if (it.id >= 0) onDelete(it); openId = null; draft = null; onPage.value = null },
+                    onDelete = { if ((openId != null || draft != null) && it.id >= 0) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
             }
         }

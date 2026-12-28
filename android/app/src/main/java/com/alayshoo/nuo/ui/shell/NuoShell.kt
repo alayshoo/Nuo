@@ -248,6 +248,7 @@ private fun Shell(
         val added = (n.events - was.toSet()).map(calendars::linkKey)
         return n.copy(events = (old.events.filter { calendars.settled(it) !in gone } + added).distinctBy(calendars::settled))
     }
+    val notesShown = remember(notes, shownEvents) { notes.map(::linkedShown) }
     fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
         val kept = linkedKept(n)
         notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) kept else it } else notes + kept
@@ -631,7 +632,7 @@ private fun Shell(
                     },
                     notes = {
                         com.alayshoo.nuo.ui.notes.NotesTab(
-                            notes = notes.map(::linkedShown),
+                            notes = notesShown,
                             view = notesView,
                             onView = { notesView = it },
                             onSave = ::keepNote,
@@ -778,7 +779,7 @@ private fun Shell(
                     last?.let { from ->
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
-                            notes = notes.map(::linkedShown),
+                            notes = notesShown,
                             onNotes = { list -> notes = list.map(::linkedKept) },
                             events = shownEvents,
                             calendars = calendarList,
@@ -792,6 +793,7 @@ private fun Shell(
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
                             onBack = { linking = null },
                             active = linking != null,
+                            onMonth = { calendars.near(it.atDay(15)) },
                         )
                     }
                 }

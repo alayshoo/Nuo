@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,8 @@ fun LinkPageFor(
     onBack: () -> Unit,
     /** False while it fades out: Back then belongs to what's under it. */
     active: Boolean = true,
+    /** The month on the wheel, for the calendar to fetch what's in it. */
+    onMonth: (YearMonth) -> Unit = {},
 ) {
     fun change(id: Long, f: (Note) -> Note) = onNotes(notes.map { if (it.id == id) f(it) else it })
     when (from) {
@@ -48,6 +51,8 @@ fun LinkPageFor(
             val note = notes.firstOrNull { it.id == from.id } ?: return
             val subject = note.title.ifBlank { note.body.lineSequence().firstOrNull { it.isNotBlank() } ?: note.items.firstOrNull()?.text ?: "Note" }
             var month by remember { mutableStateOf(YearMonth.from(today)) }
+            // The calendar only holds a few months around where it was looked at: the wheel's month is fetched.
+            LaunchedEffect(month) { onMonth(month) }
             // The form for a new event or task: when it starts, while it's open.
             var draft by remember { mutableStateOf<LocalDateTime?>(null) }
             val months = remember(today, events) { monthsAround(today, events) }
@@ -94,7 +99,8 @@ fun LinkPageFor(
                 kinds = listOf(LinkKind.Notes),
                 onBack = onBack,
                 newLabel = { "New note" },
-                onNew = {
+                onNew = new@{
+                    if (!active) return@new
                     val id = (notes.maxOfOrNull { it.id } ?: 0) + 1
                     onNotes(notes + Note(id, title = e.title, events = listOf(e.id), edited = now))
                     onOpenNote(id)
