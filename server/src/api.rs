@@ -313,13 +313,14 @@ pub fn router(state: AppState) -> Router {
     Router::new().merge(open).merge(protected).with_state(state)
 }
 
+/// The token a request came with.
+fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let token = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    match token {
+    match bearer(req.headers()) {
         Some(t) if state.auth.verify(t) => next.run(req).await,
         _ => ApiError::Unauthorized.into_response(),
     }
@@ -454,6 +455,7 @@ async fn pair(
         return Err(ApiError::TooManyAttempts((next - now).as_secs() + 1));
     }
     let vaults = state.vaults.clone();
+    let forget_key = key.clone();
     let checked = tokio::task::spawn_blocking(move || {
         vaults.verify(Secret::MasterKey(&key))?;
         // The phone being cut off gets no more pushes either. Before the new
@@ -484,6 +486,16 @@ async fn pair(
         tracing::error!(error = %e, "pairing");
         ApiError::Internal
     })?;
+    // Again, for a registration that got in before the old token stopped
+    // working; any later one is refused (see `register_device`).
+    let vaults = state.vaults.clone();
+    let again = tokio::task::spawn_blocking(move || {
+        vaults.with_master_key(Domain::Chat, &forget_key, crate::push::forget_all)
+    })
+    .await;
+    if !matches!(again, Ok(Ok(_))) {
+        tracing::error!("the old phone's pushes may not have been stopped: pair again");
+    }
     tracing::info!("phone paired; the previous device is revoked");
     Ok(Json(Paired {
         device_token: token.to_string(),
@@ -2480,13 +2492,21 @@ struct Device {
 /// (from the last hour, not yet on every phone) go to it at once.
 async fn register_device(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<Device>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
     let now = chrono::Utc::now().timestamp_millis();
-    chat_db(&state, move |c| Ok(crate::push::register(c, &token, now)))
-        .await?
-        .map_err(|why| ApiError::InvalidDevice(why.into()))?;
+    // Checked again with the vault held: another phone may have been paired
+    // while this waited for it, and forgotten this one's pushes.
+    let auth = state.auth.clone();
+    let paired = move || bearer(&headers).is_some_and(|t| auth.verify(t));
+    chat_db(&state, move |c| {
+        Ok(paired().then(|| crate::push::register(c, &token, now)))
+    })
+    .await?
+    .ok_or(ApiError::Unauthorized)?
+    .map_err(|why| ApiError::InvalidDevice(why.into()))?;
     let (push, vaults) = (state.push.clone(), state.vaults.clone());
     tokio::spawn(async move { push.flush(&vaults).await });
     Ok(StatusCode::NO_CONTENT)

@@ -7,15 +7,18 @@
 //! database), then `sqlite3_stmt_readonly` on the prepared statement as a
 //! second lock. A progress handler stops a query that runs too long, and
 //! length limits stop one that builds huge strings, blobs or patterns. All are
-//! set for the query only and cleared before the connection goes back.
+//! set for the query only and cleared before the connection goes back (but
+//! for `trim(X, Y)`, which stays replaced: see [`TRIMS`]).
 
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use rusqlite::{
     Connection,
+    functions::{Context, FunctionFlags},
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
     types::ValueRef,
@@ -28,7 +31,8 @@ use serde_json::Value;
 pub struct Limits {
     pub timeout: Duration,
     pub max_rows: usize,
-    /// Longest string or blob a query may build, in bytes.
+    /// Longest string or blob a query may read or build, in bytes. The cost of a
+    /// single step (a search, a JSON merge) can grow with its square.
     pub max_value_bytes: i32,
     /// Most bytes a whole result may take: its text and blobs, and each value itself.
     pub max_total_bytes: usize,
@@ -39,7 +43,7 @@ impl Default for Limits {
         Self {
             timeout: Duration::from_secs(5),
             max_rows: 100_000,
-            max_value_bytes: 1_000_000,
+            max_value_bytes: 250_000,
             max_total_bytes: 50_000_000,
         }
     }
@@ -75,8 +79,56 @@ const CLOCK_STEPS: i32 = 10;
 /// long string is a single step that takes minutes.
 const MAX_PATTERN_BYTES: i32 = 1_000;
 
+/// SQLite's own `trim(X, Y)` compares every character of X with every one of
+/// Y, all in one step: minutes for two long strings. These take their place,
+/// and cost the sum of the two instead.
+const TRIMS: [(&str, bool, bool); 3] = [
+    ("trim", true, true),
+    ("ltrim", true, false),
+    ("rtrim", false, true),
+];
+
+fn trim(ctx: &Context<'_>, left: bool, right: bool) -> rusqlite::Result<Option<String>> {
+    let text = |i: usize| match ctx.get_raw(i) {
+        ValueRef::Null => Ok(None),
+        ValueRef::Integer(n) => Ok(Some(n.to_string())),
+        ValueRef::Text(b) => Ok(Some(String::from_utf8_lossy(b).into_owned())),
+        ValueRef::Real(_) | ValueRef::Blob(_) => Err(rusqlite::Error::UserFunctionError(
+            "trim(X, Y) takes text: CAST it AS TEXT first".into(),
+        )),
+    };
+    let (Some(s), Some(set)) = (text(0)?, text(1)?) else {
+        return Ok(None);
+    };
+    let set: HashSet<char> = set.chars().collect();
+    let mut s = s.as_str();
+    if left {
+        s = s.trim_start_matches(|c| set.contains(&c));
+    }
+    if right {
+        s = s.trim_end_matches(|c| set.contains(&c));
+    }
+    Ok(Some(s.to_owned()))
+}
+
+/// Puts [`TRIMS`] on a connection, for good: SQLite doesn't go back to its own
+/// once they are removed. Only when they aren't there yet, as adding them makes
+/// every kept statement be prepared again.
+fn replace_trims(conn: &Connection) -> rusqlite::Result<()> {
+    // SQLite's own trims a number; these refuse to.
+    let own = conn.query_row("SELECT trim(0.5, '')", [], |_| Ok(()));
+    if own.is_err() {
+        return Ok(());
+    }
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    TRIMS.iter().try_for_each(|&(name, left, right)| {
+        conn.create_scalar_function(name, 2, flags, move |ctx| trim(ctx, left, right))
+    })
+}
+
 /// Run `sql` and return every row, or an error saying why not.
 pub fn query(conn: &mut Connection, sql: &str, limits: Limits) -> Result<Rows, QueryError> {
+    replace_trims(conn).map_err(sql_error)?;
     let refused: Arc<Mutex<Option<String>>> = Arc::default();
     {
         let refused = refused.clone();
@@ -202,7 +254,11 @@ fn allowed(ctx: &AuthContext<'_>) -> Result<(), String> {
         },
         AuthAction::Function { function_name } => {
             let f = function_name.to_ascii_lowercase();
-            if f == "load_extension" || f.starts_with("sqlcipher") || f.starts_with("sqlite_") {
+            // `unhex(X, Y)` costs X times Y in one step, as `trim` did, and isn't worth replacing.
+            if matches!(f.as_str(), "load_extension" | "unhex")
+                || f.starts_with("sqlcipher")
+                || f.starts_with("sqlite_")
+            {
                 Err(format!("function {function_name}"))
             } else {
                 Ok(())
@@ -325,14 +381,26 @@ mod tests {
         // Few steps, each one searching a long string: the clock has to be
         // looked at between them, not every so many thousand steps.
         let mut c = db();
-        for sql in [
+        let trims = ["trim", "ltrim", "rtrim"].map(|f| {
+            format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+                 SELECT sum(length({f}(replace(hex(zeroblob(100000 + i % 2)), '0', 'a'),
+                                       replace(hex(zeroblob(40000)), '0', 'b') || 'a'))) FROM n"
+            )
+        });
+        let objects =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000),
+                 o(j) AS (SELECT json_group_object('k' || i, i) FROM n)
+             SELECT length(json_patch(j, replace(j, 'k', 'q'))) FROM o, n";
+        for sql in trims.iter().map(String::as_str).chain([
+            objects,
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
              SELECT sum(instr(replace(hex(zeroblob(50000 + i % 2)), '0', 'a'),
                               replace(hex(zeroblob(25000)), '0', 'a') || 'b')) FROM n",
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
              SELECT sum(replace(hex(zeroblob(50000 + i % 2)), '0', 'a')
                         LIKE '%' || replace(hex(zeroblob(10000)), '0', 'a') || 'b') FROM n",
-        ] {
+        ]) {
             let started = Instant::now();
             let limits = Limits {
                 timeout: Duration::from_millis(100),
@@ -341,6 +409,43 @@ mod tests {
             assert!(query(&mut c, sql, limits).is_err(), "{sql}");
             assert!(started.elapsed() < Duration::from_secs(5), "{sql}");
         }
+    }
+
+    #[test]
+    fn trimming_is_as_sqlite_does_it() {
+        let (mut c, plain) = (db(), db());
+        for args in [
+            "'xxhixx', 'x'",
+            "'  hi ', ' '",
+            "'abcba', 'ab'",
+            "'éèaé', 'éè'",
+            "'aaa', 'a'",
+            "'aaa', ''",
+            "'', 'a'",
+            "NULL, 'a'",
+            "'a', NULL",
+            "1001, 1",
+        ] {
+            for f in ["trim", "ltrim", "rtrim"] {
+                let sql = format!("SELECT {f}({args}), typeof({f}({args})), {f}('  a ')");
+                let theirs: (Option<String>, String, String) = plain
+                    .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap();
+                let ours = q(&mut c, &sql).unwrap().rows.remove(0);
+                let theirs = [
+                    theirs.0.map_or(Value::Null, Value::from),
+                    theirs.1.into(),
+                    theirs.2.into(),
+                ];
+                assert_eq!(ours, theirs, "{sql}");
+            }
+        }
+        assert!(q(&mut c, "SELECT trim(1.5, '5')").is_err());
+        // There for whatever else uses the connection too.
+        let after: String = c
+            .query_row("SELECT rtrim('1.50', '0')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after, "1.5");
     }
 
     #[test]
@@ -357,6 +462,7 @@ mod tests {
             "ATTACH 'x.db' AS x",
             "BEGIN",
             "SELECT load_extension('x')",
+            "SELECT unhex('00', 'x')",
             "SELECT sqlcipher_export('x')",
         ] {
             let e = q(&mut c, sql).unwrap_err();

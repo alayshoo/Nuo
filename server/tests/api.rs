@@ -1675,7 +1675,6 @@ async fn the_phone_sets_up_the_server_and_is_paired() {
     );
 }
 
-/// A new phone pairs with the master key; wrong keys slow down guessing.
 #[tokio::test]
 async fn pairing_a_phone_stops_pushes_to_the_old_one() {
     use nuo_server::{push, vault::Domain};
@@ -1716,6 +1715,7 @@ async fn pairing_a_phone_stops_pushes_to_the_old_one() {
     }
 }
 
+/// A new phone pairs with the master key; wrong keys slow down guessing.
 #[tokio::test]
 async fn a_phone_pairs_with_the_master_key() {
     let h = harness(true);

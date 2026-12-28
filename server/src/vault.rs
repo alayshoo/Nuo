@@ -621,9 +621,6 @@ mod tests {
         .unwrap();
     }
 
-    /// `import-strata` opens the finance vault beside a running server: it
-    /// must not migrate it, so a schema version other than this binary's
-    /// is refused, and a wrong passphrase is the usual error.
     #[test]
     fn a_panic_leaves_the_vault_usable_and_lockable() {
         let dir = tempfile::tempdir().unwrap();
@@ -649,6 +646,9 @@ mod tests {
         assert_eq!(v.state(Domain::Finance), VaultState::Locked);
     }
 
+    /// `import-strata` opens the finance vault beside a running server: it
+    /// must not migrate it, so a schema version other than this binary's
+    /// is refused, and a wrong passphrase is the usual error.
     #[test]
     fn opening_beside_the_server_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
