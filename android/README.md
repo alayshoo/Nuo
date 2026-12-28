@@ -67,6 +67,14 @@ builds cannot update the installed app.
 | `app/src/main/res/font/` | Poppins ExtraBold, Figtree, Crimson Pro (SIL OFL, licences in `assets/licenses/`) |
 | `app/src/androidTest/` | Frame-by-frame captures for design review (shell and chat) |
 
+## The calendar offline
+
+The phone keeps the calendar itself, from five years back to five ahead (`OfflineCalendar`), and works from that copy: it shows events, works out repeats and takes changes with or without the server. Changes to events, tasks and calendars are saved on the phone first, then sent in order when the server can be reached: at once, on a new network, when the app comes back, or by itself every so often while it's open and unlocked. A change sends only the fields it touched, so one made on the server meanwhile stays unless it's to the same field, where the last to arrive wins. A change the server won't have, such as one to an event deleted there, is named on the screen and dropped.
+
+Adding a link or a country's holidays, refreshing a link and importing an `.ics` file still need the server, as do reminders, which it pushes. A server from before `/v1/calendar/copy` is used directly, as before.
+
+`CalendarContents` and `Recurrence` do what `server/src/calendar` does, and both are tested against `server/tests/fixtures/calendar.json`. After changing it, or how repeats work, write it again with `NUO_WRITE_FIXTURE=1 cargo test --lib the_phones_fixture`.
+
 ## As a calendar app
 
 Android offers Nuo wherever it offers calendars (`CalendarIntentActivity`):

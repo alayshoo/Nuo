@@ -91,6 +91,9 @@ class Session(
     private val cache: LedgerCache = MemoryLedgerCache(),
     /** The same for the calendar, so its tab opens on the days around today. */
     private val calendarFile: SealedFile = MemorySealedFile(),
+    /** The calendar itself, years of it, and the changes made here that the server doesn't have yet (see [OfflineCalendar]). */
+    private val calendarCopyFile: SealedFile = MemorySealedFile(),
+    private val calendarChangesFile: SealedFile = MemorySealedFile(),
     /** And for the last messages of the main chat and the latest side chats. */
     chatFile: SealedFile = MemorySealedFile(),
     /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
@@ -261,6 +264,11 @@ class Session(
 
     private var loadedAt = 0L
 
+    /** The phone is on a network again, or on Tailscale. */
+    fun reconnected() {
+        if (phase == Phase.Ready && !demoMode) calendar.reconnected()
+    }
+
     /** Fetches the ledger again. */
     fun refresh() {
         if (phase != Phase.Ready || demoMode) return
@@ -337,7 +345,7 @@ class Session(
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
         // The ledger, calendar and chats kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
-        scope.launch(cacheWriter) { runCatching { calendarFile.clear() } }
+        for (file in listOf(calendarFile, calendarCopyFile, calendarChangesFile)) scope.launch(cacheWriter) { runCatching { file.clear() } }
         chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
@@ -876,6 +884,37 @@ class Session(
         }
     }
 
+    private val calendarFiles = object : CalendarFiles {
+        override suspend fun copy() = read(calendarCopyFile, OfflineCalendarSeal.copy, CalendarCopy::parse)
+        override suspend fun changes() = read(calendarChangesFile, OfflineCalendarSeal.changes, CalendarChanges::parse)
+        override suspend fun keepCopy(copy: CalendarCopy) = write(calendarCopyFile, OfflineCalendarSeal.copy) { copy.json() }
+        override suspend fun keepChanges(changes: CalendarChanges) = write(calendarChangesFile, OfflineCalendarSeal.changes) { changes.json() }
+
+        private suspend fun <T> read(file: SealedFile, seal: Seal, parse: (JsonObject) -> T): T? {
+            val key = masterKey?.copyOf() ?: throw SignedOut()
+            // In turn with the writes: after a quick lock and unlock, one may still be on its way.
+            return withContext(cacheWriter) {
+                try {
+                    runCatching { file.read()?.let { seal.open(key, it) }?.let { parse(kotlinx.serialization.json.Json.parseToJsonElement(it.decodeToString()) as JsonObject) } }.getOrNull()
+                } finally {
+                    key.fill(0)
+                }
+            }
+        }
+
+        /** Written even if the app locks meanwhile: a change made just before is not to be lost. Forgetting the server clears after it. */
+        private suspend fun write(file: SealedFile, seal: Seal, json: () -> JsonObject) {
+            val key = masterKey?.copyOf() ?: throw SignedOut()
+            withContext(cacheWriter + kotlinx.coroutines.NonCancellable) {
+                try {
+                    file.write(seal.seal(key, json().toString().toByteArray()))
+                } finally {
+                    key.fill(0)
+                }
+            }
+        }
+    }
+
     /** Changes the calendar kept on the phone, and with it what the widget shows. */
     private fun rewriteCalendar(change: (CalendarSnapshot) -> CalendarSnapshot) {
         val key = masterKey?.copyOf() ?: return
@@ -1100,9 +1139,13 @@ class Session(
 
     /** The Calendar tab's calendars and events, from the server's calendar vault. */
     var calendar: CalendarStore = CalendarStore(
-        object : ServerCalendarBackend() {
-            override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
-        },
+        OfflineCalendar(
+            object : ServerCalendarBackend() {
+                override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
+            },
+            calendarFiles,
+            home = { java.time.ZoneId.of(phoneZone()) },
+        ),
         scope,
         { describe(it) },
         calendarKeeper,

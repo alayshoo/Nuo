@@ -4317,6 +4317,65 @@ async fn notifications_are_pushed_to_the_phone_through_firebase() {
     assert_eq!(all["notifications"].as_array().unwrap().len(), 3);
 }
 
+/// What the phone works from while the server is away, and sending what was
+/// done meanwhile twice, as when an answer gets lost.
+#[tokio::test]
+async fn the_phones_copy_of_the_calendar_and_changes_sent_twice() {
+    let h = harness(true);
+    h.unlock().await;
+    let make = "/v1/calendar/calendars?key=0b6cb1c2-calendar";
+    let trips = json!({"name": "Trips", "tint": "sky"});
+    let (status, cal) = h.authed("POST", make, Some(trips.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{cal}");
+    let (_, again) = h.authed("POST", make, Some(trips)).await;
+    assert_eq!(again["id"], cal["id"]);
+
+    let add = "/v1/calendar/events?key=0b6cb1c2-event";
+    let gym = json!({"calendar": cal["id"], "title": "Gym", "start": "2026-12-15T07:30", "rule": {"freq": "weekly"}});
+    let (status, event) = h.authed("POST", add, Some(gym.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{event}");
+    let (_, again) = h.authed("POST", add, Some(gym.clone())).await;
+    assert_eq!(again["id"], event["id"]);
+    // Without a key each is an event of its own; a key that isn't one is refused.
+    let (_, other) = h
+        .authed("POST", "/v1/calendar/events", Some(gym.clone()))
+        .await;
+    assert_ne!(other["id"], event["id"]);
+    let (status, _) = h
+        .authed("POST", "/v1/calendar/events?key=a%20b", Some(gym))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let old = json!({"calendar": cal["id"], "title": "Long ago", "start": "2001-01-01T10:00"});
+    h.authed("POST", "/v1/calendar/events", Some(old)).await;
+
+    let range = "/v1/calendar/copy?from=2021-12-28&to=2031-12-28";
+    let (status, copy) = h.authed("GET", range, None).await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    let titles: Vec<_> = copy["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    // Once each, however often they repeat, and none from before.
+    assert_eq!(titles, ["Gym", "Gym"]);
+    assert_eq!(copy["events"][0]["rule"]["freq"], "weekly");
+    assert_eq!(copy["calendars"].as_array().unwrap().len(), 2);
+
+    let have = format!("{range}&have={}", copy["version"].as_str().unwrap());
+    let (_, same) = h.authed("GET", &have, None).await;
+    assert!(same["events"].is_null());
+    assert_eq!(same["version"], copy["version"]);
+    h.authed(
+        "PATCH",
+        &format!("/v1/calendar/events/{}", event["id"]),
+        Some(json!({"title": "Gym, legs"})),
+    )
+    .await;
+    let (_, new) = h.authed("GET", &have, None).await;
+    assert_eq!(new["events"][0]["title"], "Gym, legs");
+}
+
 #[tokio::test]
 async fn calendar_reminders_are_pushed_in_their_own_channel() {
     let (base, log) = fake_firebase().await;

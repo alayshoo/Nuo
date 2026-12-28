@@ -277,6 +277,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/calendar/events/{id}",
             axum::routing::patch(cal_event_change).delete(cal_event_delete),
         )
+        .route("/v1/calendar/copy", get(cal_copy))
         .route("/v1/calendar/records/{id}/revert", post(cal_revert))
         .route(
             "/v1/health/upload",
@@ -2915,14 +2916,40 @@ async fn cal_list(
         .map(Json)
 }
 
+/// The app's own name for what it makes: sent again with the same one, as
+/// when the first answer got lost, nothing is made twice.
+#[derive(Deserialize)]
+struct KeyQuery {
+    #[serde(default)]
+    key: Option<String>,
+}
+
+fn cal_query<T>(
+    q: Result<axum::extract::Query<T>, axum::extract::rejection::QueryRejection>,
+) -> Result<T, ApiError> {
+    q.map(|axum::extract::Query(q)| q)
+        .map_err(|e| ApiError::InvalidCalendar(e.body_text()))
+}
+
+fn cal_day(s: &str) -> Result<chrono::NaiveDate, ApiError> {
+    crate::calendar::parse_day(s)
+        .ok_or_else(|| ApiError::InvalidCalendar(format!("{s:?}: YYYY-MM-DD")))
+}
+
 async fn cal_create(
     State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
     body: Result<Json<crate::calendar::NewCalendar>, JsonRejection>,
 ) -> Result<Json<crate::calendar::Calendar>, ApiError> {
-    let n = cal_body(body)?;
+    let (key, n) = (cal_query(q)?.key, cal_body(body)?);
     let now = chrono::Utc::now().timestamp_millis();
     calendar_db(&state, move |c| {
-        Ok(crate::calendar::create_calendar(c, n, now)?)
+        Ok(crate::calendar::create_calendar_once(
+            c,
+            n,
+            key.as_deref(),
+            now,
+        )?)
     })
     .await
     .map(Json)
@@ -3138,12 +3165,8 @@ async fn cal_events(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<RangeQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<CalEvents>, ApiError> {
-    let axum::extract::Query(q) = q.map_err(|e| ApiError::InvalidCalendar(e.body_text()))?;
-    let day = |s: &str| {
-        crate::calendar::parse_day(s)
-            .ok_or_else(|| ApiError::InvalidCalendar(format!("{s:?}: YYYY-MM-DD")))
-    };
-    let (from, to) = (day(&q.from)?, day(&q.to)?);
+    let q = cal_query(q)?;
+    let (from, to) = (cal_day(&q.from)?, cal_day(&q.to)?);
     let only: Vec<i64> = match q.calendars.as_deref().filter(|s| !s.is_empty()) {
         Some(s) => s
             .split(',')
@@ -3163,14 +3186,59 @@ async fn cal_events(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyQuery {
+    from: String,
+    to: String,
+    /// The `version` the phone has.
+    #[serde(default)]
+    have: Option<String>,
+}
+
+/// The calendars, and the events themselves between two days, for the phone
+/// to keep and work from without the server. The events are null when they
+/// are still the ones it has.
+async fn cal_copy(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<CopyQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use sha2::{Digest, Sha256};
+    let q = cal_query(q)?;
+    let (from, to) = (cal_day(&q.from)?, cal_day(&q.to)?);
+    let (calendars, events) = calendar_db(&state, move |c| {
+        // Read together, so no event is in a calendar the phone doesn't get.
+        let tx = c.unchecked_transaction().map_err(ApiError::from)?;
+        Ok((
+            crate::calendar::calendars(&tx)?,
+            crate::calendar::copy(&tx, from, to)?,
+        ))
+    })
+    .await?;
+    let text = serde_json::to_vec(&events).expect("serializable");
+    let version = hex::encode(&Sha256::digest(&text)[..16]);
+    let same = q.have.as_deref() == Some(version.as_str());
+    Ok(Json(json!({
+        "version": version,
+        "calendars": calendars,
+        "events": if same { None } else { Some(events) },
+    })))
+}
+
 async fn cal_event_create(
     State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
     body: Result<Json<crate::calendar::EventInput>, JsonRejection>,
 ) -> Result<Json<crate::calendar::Event>, ApiError> {
-    let i = cal_body(body)?;
+    let (key, i) = (cal_query(q)?.key, cal_body(body)?);
     let now = chrono::Utc::now().timestamp_millis();
     calendar_db(&state, move |c| {
-        Ok(crate::calendar::create_event(c, i, now)?)
+        Ok(crate::calendar::create_event_once(
+            c,
+            i,
+            key.as_deref(),
+            now,
+        )?)
     })
     .await
     .map(Json)

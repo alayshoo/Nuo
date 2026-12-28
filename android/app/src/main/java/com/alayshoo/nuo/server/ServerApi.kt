@@ -569,8 +569,9 @@ class ServerApi(address: String, var token: String? = null) {
 
     suspend fun calendars(): List<com.alayshoo.nuo.ui.calendar.Cal> = CalendarJson.calendars(request("GET", "/v1/calendar/calendars"))
 
-    suspend fun createCalendar(name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(request("POST", "/v1/calendar/calendars", buildJsonObject { put("name", name); put("tint", tint) }).jsonObject)
+    /** Sent again with the same [key], it isn't made twice. */
+    suspend fun createCalendar(name: String, tint: String, key: String? = null): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(request("POST", "/v1/calendar/calendars" + keyed(key), buildJsonObject { put("name", name); put("tint", tint) }).jsonObject)
 
     /** Changes a calendar's name, colour or whether it's shown; a null field stays as it is. */
     suspend fun changeCalendar(id: Long, name: String? = null, tint: String? = null, hidden: Boolean? = null): com.alayshoo.nuo.ui.calendar.Cal =
@@ -581,7 +582,7 @@ class ServerApi(address: String, var token: String? = null) {
         )
 
     suspend fun deleteCalendar(id: Long) {
-        request("DELETE", "/v1/calendar/calendars/$id")
+        done(request("DELETE", "/v1/calendar/calendars/$id"))
     }
 
     /** Fetches a link's calendar now; a failed fetch is on the calendar it sends back. */
@@ -616,14 +617,35 @@ class ServerApi(address: String, var token: String? = null) {
         return o.strOrNull("time_zone") to (o["events"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     }
 
-    suspend fun createEvent(body: JsonObject): Long = request("POST", "/v1/calendar/events", body).jsonObject.long("id")
+    /**
+     * The calendars, and the events themselves from [from] to [to], repeats
+     * not worked out: their version, the calendars, and the events, null when
+     * they are still those of version [have].
+     */
+    suspend fun calendarCopy(from: java.time.LocalDate, to: java.time.LocalDate, have: String?): Triple<String, List<com.alayshoo.nuo.ui.calendar.Cal>, List<KeptEvent>?> {
+        val o = request("GET", "/v1/calendar/copy?from=$from&to=$to" + have?.let { "&have=$it" }.orEmpty()).jsonObject
+        return withContext(Dispatchers.Default) {
+            Triple(o.str("version"), CalendarJson.calendars(o.getValue("calendars")), (o["events"] as? JsonArray)?.let(CalendarCopy::events))
+        }
+    }
+
+    /** Sent again with the same [key], it isn't made twice. */
+    suspend fun createEvent(body: JsonObject, key: String? = null): Long = request("POST", "/v1/calendar/events" + keyed(key), body).jsonObject.long("id")
 
     suspend fun changeEvent(id: Long, patch: JsonObject) {
-        request("PATCH", "/v1/calendar/events/$id", patch)
+        // The event comes back: anything else, such as a hotel's sign-in page, isn't the server.
+        request("PATCH", "/v1/calendar/events/$id", patch).jsonObject.long("id")
     }
 
     suspend fun deleteEvent(id: Long) {
-        request("DELETE", "/v1/calendar/events/$id")
+        done(request("DELETE", "/v1/calendar/events/$id"))
+    }
+
+    private fun keyed(key: String?) = key?.let { "?key=$it" }.orEmpty()
+
+    /** A deletion answers with nothing: a page of something is from somewhere else, and nothing was deleted. */
+    private fun done(answer: JsonElement) {
+        if ((answer as? JsonPrimitive)?.content?.isBlank() != true) throw Unreachable(IOException("that wasn't the Nuo server"))
     }
 
     suspend fun revertCalendarRecord(id: Long) {
