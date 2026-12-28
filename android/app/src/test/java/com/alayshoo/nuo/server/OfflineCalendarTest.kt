@@ -61,6 +61,9 @@ class OfflineCalendarTest {
     /** A server in memory that can go away, or lose an answer after doing what was asked. */
     private class Server : CalendarServer, CalendarBackend by MemoryCalendarBackend() {
         @Volatile var away = false
+        /** Refreshing a link takes until this is done. */
+        val refreshed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        override suspend fun refreshCalendar(id: Long): Cal { asked += "refresh"; refreshed.await(); return now.calendars.first { it.id == id } }
         /** Do the next thing asked, but never say so. */
         @Volatile var loseNext = false
         @Volatile var now = CalendarContents(listOf(Cal(1, "Personal", EventTint.Pink), Cal(2, "Proton", EventTint.Sky, Cal.Kind.Link)), emptyList())
@@ -280,6 +283,68 @@ class OfflineCalendarTest {
             assertTrue(store.unsaved!!, store.unsaved!!.contains("“Dentist, Ana”: That isn't on the server any more.") && !store.unsaved!!.contains("Gym"))
             assertEquals(0, store.waiting)
         }
+    }
+
+    @Test
+    fun aRefusedChangeIsToldUntilItsRead() {
+        val dentist = server.add("Dentist", "2027-03-01T09:00", "2027-03-01T10:00")
+        phone {
+            server.away = true
+            val d = event("Dentist")
+            act { save(d.copy(title = "Dentist, Ana"), d) }
+            server.apply(CalendarChange.Op.DeleteEvent, dentist)
+            back()
+            assertTrue(store.unsaved!!.contains("Dentist, Ana"))
+            // Closed before it's been read.
+            server.away = true
+            start()
+            assertTrue(store.unsaved!!.contains("Dentist, Ana"))
+            on { store.clearUnsaved() }
+            start()
+            assertNull(store.unsaved)
+        }
+    }
+
+    @Test
+    fun aChangeIsKeptWhileALinkIsBeingRefreshed() = phone {
+        on { store.refresh(2) {} }
+        repeat(100) { if ("refresh" !in server.asked) delay(10) }
+        assertTrue("refresh" in server.asked)
+        server.away = true
+        on { store.save(event("Lunch", 13)) }
+        repeat(100) { if (files.changes?.contains("Lunch") != true) delay(10) }
+        assertTrue(files.changes!!.contains("Lunch"))
+        settle()
+        // Shown as the event it is, so changing it doesn't make another.
+        val lunch = event("Lunch")
+        act { save(lunch.copy(title = "Brunch"), lunch) }
+        assertEquals(listOf("Brunch"), titles())
+        server.away = false
+        server.refreshed.complete(Unit)
+        back()
+        assertEquals(listOf("Brunch"), server.now.events.map { it.json.str("title") })
+    }
+
+    /** The form comes back after the app was closed, on what the event was called before the server named it. */
+    @Test
+    fun aFormFromBeforeTheServersIdChangesTheSameEvent() = phone {
+        server.away = true
+        act { save(event("Lunch", 13)) }
+        act { save(event("Gym", 7).copy(repeat = Repeat.Weekly)) }
+        val lunch = event("Lunch")
+        val gym = event("Gym")
+        back()
+        start()
+        act { save(lunch.copy(title = "Brunch"), lunch) }
+        act { save(gym.copy(title = "Yoga"), gym) }
+        assertEquals(listOf("Brunch", "Yoga"), server.now.events.map { it.json.str("title") })
+    }
+
+    @Test
+    fun longerThanTheServerTakesIsSaidAtOnce() = phone {
+        act { save(event("Year out", 13).let { it.copy(end = it.end.plusDays(400)) }) }
+        assertTrue(store.unsaved!!.startsWith("That's too long"))
+        assertEquals(0, server.now.events.size)
     }
 
     @Test

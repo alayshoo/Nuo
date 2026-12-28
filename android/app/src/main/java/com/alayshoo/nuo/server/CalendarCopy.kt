@@ -4,7 +4,6 @@ import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.EventTint
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -82,7 +81,8 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
             when {
                 e.id == was.id -> after
                 e.seriesId != was.id -> e
-                else -> e.with("calendar" to JsonPrimitive(after.calendar), "recurrence_id" to (e.slot?.let { JsonPrimitive(shifted(it)) } ?: JsonNull))
+                !moves || e.slot == null -> e.with("calendar" to JsonPrimitive(after.calendar))
+                else -> e.with("calendar" to JsonPrimitive(after.calendar), "recurrence_id" to JsonPrimitive(shifted(e.slot)))
             }
         }
         if (was.calendar == after.calendar || was.seriesId != null) return CalendarContents(calendars, all)

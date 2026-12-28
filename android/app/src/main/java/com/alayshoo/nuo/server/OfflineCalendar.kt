@@ -44,10 +44,16 @@ data class CalendarChange(
     )
 }
 
-/** The changes not in the copy yet, oldest first, and the next stand-in id to give. */
-class CalendarChanges(val next: Long, val list: List<CalendarChange>) {
+/**
+ * The changes not in the copy yet, oldest first, and the next stand-in id to
+ * give; the server's ids for the latest stand-ins; and the changes it
+ * refused, until the user has read of them.
+ */
+class CalendarChanges(val next: Long, val list: List<CalendarChange>, val named: Map<Long, Long> = emptyMap(), val refused: List<String> = emptyList()) {
     fun json(): JsonObject = buildJsonObject {
         put("next", next)
+        put("named", JsonObject(named.entries.associate { (stand, real) -> "$stand" to JsonPrimitive(real) }))
+        put("refused", JsonArray(refused.map(::JsonPrimitive)))
         put("changes", JsonArray(list.map { c ->
             buildJsonObject {
                 put("key", c.key); put("op", c.op.name); put("id", c.id); put("body", c.body); put("label", c.label); put("sent", c.sent)
@@ -58,7 +64,8 @@ class CalendarChanges(val next: Long, val list: List<CalendarChange>) {
     companion object {
         fun parse(o: JsonObject) = CalendarChanges(o.long("next"), (o["changes"] as JsonArray).map { it as JsonObject }.map { c ->
             CalendarChange(c.str("key"), CalendarChange.Op.valueOf(c.str("op")), c.long("id"), c["body"] as JsonObject, c.str("label"), c.bool("sent"))
-        })
+        }, (o["named"] as? JsonObject).orEmpty().map { (stand, real) -> stand.toLong() to (real as JsonPrimitive).content.toLong() }.toMap(),
+            (o["refused"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content })
     }
 }
 
@@ -107,8 +114,9 @@ class OfflineCalendar(
     private var changes: List<CalendarChange> = emptyList()
     private var next = -1L
     /** The server's ids for what was made here, for a form still open on the stand-in. */
-    private val named = HashMap<Long, Long>()
-    private var refused: List<String> = emptyList()
+    private var named: Map<Long, Long> = emptyMap()
+    override var refused: List<String> = emptyList()
+        private set
 
     private var loaded = false
     private val loading = Mutex()
@@ -135,6 +143,8 @@ class OfflineCalendar(
         copy = kept
         changes = waiting?.list.orEmpty()
         next = minOf(next, waiting?.next ?: -1L)
+        named = waiting?.named.orEmpty() + named
+        refused = waiting?.refused.orEmpty()
         loaded = true
     }
 
@@ -152,7 +162,15 @@ class OfflineCalendar(
 
     override val waiting: Int get() = changes.count { !it.sent }
 
-    override fun takeRefused(): List<String> = refused.also { refused = emptyList() }
+    override val standIns: Map<Long, Long> get() = named
+
+    override suspend fun refusedRead(count: Int) {
+        // Locked meanwhile: there is nothing in memory to write back, and what is kept must stay.
+        if (!loaded) return
+        refused = refused.drop(count)
+        // Not written, it's only said once more.
+        runCatching { keepChanges() }
+    }
 
     // Reading.
 
@@ -194,7 +212,7 @@ class OfflineCalendar(
         }
     }
 
-    private suspend fun keepChanges() = files.keepChanges(CalendarChanges(next, changes))
+    private suspend fun keepChanges() = files.keepChanges(CalendarChanges(next, changes, named, refused))
 
     private fun titleOf(id: Long) = contents()?.events?.firstOrNull { it.id == real(id) }?.json?.strOrNull("title") ?: "An event"
     private fun nameOf(id: Long) = contents()?.calendars?.firstOrNull { it.id == real(id) }?.name ?: "A calendar"
@@ -252,9 +270,17 @@ class OfflineCalendar(
             long("place", 300) -> "The place is too long: up to 300 characters."
             long("notes", 8_000) -> "The notes are too long: up to 8000 characters."
             (body["reminders"] as? JsonArray).orEmpty().size > 10 -> "That's too many notifications: up to 10."
+            (body["reminders"] as? JsonArray).orEmpty().any { (it as JsonPrimitive).content.toInt() > 40 * 24 * 60 } -> "A notification can be up to 40 days before."
+            days(body) > (if (body.strOrNull("all_day") == "true") 366 * 5 else 366) -> "That's too long: an event lasts up to a year, or five when it's all day."
             else -> return
         }
         throw IllegalStateException(why)
+    }
+
+    /** How many whole days an event lasts; 0 when its times don't change. */
+    private fun days(body: JsonObject): Long {
+        fun at(field: String) = body.strOrNull(field)?.let { if (it.length == 10) LocalDate.parse(it).atStartOfDay() else java.time.LocalDateTime.parse(it) }
+        return java.time.temporal.ChronoUnit.DAYS.between(at("start") ?: return 0, at("end") ?: return 0)
     }
 
     // What only the server can do, after the changes before it.
@@ -291,7 +317,7 @@ class OfflineCalendar(
                 else { refuse(c, x); continue }
             }
             still(e)
-            if (id != c.id) named[c.id] = id
+            if (id != c.id) named = (named + (c.id to id)).entries.toList().takeLast(NamesKept).associate { it.key to it.value }
             changes = changes.map { (if (it.key == c.key) it.copy(sent = true) else it).let { k -> if (id != c.id) k.naming(c.id, id) else k } }
             // Not written, it's sent again next time, which does no harm.
             runCatching { keepChanges() }
@@ -352,6 +378,8 @@ class OfflineCalendar(
     companion object {
         /** How far back and ahead of today the phone's copy goes. */
         const val YearsKept = 5L
+        /** Enough for any form or page still open on a stand-in. */
+        private const val NamesKept = 200
         /** Answers that would be the same however often a change is sent. */
         private val Refusals = setOf("invalid_calendar", "calendar_read_only", "calendar_not_found")
     }

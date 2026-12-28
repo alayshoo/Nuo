@@ -59,6 +59,9 @@ class KeystoreOpenBucket(private val context: Context, name: String) : OpenBucke
     override fun write(plain: ByteArray) {
         try {
             seal(plain)
+        } catch (e: java.io.IOException) {
+            // The file couldn't be written, as with no space left: nothing is wrong with the key.
+            throw e
         } catch (e: Exception) {
             // Locked, nothing can be written. Unlocked, the Keystore may need a moment; if it still won't, the key is broken.
             if (isLocked()) throw e
