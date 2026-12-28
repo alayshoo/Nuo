@@ -51,6 +51,12 @@ const MAX_STEPS: usize = 100_000;
 /// through them all for each month.
 const MAX_DAYS: usize = 100;
 
+/// Longest a weekday is written (`-1FR`), with room for a space or two, and an
+/// `until`. Each occurrence carries its rule, so a longer one, padded with
+/// zeros or spaces, would be copied hundreds of times.
+const MAX_DAY_BYTES: usize = 8;
+const MAX_UNTIL_BYTES: usize = 32;
+
 /// Most occurrences one event is expanded to, whatever the range.
 pub const MAX_OCCURRENCES: usize = 5_000;
 
@@ -69,6 +75,9 @@ fn weekday(code: &str) -> Option<Weekday> {
 
 /// `2TU` → (Some(2), Tue); `MO` → (None, Mon).
 fn parse_by_day(s: &str) -> Option<(Option<i32>, Weekday)> {
+    if s.len() > MAX_DAY_BYTES {
+        return None;
+    }
     let s = s.trim().to_ascii_uppercase();
     if s.len() < 2 {
         return None;
@@ -80,7 +89,7 @@ fn parse_by_day(s: &str) -> Option<(Option<i32>, Weekday)> {
         return Some((None, day));
     }
     let n: i32 = n.trim_start_matches('+').parse().ok()?;
-    ((1..=5).contains(&n.abs())).then_some((Some(n), day))
+    ((1..=5).contains(&n.unsigned_abs())).then_some((Some(n), day))
 }
 
 /// 1st, 2nd, 3rd, 4th, 11th, 22nd.
@@ -134,18 +143,29 @@ impl Rule {
         if !self.by_month_day.is_empty() && self.freq != Freq::Monthly {
             return Err("by_month_day: only in a monthly rule".into());
         }
-        if self.by_month_day.iter().any(|d| *d == 0 || d.abs() > 31) {
+        if self
+            .by_month_day
+            .iter()
+            .any(|d| *d == 0 || d.unsigned_abs() > 31)
+        {
             return Err("by_month_day: 1 to 31, or -1 for the last day".into());
         }
         if self.count == Some(0) {
             return Err("count: at least 1".into());
         }
         if let Some(u) = &self.until
-            && until_time(u).is_none()
+            && (u.len() > MAX_UNTIL_BYTES || until_time(u).is_none())
         {
             return Err(format!("until {u:?}: YYYY-MM-DD"));
         }
         Ok(())
+    }
+
+    /// A rule as stored, less any weekday too long to be one: kept from before
+    /// they were refused.
+    pub fn stored(mut self) -> Rule {
+        self.by_day.retain(|d| d.len() <= MAX_DAY_BYTES);
+        self
     }
 
     /// In a few words, for the model and the app: "every 2 weeks on Mon, Wed".
@@ -498,6 +518,11 @@ mod tests {
             serde_json::json!({"freq": "weekly", "by_day": ["€"]}),
             serde_json::json!({"freq": "monthly", "by_day": ["1€"]}),
             serde_json::json!({"freq": "monthly", "by_day": ["😀"]}),
+            // Not an overflow either.
+            serde_json::json!({"freq": "monthly", "by_month_day": [i32::MIN]}),
+            serde_json::json!({"freq": "monthly", "by_day": ["0000000001MO"]}),
+            serde_json::json!({"freq": "weekly", "by_day": ["         MO"]}),
+            serde_json::json!({"freq": "daily", "until": format!("{}2027-06-30", " ".repeat(100))}),
             serde_json::json!({"freq": "monthly", "until": "soon"}),
             serde_json::json!({"freq": "daily", "by_day": vec!["MO"; 1000]}),
             serde_json::json!({"freq": "monthly", "by_month_day": vec![1; 1000]}),

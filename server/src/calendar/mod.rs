@@ -766,7 +766,8 @@ fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         reminders: json_col(r.get(13)?),
         rule: r
             .get::<_, Option<String>>(14)?
-            .and_then(|s| serde_json::from_str(&s).ok()),
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(Rule::stored),
         exdates: json_col(r.get(15)?),
         recurrence_of: r.get(16)?,
         recurrence_id: r.get(17)?,

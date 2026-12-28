@@ -361,6 +361,7 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
         for d in &mut rule.by_day {
             *d = d
                 .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+                .trim()
                 .to_string();
         }
     }
@@ -851,6 +852,25 @@ mod tests {
         let text = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\n\
              RRULE:FREQ=WEEKLY;BYDAY=€\r\nEND:VEVENT\r\n");
         assert_eq!(parse(&text, LISBON).unwrap().items[0].rule, None);
+    }
+
+    #[test]
+    fn a_rule_is_never_kept_long() {
+        let (zeros, spaces) = ("0".repeat(100_000), " ".repeat(100_000));
+        for rule in [
+            format!("FREQ=MONTHLY;BYDAY={zeros}1MO"),
+            format!("FREQ=MONTHLY;BYDAY=1{spaces}MO"),
+            format!("FREQ=WEEKLY;BYDAY=1{spaces}MO"),
+            format!("FREQ=WEEKLY;BYDAY={spaces}MO{spaces}"),
+            format!("FREQ=DAILY;UNTIL={spaces}20270101T000000Z{spaces}"),
+        ] {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\nRRULE:{rule}\r\nEND:VEVENT\r\n"
+            ));
+            let p = parse(&text, LISBON).unwrap();
+            let kept = serde_json::to_string(&p.items[0].rule).unwrap();
+            assert!(kept.len() < 200, "{} bytes", kept.len());
+        }
     }
 
     #[test]
