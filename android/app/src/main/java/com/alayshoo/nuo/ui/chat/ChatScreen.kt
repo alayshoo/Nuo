@@ -652,19 +652,22 @@ private fun UserMessage(
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (files.isNotEmpty()) SentFiles(files, bytes)
-        if (dictated) Copyable(text.takeUnless { transcribing }) { held, hold -> VoiceBubble(text, transcribing, held, hold) }
-        else if (text.isNotEmpty()) Copyable(text) { held, hold ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(bubble(held))
-                    .then(hold)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+        // Several that went together show as they were sent: a box each.
+        remember(text, dictated) { com.alayshoo.nuo.server.Bubbles.split(text, dictated) }.forEach { b ->
+            if (b.dictated) Copyable(b.text.takeUnless { transcribing }) { held, hold -> VoiceBubble(b.text, transcribing, held, hold) }
+            else if (b.text.isNotEmpty()) Copyable(b.text) { held, hold ->
+                Text(
+                    text = b.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(bubble(held))
+                        .then(hold)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
     }
 }
@@ -709,7 +712,7 @@ private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: St
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(
-                            q.message.ifEmpty { if (q.audio != null) "Voice message" else q.attachments.joinToString { it.name } },
+                            com.alayshoo.nuo.server.Bubbles.plain(q.message).ifEmpty { if (q.audio != null) "Voice message" else q.attachments.joinToString { it.name } },
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                             maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),

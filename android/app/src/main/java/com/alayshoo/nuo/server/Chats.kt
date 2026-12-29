@@ -449,7 +449,8 @@ class Chats(
         attachments = emptyList()
         returnProblem = attach(files + waiting)
         // Always added, even if the box says the same: it was a message of its own.
-        if (text.isNotEmpty()) draft = if (draft.isBlank()) text else "$text\n\n$draft"
+        val back = Bubbles.plain(text)
+        if (back.isNotEmpty()) draft = if (draft.isBlank()) back else "$back\n\n$draft"
         returned++
     }
 
@@ -511,7 +512,7 @@ class Chats(
             didntGo(Pending(q.id, to, "", after = after, known = knownIds(to), dictated = true, audio = q.audio, error = q.problem, needsSetup = q.needsSetup))
         } else {
             sendTo(
-                to, together.map { it.message }.filter { it.isNotEmpty() }.joinToString("\n\n"), together.flatMap { it.attachments }.distinct(), after,
+                to, Bubbles.join(together.filter { it.message.isNotEmpty() }.flatMap { Bubbles.split(it.message, it.dictated) }), together.flatMap { it.attachments }.distinct(), after,
                 dictated = together.any { it.dictated }, id = q.id,
             )
         }
@@ -521,13 +522,13 @@ class Chats(
 
     /**
      * [first] and what waits behind it for the same chat, to go as one
-     * message: as many as one may carry, up to a recording without its words.
+     * message (see [Bubbles]): as many as one may carry, up to a recording without its words.
      */
     private fun together(first: Queued): List<Queued> {
         var chars = 0
         var files = emptyList<Attachment>()
         return queue.filter { sameChat(it, first) }.takeWhile { q ->
-            chars += q.message.length + 2
+            chars += q.message.length + Bubbles.Extra
             files = (files + q.attachments).distinct()
             q.audio == null && (q === first || chars <= MaxMessageChars && files.size <= MaxAttachments && files.sumOf { it.size } <= MaxAttachmentTotal)
         }
@@ -1536,7 +1537,8 @@ class Chats(
             attachments = emptyList()
             attach(sent + waiting)
         }
-        draft = if (draft.isBlank()) text else if (draft.contains(text)) draft else "$text\n\n$draft"
+        val back = Bubbles.plain(text)
+        draft = if (draft.isBlank()) back else if (draft.contains(back)) draft else "$back\n\n$draft"
     }
 
     companion object {

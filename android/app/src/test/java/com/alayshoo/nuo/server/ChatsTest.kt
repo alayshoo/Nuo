@@ -14,6 +14,10 @@ import org.junit.Test
 /** The chat state's hard cases: answers after a dropped connection, never sending twice, stale fetches. */
 class ChatsTest {
 
+    /** Messages that went together, as sent; the ones in [spoken] dictated. */
+    private fun joined(vararg texts: String, spoken: String? = null) = Bubbles.join(texts.map { Bubbles.Bubble(it, it == spoken) })
+
+
     /** A server in memory. [onChat] decides what a chat call does after the turn is (or isn't) stored. */
     private class Fake : ChatBackend {
         val convos = mutableMapOf<Long, Conversation>()
@@ -497,7 +501,7 @@ class ChatsTest {
         chats.unqueue(chats.queue[2].id)
         assertEquals("Never mind", chats.draft)
         fake.gate!!.complete(Unit); settle()
-        assertEquals(listOf("Hi", "One", "Two\n\nHow did I sleep?"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Hi", "One", joined("Two", "How did I sleep?", spoken = "How did I sleep?")), chats.exchanges.map { it.message })
         assertEquals(listOf(false, true), fake.dictated)
         assertTrue(chats.queue.isEmpty())
         assertNull(chats.pending)
@@ -583,7 +587,7 @@ class ChatsTest {
         chats.send("In May"); settle()
         fake.gate!!.complete(Unit); settle()
         assertEquals(listOf(1L), fake.convos.keys.toList())
-        assertEquals(listOf("Plan a trip", "To Lisbon\n\nIn May"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Plan a trip", joined("To Lisbon", "In May")), chats.exchanges.map { it.message })
     }
 
     /** One that fails holds the rest back until it is tried again or dropped; a recording that can't be written out says so in turn. */
@@ -625,15 +629,15 @@ class ChatsTest {
         chats.send("Five"); settle()
         assertEquals(listOf("Ho", "Four", "Five"), chats.exchanges.map { it.message })
         assertNull(chats.pendingHere)
-        assertEquals("Two\n\nThree", chats.failedElsewhere!!.message)
+        assertEquals(joined("Two", "Three"), chats.failedElsewhere!!.message)
         chats.openFailed(); settle()
         assertEquals(2L, chats.openId)
-        assertEquals("Two\n\nThree", chats.pendingHere!!.message)
+        assertEquals(joined("Two", "Three"), chats.pendingHere!!.message)
         assertNull(chats.failedElsewhere)
         fake.onChat = { it }
         fake.store = true
         chats.retry(); settle()
-        assertEquals("Two\n\nThree", chats.exchanges.last().message)
+        assertEquals(joined("Two", "Three"), chats.exchanges.last().message)
         assertNull(chats.pendingHere)
         assertTrue(chats.queue.isEmpty())
     }
@@ -712,11 +716,36 @@ class ChatsTest {
         fake.gate!!.complete(Unit); settle()
         assertEquals(1, fake.chats)
         fake.ears!!.complete(Unit); settle()
-        assertEquals(listOf("Hi", "One", "Two\n\nHow did I sleep?\n\nFour"), fake.convos.getValue(2).exchanges.map { it.message })
+        assertEquals(listOf("Hi", "One", joined("Two", "How did I sleep?", "Four", spoken = "How did I sleep?")), fake.convos.getValue(2).exchanges.map { it.message })
         assertEquals(listOf(photo), fake.sent[1])
         assertEquals(listOf(false, true, false), fake.dictated)
         assertEquals(listOf("Ho", "Elsewhere"), chats.exchanges.map { it.message })
         assertTrue(chats.queue.isEmpty())
+    }
+
+    /** Messages that went together come apart as they were said, and are plain text to edit. */
+    @Test
+    fun messagesTogetherKeepTheirBoxes() {
+        val three = listOf(Bubbles.Bubble("One\n\nwith a gap", true), Bubbles.Bubble("Two", false), Bubbles.Bubble("Three", true))
+        val text = Bubbles.join(three)
+        assertEquals(three, Bubbles.split(text, dictated = true))
+        assertEquals("One\n\nwith a gap\n\nTwo\n\nThree", Bubbles.plain(text))
+        assertEquals(listOf(Bubbles.Bubble("Alone", true)), Bubbles.split("Alone", dictated = true))
+        assertEquals("Alone", Bubbles.join(listOf(Bubbles.Bubble("Alone", true))))
+    }
+
+    /** Several that failed together come back to the box as plain text. */
+    @Test
+    fun messagesTogetherComeBackAsText() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        fake.onChat = { if (it.exchange.message != "One") throw ServerError(502, "llm_error", "no") else it }
+        fake.gate!!.complete(Unit); settle()
+        chats.discard()
+        assertEquals("Two\n\nThree", chats.draft)
     }
 
     /** More than one message may carry goes in the next. */
@@ -767,7 +796,7 @@ class ChatsTest {
         assertEquals(1, fake.convos.getValue(2).exchanges.size)
         chats.openFailed(); settle()
         chats.retry(); settle()
-        assertEquals(listOf("Hi", "One\n\nTwo"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Hi", joined("One", "Two")), chats.exchanges.map { it.message })
     }
 
     /** A message for a main chat not known yet doesn't hold up another chat's. */

@@ -131,9 +131,12 @@ class QueueShots {
         second.complete(Unit)
         advance(12_000)
         assertTrue(session.chats.queue.isEmpty())
-        assertEquals("Only count restaurants, not takeaway\n\nAnd compare it with last year\n\nThanks!", session.chats.exchanges.last().message)
+        assertEquals(
+            listOf("Only count restaurants, not takeaway", "And compare it with last year", "Thanks!"),
+            com.alayshoo.nuo.server.Bubbles.split(session.chats.exchanges.last().message, false).map { it.text },
+        )
         // The chat followed them down: they are at the top, with its answer.
-        val top = compose.onNode(androidx.compose.ui.test.hasText("Thanks!", substring = true), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+        val top = compose.onNode(androidx.compose.ui.test.hasText("Only count restaurants, not takeaway"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
         assertTrue("The last message is at $top", top < 400f)
         save("${theme}_6_all_answered")
     }
