@@ -195,6 +195,9 @@ class NotesShots {
         advance(1_000)
         compose.onNodeWithTag("note-1").performClick(); advance(1_500)
         compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-title")), useUnmergedTree = true).performTextReplacement("Groceries for Sunday"); advance(500)
+        // Asked for again, as from the widget, while it's open: what's typed stays on the page.
+        request = 1L; advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasText("Groceries for Sunday") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-title")), useUnmergedTree = true).assertExists()
         // Nuo adds a line, synced in while it's open.
         notes = notes.map { if (it.id == 1L) it.copy(items = it.items + com.alayshoo.nuo.ui.notes.NoteItem("Milk")) else it }
         advance(500)

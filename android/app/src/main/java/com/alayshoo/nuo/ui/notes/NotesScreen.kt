@@ -143,8 +143,10 @@ fun NotesTab(
     val keepOnLeave = androidx.compose.runtime.remember { mutableStateOf<((Note) -> Unit)?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
     androidx.compose.runtime.LaunchedEffect(openRequest) {
         if (openRequest == null) return@LaunchedEffect
+        // The one already open: it stays as it is on the page.
+        if (openRequest != NewNoteRequest && openRequest == openId) { onOpenRequestShown(); return@LaunchedEffect }
         // Asked for another (as from the widget) with one open here: that one is kept first.
-        if (openRequest == NewNoteRequest || openRequest != openId) onPage.value?.let { n -> keepOnLeave.value?.invoke(n) }
+        onPage.value?.let { n -> keepOnLeave.value?.invoke(n) }
         if (openRequest == NewNoteRequest) openDraft("note") else openNote(openRequest)
         onOpenRequestShown()
     }
