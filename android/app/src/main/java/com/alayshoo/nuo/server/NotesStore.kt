@@ -194,7 +194,10 @@ class NotesStore(
                 syncProblem = null
                 retries = 0
                 // Waiting on the calendar to send an event a note links to: soon again.
-                if (backend.heldBack) retry = scope.launch { delay(HeldBackMs); reload(quiet = true) }
+                if (backend.heldBack) {
+                    val wait = minOf(HeldBackMs shl minOf(heldTries++, 6), LastRetryMs)
+                    retry = scope.launch { delay(wait); reload(quiet = true) }
+                } else heldTries = 0
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
@@ -214,6 +217,9 @@ class NotesStore(
             }
         }
     }
+
+    /** Syncs in a row that waited on the calendar, to wait longer each time it's still busy. */
+    private var heldTries = 0
 
     private fun retryLater() {
         retry?.cancel()

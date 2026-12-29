@@ -17,7 +17,7 @@ You can read the user's notes with `notes_query` and change them with `propose_n
 
 - `{}`: the main wall. `{"shelf": "archive"}`, `"trash"` or `"all"` for the others.
 - `{"search": "porto"}`: titles, text and list lines, across the wall and the archive.
-- `{"id": 3}`: one note with all its text. Lists of many notes cut long text short.
+- `{"id": 3}`: one note with all its text. Lists of many notes cut long text short, marked `[cut`. Read a note by id before you rewrite its text or list, since what you send replaces it whole.
 
 ## Changing
 

@@ -10,8 +10,9 @@
 //! it's linked to, and each event shows the note. It names an event by its
 //! id, a repeating one once for all its occurrences. Deleting the event
 //! drops the link (a trigger on `events`); deleting the note drops its links.
-//! The app may send an id the server doesn't have yet (one it made offline
-//! and hasn't sent): kept as given, it's dropped by the app on its next edit.
+//! Only events there are get linked: an id the server doesn't have (one the
+//! app made offline and hasn't sent, or one deleted since) is left out. The
+//! app waits for the calendar to send an event before a note linking to it.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -35,7 +36,7 @@ pub const SCHEMA: &str = "
     );
     CREATE TABLE note_links (
         note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
-        event_id INTEGER NOT NULL,  -- no foreign key: the app may name an event it hasn't sent yet
+        event_id INTEGER NOT NULL,  -- checked on writing; the trigger below drops links to deleted events
         PRIMARY KEY (note_id, event_id)
     );
     CREATE INDEX note_links_event ON note_links(event_id);
@@ -395,7 +396,8 @@ pub fn restore(c: &Connection, n: &Note, now: i64) -> rusqlite::Result<()> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body, items = excluded.items,
             tint = excluded.tint, pinned = excluded.pinned, shelf = excluded.shelf, by_nuo = excluded.by_nuo,
-            trashed_at = excluded.trashed_at, created_at = excluded.created_at, updated_at = excluded.updated_at",
+            trashed_at = CASE WHEN excluded.shelf = 'trash' THEN COALESCE(notes.trashed_at, excluded.trashed_at) END,
+            created_at = excluded.created_at, updated_at = excluded.updated_at",
         params![
             n.id,
             n.title,

@@ -137,11 +137,36 @@ impl Op {
     }
 }
 
+/// What differs between two versions of a note, by the card's names for its
+/// fields, in their order there. Read from the whole note: the card's text is
+/// cut short, and a change past where it's cut is still a change.
+fn note_changes(b: &Note, a: &Note) -> Vec<&'static str> {
+    let links = |n: &Note| n.events.iter().copied().collect::<HashSet<i64>>();
+    let mut out = Vec::new();
+    for (field, differs) in [
+        ("colour", b.tint != a.tint),
+        ("linked", links(b) != links(a)),
+        ("list", b.items != a.items),
+        ("pinned", b.pinned != a.pinned),
+        ("text", b.body != a.body),
+        ("title", b.title != a.title),
+        ("where", b.shelf != a.shelf),
+    ] {
+        if differs {
+            out.push(field);
+        }
+    }
+    out
+}
+
 /// A note as the card reads it: event titles, not ids.
 fn note_readable(n: &Note, title_of: &dyn Fn(i64) -> Option<String>) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("title".into(), n.title.clone().into());
-    let text: String = n.body.chars().take(600).collect();
+    let mut text: String = n.body.chars().take(600).collect();
+    if text.len() < n.body.len() {
+        text.push('…');
+    }
     m.insert(
         "text".into(),
         if text.is_empty() {
@@ -429,7 +454,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     note_readable(&before, &title_of),
                     note_readable(&after, &title_of),
                 );
-                let changed: Vec<&String> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
+                let changed = note_changes(&before, &after);
                 if changed.is_empty() {
                     return Err(format!("change {}: that's how note {id} already is", n + 1));
                 }
@@ -545,9 +570,8 @@ pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
         ..
     } = change
     {
-        let title_of = |_| None;
         return note_update(c, 0, *id, set, link, unlink)
-            .is_ok_and(|(b, _, a)| note_readable(&b, &title_of) == note_readable(&a, &title_of));
+            .is_ok_and(|(b, _, a)| note_changes(&b, &a).is_empty());
     }
     let Change::Update { id, set, .. } = change else {
         return false;
@@ -926,13 +950,13 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 match notepad::note(&tx, after.id) {
                     Ok(now_is)
                         if now_is.updated_at == after.updated_at
-                            && now_is.events
+                            && now_is.events.iter().copied().collect::<HashSet<_>>()
                                 == after
                                     .events
                                     .iter()
                                     .copied()
                                     .filter(|e| super::event(&tx, *e).is_ok())
-                                    .collect::<Vec<_>>() => {}
+                                    .collect::<HashSet<_>>() => {}
                     Ok(now_is) => {
                         return Err(RevertError::Conflict(format!(
                             "{} was changed since",
@@ -1604,5 +1628,71 @@ mod tests {
         ] {
             assert!(preview(&c, changes(bad.clone())).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_change_past_where_the_card_cuts_a_long_note_is_still_a_change() {
+        let c = db();
+        let long = "a".repeat(900);
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "House".into(),
+                body: long.clone(),
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let more = format!("{long}\n- call the plumber");
+        let (checked, view) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "set": {"body": more}}])),
+        )
+        .unwrap();
+        assert_eq!(view["changes"][0]["changed"], json!(["text"]));
+        assert!(
+            view["changes"][0]["after"]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
+        assert!(!changes_nothing(&c, &checked[0]));
+        apply(&c, 1, None, "x", &checked, 5).unwrap();
+        assert!(notepad::note(&c, n.id).unwrap().body.ends_with("plumber"));
+    }
+
+    #[test]
+    fn undo_isnt_refused_over_links_put_back_in_another_order() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let a = super::super::create_event(&c, input(cal, "A", "2026-12-20T07:30"), 1).unwrap();
+        let b = super::super::create_event(&c, input(cal, "B", "2026-12-21T07:30"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "x".into(),
+                events: vec![a.id, b.id],
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let (checked, _) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "set": {"pinned": true}}])),
+        )
+        .unwrap();
+        let first = apply(&c, 1, None, "pin", &checked, 5).unwrap();
+        let (checked, _) = preview(&c, changes(json!([{"op": "delete", "id": a.id}]))).unwrap();
+        let second = apply(&c, 2, None, "delete A", &checked, 6).unwrap();
+        revert(&c, second, 7).unwrap();
+        assert_eq!(notepad::note(&c, n.id).unwrap().events, vec![b.id, a.id]);
+        revert(&c, first, 8).unwrap();
+        assert!(!notepad::note(&c, n.id).unwrap().pinned);
     }
 }

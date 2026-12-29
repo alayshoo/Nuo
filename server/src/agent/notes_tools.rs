@@ -56,7 +56,8 @@ impl Tool for ProposeNoteChanges {
 
     fn description(&self) -> String {
         "Change the user's notes: notes and lists to add, change or remove, and their links to \
-         events and tasks. When a turn changes a single note (one made with a linked task counts \
+         events and tasks. A text or a list is replaced whole: read the note by id first, as \
+         a list of notes cuts long text short. When a turn changes a single note (one made with a linked task counts \
          as one), it is applied as the turn ends, without approval: the user sees a small card \
          and can undo it. When a turn changes more than one note or event, in one call or \
          several, none is applied until the user approves. Changes are checked first; if \
@@ -177,7 +178,13 @@ impl Tool for NotesQuery {
                     }
                 };
                 let view = |n: &crate::notepad::Note, whole: bool| -> Value {
-                    let cut = |t: &str| if whole { t.to_string() } else { t.chars().take(NOTE_PREVIEW).collect() };
+                    // Marked where cut, so it isn't taken for the whole when a note is rewritten.
+                    let cut = |t: &str| -> String {
+                        if whole || t.chars().count() <= NOTE_PREVIEW {
+                            return t.to_string();
+                        }
+                        t.chars().take(NOTE_PREVIEW).chain("… [cut: read the note by id for all of it]".chars()).collect()
+                    };
                     let edited = chrono::DateTime::from_timestamp_millis(n.updated_at)
                         .map(|t| t.with_timezone(&home).format("%Y-%m-%d %H:%M").to_string());
                     compact(json!({
