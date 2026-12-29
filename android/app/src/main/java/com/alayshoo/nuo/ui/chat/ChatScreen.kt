@@ -313,8 +313,8 @@ fun ChatScreen(
             chats.openError != null -> Notice(NuoMood.Idle, "Couldn't open this conversation", chats.openError, ballSeed, "Try again") {
                 chats.retryOpen()
             }
-            turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true)
-            turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
+            turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true, below = with(density) { composerHeight.toDp() })
+            turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) }, below = with(density) { composerHeight.toDp() })
             else -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 val above = TopBarBottom + 4.dp
                 val below = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp
@@ -514,10 +514,13 @@ fun ChatScreen(
  * asked. The main chat, before its first message, says what it is for.
  */
 @Composable
-private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = false) {
+private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = false, below: androidx.compose.ui.unit.Dp = 0.dp) = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
     val colors = MaterialTheme.colorScheme
+    // With the keyboard up, or on a small phone, it starts higher and scrolls, clear of the typing box ([below]).
+    val above = (maxHeight * 0.22f).coerceIn(TopBarBottom, 180.dp)
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 28.dp).padding(top = 180.dp),
+        Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .padding(start = 28.dp, end = 28.dp, top = above, bottom = below + ComposerMargin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         NuoBall(NuoMood.Idle, size = 56.dp, seed = ballSeed ?: remember { Random.nextLong() })

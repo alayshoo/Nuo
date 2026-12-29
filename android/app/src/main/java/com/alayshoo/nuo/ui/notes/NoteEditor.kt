@@ -35,6 +35,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -129,6 +135,13 @@ internal fun NoteEditor(
     fun toggle(t: Tray) { tray = if (tray == t) Tray.None else t }
     BackHandler { if (askTicked) askTicked = false else if (tray != Tray.None) tray = Tray.None else onClose(n) }
     com.alayshoo.nuo.ui.components.TintTopBand(bg.copy(alpha = bg.alpha * band))
+    // A new note is there to be written in: once it has risen into place, the cursor goes to it.
+    val write = remember(note.id) { FocusRequester() }
+    var writeItem by remember(note.id) { mutableStateOf<Long?>(null) }
+    val landed = band > 0.95f
+    androidx.compose.runtime.LaunchedEffect(landed) {
+        if (landed && note.id < 0 && n.isBlank) { if (n.isList) writeItem = n.items.first().id else write.requestFocus() }
+    }
 
     Box(modifier.fillMaxSize()) {
     Column(
@@ -187,8 +200,8 @@ internal fun NoteEditor(
                     MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     Modifier.padding(top = 8.dp, bottom = 12.dp).testTag("note-title"),
                 )
-                if (n.isList) ListEditor(n.items) { items, field -> edit(n.copy(items = items), field) }
-                else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
+                if (n.isList) ListEditor(n.items, writeItem, { writeItem = it }) { items, field -> edit(n.copy(items = items), field) }
+                else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"), write)
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
                 val linked = linkedTo(note, events, now)
@@ -377,7 +390,7 @@ private fun Note.toText(keepTicked: Boolean) = copy(
 private fun Note.toList() = copy(items = body.lines().filter { it.isNotBlank() }.map { NoteItem(it.trim()) }.ifEmpty { listOf(NoteItem("")) }, body = "")
 
 @Composable
-private fun Field(value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier) {
+private fun Field(value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier, focus: FocusRequester? = null) {
     val colors = MaterialTheme.colorScheme
     Box(modifier) {
         if (value.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
@@ -385,7 +398,8 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
             value, onValue,
             textStyle = style.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
         )
     }
 }
@@ -395,9 +409,16 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
  * Ticking one plays out where it is (the box fills with a bounce, a line
  * strikes through the words) before it moves down to the ticked ones, and it
  * eases into its new place; unticking runs the same the other way.
+ * The keyboard's Next starts another line under the one being written.
  */
 @Composable
-private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: String?) -> Unit) {
+private fun ListEditor(
+    items: List<NoteItem>,
+    /** The line the cursor is to go to, until it has. */
+    write: Long?,
+    onWrite: (Long?) -> Unit,
+    onItems: (List<NoteItem>, field: String?) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Lines just ticked or unticked, by the group they were in: the change is made at once (so saving,
@@ -407,8 +428,16 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
     // Lines that have just moved between groups: only they ease in; the rest are simply there.
     val moved = remember { mutableSetOf<Long>() }
     fun replace(id: Long, f: (NoteItem) -> NoteItem) = items.map { if (it.id == id) f(it) else it }
+    fun add(after: NoteItem? = null) {
+        val new = NoteItem("")
+        val at = if (after == null) items.size else items.indexOfFirst { it.id == after.id } + 1
+        onItems(items.take(at) + new + items.drop(at), null)
+        onWrite(new.id)
+    }
     @Composable
     fun line(item: NoteItem) {
+        val focus = remember { FocusRequester() }
+        androidx.compose.runtime.LaunchedEffect(write == item.id) { if (write == item.id) { focus.requestFocus(); onWrite(null) } }
         val shownDone = item.done
         // 0 to 1 as the line is struck: the words' line draws across, the box fills.
         val strike by animateFloatAsState(
@@ -460,9 +489,13 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
                     BasicTextField(
                         item.text, { t -> onItems(replace(item.id) { it.copy(text = t) }, "item-${item.id}") },
                         singleLine = true, textStyle = style, cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                        // A line left empty is already the next one.
+                        keyboardActions = KeyboardActions(onNext = { if (item.text.isNotBlank()) add(item) }),
                         onTextLayout = { width = it.size.width.coerceAtMost(it.getLineRight(0).toInt().coerceAtLeast(0)) },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(focus)
                             .drawWithContent {
                                 drawContent()
                                 if (strike > 0f && width > 0) {
@@ -482,7 +515,7 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
             .fillMaxWidth()
             .height(44.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button) { onItems(items + NoteItem(""), null) },
+            .clickable(role = Role.Button) { add() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {

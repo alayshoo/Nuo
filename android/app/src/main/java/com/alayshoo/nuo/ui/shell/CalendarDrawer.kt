@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -72,6 +74,8 @@ fun CalendarDrawer(
         modifier
             .clip(DrawerShape)
             .background(colors.surface)
+            // With many calendars the list outgrows the menu, and Manage is at its end.
+            .verticalScroll(rememberScrollState())
             .padding(Inset),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

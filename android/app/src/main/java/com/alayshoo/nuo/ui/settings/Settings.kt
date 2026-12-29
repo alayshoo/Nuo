@@ -374,7 +374,7 @@ private fun ServerPage(session: Session) {
                 Line("Address", session.address.removePrefix("http://").removePrefix("https://"), leading = { IconBadge(R.drawable.ic_server) })
                 Line(
                     "Lock now", "Locks every vault on the server. Your fingerprint opens them again.",
-                    leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() },
+                    leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() }, subtitleLines = 3,
                 )
                 PassphraseTest(session::checkPassphrase)
             }
@@ -391,6 +391,7 @@ private fun ServerPage(session: Session) {
                     },
                     leading = null,
                     onClick = { if (forgetting) session.forget() else forgetting = true },
+                    subtitleLines = 3,
                 )
             }
         }

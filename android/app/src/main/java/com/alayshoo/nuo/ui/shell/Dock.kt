@@ -56,6 +56,7 @@ private object DockSpec {
 @Composable
 fun Dock(
     selected: Destination,
+    /** A tab tapped, the open one included: that goes back to its first page. */
     onSelect: (Destination) -> Unit,
     modifier: Modifier = Modifier,
     /** Holding an item; Finance uses it to start arranging its widgets. */
@@ -77,10 +78,8 @@ fun Dock(
                     destination = destination,
                     selected = destination == selected,
                     onClick = {
-                        if (destination != selected) {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            onSelect(destination)
-                        }
+                        if (destination != selected) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onSelect(destination)
                     },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)

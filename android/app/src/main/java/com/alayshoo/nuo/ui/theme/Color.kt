@@ -24,6 +24,18 @@ object NuoPalette {
     /** The typing box: brighter than the sheet, lifted by a soft shadow. */
     val Field = Color(0xFFFFFFFF)
 
+    /** A page a step off the sheet, such as a note with no colour. */
+    val Low = Color(0xFFF4F3F1)
+
+    /** Tracks and other marks that have to show on a box. */
+    val Track = Color(0xFFE4E2DE)
+
+    /** The edge of an empty tick box or a switch that's off. */
+    val Outline = Color(0xFF7A7674)
+
+    /** Hairlines, and the edge of a quiet button. */
+    val Hairline = Color(0xFFCDCAC5)
+
     /** Dock icons at rest. */
     val IconRest = Color(0xFF8A8684)
 
@@ -61,6 +73,18 @@ object NuoNightPalette {
     /** The typing box: lifted a little more than the other boxes. */
     val Field = Color(0xFF2B2A28)
 
+    /** A page a step off the sheet, such as a note with no colour. */
+    val Low = Color(0xFF1D1C1B)
+
+    /** Tracks and other marks that have to show on a box. */
+    val Track = Color(0xFF3B3A37)
+
+    /** The edge of an empty tick box or a switch that's off. */
+    val Outline = Color(0xFF969290)
+
+    /** Hairlines, and the edge of a quiet button. */
+    val Hairline = Color(0xFF484643)
+
     /** The pill behind the selected dock item. */
     val Indicator = Color(0xFF34332F)
 
@@ -82,7 +106,8 @@ object NuoNightPalette {
 
 /**
  * Nuo's palette mapped onto Material 3 roles, so stock components pick up the
- * right colours. Roles the brainstorm does not define yet keep M3 defaults.
+ * right colours. Roles the brainstorm does not define yet keep M3 defaults,
+ * but every neutral is set: M3's own are tinted lavender, which shows here.
  * The dock sits on surfaceDim; boxes on the sheet use surfaceContainer. In
  * light they are the same colour, in dark the dock goes darker and boxes lighter.
  */
@@ -99,6 +124,12 @@ internal val NuoLightColors = lightColorScheme(
     surfaceContainer = NuoPalette.Dock,
     surfaceDim = NuoPalette.Dock,
     surfaceContainerHigh = NuoPalette.Field,
+    surfaceContainerLowest = NuoPalette.Field,
+    surfaceContainerLow = NuoPalette.Low,
+    surfaceContainerHighest = NuoPalette.Track,
+    surfaceVariant = NuoPalette.Track,
+    outline = NuoPalette.Outline,
+    outlineVariant = NuoPalette.Hairline,
     secondaryContainer = NuoPalette.Indicator,
     onSecondaryContainer = NuoPalette.IconActive,
 )
@@ -116,6 +147,12 @@ internal val NuoDarkColors = darkColorScheme(
     surfaceContainer = NuoNightPalette.Box,
     surfaceDim = NuoNightPalette.Dock,
     surfaceContainerHigh = NuoNightPalette.Field,
+    surfaceContainerLowest = NuoNightPalette.Dock,
+    surfaceContainerLow = NuoNightPalette.Low,
+    surfaceContainerHighest = NuoNightPalette.Track,
+    surfaceVariant = NuoNightPalette.Track,
+    outline = NuoNightPalette.Outline,
+    outlineVariant = NuoNightPalette.Hairline,
     secondaryContainer = NuoNightPalette.Indicator,
     onSecondaryContainer = NuoNightPalette.IconActive,
 )

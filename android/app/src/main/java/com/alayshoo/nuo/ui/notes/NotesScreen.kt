@@ -194,7 +194,11 @@ fun NotesTab(
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
-                    val edited = closed.copy(events = note.events)
+                    val edited = closed.copy(
+                        events = note.events,
+                        // Lines started and never written don't stay on the wall as empty boxes.
+                        items = closed.items.filter { it.text.isNotBlank() }.ifEmpty { closed.items.take(1) },
+                    )
                     val isNew = edited.id < 0
                     when {
                         isNew && edited.isBlank -> {}
@@ -270,11 +274,13 @@ private fun SectionHead(text: String) {
 @Composable
 private fun BinLine(onEmpty: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // The first tap turns it into the question: there's no way back from this one.
+    var armed by androidx.compose.runtime.remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Notes in the bin go for good after 7 days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
         Text(
-            "Empty bin", style = MaterialTheme.typography.labelLarge, color = colors.primary,
-            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onEmpty).padding(horizontal = 12.dp, vertical = 8.dp),
+            if (armed) "Tap again to empty" else "Empty bin", style = MaterialTheme.typography.labelLarge, color = if (armed) colors.error else colors.primary,
+            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { if (armed) onEmpty() else armed = true }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }

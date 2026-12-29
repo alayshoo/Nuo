@@ -379,6 +379,9 @@ private fun Shell(
         scope.launch { menu.animateTo(if (open) 1f else 0f, if (open) openSpec else closeSpec, velocity) }
     }
 
+    // Closes the pages that cover the whole sheet, whichever tab they were opened from.
+    fun uncover() { settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false; linking = null }
+
     // From the widget or another app: whatever covers the sheet makes way for the calendar, which takes it from there.
     androidx.compose.runtime.LaunchedEffect(asked) {
         if (asked == null) return@LaunchedEffect
@@ -976,8 +979,16 @@ private fun Shell(
         if (!keyboardUp) {
             Dock(
                 selected = current,
-                onSelect = { current = it; editingWidgets = false; editingHealth = false; if (menuOpen) setMenu(false); if (sideOpen) setSide(false) },
+                onSelect = {
+                    uncover()
+                    // The open tab, tapped again: back to its first page.
+                    if (it == current && it == Destination.Finance) { financePage = null; openWidget = null }
+                    current = it; editingWidgets = false; editingHealth = false
+                    if (menuOpen) setMenu(false)
+                    if (sideOpen) setSide(false)
+                },
                 onLongPress = {
+                    if (it == Destination.Finance || it == Destination.Health) uncover()
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {
                         current = it
