@@ -1,6 +1,6 @@
 ---
 name: notes
-description: The user's notes and lists in the Notes tab, like Google Keep: colours, pins, archive and bin, and links to events and tasks. Load it to read, jot down, tick off, tidy or link notes.
+description: The user's notes and lists in the Notes tab: colours, pins, archive and bin, and links to events and tasks. Load it to read, jot down, tick off, tidy or link notes.
 tools: notes_query, propose_note_changes
 ---
 # Notes

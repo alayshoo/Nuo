@@ -38,7 +38,7 @@ class NotesWidgetShots {
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots", "notes-widget").apply { mkdirs() }
     private val now = LocalDateTime.of(2026, 12, 23, 10, 0)
 
-    /** The demo wall, with a long shopping list like the one in Keep. */
+    /** The demo wall, with a long shopping list. */
     private val wall: List<Note> = DemoNotes.notes(now).map { n ->
         if (n.id != 1L) n else n.copy(items = listOf("Pão", "Oat milk", "Eggs", "Spinach").map { NoteItem(it) } + (1..18).map { NoteItem("Done $it", done = true) })
     }

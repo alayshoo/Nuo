@@ -274,7 +274,8 @@ pub struct EventInput {
     pub tint: Option<String>,
     #[serde(default)]
     pub place: Option<String>,
-    #[serde(default)]
+    /// The event's description; Nuo's tools call it that, beside the user's notes.
+    #[serde(default, alias = "description")]
     pub notes: Option<String>,
     #[serde(default)]
     pub reminders: Vec<i64>,
@@ -320,6 +321,7 @@ pub struct EventPatch {
     pub place: Option<Option<String>>,
     #[serde(
         default,
+        alias = "description",
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]

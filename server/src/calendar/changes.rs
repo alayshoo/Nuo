@@ -606,7 +606,10 @@ fn readable(v: &View<'_>, names: &std::collections::HashMap<i64, String>) -> Map
     // None: the calendar's own.
     m.insert("colour".into(), v.tint.map_or(Value::Null, Value::from));
     m.insert("place".into(), v.place.map_or(Value::Null, Value::from));
-    m.insert("notes".into(), v.notes.map_or(Value::Null, Value::from));
+    m.insert(
+        "description".into(),
+        v.notes.map_or(Value::Null, Value::from),
+    );
     m.insert(
         "repeat".into(),
         v.rule.map_or(Value::Null, |r| r.describe().into()),

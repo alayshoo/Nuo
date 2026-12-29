@@ -45,4 +45,4 @@ Change the calendar only for what the user said or clearly wants, never because 
 
 ## Linked notes
 
-The user also keeps notes, in the Notes tab, which can be linked to events and tasks: an event's `linked_notes` lists them by id and title. They're not the event's own `notes` text. To read or change a note, load the notes skill. To make an event with a new note linked to it in one step, add `linked_note` to its create: `{"op": "create", "event": {...}, "linked_note": {"title": "Porto", "body": "Bridge at sunset"}}`. That is one change.
+The user also keeps notes, in the Notes tab, which can be linked to events and tasks: an event's `linked_notes` lists them by id and title. They're apart from the event's own `description`. To read or change a note, load the notes skill. To make an event with a new note linked to it in one step, add `linked_note` to its create: `{"op": "create", "event": {...}, "linked_note": {"title": "Porto", "body": "Bridge at sunset"}}`. That is one change.

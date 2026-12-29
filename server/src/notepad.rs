@@ -1,4 +1,4 @@
-//! The user's notes, Nuo's Keep: plain notes and lists, kept in the calendar
+//! The user's notes, plain notes and lists, kept in the calendar
 //! vault because a note can be linked to the calendar's events.
 //!
 //! A note is a title and either text or a list of lines, each ticked or not.
