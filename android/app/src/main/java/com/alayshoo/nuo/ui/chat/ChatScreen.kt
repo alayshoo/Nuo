@@ -668,8 +668,8 @@ private fun UserMessage(
 private fun bubble(held: Boolean) = MaterialTheme.colorScheme.run { if (held) secondaryContainer else surfaceContainer }
 
 /**
- * The messages waiting to go, above the typing box: each can be taken back,
- * and a line says what they wait for. A long queue scrolls, so it doesn't
+ * The messages waiting to go, above the typing box: a line says what they
+ * wait for, and each can be taken back. A long queue scrolls, so it doesn't
  * cover the chat.
  */
 @Composable
@@ -681,6 +681,11 @@ private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: St
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Text(
+            why,
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(end = 8.dp),
+        )
         Column(
             Modifier.heightIn(max = 176.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
             horizontalAlignment = Alignment.End,
@@ -704,18 +709,14 @@ private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: St
                             modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),
                         )
                         com.alayshoo.nuo.ui.components.NuoIconButton(
-                            R.drawable.ic_close, "Edit instead of sending", onClick = { onRemove(q.id) }, tint = colors.onSurfaceVariant,
+                            R.drawable.ic_close, "Edit instead of sending", onClick = { onRemove(q.id) },
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.7f), iconSize = 18.dp,
                             modifier = Modifier.testTag("unqueue"),
                         )
                     }
                 }
             }
         }
-        Text(
-            why,
-            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(end = 8.dp),
-        )
     }
 }
 
