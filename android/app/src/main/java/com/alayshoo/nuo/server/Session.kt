@@ -1190,6 +1190,7 @@ class Session(
             },
             notesFiles,
             eventId = { calendar.settled(it) },
+            eventsWaiting = { calendar.waiting > 0 },
         ),
         scope,
         { describe(it) },

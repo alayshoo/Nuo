@@ -140,6 +140,31 @@ class OfflineNotesTest {
     }
 
     @Test
+    fun aNoteWaitsForTheEventItLinksToThenGoesWithout() = runBlocking {
+        val server = MemoryNotesServer()
+        var named = emptyMap<Long, Long>()
+        var calendarWaiting = true
+        val notes = OfflineNotes(server, MemoryNotesFiles(), eventId = { named[it] ?: it }, eventsWaiting = { calendarWaiting })
+        notes.create(note(-1, "Trip").copy(events = listOf(-9, 3)))
+        notes.create(note(-2, "After"))
+        // The calendar hasn't sent the event yet: the note waits, and what follows it.
+        notes.sync()
+        assertTrue(notes.heldBack)
+        assertEquals(2, notes.waiting)
+        assertTrue(server.notes().isEmpty())
+        // Sent, the note goes with the server's id for it.
+        named = mapOf(-9L to 42L)
+        notes.sync()
+        assertFalse(notes.heldBack)
+        assertEquals("[42,3]", server.notes().first { it.str("title") == "Trip" }["events"].toString())
+        // An event the calendar never sent, with nothing more to send: the link is left out.
+        notes.create(note(-3, "Lost").copy(events = listOf(-11)))
+        calendarWaiting = false
+        notes.sync()
+        assertEquals("[]", server.notes().first { it.str("title") == "Lost" }["events"].toString())
+    }
+
+    @Test
     fun storeShowsKeepsAndSends() = runBlocking {
         val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + pool)

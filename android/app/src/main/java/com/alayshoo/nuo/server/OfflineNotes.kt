@@ -175,6 +175,8 @@ class OfflineNotes(
     private val files: NotesFiles,
     /** An event's id as the server knows it, if it was made offline. */
     private val eventId: (Long) -> Long = { it },
+    /** Whether the calendar still has changes to send, among them maybe an event a note links to. */
+    private val eventsWaiting: () -> Boolean = { false },
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val describe: (Throwable) -> String = Session::describe,
     private val now: () -> Long = System::currentTimeMillis,
@@ -288,7 +290,7 @@ class OfflineNotes(
     /** Sends the changes waiting here, then takes a new copy. */
     suspend fun sync() {
         load()
-        syncing.withLock { sendAll(); fetch() }
+        syncing.withLock { heldBack = false; sendAll(); fetch() }
     }
 
     /** Not to be cut short: an answer dropped would only have its change sent again. */
@@ -297,6 +299,10 @@ class OfflineNotes(
         while (true) {
             still(e)
             val c = changes.firstOrNull { !it.sent } ?: break
+            // Linked to an event made here that the server doesn't have yet: it waits for the
+            // calendar, the changes after it too, to keep their order. The calendar done, a
+            // link to an event it never sent can't be kept.
+            if (unsettled(c.body) && eventsWaiting()) { heldBack = true; break }
             val id = try {
                 send(c)
             } catch (x: ServerError) {
@@ -313,10 +319,19 @@ class OfflineNotes(
         }
     }
 
-    /** With the server's ids for events made offline. */
+    /** Whether the last sync left changes waiting for the calendar to send an event they link to. */
+    var heldBack = false
+        private set
+
+    private fun serverEvents(body: JsonObject): List<Long>? =
+        (body["events"] as? JsonArray)?.map { eventId((it as JsonPrimitive).content.toLong()) }
+
+    private fun unsettled(body: JsonObject) = serverEvents(body).orEmpty().any { it < 0 }
+
+    /** With the server's ids for events made offline; one the server never had is left out. */
     private fun linked(body: JsonObject): JsonObject {
-        val events = body["events"] as? JsonArray ?: return body
-        return JsonObject(body + ("events" to JsonArray(events.map { JsonPrimitive(eventId((it as JsonPrimitive).content.toLong())) })))
+        val events = serverEvents(body) ?: return body
+        return JsonObject(body + ("events" to JsonArray(events.filter { it >= 0 }.map(::JsonPrimitive))))
     }
 
     private suspend fun send(c: NoteChange): Long {

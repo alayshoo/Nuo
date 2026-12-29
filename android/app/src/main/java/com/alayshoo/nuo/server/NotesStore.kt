@@ -193,6 +193,8 @@ class NotesStore(
                 sync = LedgerSync.Synced
                 syncProblem = null
                 retries = 0
+                // Waiting on the calendar to send an event a note links to: soon again.
+                if (backend.heldBack) retry = scope.launch { delay(HeldBackMs); reload(quiet = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
@@ -258,6 +260,7 @@ class NotesStore(
         private const val SendAfterMs = 2_000L
         private const val StaleAfterMs = 5 * 60_000L
         private const val FirstRetryMs = 30_000L
+        private const val HeldBackMs = 5_000L
         private const val LastRetryMs = 10 * 60_000L
     }
 }

@@ -166,6 +166,9 @@ impl Tool for NotesQuery {
         Box::pin(async move {
             let a: NotesArgs = parse_args(args)?;
             with_calendar(ctx.vaults.clone(), move |c, home| {
+                // What has been in the bin a week is gone, as the app would see it.
+                crate::notepad::empty_old_bin(c, chrono::Utc::now().timestamp_millis())
+                    .map_err(|e| failed(e.into()))?;
                 let all = crate::notepad::notes(c).map_err(|e| failed(e.into()))?;
                 let event = |id: i64| -> Value {
                     match calendar::event(c, id) {

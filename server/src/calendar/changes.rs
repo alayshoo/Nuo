@@ -235,6 +235,25 @@ fn event_title(c: &Connection, id: i64) -> Option<String> {
     super::event(c, id).ok().map(|e| e.title)
 }
 
+/// A note Nuo makes: on the wall or in the archive, with room for the event or
+/// task made with it.
+fn check_new_note(n: usize, shelf: &str, events: &[i64], with: bool) -> Result<(), String> {
+    if shelf == "trash" {
+        return Err(format!(
+            "change {}: a new note goes on the wall or in the archive",
+            n + 1
+        ));
+    }
+    if with && !events.contains(&0) && events.len() >= notepad::MAX_LINKS {
+        return Err(format!(
+            "change {}: a note links to up to {} events",
+            n + 1,
+            notepad::MAX_LINKS
+        ));
+    }
+    Ok(())
+}
+
 /// Each event there is, to link to.
 fn check_links(c: &Connection, n: usize, events: &[i64]) -> Result<(), String> {
     for e in events {
@@ -255,9 +274,14 @@ fn note_update(
     unlink: &[i64],
 ) -> Result<(Note, NotePatch, Note), String> {
     let before = notepad::note(c, id).map_err(|e| note_err(n, e))?;
+    if set.shelf.as_deref() == Some("trash") {
+        return Err(format!(
+            "change {}: to put a note in the bin, delete it",
+            n + 1
+        ));
+    }
     let mut set = set.clone();
     if !link.is_empty() || !unlink.is_empty() {
-        check_links(c, n, link)?;
         let mut events = set.events.clone().unwrap_or_else(|| before.events.clone());
         events.extend(
             link.iter()
@@ -267,7 +291,8 @@ fn note_update(
         );
         events.retain(|e| !unlink.contains(e));
         set.events = Some(events);
-    } else if let Some(events) = &set.events {
+    }
+    if let Some(events) = &set.events {
         check_links(
             c,
             n,
@@ -327,6 +352,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 if let Some(i) = &note {
                     let (shelf, mut events) =
                         notepad::check_input(i).map_err(|e| note_err(n, e))?;
+                    check_new_note(n, &shelf, &events, true)?;
                     check_links(c, n, &events)?;
                     events.push(0);
                     let title = checked.title.clone();
@@ -348,6 +374,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
             Change::CreateNote { note, task } => {
                 let (shelf, mut events) =
                     notepad::check_input(&note).map_err(|e| note_err(n, e))?;
+                check_new_note(n, &shelf, &events, task.is_some())?;
                 check_links(c, n, &events)?;
                 let task = task.map(|t| EventInput { task: true, ..t });
                 let mut task_title = None;
@@ -899,7 +926,13 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 match notepad::note(&tx, after.id) {
                     Ok(now_is)
                         if now_is.updated_at == after.updated_at
-                            && now_is.events == after.events => {}
+                            && now_is.events
+                                == after
+                                    .events
+                                    .iter()
+                                    .copied()
+                                    .filter(|e| super::event(&tx, *e).is_ok())
+                                    .collect::<Vec<_>>() => {}
                     Ok(now_is) => {
                         return Err(RevertError::Conflict(format!(
                             "{} was changed since",
@@ -1495,5 +1528,81 @@ mod tests {
         assert!(notepad::note(&c, n.id).unwrap().events.is_empty());
         revert(&c, record, 6).unwrap();
         assert_eq!(notepad::note(&c, n.id).unwrap().events, vec![gym.id]);
+    }
+
+    #[test]
+    fn approving_later_doesnt_bring_back_a_link_to_a_deleted_event() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let trip =
+            super::super::create_event(&c, input(cal, "Porto", "2026-12-20T07:30"), 1).unwrap();
+        let dentist =
+            super::super::create_event(&c, input(cal, "Dentist", "2026-12-21T09:00"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "Trip".into(),
+                events: vec![trip.id],
+                ..Default::default()
+            },
+            Some("key-abcdefgh"),
+            false,
+            1,
+        )
+        .unwrap();
+        let (checked, _) = preview(&c, changes(json!([{"op": "update_note", "id": n.id, "link": [dentist.id], "set": {"pinned": true}}]))).unwrap();
+        // The user deletes Porto before approving.
+        super::super::delete_event(&c, trip.id, 2).unwrap();
+        let record = apply(&c, 1, None, "x", &checked, 5).unwrap();
+        let now = notepad::note(&c, n.id).unwrap();
+        assert_eq!(now.events, vec![dentist.id]);
+        // A tick or a pin is still the user's note; and undone, it keeps its key.
+        assert!(!now.by_nuo);
+        revert(&c, record, 6).unwrap();
+        let again = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "Trip".into(),
+                ..Default::default()
+            },
+            Some("key-abcdefgh"),
+            false,
+            7,
+        )
+        .unwrap();
+        assert_eq!(again.id, n.id);
+        // New words are Nuo's.
+        let (checked, _) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "set": {"title": "Porto trip"}}])),
+        )
+        .unwrap();
+        apply(&c, 2, None, "x", &checked, 8).unwrap();
+        assert!(notepad::note(&c, n.id).unwrap().by_nuo);
+    }
+
+    #[test]
+    fn nuo_bins_notes_only_by_deleting_them() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "x".into(),
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        for bad in [
+            json!([{"op": "create_note", "note": {"title": "x", "shelf": "trash"}}]),
+            json!([{"op": "update_note", "id": n.id, "set": {"shelf": "trash"}}]),
+            json!([{"op": "create", "event": {"calendar": cal, "title": "x", "start": "2026-12-30"}, "note": {"title": "x", "shelf": "trash"}}]),
+            json!([{"op": "update_note", "id": n.id, "link": [], "set": {"events": [999]}}]),
+        ] {
+            assert!(preview(&c, changes(bad.clone())).is_err(), "{bad}");
+        }
     }
 }

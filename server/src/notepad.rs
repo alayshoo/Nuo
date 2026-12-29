@@ -230,10 +230,13 @@ fn links_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<i64>> {
     s.query_map([id], |r| r.get(0))?.collect()
 }
 
+/// Links the note to these events, those still there: a link asked for before
+/// its event was deleted (an approval, an undo) doesn't bring it back.
 fn set_links(c: &Connection, id: i64, events: &[i64]) -> rusqlite::Result<()> {
     c.execute("DELETE FROM note_links WHERE note_id = ?1", [id])?;
-    let mut s =
-        c.prepare_cached("INSERT OR IGNORE INTO note_links (note_id, event_id) VALUES (?1, ?2)")?;
+    let mut s = c.prepare_cached(
+        "INSERT OR IGNORE INTO note_links (note_id, event_id) SELECT ?1, id FROM events WHERE id = ?2",
+    )?;
     for e in events {
         s.execute(params![id, e])?;
     }
@@ -294,8 +297,20 @@ pub fn create_once(
         }
     }
     let tx = c.unchecked_transaction()?;
-    let id = insert(&tx, &i, key, by_nuo, now)?;
-    tx.commit()?;
+    let id = match insert(&tx, &i, key, by_nuo, now) {
+        // The same key made by a call at the same moment: that note.
+        Err(NoteError::Db(rusqlite::Error::SqliteFailure(f, _)))
+            if key.is_some() && f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            drop(tx);
+            c.query_row("SELECT id FROM notes WHERE key = ?1", [key], |r| r.get(0))?
+        }
+        r => {
+            let id = r?;
+            tx.commit()?;
+            id
+        }
+    };
     note(c, id)
 }
 
@@ -376,8 +391,11 @@ pub fn patched(n: &Note, p: &NotePatch) -> Result<Note, NoteError> {
 /// Puts a note back exactly as it was, links and all, as when a change is undone.
 pub fn restore(c: &Connection, n: &Note, now: i64) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT OR REPLACE INTO notes (id, title, body, items, tint, pinned, shelf, by_nuo, trashed_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO notes (id, title, body, items, tint, pinned, shelf, by_nuo, trashed_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body, items = excluded.items,
+            tint = excluded.tint, pinned = excluded.pinned, shelf = excluded.shelf, by_nuo = excluded.by_nuo,
+            trashed_at = excluded.trashed_at, created_at = excluded.created_at, updated_at = excluded.updated_at",
         params![
             n.id,
             n.title,
@@ -398,7 +416,7 @@ pub fn restore(c: &Connection, n: &Note, now: i64) -> rusqlite::Result<()> {
 /// Links note `id` to event `event` too, if it isn't already.
 pub fn add_link(c: &Connection, id: i64, event: i64) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT OR IGNORE INTO note_links (note_id, event_id) VALUES (?1, ?2)",
+        "INSERT OR IGNORE INTO note_links (note_id, event_id) SELECT ?1, id FROM events WHERE id = ?2",
         params![id, event],
     )?;
     Ok(())
@@ -495,7 +513,7 @@ pub fn update(
             pinned,
             shelf,
             trashed,
-            by_nuo || (was.by_nuo && !changes_words(p)),
+            if changes_words(&was, p) { by_nuo } else { was.by_nuo },
             now,
         ],
     )?;
@@ -506,8 +524,15 @@ pub fn update(
 }
 
 /// Whether the user rewrote it: then it's no longer Nuo's words.
-fn changes_words(p: &NotePatch) -> bool {
-    p.title.is_some() || p.body.is_some() || p.items.is_some()
+/// Whether the patch rewrites the note's words: then they're whoever wrote
+/// them now. Pinning, colour, where it is, links or a tick leave them whose they were.
+fn changes_words(was: &Note, p: &NotePatch) -> bool {
+    let lines = |items: &[Item]| items.iter().map(|i| i.text.clone()).collect::<Vec<_>>();
+    p.title.as_ref().is_some_and(|t| *t != was.title)
+        || p.body.as_ref().is_some_and(|b| *b != was.body)
+        || p.items
+            .as_ref()
+            .is_some_and(|i| lines(i) != lines(&was.items))
 }
 
 /// Deletes a note for good, and its links.
@@ -646,9 +671,10 @@ mod tests {
             1,
         )
         .unwrap();
-        assert_eq!(n.events, vec![a, b, -7]);
+        // Each once, and only to events there are.
+        assert_eq!(n.events, vec![a, b]);
         crate::calendar::delete_event(&c, a, 2).unwrap();
-        assert_eq!(note(&c, n.id).unwrap().events, vec![b, -7]);
+        assert_eq!(note(&c, n.id).unwrap().events, vec![b]);
         let n2 = change(&c, n.id, patch(&format!(r#"{{"events":[{b}]}}"#)), false, 3).unwrap();
         assert_eq!(n2.events, vec![b]);
         // The calendar deleted, its events' links go too.
