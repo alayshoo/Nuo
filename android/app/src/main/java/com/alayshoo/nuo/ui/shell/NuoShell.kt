@@ -393,17 +393,6 @@ private fun Shell(
         }
     }
 
-    // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
-    val tapped = openConversation.takeIf { ready }
-    androidx.compose.runtime.LaunchedEffect(tapped) {
-        if (tapped == null) return@LaunchedEffect
-        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
-        if (menuOpen) setMenu(false)
-        current = Destination.Nuo
-        session.chats.open(tapped)
-        onConversationShown()
-    }
-
     // From the notes widget: the Notes tab, on the note tapped or a new one.
     val tappedNote = openNote.takeIf { ready }
     androidx.compose.runtime.LaunchedEffect(tappedNote) {
@@ -465,6 +454,18 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
+    // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
+    val tapped = openConversation.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(tapped) {
+        if (tapped == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        if (sideOpen) setSide(false)
+        current = Destination.Nuo
+        session.chats.open(tapped)
+        onConversationShown()
+    }
+
     // From the Dictate shortcut: once unlocked, the main chat with nothing over it, listening.
     var dictating by remember { mutableStateOf(false) }
     val dictateNow = dictate && ready
