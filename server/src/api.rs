@@ -3,13 +3,13 @@
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex},
 };
 
 use axum::{
     Json, Router,
     extract::{
-        ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State,
+        ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection},
     },
     http::{StatusCode, header},
@@ -27,7 +27,7 @@ use crate::health::{self, HealthError};
 use crate::{
     agent::{
         Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
-        tools::{TurnContext, Workspace},
+        tools::{MakeWay, TurnContext, Workspace},
     },
     auth::DeviceAuth,
     chat,
@@ -73,9 +73,9 @@ pub struct AppState {
     /// Messages waiting for their conversation, by conversation: a check
     /// due there waits for them, so they don't queue behind every check.
     chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
-    /// Turns answering the user, by conversation: set to end one after the
-    /// round it is on, as another message waits for it.
-    chat_answering: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+    /// Turns answering the user, by conversation: asked to end after the
+    /// round they are on while another message waits for them.
+    chat_answering: Arc<Mutex<HashMap<i64, Arc<MakeWay>>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -1314,13 +1314,13 @@ impl Drop for Waiting {
 
 /// A turn answering the user, which another message can end early while it lives.
 struct Answering {
-    map: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+    map: Arc<Mutex<HashMap<i64, Arc<MakeWay>>>>,
     id: i64,
 }
 
 impl Answering {
-    fn new(state: &AppState, id: i64) -> (Self, Arc<AtomicBool>) {
-        let flag = Arc::new(AtomicBool::new(false));
+    fn new(state: &AppState, id: i64) -> (Self, Arc<MakeWay>) {
+        let flag = Arc::new(MakeWay::new(chrono::Utc::now().timestamp_micros()));
         let map = state.chat_answering.clone();
         map.lock().unwrap().insert(id, flag.clone());
         (Self { map, id }, flag)
@@ -1333,22 +1333,41 @@ impl Drop for Answering {
     }
 }
 
+#[derive(Deserialize)]
+struct WhichTurn {
+    /// As its rounds named it.
+    turn: i64,
+}
+
 /// The user has another message for this conversation: the turn answering
 /// them there ends after the round it is on, keeping what it did, and the
-/// phone sends the message once it has. Nothing to do if none is running; a
+/// phone sends the message once it has. It lasts a few seconds, so the phone
+/// asks again while the message waits. Nothing to do if that turn is over; a
 /// check, or a thread's work, is left to finish.
-async fn make_way(State(state): State<AppState>, Path(id): Path<i64>) -> StatusCode {
-    if let Some(flag) = state.chat_answering.lock().unwrap().get(&id) {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+async fn make_way(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.ask(std::time::Instant::now());
     }
     StatusCode::NO_CONTENT
 }
 
 /// The message that was waiting was taken back: the turn goes on, unless it
 /// has ended already.
-async fn keep_going(State(state): State<AppState>, Path(id): Path<i64>) -> StatusCode {
-    if let Some(flag) = state.chat_answering.lock().unwrap().get(&id) {
-        flag.store(false, std::sync::atomic::Ordering::Relaxed);
+async fn keep_going(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.take_back();
     }
     StatusCode::NO_CONTENT
 }

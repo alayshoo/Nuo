@@ -112,6 +112,11 @@ class DictateShortcutTest {
         // It must not close a Nuo already open.
         assertEquals(0, started.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK)
         assertFalse(DictateActivity.asked(Intent(Intent.ACTION_MAIN)))
+        // Answered once, and only what this process asked for: another app can open Nuo, not start it recording.
+        assertFalse(DictateActivity.asked(started))
+        DictateActivity.intent(app)
+        assertFalse(DictateActivity.asked(Intent().putExtra("com.alayshoo.nuo.DICTATE", true)))
+        assertFalse(DictateActivity.asked(Intent().putExtra("com.alayshoo.nuo.DICTATE", "guess")))
     }
 
     @Test

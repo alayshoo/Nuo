@@ -605,11 +605,12 @@ private fun Shell(
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
                         // Whether the server has checks: asked until it answers, then once a minute
-                        // the list, so a check that writes while the app is open shows up.
+                        // the list, so a check that writes while the app is open shows up, and what
+                        // waits for the server goes once it is back.
                         androidx.compose.runtime.LaunchedEffect(Unit) {
                             while (true) {
                                 if (session.chats.checksSupported == null) session.chats.refreshChecks()
-                                else if (session.chats.checksSupported == true && session.chats.mainId != null) {
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null || session.chats.queue.isNotEmpty()) {
                                     session.chats.refreshList()
                                     // The checks too while they're shown: one that ran has moved on or gone.
                                     if (sideOpen) { session.chats.refreshChecks(); session.chats.refreshTasks() }

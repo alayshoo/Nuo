@@ -4759,7 +4759,7 @@ async fn a_calendar_change_that_failed_or_was_taken_back_is_not_told_as_done() {
 }
 
 /// Stands in for the phone, which has another message while Nuo works.
-struct AnotherMessage(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+struct AnotherMessage(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<i64>>>);
 
 impl Tool for AnotherMessage {
     fn name(&self) -> &'static str {
@@ -4773,13 +4773,14 @@ impl Tool for AnotherMessage {
     }
     fn call<'a>(
         &'a self,
-        _: &'a mut TurnContext,
+        ctx: &'a mut TurnContext,
         _: Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         let started = self.0.lock().unwrap().take();
+        let turn = ctx.make_way.as_ref().unwrap().turn;
         Box::pin(async move {
             if let Some(s) = started {
-                let _ = s.send(());
+                let _ = s.send(turn);
                 // Long enough for the phone's call to come in.
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
@@ -4808,15 +4809,15 @@ async fn a_message_meanwhile_goes_in_after_the_step_nuo_is_on() {
     let id = first["conversation_id"].as_i64().unwrap();
     let uri = format!("/v1/conversations/{id}/make_way");
     // With nothing running, it does nothing, now or to the next turn.
-    let (status, _) = h.authed("POST", &uri, None).await;
+    let (status, _) = h.authed("POST", &format!("{uri}?turn=1"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let ask = |m: &str| Some(json!({"conversation_id": id, "message": m}));
     let ((_, cut), ()) = tokio::join!(
         h.authed("POST", "/v1/chat", ask("Add up the year")),
         async {
-            rx.await.unwrap();
-            let (status, _) = h.authed("POST", &uri, None).await;
+            let turn = rx.await.unwrap();
+            let (status, _) = h.authed("POST", &format!("{uri}?turn={turn}"), None).await;
             assert_eq!(status, StatusCode::NO_CONTENT);
         }
     );
@@ -4879,9 +4880,10 @@ async fn a_message_taken_back_lets_nuo_go_on() {
             Some(json!({"conversation_id": id, "message": "Add up the year"}))
         ),
         async {
-            rx.await.unwrap();
-            for method in ["POST", "DELETE"] {
-                let (status, _) = h.authed(method, &uri, None).await;
+            let turn = rx.await.unwrap();
+            // The last is meant for a turn before this one, and came late.
+            for (method, turn) in [("POST", turn), ("DELETE", turn), ("POST", turn - 1)] {
+                let (status, _) = h.authed(method, &format!("{uri}?turn={turn}"), None).await;
                 assert_eq!(status, StatusCode::NO_CONTENT);
             }
         }

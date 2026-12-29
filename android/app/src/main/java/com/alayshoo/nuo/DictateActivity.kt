@@ -24,9 +24,16 @@ class DictateActivity : Activity() {
         /** Opens the app listening. Otherwise the launcher icon's own intent, for the reason CalendarRequest.intent gives. */
         fun intent(context: Context): Intent =
             Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                .putExtra(ExtraDictate, true)
+                .putExtra(ExtraDictate, java.util.UUID.randomUUID().toString().also { waiting = it })
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
-        fun asked(intent: Intent?): Boolean = intent?.getBooleanExtra(ExtraDictate, false) == true
+        /** The one [intent] not answered yet. MainActivity takes intents from any app; only this process knows this. */
+        private var waiting: String? = null
+
+        /** Whether [intent] is the shortcut's; true once. */
+        fun asked(intent: Intent?): Boolean {
+            val key = intent?.getStringExtra(ExtraDictate) ?: return false
+            return (key == waiting).also { if (it) waiting = null }
+        }
     }
 }

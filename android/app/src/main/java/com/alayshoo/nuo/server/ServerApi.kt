@@ -422,13 +422,13 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     /** Another message waits for conversation [id]: Nuo stops after the step it is on, keeping what it did. */
-    suspend fun makeWay(id: Long) {
-        request("POST", "/v1/conversations/$id/make_way")
+    suspend fun makeWay(id: Long, turn: Long) {
+        request("POST", "/v1/conversations/$id/make_way?turn=$turn")
     }
 
     /** That message was taken back: Nuo goes on. */
-    suspend fun keepGoing(id: Long) {
-        request("DELETE", "/v1/conversations/$id/make_way")
+    suspend fun keepGoing(id: Long, turn: Long) {
+        request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
     }
 
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */

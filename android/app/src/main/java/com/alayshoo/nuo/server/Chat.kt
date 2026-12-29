@@ -207,7 +207,7 @@ data class ChatReply(val conversationId: Long, val exchange: Exchange, val compa
  */
 sealed interface TurnEvent {
     /** A model call starts; text from here on belongs to [round]. */
-    data class Round(val round: Int) : TurnEvent
+    data class Round(val round: Int, /** Names the turn, to ask it to make way; null when it can't be asked. */ val turn: Long? = null) : TurnEvent
     /** Text the model just wrote: thinking aloud if the round goes on to call tools, else the answer. */
     data class Text(val round: Int, val text: String) : TurnEvent
     /** The model's reasoning in words (or its summary), as it reasons. */
@@ -390,7 +390,7 @@ object ChatJson {
     fun line(text: String): Line {
         val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return Line.Nothing
         return when (o.strOrNull("type")) {
-            "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt()))
+            "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt(), o.longOrNull("turn")))
             "text" -> Line.Event(TurnEvent.Text(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
             "reasoning" -> Line.Event(TurnEvent.Reasoning(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
             "tool_start" -> Line.Event(TurnEvent.ToolStart(o.long("round").toInt(), o.str("call_id"), o.strOrNull("tool") ?: "tool", o["arguments"]))

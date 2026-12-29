@@ -452,13 +452,23 @@ fun ChatScreen(
                         modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                     )
                 }
+                LaunchedEffect(chats.returned) { chats.returnProblem?.let { attachProblem = it } }
+                chats.failedElsewhere?.let {
+                    Text(
+                        "A message in another chat didn't go. Tap to see it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = chats::openFailed)
+                            .padding(horizontal = 8.dp, vertical = 12.dp).testTag("failed-elsewhere"),
+                    )
+                }
                 QueuedMessages(
                     queued,
                     why = when {
                         chats.openError != null || chats.sync == LedgerSync.Failed -> "Will go once your server can be reached"
                         chats.opening || chats.unsynced -> "Will go once this chat is synced"
+                        pendingHere?.error != null -> "Will go after the message above"
                         chats.busyElsewhere -> "Will go once Nuo is done in another chat"
-                        chats.pending?.error != null -> "Will go after the message above"
                         queued.any { it.going } -> "Nuo will read this after the step it's on"
                         else -> "Next in line"
                     },

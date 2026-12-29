@@ -772,7 +772,7 @@ class DemoChats(
             summaryHold?.await()
             conversation(conversationId)
         }
-        onEvent(TurnEvent.Round(1))
+        onEvent(TurnEvent.Round(1, turn = 1))
         if (attachments.isNotEmpty()) {
             // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
             attachments.forEachIndexed { i, a ->
@@ -811,8 +811,8 @@ class DemoChats(
 
     /** Another message waits: the answer being worked on ends early, once [hold] lets it. */
     private var cut = false
-    override suspend fun makeWay(id: Long) { cut = true }
-    override suspend fun keepGoing(id: Long) { cut = false }
+    override suspend fun makeWay(id: Long, turn: Long) { cut = true }
+    override suspend fun keepGoing(id: Long, turn: Long) { cut = false }
 
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
