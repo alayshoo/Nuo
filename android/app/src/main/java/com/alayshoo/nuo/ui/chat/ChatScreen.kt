@@ -144,14 +144,15 @@ fun ChatScreen(
     // Nuo lives under the latest answer, not under the proposals that may follow it.
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
     // One row per message and what came of it, so a message just sent can hold room for its answer.
-    val groups = remember(turns) { exchangeGroups(turns) }
+    val exchangeRows = remember(turns) { exchangeGroups(turns) }
     val tail = remember { ConversationTail() }
-    // The row last sent from here: it takes up the whole screen, however short its answer.
+    // The row last sent from here: it takes up the whole screen, however short its answer. Always the last row, so
+    // the room it holds is never left as a gap between two messages: the next one sent goes right under the answer.
     var asked by remember { mutableStateOf<String?>(null) }
     // Known while composing, not a frame later: without that room the list would be too short for a moment, and jump.
-    val holder = if (pendingHere != null) groups.lastOrNull()?.first()?.key else asked
-    // Rows from before that one, whose room goes only once they are out of sight: what is below them would jump.
-    var kept by remember { mutableStateOf(emptySet<String>()) }
+    val holder = if (pendingHere != null) exchangeRows.lastOrNull()?.first()?.key else asked
+    val joined = remember(chats.opened) { mutableSetOf<String>() }
+    val groups = remember(exchangeRows, holder, joined) { gatheredFrom(holder, exchangeRows, joined) }
     // On its way to a message just sent: no need to offer the way down meanwhile.
     var gliding by remember { mutableStateOf(false) }
 
@@ -184,7 +185,6 @@ fun ChatScreen(
     LaunchedEffect(chats.opened) {
         if (groups.isEmpty() || pendingHere != null) return@LaunchedEffect
         asked = null
-        kept = emptySet()
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
         // Answers with tables and charts take a moment to reach their full height.
@@ -196,12 +196,9 @@ fun ChatScreen(
     // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
     LaunchedEffect(holder, chats.opening, glides) {
         if (pendingHere == null || chats.opening || groups.isEmpty()) return@LaunchedEffect
-        asked?.let { kept = kept + it }
         asked = groups.last().first().key
-        kept = kept - setOfNotNull(asked)
         gliding = true
         try { list.glideTo(groups.lastIndex + head) { it.offset + tail.lead } } finally { gliding = false }
-        if (list.layoutInfo.visibleItemsInfo.none { it.key in kept }) kept = emptySet()
     }
     // A dictated message's length is only known once its words are written in: if it turns out too long to show
     // whole, go on to its end, unless the reader has moved since.
@@ -339,8 +336,7 @@ fun ChatScreen(
                     items(groups, key = { it.first().key }) { group ->
                         val last = group === groups.last()
                         ExchangeRow(
-                            // Kept even if Nuo writes something of its own after it: nothing moves for that either.
-                            room = if (group.first().key.let { it == holder || it == asked || it in kept }) room else 0,
+                            room = if (group.first().key == holder) room else 0,
                             last = last,
                             tail = tail,
                         ) {
