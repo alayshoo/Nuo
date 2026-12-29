@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.ui.shell
 
+import com.alayshoo.nuo.ui.notes.changedSince
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -261,10 +262,6 @@ private fun Shell(
     fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
         val kept = linkedKept(n)
         notesStore.save(kept)
-    }
-    // A new event's stand-in id, which a note may already be linked to, becomes the one the server gave it.
-    fun renameLinks(stand: Long, real: Long) {
-        notesStore.update(notesStore.notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) })
     }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
@@ -658,7 +655,7 @@ private fun Shell(
                             events = shownEvents,
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onSave = { e, opened -> calendars.save(e, opened) { real -> renameLinks(e.id, real) } },
+                            onSave = { e, opened -> calendars.save(e, opened) },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
                             onFocus = calendars::near,
@@ -842,7 +839,17 @@ private fun Shell(
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
                             notes = notesShown,
-                            onNotes = { list -> notesStore.update(list.map(::linkedKept)) },
+                            // Only the notes the link page changed or made, laid over each as it is
+                            // now: the rest of its list is as it was drawn, maybe older than the store.
+                            onNotes = { list ->
+                                val drawn = notesShown.associateBy { it.id }
+                                list.filter { drawn[it.id] != it }.forEach { n ->
+                                    val kept = linkedKept(n)
+                                    val now = notesStore.notes.firstOrNull { it.id == n.id }
+                                    val base = drawn[n.id]
+                                    notesStore.save(if (now != null && base != null) n.changedSince(base, onto = now).copy(events = kept.events) else kept)
+                                }
+                            },
                             newNoteId = notesStore::newId,
                             events = shownEvents,
                             calendars = calendarList,
@@ -851,7 +858,7 @@ private fun Shell(
                             home = clock.zone,
                             onSaveEvent = { e ->
                                 // Notes linked to its stand-in id follow it to the one the server gives it.
-                                calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
+                                calendars.save(e)
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
                             // The wheel may have taken the calendar's window months away: back to today, for the notes' links.

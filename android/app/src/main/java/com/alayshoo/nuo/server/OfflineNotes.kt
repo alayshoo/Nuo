@@ -143,9 +143,16 @@ object NotesJson {
             var m = n + c.body + ("updated_at" to JsonPrimitive(c.at))
             // As the server does: into the bin, it's unpinned; rewritten, it's no longer Nuo's words.
             if (m["shelf"]?.let { (it as? JsonPrimitive)?.content } == "trash") m = m + ("pinned" to JsonPrimitive(false))
-            if (c.body.keys.any { it in setOf("title", "body", "items") }) m = m + ("by_nuo" to JsonPrimitive(false))
+            if (rewrites(n, c.body)) m = m + ("by_nuo" to JsonPrimitive(false))
             JsonObject(m)
         }
+    }
+
+    /** Whether a change rewrites a note's words, as the server reads it: a tick doesn't. */
+    private fun rewrites(n: JsonObject, body: JsonObject): Boolean {
+        fun lines(o: JsonObject?) = (o?.get("items") as? kotlinx.serialization.json.JsonArray)?.map { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
+        return listOf("title", "body").any { body.containsKey(it) && body[it] != n[it] } ||
+            (body.containsKey("items") && lines(body) != lines(n))
     }
 
     /** What a refused change was about, in a few words. */

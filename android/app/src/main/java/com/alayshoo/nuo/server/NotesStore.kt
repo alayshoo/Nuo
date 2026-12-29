@@ -249,6 +249,7 @@ class NotesStore(
         soon?.cancel()
         retry?.cancel()
         retries = 0
+        heldTries = 0
         backend.close()
         opened = false
         notes = emptyList()

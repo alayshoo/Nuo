@@ -287,10 +287,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/calendar/copy", get(cal_copy))
         .route("/v1/calendar/records/{id}/revert", post(cal_revert))
-        .route("/v1/notes", get(notes_list).post(note_create))
+        // A note at its limits (1000 lines of 1000 characters, each up to four bytes) is past the default.
+        .route(
+            "/v1/notes",
+            get(notes_list)
+                .post(note_create)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
         .route(
             "/v1/notes/{id}",
-            axum::routing::patch(note_change).delete(note_delete),
+            axum::routing::patch(note_change)
+                .delete(note_delete)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
         .route(
             "/v1/health/upload",
@@ -3037,6 +3045,9 @@ impl From<crate::notepad::NoteError> for ApiError {
         }
     }
 }
+
+/// Room for a note at every limit, written out as JSON.
+const NOTE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 fn note_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
     id.map(|Path(id)| id).map_err(|_| ApiError::NoteNotFound)

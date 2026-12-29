@@ -203,12 +203,15 @@ fun NotesTab(
             var last by androidx.compose.runtime.remember { mutableStateOf(open) }
             if (open != null) last = open
             last?.let { note ->
+                // The note as the editor opened it: what's kept is what was changed since, laid
+                // over the note as it is now, so what synced in meanwhile isn't undone.
+                val opened = androidx.compose.runtime.remember(note.id) { note }
                 // Keeps what's on the page and closes it, however it's left.
                 fun keep(closed: Note) {
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
-                    val edited = closed.copy(events = note.events)
+                    val edited = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened, onto = note)
                     val isNew = edited.id == DraftId
                     when {
                         isNew && edited.isBlank -> {}

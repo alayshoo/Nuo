@@ -4,6 +4,7 @@ import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteItem
 import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NoteTint
+import com.alayshoo.nuo.ui.notes.changedSince
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -137,6 +138,19 @@ class OfflineNotesTest {
         notes.create(note(-1, "Trip").copy(events = listOf(-9, 3)))
         notes.sync()
         assertEquals("[42,3]", server.notes().single()["events"].toString())
+    }
+
+    @Test
+    fun closingTheEditorKeepsWhatSyncedInMeanwhile() {
+        val opened = note(1, "Groceries", "Eggs")
+        // Nuo added milk while it was open; the user only coloured it.
+        val now = opened.copy(items = opened.items + NoteItem("Milk"))
+        val closed = opened.copy(tint = NoteTint.Sage)
+        val kept = closed.changedSince(opened, onto = now)
+        assertEquals(listOf("Eggs", "Milk"), kept.items.map { it.text })
+        assertEquals(NoteTint.Sage, kept.tint)
+        // Nothing changed: the note as it is now.
+        assertEquals(now, opened.changedSince(opened, onto = now))
     }
 
     @Test

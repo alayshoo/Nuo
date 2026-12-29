@@ -204,6 +204,11 @@ impl Tool for NotesQuery {
                     return Ok(json!({"about": about, "note": view(n, true)}));
                 }
                 let search = a.search.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+                if let Some(s) = a.shelf.as_deref().filter(|s| !["notes", "archive", "trash", "all"].contains(s)) {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "shelf: notes, archive, trash or all, not {s}"
+                    )));
+                }
                 let shelf = a.shelf.unwrap_or_else(|| if search.is_some() { "not_trash".into() } else { "notes".into() });
                 let found: Vec<&crate::notepad::Note> = all
                     .iter()

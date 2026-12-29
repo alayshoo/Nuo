@@ -306,6 +306,12 @@ fn note_update(
         ));
     }
     let mut set = set.clone();
+    if (!link.is_empty() || !unlink.is_empty()) && set.events.is_some() {
+        return Err(format!(
+            "change {}: links change with link and unlink, not set.events",
+            n + 1
+        ));
+    }
     if !link.is_empty() || !unlink.is_empty() {
         let mut events = set.events.clone().unwrap_or_else(|| before.events.clone());
         events.extend(
@@ -460,11 +466,17 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 }
                 updates += 1;
                 rows.push(json!({"op": "update", "entity": "note", "id": id, "before": b, "after": a, "changed": changed}));
+                // Links kept as asked, worked out again when applied: a link made or
+                // put back meanwhile (as by an undo) isn't dropped.
+                let asked = !link.is_empty() || !unlink.is_empty();
                 out.push(Change::UpdateNote {
                     id,
-                    set,
-                    link: Vec::new(),
-                    unlink: Vec::new(),
+                    set: NotePatch {
+                        events: if asked { None } else { set.events },
+                        ..set
+                    },
+                    link,
+                    unlink,
                     seen: Some(before.updated_at),
                 });
             }
@@ -788,6 +800,17 @@ pub fn apply(
                     )));
                 }
                 let set = match ch {
+                    Change::UpdateNote {
+                        set, link, unlink, ..
+                    } if !link.is_empty() || !unlink.is_empty() => {
+                        let mut events = before.events.clone();
+                        events.extend(link.iter().filter(|e| !before.events.contains(e)));
+                        events.retain(|e| !unlink.contains(e));
+                        NotePatch {
+                            events: Some(events),
+                            ..set.clone()
+                        }
+                    }
                     Change::UpdateNote { set, .. } => set.clone(),
                     _ => NotePatch {
                         shelf: Some("trash".into()),
@@ -1694,5 +1717,40 @@ mod tests {
         assert_eq!(notepad::note(&c, n.id).unwrap().events, vec![b.id, a.id]);
         revert(&c, first, 8).unwrap();
         assert!(!notepad::note(&c, n.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn links_are_worked_out_when_approved() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let e = super::super::create_event(&c, input(cal, "E", "2026-12-20T07:30"), 1).unwrap();
+        let f = super::super::create_event(&c, input(cal, "F", "2026-12-21T07:30"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "x".into(),
+                events: vec![e.id],
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        // Nuo deletes E, then proposes linking the note to F; the delete is undone before approving.
+        let (checked, _) = preview(&c, changes(json!([{"op": "delete", "id": e.id}]))).unwrap();
+        let deleted = apply(&c, 1, None, "x", &checked, 5).unwrap();
+        let (link, _) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "link": [f.id]}])),
+        )
+        .unwrap();
+        revert(&c, deleted, 6).unwrap();
+        apply(&c, 2, None, "x", &link, 7).unwrap();
+        let mut got = notepad::note(&c, n.id).unwrap().events;
+        got.sort();
+        assert_eq!(got, vec![e.id, f.id]);
+        // Links change one way or the other, not both.
+        assert!(preview(&c, changes(json!([{"op": "update_note", "id": n.id, "link": [f.id], "set": {"events": []}}]))).is_err());
     }
 }
