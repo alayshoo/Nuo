@@ -203,15 +203,19 @@ fun NotesTab(
             var last by androidx.compose.runtime.remember { mutableStateOf(open) }
             if (open != null) last = open
             last?.let { note ->
-                // The note as the editor opened it: what's kept is what was changed since, laid
-                // over the note as it is now, so what synced in meanwhile isn't undone.
-                val opened = androidx.compose.runtime.remember(note.id) { note }
+                // The note as the editor last had it saved (opened, or kept on the way to the link
+                // page): what's kept is what was changed since, laid over the note as it is now, so
+                // what synced in meanwhile isn't undone. Taken afresh each time a note opens.
+                val opened = androidx.compose.runtime.remember(note.id) { mutableStateOf(note) }
+                var wasOpen by androidx.compose.runtime.remember { mutableStateOf(false) }
+                if (open != null && !wasOpen) opened.value = note
+                wasOpen = open != null
                 // Keeps what's on the page and closes it, however it's left.
                 fun keep(closed: Note) {
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
-                    val edited = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened, onto = note)
+                    val edited = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
                     val isNew = edited.id == DraftId
                     when {
                         isNew && edited.isBlank -> {}
@@ -232,8 +236,10 @@ fun NotesTab(
                     onOpenEvent = { e -> onPage.value?.let(::keep); onOpenEvent(e) },
                     onLink = { edited ->
                         // A new note is kept first, so there's something to link.
-                        val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.copy(events = note.events)
+                        val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.changedSince(opened.value, onto = note)
                         if (edited.id == DraftId) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
+                        // What's on the page is saved now: later changes are counted from it.
+                        opened.value = edited.copy(id = kept.id)
                         openId = kept.id; draft = null
                         onLink(kept.id)
                     },

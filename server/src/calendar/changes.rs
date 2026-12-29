@@ -61,7 +61,8 @@ pub enum Change {
         id: i64,
         #[serde(default)]
         set: NotePatch,
-        /// Events to link it to, and to unlink it from: once checked, `set.events` says it all.
+        /// Events to link it to, and to unlink it from: kept as asked and worked out against
+        /// the note's links when applied. Not together with `set.events`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         link: Vec<i64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -803,6 +804,13 @@ pub fn apply(
                     Change::UpdateNote {
                         set, link, unlink, ..
                     } if !link.is_empty() || !unlink.is_empty() => {
+                        if let Some(e) = link.iter().find(|e| super::event(&tx, **e).is_err()) {
+                            return Err(ApplyError::Stale(format!(
+                                "change {}: the event {e} to link {} to was deleted since",
+                                n + 1,
+                                note_name(&before)
+                            )));
+                        }
                         let mut events = before.events.clone();
                         events.extend(link.iter().filter(|e| !before.events.contains(e)));
                         events.retain(|e| !unlink.contains(e));
