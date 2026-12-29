@@ -524,3 +524,22 @@ impl Tool for GetThreadFiles {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_closed_is_understood_however_it_is_written() {
+        for (args, want) in [
+            (json!({}), false),
+            (json!({"include_closed": null}), false),
+            (json!({"include_closed": true}), true),
+            (json!({"include_closed": "true"}), true),
+        ] {
+            let a: ListArgs = parse_args(args.clone())
+                .unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert_eq!(a.include_closed, want, "{args}");
+        }
+    }
+}

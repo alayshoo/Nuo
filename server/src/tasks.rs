@@ -1030,6 +1030,29 @@ mod tests {
     }
 
     #[test]
+    fn a_next_step_the_user_changed_is_told_to_the_main_chat() {
+        let c = db();
+        let t = add(&c, "Renew the passport", Some("Book it"), None, 1).unwrap();
+        let step = |s: &str, by| {
+            let change = Change {
+                next_step: Some(s.into()),
+                ..Change::default()
+            };
+            update(&c, t.id, change, by, 2).unwrap();
+            let changes = user_notes_after(&c, 0).unwrap();
+            changes.into_iter().map(|(n, _)| n.text).collect::<Vec<_>>()
+        };
+        // Nuo's own change needs no telling, nor does saving what was there.
+        assert!(step("Wait for the date", Author::Nuo).is_empty());
+        assert!(step("Wait for the date", Author::User).is_empty());
+        assert_eq!(
+            step("Ask Ana first", Author::User),
+            ["Next step is now \"Ask Ana first\"."]
+        );
+        assert_eq!(step("", Author::User)[1..], ["Cleared the next step."]);
+    }
+
+    #[test]
     fn at_most_a_hundred_active() {
         let c = db();
         for i in 0..MAX_ACTIVE {

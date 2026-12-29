@@ -1127,6 +1127,121 @@ mod tests {
         assert!(!first.contains("### Memory 2"), "{first}");
     }
 
+    /// Decided while the summary was being written: the checkpoint is where
+    /// the model hears of it, so it says all a note would.
+    #[test]
+    fn a_checkpoint_gives_the_reason_a_proposal_was_rejected() {
+        let c = db();
+        let (id, _, _) = long_conversation(&c);
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
+        c.execute(
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, note, created_at)
+             VALUES (?1, 1, 'c', 'Add rent', '[]', '{}', 'rejected', 'wrong month', 0)",
+            [id],
+        )
+        .unwrap();
+        let cx = cx(&[], 10_000);
+        assert!(finish(&c, &plan, &summary("## What the user wants\nNone."), &cx).unwrap());
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(
+            first.contains("\n- \"Add rent\": The user rejected it"),
+            "{first}"
+        );
+        assert!(first.contains(" Their note: wrong month"), "{first}");
+    }
+
+    /// The checkpoint lists the tasks still open, not what the user said or
+    /// closed: the next turn's note still has to tell the model that.
+    #[test]
+    fn what_the_user_changed_in_the_task_list_is_told_after_a_compaction() {
+        let c = db();
+        let (id, _, _) = long_conversation(&c);
+        c.execute("UPDATE conversations SET main = 1 WHERE id = ?1", [id])
+            .unwrap();
+        let task = crate::tasks::add(&c, "Book the flights", None, None, 0).unwrap();
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
+        crate::tasks::update(
+            &c,
+            task.id,
+            crate::tasks::Change {
+                status: Some("done".into()),
+                note: Some("Booked with my miles".into()),
+                ..Default::default()
+            },
+            crate::tasks::Author::User,
+            1,
+        )
+        .unwrap();
+        let cx = cx(&[], 10_000);
+        assert!(finish(&c, &plan, &summary("## What the user wants\nNone."), &cx).unwrap());
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(!first.contains("miles"), "{first}");
+        let (_, known) = crate::chat::frozen(&c, id).unwrap().unwrap();
+        let changes = crate::tasks::user_notes_after(&c, known.task_note).unwrap();
+        assert_eq!(changes.len(), 1, "the next turn's note tells it");
+        assert_eq!(changes[0].0.text, "Marked done. Booked with my miles");
+    }
+
+    /// Changing only a skill's description, or a memory's summary, doesn't
+    /// put its text in the turns kept.
+    #[test]
+    fn a_change_that_repeats_no_text_keeps_the_text_in_the_checkpoint() {
+        let c = db();
+        let (id, payslip, skill) = long_conversation(&c);
+        let (skill, _) = crate::user_skills::write(
+            &c,
+            Some(skill.id),
+            crate::user_skills::Edit {
+                name: None,
+                description: Some("Use when reviewing the budget".into()),
+                instructions: None,
+            },
+            &["finance"],
+            By::user(),
+            1,
+        )
+        .unwrap();
+        chat(
+            &c,
+            Some(id),
+            "Tidy up",
+            turn(
+                vec![
+                    call(
+                        "c8",
+                        "write_skill",
+                        serde_json::json!({"name": "budget_review", "description": skill.description}),
+                    ),
+                    Message::tool_result("c8", "{}"),
+                    call(
+                        "c9",
+                        "write_memory",
+                        serde_json::json!({"id": payslip.id, "pinned": false}),
+                    ),
+                    Message::tool_result("c9", "{}"),
+                    said("Done."),
+                ],
+                vec![Seen::SkillWrote {
+                    id: skill.id,
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    instructions: None,
+                }],
+                &[],
+            ),
+        );
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
+        assert!(!plan.transcript.contains("Tidy up"), "the last turn is kept");
+        let cx = cx(&[], 10_000);
+        assert!(finish(&c, &plan, &summary("## What the user wants\nNone."), &cx).unwrap());
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(
+            first.contains("Start with the biggest category."),
+            "{first}"
+        );
+        assert!(first.contains("Gross on line 3, net on line 9."), "{first}");
+    }
+
     #[test]
     fn files_are_listed_once_each_newest_version() {
         let c = Connection::open_in_memory().unwrap();

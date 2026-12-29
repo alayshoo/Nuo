@@ -1300,6 +1300,27 @@ data: [DONE]\n\n";
         assert_eq!(m.reasoning.as_deref(), Some("First think."));
     }
 
+    /// Some models number a summary and its encrypted form the same: they
+    /// stay two entries, or the model gets neither back as it sent it.
+    #[test]
+    fn reasoning_of_two_kinds_under_one_index_stays_apart() {
+        let mut a = StreamAssembler::default();
+        for line in [
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Sum "}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"the rows."}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","index":0,"id":"rs_1","data":"abc"}]}}]}"#,
+        ] {
+            a.line(line).unwrap();
+        }
+        assert_eq!(
+            a.finish().unwrap().choices[0].message.reasoning_details,
+            Some(json!([
+                {"type": "reasoning.summary", "index": 0, "summary": "Sum the rows."},
+                {"type": "reasoning.encrypted", "index": 0, "id": "rs_1", "data": "abc"}
+            ]))
+        );
+    }
+
     #[test]
     fn reasoning_in_words_streams_as_its_own_pieces() {
         let mut a = StreamAssembler::default();
