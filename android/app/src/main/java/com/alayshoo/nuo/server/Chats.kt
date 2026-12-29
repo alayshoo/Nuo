@@ -475,8 +475,8 @@ class Chats(
     }
 
     /**
-     * Moves the queue along: writes out the next recording, sends the first
-     * message if it can go, and if only Nuo's work in its chat is in the
+     * Moves the queue along: writes out the next recording, sends what waits
+     * for the first chat that can take it, all together, and if only Nuo's work in its chat is in the
      * way, asks Nuo to stop for it after the step it is on. One that didn't
      * go holds up its own chat's, not the others'.
      */
@@ -498,16 +498,38 @@ class Chats(
             return
         }
         if (!canSend) return
+        // One just spoken is about to have its words: they go together.
+        if (q.problem == null && heard && queue.any { it.audio != null && it.problem == null && sameChat(it, q) }) return
         if (stuck != null) {
             pending = null
             held = held + stuck
         }
-        queue = queue.filter { it.id != q.id }
-        val after = maxOf(q.after, if (to == openId) exchanges.lastOrNull()?.turnId ?: -1 else -1)
+        val together = if (q.problem != null) listOf(q) else together(q)
+        queue = queue - together.toSet()
+        val after = maxOf(together.maxOf { it.after }, if (to == openId) exchanges.lastOrNull()?.turnId ?: -1 else -1)
         if (q.problem != null) {
             didntGo(Pending(q.id, to, "", after = after, known = knownIds(to), dictated = true, audio = q.audio, error = q.problem, needsSetup = q.needsSetup))
         } else {
-            sendTo(to, q.message, q.attachments, after, dictated = q.dictated, id = q.id)
+            sendTo(
+                to, together.map { it.message }.filter { it.isNotEmpty() }.joinToString("\n\n"), together.flatMap { it.attachments }.distinct(), after,
+                dictated = together.any { it.dictated }, id = q.id,
+            )
+        }
+    }
+
+    private fun sameChat(a: Queued, b: Queued) = target(a) == target(b) && (target(a) != null || a.toMain == b.toMain)
+
+    /**
+     * [first] and what waits behind it for the same chat, to go as one
+     * message: as many as one may carry, up to a recording without its words.
+     */
+    private fun together(first: Queued): List<Queued> {
+        var chars = 0
+        var files = emptyList<Attachment>()
+        return queue.filter { sameChat(it, first) }.takeWhile { q ->
+            chars += q.message.length + 2
+            files = (files + q.attachments).distinct()
+            q.audio == null && (q === first || chars <= MaxMessageChars && files.size <= MaxAttachments && files.sumOf { it.size } <= MaxAttachmentTotal)
         }
     }
 
@@ -1522,6 +1544,9 @@ class Chats(
         private const val AskAgainMs = 5_000L
 
         private const val WriteOutTries = 3
+
+        /** The longest message the server takes. */
+        private const val MaxMessageChars = 100_000
 
         /** Files one message may carry. */
         const val MaxAttachments = 10

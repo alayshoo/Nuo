@@ -497,8 +497,8 @@ class ChatsTest {
         chats.unqueue(chats.queue[2].id)
         assertEquals("Never mind", chats.draft)
         fake.gate!!.complete(Unit); settle()
-        assertEquals(listOf("Hi", "One", "Two", "How did I sleep?"), chats.exchanges.map { it.message })
-        assertEquals(listOf(false, false, true), fake.dictated)
+        assertEquals(listOf("Hi", "One", "Two\n\nHow did I sleep?"), chats.exchanges.map { it.message })
+        assertEquals(listOf(false, true), fake.dictated)
         assertTrue(chats.queue.isEmpty())
         assertNull(chats.pending)
     }
@@ -583,7 +583,7 @@ class ChatsTest {
         chats.send("In May"); settle()
         fake.gate!!.complete(Unit); settle()
         assertEquals(listOf(1L), fake.convos.keys.toList())
-        assertEquals(listOf("Plan a trip", "To Lisbon", "In May"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Plan a trip", "To Lisbon\n\nIn May"), chats.exchanges.map { it.message })
     }
 
     /** One that fails holds the rest back until it is tried again or dropped; a recording that can't be written out says so in turn. */
@@ -619,22 +619,21 @@ class ChatsTest {
         chats.send("Three")
         chats.open(3); settle()
         chats.send("Four"); settle()
-        fake.onChat = { if (it.exchange.message == "Two") throw ServerError(502, "llm_error", "no") else it }
+        fake.onChat = { if (it.exchange.message.startsWith("Two")) throw ServerError(502, "llm_error", "no") else it }
         fake.gate!!.complete(Unit); settle()
         assertEquals(listOf("Ho", "Four"), chats.exchanges.map { it.message })
         chats.send("Five"); settle()
         assertEquals(listOf("Ho", "Four", "Five"), chats.exchanges.map { it.message })
         assertNull(chats.pendingHere)
-        assertEquals("Two", chats.failedElsewhere!!.message)
+        assertEquals("Two\n\nThree", chats.failedElsewhere!!.message)
         chats.openFailed(); settle()
         assertEquals(2L, chats.openId)
-        assertEquals("Two", chats.pendingHere!!.message)
+        assertEquals("Two\n\nThree", chats.pendingHere!!.message)
         assertNull(chats.failedElsewhere)
-        assertEquals(listOf("Three"), chats.queuedHere.map { it.message })
         fake.onChat = { it }
         fake.store = true
         chats.retry(); settle()
-        assertEquals(listOf("Two", "Three"), chats.exchanges.takeLast(2).map { it.message })
+        assertEquals("Two\n\nThree", chats.exchanges.last().message)
         assertNull(chats.pendingHere)
         assertTrue(chats.queue.isEmpty())
     }
@@ -692,6 +691,49 @@ class ChatsTest {
         assertEquals(listOf("Hi", "One", "How did I sleep?"), chats.exchanges.map { it.message })
     }
 
+    /** Everything waiting for a chat goes at the first opportunity, as one message, a recording's words in their place; another chat's stay apart. */
+    @Test
+    fun whatWaitsGoesTogether() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        val photo = Attachment("a.png", "image/png", byteArrayOf(1))
+        chats.send("One"); settle()
+        chats.send("Two")
+        fake.ears = CompletableDeferred()
+        chats.sendVoice(byteArrayOf(1))
+        chats.attach(listOf(photo))
+        chats.send("Four"); settle()
+        chats.open(3); settle()
+        chats.send("Elsewhere"); settle()
+        // Nuo is done before the recording has its words: they are waited for.
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(1, fake.chats)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", "Two\n\nHow did I sleep?\n\nFour"), fake.convos.getValue(2).exchanges.map { it.message })
+        assertEquals(listOf(photo), fake.sent[1])
+        assertEquals(listOf(false, true, false), fake.dictated)
+        assertEquals(listOf("Ho", "Elsewhere"), chats.exchanges.map { it.message })
+        assertTrue(chats.queue.isEmpty())
+    }
+
+    /** More than one message may carry goes in the next. */
+    @Test
+    fun whatDoesntFitTogetherGoesNext() = test { fake, chats ->
+        chats.openMain(); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        for (n in 0..1) {
+            chats.attach(List(6) { Attachment("$n$it.csv", "text/csv", byteArrayOf(n.toByte(), it.toByte())) })
+            chats.send("Files $n")
+        }
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("One", "Files 0", "Files 1"), chats.exchanges.map { it.message })
+        assertEquals(listOf(0, 6, 6), fake.sent.map { it.size })
+    }
+
     /** Without a connection, a recording isn't uploaded again and again: once each time the server answers, and three times in all. */
     @Test
     fun aQueuedRecordingIsntTriedForEver() = test { fake, chats ->
@@ -725,7 +767,7 @@ class ChatsTest {
         assertEquals(1, fake.convos.getValue(2).exchanges.size)
         chats.openFailed(); settle()
         chats.retry(); settle()
-        assertEquals(listOf("Hi", "One", "Two"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Hi", "One\n\nTwo"), chats.exchanges.map { it.message })
     }
 
     /** A message for a main chat not known yet doesn't hold up another chat's. */
