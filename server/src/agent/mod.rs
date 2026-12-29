@@ -16,6 +16,7 @@ pub mod compaction;
 pub mod finance_tools;
 pub mod lenient;
 pub mod memory_tools;
+pub mod notes_tools;
 pub mod notify_tool;
 pub mod prompt;
 pub mod python_tool;
