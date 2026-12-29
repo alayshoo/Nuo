@@ -211,4 +211,35 @@ class NotesShots {
         org.junit.Assert.assertEquals("Porto", notes.single { it.id == 2L }.title)
         org.junit.Assert.assertEquals(kept, notes.single { it.id == 1L })
     }
+
+    /** Writing a new note when the widget's + is tapped: it's kept once, and a fresh one opens. */
+    @Test
+    fun aNewNoteIsKeptOnceWhenTheWidgetAsksForAnother() {
+        val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        var notes by mutableStateOf(listOf<com.alayshoo.nuo.ui.notes.Note>())
+        var request by mutableStateOf<Long?>(null)
+        var onTab by mutableStateOf(true)
+        var ids = 0L
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme {
+                if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
+                    notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
+                    onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                    onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
+                    openRequest = request, onOpenRequestShown = { request = null },
+                    newId = { --ids },
+                )
+            }
+        }
+        advance(1_000)
+        compose.onNodeWithContentDescription("New note").performClick(); advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-body")), useUnmergedTree = true).performTextReplacement("Call the plumber")
+        advance(500)
+        request = com.alayshoo.nuo.ui.notes.NewNoteRequest; advance(1_500)
+        org.junit.Assert.assertEquals(listOf("Call the plumber"), notes.map { it.body })
+        // The new one opens empty, and left empty it isn't kept.
+        onTab = false; advance(1_000)
+        org.junit.Assert.assertEquals(listOf("Call the plumber"), notes.map { it.body })
+    }
 }

@@ -128,6 +128,11 @@ fun NotesTab(
     // The note open full page: an existing one by id, or a new one being written.
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    // Counts each time a note is opened: the editor starts afresh for each, even a new draft
+    // after another (they share an id) or the same note opened again as it slides away.
+    var opening by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    fun openNote(id: Long) { opening++; draft = null; openId = id }
+    fun openDraft(kind: String) { opening++; openId = null; draft = kind }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
@@ -140,8 +145,7 @@ fun NotesTab(
         if (openRequest == null) return@LaunchedEffect
         // Asked for another (as from the widget) with one open here: that one is kept first.
         if (openRequest == NewNoteRequest || openRequest != openId) onPage.value?.let { n -> keepOnLeave.value?.invoke(n) }
-        if (openRequest == NewNoteRequest) { openId = null; draft = "note" }
-        else { draft = null; openId = openRequest }
+        if (openRequest == NewNoteRequest) openDraft("note") else openNote(openRequest)
         onOpenRequestShown()
     }
     val shown = notes.shownIn(view, query)
@@ -168,10 +172,10 @@ fun NotesTab(
             }
             if (pinned.isNotEmpty()) {
                 item(key = "pinned-head", span = full) { SectionHead("Pinned") }
-                items(pinned, key = { it.id }) { NoteCard(it, events, now, grid) { openId = it.id } }
+                items(pinned, key = { it.id }) { NoteCard(it, events, now, grid) { openNote(it.id) } }
                 if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others") }
             }
-            items(others, key = { it.id }) { NoteCard(it, events, now, grid) { openId = it.id } }
+            items(others, key = { it.id }) { NoteCard(it, events, now, grid) { openNote(it.id) } }
         }
         NuoTopBar(
             title = view.title,
@@ -187,8 +191,8 @@ fun NotesTab(
         )
         if (view != NotesView.Trash && view != NotesView.Archive) {
             NewButtons(
-                onNote = { draft = "note" },
-                onList = { draft = "list" },
+                onNote = { openDraft("note") },
+                onList = { openDraft("list") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
             )
         }
@@ -208,7 +212,7 @@ fun NotesTab(
             // Kept while it fades out, so the page doesn't empty as it goes.
             var last by androidx.compose.runtime.remember { mutableStateOf(open) }
             if (open != null) last = open
-            last?.let { note ->
+            last?.let { note -> androidx.compose.runtime.key(opening) {
                 // The note as the editor last had it saved (opened, or kept on the way to the link
                 // page): what's kept is what was changed since, laid over the note as it is now, so
                 // what synced in meanwhile isn't undone. Closed, it's what was kept, which is what
@@ -252,7 +256,7 @@ fun NotesTab(
                     onClose = ::keep,
                     onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
-            }
+            } }
         }
         BackHandler(enabled = open == null && query.isNotEmpty()) { query = "" }
         // A change that came to nothing is said right away: it has just gone from the wall.
