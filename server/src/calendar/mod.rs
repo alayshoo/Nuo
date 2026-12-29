@@ -364,9 +364,15 @@ impl EventPatch {
             end: match (&self.end, &self.start) {
                 (Some(end), _) => Some(end.clone()),
                 (None, Some(start)) if !switched => keep_length(e, start),
+                (None, Some(start)) => keep_days(e, start, all_day),
                 _ => Some(reshape(&e.end, all_day, switched, false)),
             },
-            zone: self.zone.clone().unwrap_or_else(|| e.zone.clone()),
+            // An all-day event has no zone.
+            zone: match &self.zone {
+                Some(zone) => zone.clone(),
+                None if all_day => None,
+                None => e.zone.clone(),
+            },
             task: self.task.unwrap_or(e.task),
             done: self.done.unwrap_or(e.done),
             tint: self.tint.clone().unwrap_or_else(|| e.tint.clone()),
@@ -387,7 +393,13 @@ fn reshape(s: &str, all_day: bool, switched: bool, start: bool) -> String {
         return s.to_string();
     }
     if all_day {
-        s.get(..10).unwrap_or(s).to_string()
+        // An end at midnight is the end of the day before.
+        match parse_local(s) {
+            Some(t) if !start && t.time() == chrono::NaiveTime::MIN => {
+                fmt_day(t.date() - Duration::days(1))
+            }
+            _ => s.get(..10).unwrap_or(s).to_string(),
+        }
     } else {
         format!("{s}T{}", if start { "09:00" } else { "10:00" })
     }
@@ -404,6 +416,21 @@ fn keep_length(e: &Event, start: &str) -> Option<String> {
             parse_local(start)?,
         );
         Some(fmt_local(s + (b - a)))
+    }
+}
+
+/// The end of an event turned all-day or timed at a new `start`: as many days
+/// as it had. None: as long as a new event.
+fn keep_days(e: &Event, start: &str, all_day: bool) -> Option<String> {
+    let first = parse_day(&reshape(&e.start, true, !e.all_day, true))?;
+    let last = parse_day(&reshape(&e.end, true, !e.all_day, false))?;
+    let days = (last - first).max(Duration::zero());
+    if all_day {
+        Some(fmt_day(parse_day(start)? + days))
+    } else if days.is_zero() {
+        None
+    } else {
+        Some(fmt_local(parse_local(start)? + days + Duration::hours(1)))
     }
 }
 
