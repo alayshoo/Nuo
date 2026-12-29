@@ -277,10 +277,11 @@ class Session(
 
     /** The phone is on a network again, or on Tailscale. */
     fun reconnected() {
-        if (phase == Phase.Ready && !demoMode) {
-            calendar.reconnected()
-            notes.reconnected()
-        }
+        if (phase != Phase.Ready || demoMode) return
+        calendar.reconnected()
+        notes.reconnected()
+        // The list getting through also brings the chat up to date, and with it what waits to be sent.
+        chats.refreshList()
     }
 
     /** Fetches the ledger again. */
@@ -1130,6 +1131,8 @@ class Session(
             override suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?) =
                 server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
+            override suspend fun makeWay(id: Long, turn: Long) = server { it.makeWay(id, turn) }
+            override suspend fun keepGoing(id: Long, turn: Long) = server { it.keepGoing(id, turn) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =

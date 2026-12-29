@@ -115,7 +115,13 @@ impl SpeechModel for Gateway {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TurnEvent {
     /// A model call starts: text from here on belongs to this round.
-    Round { round: u32 },
+    Round {
+        round: u32,
+        /// Names the turn to a phone with another message for it (see
+        /// [`tools::MakeWay`]); None when nothing can cut it short.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn: Option<i64>,
+    },
     /// The model's reasoning (or a summary of it), as it reasons.
     Reasoning { round: u32, text: String },
     /// Text the model wrote. If the round goes on to call tools, it was
@@ -244,6 +250,9 @@ pub enum StopReason {
     MaxRounds,
     Budget,
     Timeout,
+    /// The user wrote meanwhile: the turn ended after the round it was on,
+    /// so their message goes in now (see [`tools::TurnContext::make_way`]).
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -599,7 +608,10 @@ impl Agent {
                 plugins: Vec::new(),
                 cache_control: CacheControl::for_model(&self.model_id),
             };
-            emit(TurnEvent::Round { round });
+            emit(TurnEvent::Round {
+                round,
+                turn: ctx.make_way.as_ref().map(|w| w.turn),
+            });
             let on_text = |piece: Streamed<'_>| {
                 emit(match piece {
                     Streamed::Reasoning(t) => TurnEvent::Reasoning {
@@ -706,6 +718,13 @@ impl Agent {
             }
             if spent {
                 break StopReason::Budget;
+            }
+            if ctx
+                .make_way
+                .as_ref()
+                .is_some_and(|w| w.asked(std::time::Instant::now()))
+            {
+                break StopReason::Interrupted;
             }
         };
 

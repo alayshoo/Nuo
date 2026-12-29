@@ -93,6 +93,18 @@ left out rather than half kept. To try it:
 adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/event --es title Dentist --es eventLocation Lisbon
 ```
 
+## The Dictate shortcut
+
+Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which can also be dragged out as an icon of its own. It always opens the main chat, already recording, after the fingerprint if Nuo is locked. It doesn't wait for the server: sent before the chat is synced, the message is queued.
+
+## Messages that can't go yet
+
+The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where its ✕ puts it back in the box to edit (a dictated one as its words), and goes by itself at the first opportunity (`Chats.queue`): everything waiting for a chat goes together, as one message in the order it was written, with a box each in the chat (`Bubbles`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. Taken back in time (`DELETE` on the same path), Nuo goes on as if it never came. The request names the turn (each `round` event carries it) and lasts 15 seconds; the phone asks again every 5 while the message waits, so if it goes away Nuo's work isn't left half done. On a server from before that, the message waits for the whole answer.
+
+A message that fails holds up only its own chat's: it waits there to be tried again, and another chat on screen says so. A recording that couldn't be written out for lack of a connection stays in line.
+
+The queue is in memory only: it goes when the app locks itself (five minutes in the background) or is closed.
+
 ## Design review captures
 
 With a device or emulator connected:

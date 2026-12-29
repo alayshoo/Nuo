@@ -14,6 +14,10 @@ import org.junit.Test
 /** The chat state's hard cases: answers after a dropped connection, never sending twice, stale fetches. */
 class ChatsTest {
 
+    /** Messages that went together, as sent; the ones in [spoken] dictated. */
+    private fun joined(vararg texts: String, spoken: String? = null) = Bubbles.join(texts.map { Bubbles.Bubble(it, it == spoken) })
+
+
     /** A server in memory. [onChat] decides what a chat call does after the turn is (or isn't) stored. */
     private class Fake : ChatBackend {
         val convos = mutableMapOf<Long, Conversation>()
@@ -93,6 +97,14 @@ class ChatsTest {
             return convos.getValue(id)
         }
         override suspend fun file(conversationId: Long, fileId: Long) = ByteArray(0)
+        /** The conversations asked to stop for a message, and the turn asked for each time. */
+        val madeWay = mutableListOf<Long>()
+        val turnsAsked = mutableListOf<Long>()
+        var askFails: Exception? = null
+        override suspend fun makeWay(id: Long, turn: Long) { madeWay += id; turnsAsked += turn; askFails?.let { throw it } }
+        /** The conversations told to go on after all. */
+        val wentOn = mutableListOf<Long>()
+        override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
     }
 
     companion object {
@@ -142,12 +154,12 @@ class ChatsTest {
         assertEquals(5L, chats.asOf)
         assertEquals(1, chats.opened)
         assertFalse(chats.canSend)
-        assertFalse(chats.send("Four"))
-        assertFalse(chats.sendVoice(byteArrayOf(1)))
+        // Sent already, it waits for them, then goes by itself.
+        assertTrue(chats.send("Four")); settle()
+        assertEquals(listOf("Four"), chats.queuedHere.map { it.message })
         assertEquals(0, fake.chats)
         gate.complete(Unit); settle()
-        assertEquals(listOf("One", "Two", "Three"), chats.exchanges.map { it.message })
-        assertTrue(chats.send("Four")); settle()
+        assertTrue(chats.queue.isEmpty())
         assertEquals(listOf("One", "Two", "Three", "Four"), chats.exchanges.map { it.message })
         assertEquals(LedgerSync.Synced, chats.sync)
         assertEquals(0.0, chats.earlierCostUsd, 0.0)
@@ -162,7 +174,7 @@ class ChatsTest {
         assertEquals(LedgerSync.Failed, chats.sync)
         assertNull(chats.openError)
         assertEquals(2, chats.exchanges.size)
-        assertFalse(chats.send("Five"))
+        assertFalse(chats.canSend)
         // A new chat has nothing to sync first.
         chats.newChat()
         assertTrue(chats.canSend)
@@ -333,9 +345,6 @@ class ChatsTest {
         assertTrue(p.dictated)
         assertEquals("", p.message)
         assertEquals(0, fake.chats)
-        // One message at a time, spoken or typed.
-        assertFalse(chats.sendVoice(audio))
-        assertFalse(chats.send("Also this"))
         fake.ears!!.complete(Unit)
         settle()
         assertNull(chats.pending)
@@ -472,6 +481,466 @@ class ChatsTest {
         chats.delete(3); settle()
         assertNull(chats.pending)
         assertTrue(chats.canSend)
+    }
+
+    /** Messages sent while Nuo works wait, stop it after its step, and go in order; one can be taken back. */
+    @Test
+    fun messagesWaitTheirTurnWhileNuoWorks() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        assertTrue(chats.send("Two"))
+        assertTrue(chats.sendVoice(byteArrayOf(1)))
+        assertTrue(chats.send("Never mind"))
+        settle()
+        assertEquals(listOf(2L), fake.madeWay)
+        // The recording is written out while it waits.
+        assertEquals(listOf("Two", "How did I sleep?", "Never mind"), chats.queuedHere.map { it.message })
+        chats.unqueue(chats.queue[2].id)
+        assertEquals("Never mind", chats.draft)
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", joined("Two", "How did I sleep?", spoken = "How did I sleep?")), chats.exchanges.map { it.message })
+        assertEquals(listOf(false, true), fake.dictated)
+        assertTrue(chats.queue.isEmpty())
+        assertNull(chats.pending)
+    }
+
+    /** A message Nuo is already stopping for can be taken back: Nuo goes on, or stops for the next one instead. */
+    @Test
+    fun takingBackWhatNuoStopsFor() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        assertTrue(chats.queue[0].going)
+        chats.unqueue(chats.queue[0].id); settle()
+        assertEquals(listOf("Three"), chats.queue.map { it.message })
+        assertTrue(chats.queue[0].going)
+        assertEquals(listOf(2L), fake.wentOn)
+        assertEquals(listOf(2L, 2L), fake.madeWay)
+        chats.unqueue(chats.queue[0].id); settle()
+        assertEquals(listOf(2L, 2L), fake.wentOn)
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One"), chats.exchanges.map { it.message })
+    }
+
+    /** A message taken back is in the box to be edited; a dictated one as its words, even if they were still on their way. */
+    @Test
+    fun aMessageTakenBackCanBeEdited() = test { fake, chats ->
+        fake.gate = CompletableDeferred()
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.unqueue(chats.queue[0].id)
+        assertEquals("How did I sleep?", chats.draft)
+        assertEquals(1, chats.returned)
+        chats.draft = ""
+        fake.ears = CompletableDeferred()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.unqueue(chats.queue[0].id)
+        assertTrue(chats.queue.isEmpty())
+        assertEquals("", chats.draft)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals("How did I sleep?", chats.draft)
+        assertEquals(2, chats.returned)
+        assertTrue(chats.queue.isEmpty())
+    }
+
+    /** What is said before the main chat is even known goes there, whatever is opened meanwhile. */
+    @Test
+    fun aMessageForTheMainChatWaitsForIt() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "Side")
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : ChatBackend by fake {
+            override suspend fun main(): Conversation? { gate.await(); return fake.main() }
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(slow, scope)
+        chats.openMain(); settle()
+        assertTrue(chats.sendVoice(byteArrayOf(1))); settle()
+        assertEquals(1, chats.queuedHere.size)
+        assertEquals(0, fake.recordings.size)
+        chats.open(1); settle()
+        assertTrue(chats.queuedHere.isEmpty())
+        chats.openMain(); settle()
+        assertEquals(1, chats.queuedHere.size)
+        gate.complete(Unit); settle()
+        assertEquals(listOf("How did I sleep?"), fake.convos.getValue(99).exchanges.map { it.message })
+        assertEquals(listOf("Side"), fake.convos.getValue(1).exchanges.map { it.message })
+        chats.reset(); scope.coroutineContext[Job]!!.cancel()
+    }
+
+    /** Messages sent to a new chat all go to the one the first of them makes. */
+    @Test
+    fun aNewChatsMessagesStayTogether() = test { fake, chats ->
+        fake.gate = CompletableDeferred()
+        // A server from before it doesn't name its turns.
+        fake.stream = listOf(TurnEvent.Round(1))
+        chats.send("Plan a trip"); settle()
+        chats.send("To Lisbon"); settle()
+        chats.send("In May"); settle()
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf(1L), fake.convos.keys.toList())
+        assertEquals(listOf("Plan a trip", joined("To Lisbon", "In May")), chats.exchanges.map { it.message })
+    }
+
+    /** One that fails holds the rest back until it is tried again or dropped; a recording that can't be written out says so in turn. */
+    @Test
+    fun aFailureHoldsTheQueue() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.deaf = ServerError(502, "transcription_error", "no")
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.send("Two"); settle()
+        // Nothing to stop Nuo for.
+        assertEquals(emptyList<Long>(), fake.madeWay)
+        fake.gate!!.complete(Unit); settle()
+        assertTrue(chats.pending!!.error!!.contains("couldn't write that out"))
+        assertEquals(listOf("Two"), chats.queuedHere.map { it.message })
+        fake.deaf = null
+        chats.retry(); settle()
+        assertEquals(listOf("Hi", "One", "How did I sleep?", "Two"), chats.exchanges.map { it.message })
+    }
+
+    /** A queued message that fails after its chat was left waits there, holding up neither the other chat's nor being lost to them. */
+    @Test
+    fun aFailureInAnotherChatStaysThere() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two")
+        chats.send("Three")
+        chats.open(3); settle()
+        chats.send("Four"); settle()
+        fake.onChat = { if (it.exchange.message.startsWith("Two")) throw ServerError(502, "llm_error", "no") else it }
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("Ho", "Four"), chats.exchanges.map { it.message })
+        chats.send("Five"); settle()
+        assertEquals(listOf("Ho", "Four", "Five"), chats.exchanges.map { it.message })
+        assertNull(chats.pendingHere)
+        assertEquals(joined("Two", "Three"), chats.failedElsewhere!!.message)
+        chats.openFailed(); settle()
+        assertEquals(2L, chats.openId)
+        assertEquals(joined("Two", "Three"), chats.pendingHere!!.message)
+        assertNull(chats.failedElsewhere)
+        fake.onChat = { it }
+        fake.store = true
+        chats.retry(); settle()
+        assertEquals(joined("Two", "Three"), chats.exchanges.last().message)
+        assertNull(chats.pendingHere)
+        assertTrue(chats.queue.isEmpty())
+    }
+
+    /** One that failed is on screen: the next waits behind it rather than taking its place. */
+    @Test
+    fun aMessageAfterAFailedOneWaits() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.store = false
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        assertEquals("One", chats.pendingHere!!.message)
+        assertEquals(listOf("Two"), chats.queuedHere.map { it.message })
+        fake.store = true
+        fake.onChat = { it }
+        chats.discard(); settle()
+        assertEquals("One", chats.draft)
+        assertEquals(listOf("Hi", "Two"), chats.exchanges.map { it.message })
+    }
+
+    /** A recording that failed isn't thrown away by looking at another chat. */
+    @Test
+    fun aFailedRecordingWaitsInItsChat() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.deaf = ServerError(502, "transcription_error", "no")
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.open(3); settle()
+        assertNull(chats.pendingHere)
+        chats.open(2); settle()
+        assertTrue(chats.pendingHere!!.audio != null)
+        fake.deaf = null
+        chats.retry(); settle()
+        assertEquals(listOf("Hi", "How did I sleep?"), chats.exchanges.map { it.message })
+    }
+
+    /** The connection dropping as a queued recording is written out: it stays in line and goes once the server answers. */
+    @Test
+    fun aQueuedRecordingOutlivesALostConnection() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.deaf = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        assertEquals(1, fake.recordings.size)
+        assertNull(chats.queue.single().problem)
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(1, chats.queue.size)
+        fake.deaf = null
+        chats.refreshList(); settle()
+        assertEquals(listOf("Hi", "One", "How did I sleep?"), chats.exchanges.map { it.message })
+    }
+
+    /** Everything waiting for a chat goes at the first opportunity, as one message, a recording's words in their place; another chat's stay apart. */
+    @Test
+    fun whatWaitsGoesTogether() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        val photo = Attachment("a.png", "image/png", byteArrayOf(1))
+        chats.send("One"); settle()
+        chats.send("Two")
+        fake.ears = CompletableDeferred()
+        chats.sendVoice(byteArrayOf(1))
+        chats.attach(listOf(photo))
+        chats.send("Four"); settle()
+        chats.open(3); settle()
+        chats.send("Elsewhere"); settle()
+        // Nuo is done before the recording has its words: they are waited for.
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(1, fake.chats)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", joined("Two", "How did I sleep?", "Four", spoken = "How did I sleep?")), fake.convos.getValue(2).exchanges.map { it.message })
+        assertEquals(listOf(photo), fake.sent[1])
+        assertEquals(listOf(false, true, false), fake.dictated)
+        assertEquals(listOf("Ho", "Elsewhere"), chats.exchanges.map { it.message })
+        assertTrue(chats.queue.isEmpty())
+    }
+
+    /** Messages that went together come apart as they were said, and are plain text to edit. */
+    @Test
+    fun messagesTogetherKeepTheirBoxes() {
+        val three = listOf(Bubbles.Bubble("One\n\nwith a gap", true), Bubbles.Bubble("Two", false), Bubbles.Bubble("Three", true))
+        val text = Bubbles.join(three)
+        assertEquals(three, Bubbles.split(text, dictated = true))
+        assertEquals("One\n\nwith a gap\n\nTwo\n\nThree", Bubbles.plain(text))
+        assertEquals(listOf(Bubbles.Bubble("Alone", true)), Bubbles.split("Alone", dictated = true))
+        assertEquals("Alone", Bubbles.join(listOf(Bubbles.Bubble("Alone", true))))
+    }
+
+    /** Several that failed together come back to the box as plain text. */
+    @Test
+    fun messagesTogetherComeBackAsText() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        fake.onChat = { if (it.exchange.message != "One") throw ServerError(502, "llm_error", "no") else it }
+        fake.gate!!.complete(Unit); settle()
+        chats.discard()
+        assertEquals("Two\n\nThree", chats.draft)
+    }
+
+    /** Another chat's stuck messages don't stop an answer to Nuo's question here. */
+    @Test
+    fun aChoiceGoesWhileAnotherChatIsStuck() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.store = false
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        fake.store = true
+        fake.onChat = { it }
+        chats.open(3); settle()
+        assertTrue(chats.sendChoice("Yes")); settle()
+        assertEquals(listOf("Ho", "Yes"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Two"), chats.queue.map { it.message })
+    }
+
+    /** A recording that can't reach the server holds up nothing written before it. */
+    @Test
+    fun aTypedMessageDoesntWaitForAStuckRecording() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.ears = CompletableDeferred()
+        fake.deaf = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.send("Two")
+        chats.sendVoice(byteArrayOf(1)); settle()
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(1, fake.chats)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", "Two"), chats.exchanges.map { it.message })
+        assertEquals(1, chats.queue.size)
+    }
+
+    /** Tried again after failing, a message can still be stopped for the next. */
+    @Test
+    fun aRetriedMessageMakesWayToo() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        chats.open(3); settle()
+        fake.gate!!.complete(Unit); settle()
+        chats.open(2); settle()
+        chats.unqueue(chats.queue.single().id)
+        fake.gate = CompletableDeferred()
+        fake.onChat = { it }
+        chats.retry(); settle()
+        chats.send("Three"); settle()
+        assertEquals(2, fake.madeWay.size)
+        fake.gate!!.complete(Unit); settle()
+    }
+
+    /** What was meant for a chat deleted elsewhere goes back to the box. */
+    @Test
+    fun aDeletedChatGivesItsMessagesBack() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.store = false
+        fake.onChat = { throw ServerError(404, "conversation_not_found", null) }
+        chats.send("One"); settle()
+        chats.send("Two")
+        chats.open(3); settle()
+        fake.convos.remove(2)
+        fake.gate!!.complete(Unit); settle()
+        chats.openFailed(); settle()
+        assertEquals("One\n\nTwo", chats.draft)
+        assertNull(chats.failedElsewhere)
+        assertTrue(chats.queue.isEmpty())
+    }
+
+    /** More than one message may carry goes in the next. */
+    @Test
+    fun whatDoesntFitTogetherGoesNext() = test { fake, chats ->
+        chats.openMain(); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        for (n in 0..1) {
+            chats.attach(List(6) { Attachment("$n$it.csv", "text/csv", byteArrayOf(n.toByte(), it.toByte())) })
+            chats.send("Files $n")
+        }
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("One", "Files 0", "Files 1"), chats.exchanges.map { it.message })
+        assertEquals(listOf(0, 6, 6), fake.sent.map { it.size })
+    }
+
+    /** Without a connection, a recording isn't uploaded again and again: once each time the server answers, and three times in all. */
+    @Test
+    fun aQueuedRecordingIsntTriedForEver() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.deaf = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        repeat(5) { chats.send("More $it"); settle() }
+        assertEquals(1, fake.recordings.size)
+        repeat(4) { chats.refreshList(); settle() }
+        assertEquals(3, fake.recordings.size)
+        assertTrue(chats.queue.first().problem != null)
+    }
+
+    /** Leaving a chat where one failed and another waits behind it: both stay, in order. */
+    @Test
+    fun whatWaitsBehindAFailureDoesntGoWithoutIt() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.store = false
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        fake.store = true
+        fake.onChat = { it }
+        chats.open(3); settle()
+        assertEquals("", chats.draft)
+        assertEquals(1, fake.convos.getValue(2).exchanges.size)
+        chats.openFailed(); settle()
+        chats.retry(); settle()
+        assertEquals(listOf("Hi", joined("One", "Two")), chats.exchanges.map { it.message })
+    }
+
+    /** A message for a main chat not known yet doesn't hold up another chat's. */
+    @Test
+    fun theUnknownMainChatHoldsUpNoOther() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        val slow = CompletableDeferred<Unit>()
+        // Its own scope, ended with the test: it would wait for it otherwise.
+        val own = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val waiting = Chats(object : ChatBackend by fake {
+            override suspend fun main(): Conversation? { slow.await(); return null }
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
+                fake.chatStream(conversationId, message, attachments, dictated, onEvent)
+        }, own)
+        waiting.openMain(); settle()
+        waiting.send("Early")
+        waiting.open(2); settle()
+        waiting.send("Hello"); settle()
+        assertEquals(listOf("Hi", "Hello"), waiting.exchanges.map { it.message })
+        assertEquals(listOf("Early"), waiting.queue.map { it.message })
+        waiting.reset()
+        own.coroutineContext[Job]!!.cancel()
+    }
+
+    /** The request to stop failed and its message was taken back: the next one still asks. */
+    @Test
+    fun theNextAsksEvenIfTheFirstCouldnt() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        fake.askFails = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        fake.askFails = null
+        chats.unqueue(chats.queue.first().id); settle()
+        assertEquals(2, fake.madeWay.size)
+        assertTrue(chats.queue.single().going)
+    }
+
+    /** Taken back, a message is in the box even if what is there already says the same. */
+    @Test
+    fun aShortMessageTakenBackIsntSwallowed() = test { fake, chats ->
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("no")
+        chats.draft = "Do it now"
+        chats.unqueue(chats.queue.single().id)
+        assertEquals("no\n\nDo it now", chats.draft)
+    }
+
+    /** While a message waits, Nuo is asked again: the server forgets it otherwise. */
+    @Test
+    fun nuoIsAskedAgainWhileAMessageWaits() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        delay(5_200)
+        assertEquals(listOf(7L, 7L), fake.turnsAsked)
+        chats.unqueue(chats.queue.single().id); settle()
+        delay(5_200)
+        assertEquals(2, fake.turnsAsked.size)
     }
 
     @Test
