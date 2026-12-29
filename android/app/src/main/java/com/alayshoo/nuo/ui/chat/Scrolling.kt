@@ -55,13 +55,22 @@ internal fun exchangeGroups(turns: List<Turn>): List<List<Turn>> {
 }
 
 /**
- * The groups with everything from the one known by [key] on made one: what
- * Nuo writes of its own after that answer goes in the room left under it, so
- * the only empty space in a conversation is at its very end.
+ * The groups with everything after the one known by [key] made part of it:
+ * what Nuo writes of its own after that answer goes in the room left under
+ * it, so the only empty space in a conversation is at its very end. What was
+ * put together stays so, remembered in [joined], once a later message is the
+ * one known by [key]: rows taken apart are built anew, and a picture in one
+ * would lose its height for a moment, just as the list moves.
  */
-internal fun gatheredFrom(key: String?, groups: List<List<Turn>>): List<List<Turn>> {
+internal fun gatheredFrom(key: String?, groups: List<List<Turn>>, joined: MutableSet<String>): List<List<Turn>> {
     val at = if (key == null) -1 else groups.indexOfFirst { it.first().key == key }
-    return if (at < 0 || at == groups.lastIndex) groups else groups.take(at) + listOf(groups.drop(at).flatten())
+    if (at >= 0) groups.drop(at + 1).forEach { joined += it.first().key }
+    if (joined.isEmpty()) return groups
+    val rows = mutableListOf<List<Turn>>()
+    groups.forEach { g ->
+        if (rows.isNotEmpty() && g.first().key in joined) rows[rows.lastIndex] = rows.last() + g else rows += g
+    }
+    return rows
 }
 
 /** What the last row of the conversation measured to, for scrolling to it. */

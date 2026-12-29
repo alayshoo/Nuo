@@ -151,7 +151,8 @@ fun ChatScreen(
     var asked by remember { mutableStateOf<String?>(null) }
     // Known while composing, not a frame later: without that room the list would be too short for a moment, and jump.
     val holder = if (pendingHere != null) exchangeRows.lastOrNull()?.first()?.key else asked
-    val groups = remember(exchangeRows, holder) { gatheredFrom(holder, exchangeRows) }
+    val joined = remember(chats.opened) { mutableSetOf<String>() }
+    val groups = remember(exchangeRows, holder, joined) { gatheredFrom(holder, exchangeRows, joined) }
     // On its way to a message just sent: no need to offer the way down meanwhile.
     var gliding by remember { mutableStateOf(false) }
 

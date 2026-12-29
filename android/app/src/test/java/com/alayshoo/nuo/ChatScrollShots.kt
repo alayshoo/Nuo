@@ -581,6 +581,33 @@ class ChatScrollShots {
         finish()
     }
 
+    /** A picture Nuo sent on its own keeps its height as it is answered, or the message would stop short of the top. */
+    @Test
+    fun replyingToAPicture() {
+        // Noise, so that it takes longer than a frame to decode.
+        val random = java.util.Random(1)
+        val picture = Bitmap.createBitmap(IntArray(1600 * 1200) { (0xFF shl 24) or random.nextInt(0xFFFFFF) }, 1600, 1200, Bitmap.Config.ARGB_8888)
+        val png = java.io.ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        fun height() = compose.onAllNodesWithTag("nuo-file").fetchSemanticsNodes().maxByOrNull { it.positionInRoot.y }?.size?.height
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        val file = com.alayshoo.nuo.server.ChatFile(77, "chart.png", "image/png", png.size.toLong(), data = png)
+        server.report = Exchange(9_000, "", emptyList(), emptyList(), "The insurance quotes are in.", Stop.Done, listOf(file), 0.001, null, wake = "report")
+        chats.refreshList()
+        repeat(100) { if ((height() ?: 0) < 500) { Thread.sleep(20); advance(50) } }
+        val shown = height()!!
+        assertTrue("The picture never showed: $shown", shown > 500)
+        hold()
+        type("Thanks a lot")
+        send()
+        repeat(5) { advance(16); assertEquals("The picture changed height", shown, height()) }
+        repeat(60) { Thread.sleep(5); advance(16) }
+        assertTrue("Not at the top: ${top("Thanks a lot")}", top("Thanks a lot")!! < 300f)
+        finish()
+    }
+
     /** A message too long to show whole stays put as the keyboard goes, too. */
     @Test
     fun keyboardGoingAfterALongMessage() {
