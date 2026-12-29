@@ -748,6 +748,85 @@ class ChatsTest {
         assertEquals("Two\n\nThree", chats.draft)
     }
 
+    /** Another chat's stuck messages don't stop an answer to Nuo's question here. */
+    @Test
+    fun aChoiceGoesWhileAnotherChatIsStuck() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.store = false
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        fake.store = true
+        fake.onChat = { it }
+        chats.open(3); settle()
+        assertTrue(chats.sendChoice("Yes")); settle()
+        assertEquals(listOf("Ho", "Yes"), chats.exchanges.map { it.message })
+        assertEquals(listOf("Two"), chats.queue.map { it.message })
+    }
+
+    /** A recording that can't reach the server holds up nothing written before it. */
+    @Test
+    fun aTypedMessageDoesntWaitForAStuckRecording() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.ears = CompletableDeferred()
+        fake.deaf = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.send("Two")
+        chats.sendVoice(byteArrayOf(1)); settle()
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(1, fake.chats)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", "Two"), chats.exchanges.map { it.message })
+        assertEquals(1, chats.queue.size)
+    }
+
+    /** Tried again after failing, a message can still be stopped for the next. */
+    @Test
+    fun aRetriedMessageMakesWayToo() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        chats.open(3); settle()
+        fake.gate!!.complete(Unit); settle()
+        chats.open(2); settle()
+        chats.unqueue(chats.queue.single().id)
+        fake.gate = CompletableDeferred()
+        fake.onChat = { it }
+        chats.retry(); settle()
+        chats.send("Three"); settle()
+        assertEquals(2, fake.madeWay.size)
+        fake.gate!!.complete(Unit); settle()
+    }
+
+    /** What was meant for a chat deleted elsewhere goes back to the box. */
+    @Test
+    fun aDeletedChatGivesItsMessagesBack() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.store = false
+        fake.onChat = { throw ServerError(404, "conversation_not_found", null) }
+        chats.send("One"); settle()
+        chats.send("Two")
+        chats.open(3); settle()
+        fake.convos.remove(2)
+        fake.gate!!.complete(Unit); settle()
+        chats.openFailed(); settle()
+        assertEquals("One\n\nTwo", chats.draft)
+        assertNull(chats.failedElsewhere)
+        assertTrue(chats.queue.isEmpty())
+    }
+
     /** More than one message may carry goes in the next. */
     @Test
     fun whatDoesntFitTogetherGoesNext() = test { fake, chats ->

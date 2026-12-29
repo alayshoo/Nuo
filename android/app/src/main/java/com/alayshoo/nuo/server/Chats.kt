@@ -500,7 +500,7 @@ class Chats(
         }
         if (!canSend) return
         // One just spoken is about to have its words: they go together.
-        if (q.problem == null && heard && queue.any { it.audio != null && it.problem == null && sameChat(it, q) }) return
+        if (q.problem == null && heard && queue.any { it.audio != null && it.problem == null && it.tries == 0 && sameChat(it, q) }) return
         if (stuck != null) {
             pending = null
             held = held + stuck
@@ -584,6 +584,8 @@ class Chats(
                 heard = false
                 if (toBox == q.id) toBox = null
                 queue = queue.map { if (it.id == q.id) it.copy(tries = it.tries + 1) else it }
+                // What was written before it needn't wait for another try.
+                pump()
             }
             else written { it.copy(problem = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable") }
         }) {
@@ -804,7 +806,17 @@ class Chats(
     /** The conversation on screen couldn't be fetched: what the phone kept stays, with a warning; without it, the screen says why. */
     private fun fetchFailed(e: Exception) {
         val gone = e is ServerError && e.code == "conversation_not_found"
-        if (gone) openId?.let { keeper?.forget(it) }
+        if (gone) openId?.let { id ->
+            keeper?.forget(id)
+            // Nothing can go there any more, and its screen shows no messages: they go back to the box.
+            val failed = (held + listOfNotNull(pending?.takeIf { it.error != null && !it.lost })).filter { it.conversationId == id }
+            val waiting = queue.filter { target(it) == id }
+            held = held - failed.toSet()
+            if (pending in failed) pending = null
+            queue = queue - waiting.toSet()
+            waiting.asReversed().forEach { giveBack(it.message, it.attachments) }
+            failed.asReversed().forEach { giveBack(it.message, it.attachments) }
+        }
         sync = LedgerSync.Failed
         syncProblem = describe(e)
         if (opening || gone) {
@@ -865,10 +877,15 @@ class Chats(
      */
     fun sendChoice(text: String): Boolean {
         val message = text.trim()
-        if (message.isEmpty() || !canSend || queue.isNotEmpty()) return false
+        if (message.isEmpty() || !canSend || queuedHere.isNotEmpty()) return false
         // A recording that wasn't written out is dealt with first; a typed one goes back to the box.
         if (pendingHere?.audio != null) return false
         discard()
+        // Behind another chat's, which may be going or stuck.
+        if (!canSend || queue.isNotEmpty()) {
+            enqueue(message)
+            return true
+        }
         sendTo(openId, message, emptyList(), after = exchanges.lastOrNull()?.turnId ?: -1)
         return true
     }
@@ -926,6 +943,8 @@ class Chats(
         val p = Pending(id, to, message, files, after = after, known = known, dictated = dictated)
         pending = p
         live = Live(p.id)
+        stopped = null
+        stoppedFor = null
         val here = scope
         launch({ e -> failed(p, e) }) {
             val reply = backend.chatStream(to, message, files, dictated) { e ->
