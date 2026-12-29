@@ -45,7 +45,8 @@ enum class NoteShelf { Notes, Archive, Trash }
 fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     title = if (title != base.title) title else onto.title,
     body = if (body != base.body) body else onto.body,
-    items = if (items != base.items) items else onto.items,
+    // Lines by what they say and whether they're ticked: which is which is only the phone's.
+    items = if (items.map { it.text to it.done } != base.items.map { it.text to it.done }) items else onto.items,
     tint = if (tint != base.tint) tint else onto.tint,
     pinned = if (pinned != base.pinned) pinned else onto.pinned,
     shelf = if (shelf != base.shelf) shelf else onto.shelf,

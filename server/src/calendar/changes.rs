@@ -804,7 +804,16 @@ pub fn apply(
                     Change::UpdateNote {
                         set, link, unlink, ..
                     } if !link.is_empty() || !unlink.is_empty() => {
-                        if let Some(e) = link.iter().find(|e| super::event(&tx, **e).is_err()) {
+                        let mut gone = None;
+                        for e in link {
+                            match super::event(&tx, *e) {
+                                Err(CalendarError::NotFound) => gone = gone.or(Some(*e)),
+                                r => {
+                                    r.map_err(|e| stale(n, e))?;
+                                }
+                            }
+                        }
+                        if let Some(e) = gone {
                             return Err(ApplyError::Stale(format!(
                                 "change {}: the event {e} to link {} to was deleted since",
                                 n + 1,

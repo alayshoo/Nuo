@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -168,5 +169,46 @@ class NotesShots {
         compose.onAllNodesWithText("Notes")[0].performClick(); advance(1_000)
         compose.onNodeWithTag("notes-search").performTextInput("porto"); advance(1_000)
         save("light_19_search")
+    }
+
+    /** A note open here when the widget asks for another: what was typed is kept, and so is what synced in meanwhile. */
+    @Test
+    fun anOpenNoteIsKeptWhenTheWidgetAsksForAnother() {
+        val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        var notes by mutableStateOf(listOf(
+            com.alayshoo.nuo.ui.notes.Note(1, "Groceries", items = listOf(com.alayshoo.nuo.ui.notes.NoteItem("Eggs")), edited = at),
+            com.alayshoo.nuo.ui.notes.Note(2, "Porto", body = "Bridge at sunset", edited = at),
+        ))
+        var request by mutableStateOf<Long?>(null)
+        var onTab by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme {
+                if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
+                    notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
+                    onSave = { n -> notes = notes.map { if (it.id == n.id) n else it } },
+                    onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
+                    openRequest = request, onOpenRequestShown = { request = null },
+                )
+            }
+        }
+        advance(1_000)
+        compose.onNodeWithTag("note-1").performClick(); advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-title")), useUnmergedTree = true).performTextReplacement("Groceries for Sunday"); advance(500)
+        // Nuo adds a line, synced in while it's open.
+        notes = notes.map { if (it.id == 1L) it.copy(items = it.items + com.alayshoo.nuo.ui.notes.NoteItem("Milk")) else it }
+        advance(500)
+        // A tap on the widget, for the other note.
+        request = 2L; advance(1_500)
+        val kept = notes.single { it.id == 1L }
+        org.junit.Assert.assertEquals("Groceries for Sunday", kept.title)
+        org.junit.Assert.assertEquals(listOf("Eggs", "Milk"), kept.items.map { it.text })
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-body")), useUnmergedTree = true).performTextReplacement("Bridge at sunset, then dinner")
+        advance(500)
+        // The tab left with the other note open: it's kept, and only it.
+        onTab = false; advance(1_000)
+        org.junit.Assert.assertEquals("Bridge at sunset, then dinner", notes.single { it.id == 2L }.body)
+        org.junit.Assert.assertEquals("Porto", notes.single { it.id == 2L }.title)
+        org.junit.Assert.assertEquals(kept, notes.single { it.id == 1L })
     }
 }
