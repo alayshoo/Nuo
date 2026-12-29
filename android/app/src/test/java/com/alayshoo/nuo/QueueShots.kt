@@ -108,6 +108,7 @@ class QueueShots {
         type("And compare it with last year")
         type("Thanks!")
         assertEquals(3, compose.onAllNodesWithTag("unqueue").fetchSemanticsNodes().size)
+        assertTrue(session.chats.queue.first().going)
         save("${theme}_4_three_waiting")
 
         // The last one, taken back: in the box, with the cursor.

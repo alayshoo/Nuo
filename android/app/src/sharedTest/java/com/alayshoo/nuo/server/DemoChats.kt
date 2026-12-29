@@ -792,7 +792,7 @@ class DemoChats(
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
-        onEvent(TurnEvent.Round(2))
+        onEvent(TurnEvent.Round(2, turn = 1))
         writing?.let { pieces -> for (piece in pieces) { written += piece; onEvent(TurnEvent.Text(2, piece)) } }
             ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
         return chat(conversationId, message, attachments, dictated)
