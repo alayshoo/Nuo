@@ -58,7 +58,8 @@ import com.alayshoo.nuo.ui.theme.NuoVoice
 sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
-    data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock
+    /** [start]: the number an ordered list counts from; one cut short by a blank line or bullets goes on in the next. */
+    data class ListBlock(val ordered: Boolean, val items: List<String>, val start: Int = 1) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Code(val text: String) : MdBlock
     data object Rule : MdBlock
@@ -172,7 +173,7 @@ private fun parseLines(lines: List<String>): List<Pair<MdBlock, Int>> {
                     }
                     items += item
                 }
-                MdBlock.ListBlock(ordered, items)
+                MdBlock.ListBlock(ordered, items, if (ordered) line.trim().takeWhile { it.isDigit() }.toIntOrNull() ?: 1 else 1)
             }
             else -> {
                 val para = mutableListOf<String>()
@@ -285,7 +286,7 @@ private fun MdBlockView(block: MdBlock, bleed: Dp) {
             modifier = Modifier.padding(top = 4.dp),
         )
         is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEachIndexed { n, item -> MdItem(if (block.ordered) "${n + 1}." else "•", item) }
+            block.items.forEachIndexed { n, item -> MdItem(if (block.ordered) "${block.start + n}." else "•", item) }
         }
         is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(
@@ -325,7 +326,8 @@ private fun MdItem(mark: String, text: String) {
             mark,
             style = NuoVoice,
             color = colors.onSurfaceVariant,
-            modifier = Modifier.width(24.dp),
+            // Room for "10."; a longer number, as a year, takes what it needs.
+            modifier = if (mark.length <= 3) Modifier.width(24.dp) else Modifier.padding(end = 6.dp),
         )
         Text(inline(text), style = NuoVoice, color = colors.onSurface)
     }

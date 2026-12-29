@@ -6,10 +6,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.theme.NuoTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [36], qualifiers = "w411dp-h914dp-420dpi")
@@ -33,5 +35,15 @@ class MarkdownListTest {
     fun aListWrittenWithOnesStillCounts() {
         numbers("1. Rent\n1. Food", "1.", "2.")
         compose.onNodeWithText("Food").assertExists()
+    }
+
+    /** However long, a number stays on one line. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longerNumbersFit() {
+        numbers("9. Rent\n10. Food\n\n2026. Travel", "9.", "10.", "2026.")
+        fun height(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().size.height
+        assertEquals(height("9."), height("10."))
+        assertEquals(height("9."), height("2026."))
     }
 }
