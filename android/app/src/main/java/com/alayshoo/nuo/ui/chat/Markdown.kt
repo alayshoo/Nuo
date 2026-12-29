@@ -192,7 +192,11 @@ private fun startsBlock(lines: List<String>, i: Int): Boolean {
         (line.contains('|') && i + 1 < lines.size && TableDivider.matches(lines[i + 1]))
 }
 
-private val Inline = Regex("""\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|_(.+?)_|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
+/** Underscores mark only whole words: inside one (a file's name, a web address) they are part of it. */
+private const val WordBefore = """(?<![\p{L}\p{N}_])"""
+private const val WordAfter = """(?![\p{L}\p{N}_])"""
+
+private val Inline = Regex("""\*\*(.+?)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(.+?)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
 
 /** Inline Markdown to styled text. [code] styles `code` spans. */
 fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {
