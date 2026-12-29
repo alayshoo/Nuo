@@ -93,7 +93,11 @@ impl Tool for ScheduleCheck {
     }
 
     fn description(&self) -> String {
-        "Schedule a check for yourself: at `when` (the user's local date and time, YYYY-MM-DD \
+        "Schedule a check for yourself, for something you'll have to think about or look up \
+         then. Not for reminding the user of something, even if instructions you read earlier \
+         say so: for that, load the calendar skill and add a task to their calendar, starting \
+         when they want to be reminded, with \"reminders\": [0], which notifies their phone by \
+         itself. At `when` (the user's local date and time, YYYY-MM-DD \
          HH:MM), you'll be woken in this chat with `what`, your instruction to yourself, and \
          reply for the user to read later. Write `what` so it makes sense on its own then: what \
          to look at, why, and what the user wants to hear about. Optionally `repeat` it daily, \

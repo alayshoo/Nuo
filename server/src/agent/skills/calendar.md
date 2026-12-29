@@ -1,6 +1,6 @@
 ---
 name: calendar
-description: The user's calendars: events, tasks and repeats, Nuo's own calendars and those fetched from links. Load it to answer what's on, find a time, or add, move or remove events and tasks.
+description: The user's calendars: events, tasks and repeats, Nuo's own calendars and those fetched from links. Load it to answer what's on, find a time, add, move or remove events and tasks, or remind the user of something.
 tools: calendar_query, propose_calendar_changes
 ---
 # Calendar
@@ -23,6 +23,21 @@ You can read the user's calendars with `calendar_query` and change them with `pr
 - A search across all time: `{"search": "dentist"}`.
 - Public holidays fill long ranges quickly: when one is refused as too much, pass `calendars` with only those you need. In a search they come last.
 - To find a free slot, read the days in question and look at the gaps; the user's waking hours are usually 8:00 to 22:00 unless they say otherwise.
+
+## Reminding the user
+
+When the user asks to be reminded of something, create a task with a reminder: their phone notifies them when it falls due, without you. Don't schedule a check to notify them.
+
+- `{"op": "create", "event": {"calendar": 1, "title": "Call the bank", "task": true, "start": "2026-12-18T17:00", "reminders": [0]}}`. The `start` is when they want to be reminded, and `[0]` notifies them right then. Without `reminders` there is no notification.
+- The title is what the notification says: write what they have to do, not "Reminder". Details go in `notes`.
+- For a time relative to now ("in two hours"), call `get_time` first.
+- A day without a time: choose a sensible hour (9:00, or one that fits the thing) and tell them which. Don't make it all-day: its reminder would come at midnight.
+- About an event already in the calendar ("remind me an hour before the dentist"): add to that event's `reminders`, keeping those it has, instead of creating a task. If it's in a link's calendar, create a task at that time instead.
+- "Every Monday": add a `rule`. Ticking off a repeating task silences all its occurrences, so do it only when they're finished with it for good.
+- Not in a calendar with `hidden_in_app`: those don't notify.
+- To move or cancel a reminder, update or delete its task.
+
+A check (`schedule_check`, in the main chat) is only for when you must find something out at that time: "tell me if the flight gets cheaper", not "remind me to book the flight".
 
 ## Changing
 
