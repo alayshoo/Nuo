@@ -140,13 +140,13 @@ fun NotesTab(
     val onPage = androidx.compose.runtime.remember { mutableStateOf<Note?>(null) }
     // By identity: references to the same local function read as equal whatever they hold,
     // which would leave the first note's keep here for every note after it.
-    val keepOnLeave = androidx.compose.runtime.remember { mutableStateOf<((Note) -> Unit)?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
+    val keepOnLeave = androidx.compose.runtime.remember { mutableStateOf<((Note, Boolean) -> Unit)?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
     androidx.compose.runtime.LaunchedEffect(openRequest) {
         if (openRequest == null) return@LaunchedEffect
         // The one already open: it stays as it is on the page.
         if (openRequest != NewNoteRequest && openRequest == openId) { onOpenRequestShown(); return@LaunchedEffect }
         // Asked for another (as from the widget) with one open here: that one is kept first.
-        onPage.value?.let { n -> keepOnLeave.value?.invoke(n) }
+        onPage.value?.let { n -> keepOnLeave.value?.invoke(n, true) }
         if (openRequest == NewNoteRequest) openDraft("note") else openNote(openRequest)
         onOpenRequestShown()
     }
@@ -155,6 +155,14 @@ fun NotesTab(
     val others = shown - pinned.toSet()
     val open = openId?.let { id -> notes.firstOrNull { it.id == id } }
         ?: draft?.let { kind -> Note(id = DraftId, items = if (kind == "list") listOf(NoteItem("")) else emptyList(), edited = now) }
+    // The open note gone from the list while open (deleted elsewhere, or the bin emptied): it
+    // closes, and what was on the page goes with it rather than coming back as a new note.
+    // Only once it's been seen: one asked for before the notes have loaded waits for them.
+    val seenOpen = androidx.compose.runtime.remember { mutableStateOf<Long?>(null) }
+    androidx.compose.runtime.SideEffect { if (open != null && openId != null) seenOpen.value = openId }
+    androidx.compose.runtime.LaunchedEffect(open == null, openId) {
+        if (openId != null && open == null && seenOpen.value == openId) { openId = null; onPage.value = null; seenOpen.value = null }
+    }
 
     Box(modifier.fillMaxSize().testTag("notes")) {
         val full = StaggeredGridItemSpan.FullLine
@@ -199,8 +207,18 @@ fun NotesTab(
             )
         }
 
-        androidx.compose.runtime.DisposableEffect(Unit) {
-            onDispose { onPage.value?.let { n -> keepOnLeave.value?.invoke(n) } }
+        // Kept, and left open, when the app goes to the background: it may be locked, or its
+        // process ended, before it's back.
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        androidx.compose.runtime.DisposableEffect(lifecycle) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) onPage.value?.let { n -> keepOnLeave.value?.invoke(n, false) }
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                onPage.value?.let { n -> keepOnLeave.value?.invoke(n, true) }
+            }
         }
         // A note opens as an event does: rising from the bottom over a dimmed wall, on the same springs.
         com.alayshoo.nuo.ui.calendar.Scrim(open != null, onDismiss = {})
@@ -220,20 +238,27 @@ fun NotesTab(
                 // what synced in meanwhile isn't undone. Closed, it's what was kept, which is what
                 // the editor still holds if the note is opened again as it slides away.
                 val opened = androidx.compose.runtime.remember(note.id) { mutableStateOf(note) }
-                // Keeps what's on the page and closes it, however it's left.
-                fun keep(closed: Note) {
+                // Keeps what's on the page and closes it, however it's left; or, with [close]
+                // false, keeps it and leaves it open, counting later changes from it.
+                fun keep(closed: Note, close: Boolean) {
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
                     val edited = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
                     val isNew = edited.id == DraftId
+                    var keptId: Long? = null
                     when {
                         isNew && edited.isBlank -> {}
-                        isNew -> onSave(edited.copy(id = newId(), edited = now))
+                        isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now)) }
                         edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
                     }
                     if (!isNew) opened.value = closed
-                    openId = null; draft = null; onPage.value = null
+                    if (close) { openId = null; draft = null; onPage.value = null }
+                    else if (keptId != null) {
+                        // A new note kept: it stays open as the note it now is.
+                        opened.value = closed.copy(id = keptId); onPage.value = closed.copy(id = keptId)
+                        openId = keptId; draft = null
+                    }
                 }
                 keepOnLeave.value = ::keep
                 NoteEditor(
@@ -244,8 +269,10 @@ fun NotesTab(
                     events = events,
                     onChange = { if (open != null) onPage.value = it },
                     // Saved before going: the tab, and the editor with it, is left behind.
-                    onOpenEvent = { e -> onPage.value?.let(::keep); onOpenEvent(e) },
-                    onLink = { edited ->
+                    onOpenEvent = { e -> onPage.value?.let { keep(it, true) }; onOpenEvent(e) },
+                    onLink = onLink@{ edited ->
+                        // A second tap before the page has caught up: the new note is already kept.
+                        if (edited.id == DraftId && draft == null) return@onLink
                         // A new note is kept first, so there's something to link.
                         val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.changedSince(opened.value, onto = note)
                         if (edited.id == DraftId) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
@@ -255,7 +282,7 @@ fun NotesTab(
                         onLink(kept.id)
                     },
                     onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
-                    onClose = ::keep,
+                    onClose = { keep(it, true) },
                     onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
             } }

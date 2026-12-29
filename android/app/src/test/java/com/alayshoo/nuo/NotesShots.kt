@@ -245,4 +245,46 @@ class NotesShots {
         onTab = false; advance(1_000)
         org.junit.Assert.assertEquals(listOf("Call the plumber"), notes.map { it.body })
     }
+
+    /** The app sent to the background with a note being written: it's kept, and stays open. */
+    @Test
+    fun aNoteBeingWrittenIsKeptWhenTheAppGoesToTheBackground() {
+        val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        var notes by mutableStateOf(listOf<com.alayshoo.nuo.ui.notes.Note>())
+        var onTab by mutableStateOf(true)
+        var ids = 0L
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                NuoTheme {
+                    if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
+                        notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
+                        onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                        onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
+                        newId = { --ids },
+                    )
+                }
+            }
+        }
+        val body = androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-body"))
+        advance(1_000)
+        compose.onNodeWithContentDescription("New note").performClick(); advance(1_500)
+        compose.onNode(body, useUnmergedTree = true).performTextReplacement("Call the plumber")
+        advance(500)
+        compose.runOnIdle { owner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+        advance(1_000)
+        org.junit.Assert.assertEquals(listOf("Call the plumber"), notes.map { it.body })
+        // Still open, now as the note kept: more typed is kept to it, not as another.
+        compose.runOnIdle { owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        advance(500)
+        compose.onNode(body, useUnmergedTree = true).performTextReplacement("Call the plumber about the sink")
+        advance(500)
+        onTab = false; advance(1_000)
+        org.junit.Assert.assertEquals(listOf("Call the plumber about the sink"), notes.map { it.body })
+    }
 }
