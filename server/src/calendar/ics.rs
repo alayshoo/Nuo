@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Weekday};
 
 use super::recur::{Freq, Rule};
 use super::{fmt_day, fmt_local};
@@ -285,6 +285,7 @@ fn parse_duration(s: &str) -> Option<Duration> {
 fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
     let mut freq = None;
     let mut months: Vec<u32> = Vec::new();
+    let mut week_start = Weekday::Mon;
     let mut rule = Rule {
         freq: Freq::Daily,
         interval: 1,
@@ -342,9 +343,7 @@ fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Opt
                     }
                 })
             }
-            // The week starts on Monday here too; other parts change which days
-            // a rule picks, so a rule with them isn't followed.
-            "WKST" => {}
+            "WKST" => week_start = super::recur::weekday(v.trim().to_ascii_uppercase().as_str())?,
             "BYMONTH" => {
                 months = v
                     .split(',')
@@ -352,6 +351,7 @@ fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Opt
                     .collect::<Result<_, _>>()
                     .ok()?
             }
+            // Other parts change which days a rule picks, so a rule with them isn't followed.
             _ => return None,
         }
     }
@@ -376,6 +376,16 @@ fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Opt
                 .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
                 .trim()
                 .to_string();
+        }
+    }
+    // Weeks start on Monday here. Every other week from another day is the same only if
+    // the start and the rule's days all fall before that day of the week, or all from it.
+    if freq == Freq::Weekly && rule.interval > 1 && week_start != Weekday::Mon {
+        let from = |w: Weekday| w.num_days_from_monday() >= week_start.num_days_from_monday();
+        let starts = from(start.weekday());
+        let mut days = rule.by_day.iter().filter_map(|d| super::recur::weekday(d));
+        if days.any(|w| from(w) != starts) {
+            return None;
         }
     }
     rule.check().ok()?;
@@ -878,6 +888,32 @@ mod tests {
                 "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{far}\r\nEND:VEVENT\r\n"
             ));
             assert_eq!(parse(&text, LISBON).unwrap().skipped, 1);
+        }
+    }
+
+    #[test]
+    fn every_other_week_starting_on_sunday_isnt_taken_for_monday() {
+        let rule = |start: &str, rrule: &str| {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{start}T090000\r\nRRULE:FREQ=WEEKLY;{rrule}\r\nEND:VEVENT\r\n"
+            ));
+            parse(&text, LISBON).unwrap().items.remove(0).rule
+        };
+        // From Wednesday the 2nd: the next is Sunday the 13th, not the 6th.
+        assert_eq!(rule("20261202", "INTERVAL=2;WKST=SU;BYDAY=SU,WE"), None);
+        // The rule names Wednesday only, but its weeks are counted from a Sunday.
+        assert_eq!(rule("20261206", "WKST=SU;INTERVAL=2;BYDAY=WE"), None);
+        // The same dates whichever day the week starts on.
+        for (start, same) in [
+            ("20261202", "WKST=SU;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;WKST=MO;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;WKST=SU;BYDAY=MO,WE,FR"),
+            ("20261206", "INTERVAL=2;WKST=SU;BYDAY=SU"),
+            ("20261206", "INTERVAL=2;WKST=SU"),
+            ("20261205", "INTERVAL=2;WKST=SA;BYDAY=SA,SU"),
+        ] {
+            assert!(rule(start, same).is_some(), "{same}");
         }
     }
 

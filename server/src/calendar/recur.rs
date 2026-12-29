@@ -60,7 +60,7 @@ const MAX_UNTIL_BYTES: usize = 32;
 /// Most occurrences one event is expanded to, whatever the range.
 pub const MAX_OCCURRENCES: usize = 5_000;
 
-fn weekday(code: &str) -> Option<Weekday> {
+pub(crate) fn weekday(code: &str) -> Option<Weekday> {
     Some(match code {
         "MO" => Weekday::Mon,
         "TU" => Weekday::Tue,
