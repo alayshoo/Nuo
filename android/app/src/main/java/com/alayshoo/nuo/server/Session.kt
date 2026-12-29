@@ -1114,6 +1114,7 @@ class Session(
                 server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun makeWay(id: Long) = server { it.makeWay(id) }
+            override suspend fun keepGoing(id: Long) = server { it.keepGoing(id) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =

@@ -113,6 +113,8 @@ fun Composer(
     onMic: () -> Unit = {},
     onCancelVoice: () -> Unit = {},
     onSendVoice: () -> Unit = {},
+    /** Goes up when a message comes back to be edited: the cursor goes to the box. */
+    returned: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasText = text.isNotBlank() || files.isNotEmpty()
@@ -130,6 +132,13 @@ fun Composer(
     val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val returnedBefore = remember { intArrayOf(returned) }
+    LaunchedEffect(returned) {
+        if (returned == returnedBefore[0]) return@LaunchedEffect
+        returnedBefore[0] = returned
+        // Not under a recording, which has the field's place.
+        if (!recording) { focus.requestFocus(); keyboard?.show() }
+    }
 
     Layout(
         modifier = modifier

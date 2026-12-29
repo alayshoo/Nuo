@@ -99,7 +99,7 @@ Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which 
 
 ## Messages that can't go yet
 
-The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where it can be taken back, and goes by itself, in order (`Chats.queue`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. On a server from before that, the message waits for the whole answer.
+The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where its ✕ puts it back in the box to edit (a dictated one as its words), and goes by itself, in order (`Chats.queue`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. Taken back in time (`DELETE` on the same path), Nuo goes on as if it never came. On a server from before that, the message waits for the whole answer.
 
 The queue is in memory only: it goes when the app locks itself (five minutes in the background) or is closed.
 

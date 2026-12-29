@@ -96,6 +96,9 @@ class ChatsTest {
         /** The conversations asked to stop for a message; null is a server from before it. */
         var madeWay: MutableList<Long>? = mutableListOf()
         override suspend fun makeWay(id: Long) { madeWay?.add(id) ?: throw ServerError(404, "http_404", null) }
+        /** The conversations told to go on after all. */
+        val wentOn = mutableListOf<Long>()
+        override suspend fun keepGoing(id: Long) { wentOn += id }
     }
 
     companion object {
@@ -489,9 +492,6 @@ class ChatsTest {
         assertEquals(listOf(2L), fake.madeWay)
         // The recording is written out while it waits.
         assertEquals(listOf("Two", "How did I sleep?", "Never mind"), chats.queuedHere.map { it.message })
-        // Nuo is stopping for the first: too late to take it back.
-        chats.unqueue(chats.queue[0].id)
-        assertEquals(3, chats.queue.size)
         chats.unqueue(chats.queue[2].id)
         assertEquals("Never mind", chats.draft)
         fake.gate!!.complete(Unit); settle()
@@ -499,6 +499,50 @@ class ChatsTest {
         assertEquals(listOf(false, false, true), fake.dictated)
         assertTrue(chats.queue.isEmpty())
         assertNull(chats.pending)
+    }
+
+    /** A message Nuo is already stopping for can be taken back: Nuo goes on, or stops for the next one instead. */
+    @Test
+    fun takingBackWhatNuoStopsFor() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        assertTrue(chats.queue[0].going)
+        chats.unqueue(chats.queue[0].id); settle()
+        assertEquals(listOf("Three"), chats.queue.map { it.message })
+        assertTrue(chats.queue[0].going)
+        assertEquals(listOf(2L), fake.wentOn)
+        assertEquals(listOf(2L, 2L), fake.madeWay)
+        chats.unqueue(chats.queue[0].id); settle()
+        assertEquals(listOf(2L, 2L), fake.wentOn)
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One"), chats.exchanges.map { it.message })
+    }
+
+    /** A message taken back is in the box to be edited; a dictated one as its words, even if they were still on their way. */
+    @Test
+    fun aMessageTakenBackCanBeEdited() = test { fake, chats ->
+        fake.gate = CompletableDeferred()
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.unqueue(chats.queue[0].id)
+        assertEquals("How did I sleep?", chats.draft)
+        assertEquals(1, chats.returned)
+        chats.draft = ""
+        fake.ears = CompletableDeferred()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.unqueue(chats.queue[0].id)
+        assertTrue(chats.queue.isEmpty())
+        assertEquals("", chats.draft)
+        fake.ears!!.complete(Unit); settle()
+        assertEquals("How did I sleep?", chats.draft)
+        assertEquals(2, chats.returned)
+        assertTrue(chats.queue.isEmpty())
     }
 
     /** What is said before the main chat is even known goes there, whatever is opened meanwhile. */

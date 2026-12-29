@@ -426,6 +426,11 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/conversations/$id/make_way")
     }
 
+    /** That message was taken back: Nuo goes on. */
+    suspend fun keepGoing(id: Long) {
+        request("DELETE", "/v1/conversations/$id/make_way")
+    }
+
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
     suspend fun mainConversation(): Conversation? = mainConversationJson()?.let(ChatJson::conversation)
 

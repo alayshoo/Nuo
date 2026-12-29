@@ -30,6 +30,8 @@ interface ChatBackend {
     suspend fun markRead(id: Long, through: Long?) {}
     /** Another message waits for conversation [id]: Nuo stops after the step it is on. A server from before it has no such thing. */
     suspend fun makeWay(id: Long): Unit = throw ServerError(404, "not_found", null)
+    /** The message [makeWay] was for was taken back: Nuo goes on, unless it has stopped already. */
+    suspend fun keepGoing(id: Long): Unit = throw ServerError(404, "not_found", null)
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -146,7 +148,7 @@ data class Queued(
     /** Why the recording couldn't be written out: said when its turn comes, to be tried again there. */
     val problem: String? = null,
     val needsSetup: Boolean = false,
-    /** Nuo was asked to stop for it: too late to take it back. */
+    /** Nuo was asked to stop for it. */
     val going: Boolean = false,
 )
 
@@ -379,6 +381,9 @@ class Chats(
 
     /** The message Nuo was asked to stop answering, and the recording being written out. */
     private var stopped: Long? = null
+
+    /** Asking Nuo to stop, or not to, one at a time and in order. */
+    private var asking = kotlinx.coroutines.sync.Mutex()
     private var writing: Long? = null
 
     private fun target(q: Queued): Long? = if (q.toMain) mainId else q.conversationId
@@ -392,11 +397,33 @@ class Chats(
         pump()
     }
 
-    /** Takes a waiting message back: what was typed goes back to the box; a recording is let go. */
+    /** Counts messages back in the box to be edited: the screen puts the cursor there. */
+    var returned by mutableIntStateOf(0)
+        private set
+
+    /** A recording taken back while it was being written out: its words go to the box. */
+    private var toBox: Long? = null
+
+    private fun giveBack(text: String, files: List<Attachment> = emptyList()) {
+        keep(text, files)
+        returned++
+    }
+
+    /**
+     * Takes a waiting message back into the box, to be edited or dropped. A
+     * recording comes back as its words; one the server hasn't been reached
+     * for has none yet, and is let go.
+     */
     fun unqueue(id: Long) {
-        val q = queue.firstOrNull { it.id == id && !it.going } ?: return
+        val q = queue.firstOrNull { it.id == id } ?: return
         queue = queue - q
-        if (q.message.isNotEmpty() || q.attachments.isNotEmpty()) keep(q.message, q.attachments)
+        // Nuo needn't stop for it any more; the next in line, if there is one, asks again.
+        if (q.going) target(q)?.let { to ->
+            stopped = null
+            launch { asking.withLock { backend.keepGoing(to) } }
+        }
+        if (q.message.isNotEmpty() || q.attachments.isNotEmpty()) giveBack(q.message, q.attachments)
+        else if (writing == q.id) toBox = q.id
         pump()
     }
 
@@ -436,7 +463,7 @@ class Chats(
         launch({ e ->
             going(false)
             if (e is ServerError && e.status == 404) makesWay = false
-        }) { backend.makeWay(to) }
+        }) { asking.withLock { backend.makeWay(to) } }
     }
 
     /** Writes out the first recording waiting, one at a time, once the server can be reached. */
@@ -446,6 +473,10 @@ class Chats(
         writing = q.id
         fun written(change: (Queued) -> Queued) {
             writing = null
+            if (toBox == q.id) {
+                toBox = null
+                change(q).message.takeIf { it.isNotEmpty() }?.let { giveBack(it) }
+            }
             queue = queue.map { if (it.id == q.id) change(it) else it }
             pump()
         }
@@ -1205,7 +1236,9 @@ class Chats(
         queue = emptyList()
         blankMain = false
         stopped = null
+        asking = kotlinx.coroutines.sync.Mutex()
         writing = null
+        toBox = null
         makesWay = true
         live = null
         landed = emptyMap()

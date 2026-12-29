@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -106,8 +107,17 @@ class QueueShots {
         save("${theme}_3_while_nuo_works")
         type("And compare it with last year")
         type("Thanks!")
-        assertEquals(2, compose.onAllNodesWithTag("unqueue").fetchSemanticsNodes().size + 1)
+        assertEquals(3, compose.onAllNodesWithTag("unqueue").fetchSemanticsNodes().size)
         save("${theme}_4_three_waiting")
+
+        // The last one, taken back: in the box, with the cursor.
+        compose.onAllNodesWithTag("unqueue")[2].performClick()
+        advance(700)
+        assertEquals("Thanks!", session.chats.draft)
+        compose.onNodeWithTag("composer").assertIsFocused()
+        save("${theme}_4b_taken_back")
+        compose.onNodeWithTag("send").performClick()
+        advance(700)
 
         val first = demo.hold!!
         demo.hold = CompletableDeferred()

@@ -4855,3 +4855,37 @@ async fn a_message_meanwhile_goes_in_after_the_step_nuo_is_on() {
         .unwrap();
     assert!(!last.content.as_deref().unwrap().contains("carry on"));
 }
+
+/// A message taken back before Nuo got to it: the turn goes on as if it never came.
+#[tokio::test]
+async fn a_message_taken_back_lets_nuo_go_on() {
+    let model = scripted(vec![
+        answer("Hello."),
+        tool_call("w1", "slow_work", json!({})),
+        answer("All of it."),
+    ]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tools = Registry::new();
+    tools.register(Arc::new(AnotherMessage(std::sync::Mutex::new(Some(tx)))));
+    let h = harness_with(true, Some(agent_with(model, tools)));
+    h.unlock().await;
+    let (_, first) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    let id = first["conversation_id"].as_i64().unwrap();
+    let uri = format!("/v1/conversations/{id}/make_way");
+    let ((_, turn), ()) = tokio::join!(
+        h.authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Add up the year"}))
+        ),
+        async {
+            rx.await.unwrap();
+            for method in ["POST", "DELETE"] {
+                let (status, _) = h.authed(method, &uri, None).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+        }
+    );
+    assert_eq!(turn["stop"], "done", "{turn}");
+    assert_eq!(turn["reply"], "All of it.");
+}

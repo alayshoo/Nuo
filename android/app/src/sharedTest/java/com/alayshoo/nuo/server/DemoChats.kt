@@ -812,6 +812,7 @@ class DemoChats(
     /** Another message waits: the answer being worked on ends early, once [hold] lets it. */
     private var cut = false
     override suspend fun makeWay(id: Long) { cut = true }
+    override suspend fun keepGoing(id: Long) { cut = false }
 
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)

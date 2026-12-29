@@ -243,7 +243,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
-        .route("/v1/conversations/{id}/make_way", post(make_way))
+        .route(
+            "/v1/conversations/{id}/make_way",
+            post(make_way).delete(keep_going),
+        )
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -1337,6 +1340,15 @@ impl Drop for Answering {
 async fn make_way(State(state): State<AppState>, Path(id): Path<i64>) -> StatusCode {
     if let Some(flag) = state.chat_answering.lock().unwrap().get(&id) {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// The message that was waiting was taken back: the turn goes on, unless it
+/// has ended already.
+async fn keep_going(State(state): State<AppState>, Path(id): Path<i64>) -> StatusCode {
+    if let Some(flag) = state.chat_answering.lock().unwrap().get(&id) {
+        flag.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     StatusCode::NO_CONTENT
 }

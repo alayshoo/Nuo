@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -479,6 +480,7 @@ fun ChatScreen(
                     voice = voice,
                     onMic = ::mic,
                     onCancelVoice = { voice.cancel() },
+                    returned = chats.returned,
                     onSendVoice = {
                         val audio = voice.stop()
                         attachProblem = if (audio == null || !chats.sendVoice(audio)) "Nothing was recorded." else null
@@ -666,8 +668,9 @@ private fun UserMessage(
 private fun bubble(held: Boolean) = MaterialTheme.colorScheme.run { if (held) secondaryContainer else surfaceContainer }
 
 /**
- * The messages waiting to go, above the typing box: each can be taken back
- * until Nuo is stopping for it, and a line says what they wait for.
+ * The messages waiting to go, above the typing box: each can be taken back,
+ * and a line says what they wait for. A long queue scrolls, so it doesn't
+ * cover the chat.
  */
 @Composable
 private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: String, onRemove: (Long) -> Unit) {
@@ -678,34 +681,38 @@ private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: St
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Two in full; the rest are counted, so a long queue doesn't cover the chat.
-        queued.take(2).forEach { q ->
-            androidx.compose.runtime.key(q.id) {
-                Row(
-                    Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
-                        .padding(start = if (q.dictated) 12.dp else 16.dp, end = if (q.going) 16.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (q.dictated) {
-                        Icon(painterResource(R.drawable.ic_mic), "Dictated", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
+        Column(
+            Modifier.heightIn(max = 176.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            queued.forEach { q ->
+                androidx.compose.runtime.key(q.id) {
+                    Row(
+                        Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
+                            .padding(start = if (q.dictated) 12.dp else 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (q.dictated) {
+                            Icon(painterResource(R.drawable.ic_mic), "Dictated", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            q.message.ifEmpty { if (q.audio != null) "Voice message" else q.attachments.joinToString { it.name } },
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),
+                        )
+                        com.alayshoo.nuo.ui.components.NuoIconButton(
+                            R.drawable.ic_close, "Edit instead of sending", onClick = { onRemove(q.id) }, tint = colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("unqueue"),
+                        )
                     }
-                    Text(
-                        q.message.ifEmpty { if (q.audio != null) "Voice message" else q.attachments.joinToString { it.name } },
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
-                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),
-                    )
-                    if (!q.going) com.alayshoo.nuo.ui.components.NuoIconButton(
-                        R.drawable.ic_close, "Don't send this", onClick = { onRemove(q.id) }, tint = colors.onSurfaceVariant,
-                        modifier = Modifier.testTag("unqueue"),
-                    )
                 }
             }
         }
-        val more = queued.size - 2
         Text(
-            if (more > 0) "$more more · $why" else why,
+            why,
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(end = 8.dp),
         )
