@@ -8,6 +8,13 @@
 //! "id": 12}`. When proposed, an update or delete notes when the event last
 //! changed; if it has changed since, approving fails rather than undoing
 //! what the user did meanwhile.
+//!
+//! Notes live here too, as they link to events: `{"op": "create_note",
+//! "note": {...}, "task": {...}}` (the task, if any, made with it and
+//! linked), `{"op": "update_note", "id": 3, "set": {...}, "link": [12],
+//! "unlink": [9]}` and `{"op": "delete_note", "id": 3}`, which puts it in
+//! the bin. A new event can bring a linked note: `{"op": "create", "event":
+//! {...}, "note": {...}}`. What's made alongside counts as one change.
 
 use std::collections::HashSet;
 
@@ -16,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{CalendarError, Event, EventInput, EventPatch};
+use crate::notepad::{self, Note, NoteError, NoteInput, NotePatch};
 
 /// Changes in one proposal.
 pub const MAX_CHANGES: usize = 200;
@@ -25,6 +33,9 @@ pub const MAX_CHANGES: usize = 200;
 pub enum Change {
     Create {
         event: EventInput,
+        /// A note made with it, linked to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<NoteInput>,
     },
     Update {
         id: i64,
@@ -38,23 +49,238 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<i64>,
     },
+    #[serde(rename = "create_note")]
+    CreateNote {
+        note: NoteInput,
+        /// A task made with it, linked to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<EventInput>,
+    },
+    #[serde(rename = "update_note")]
+    UpdateNote {
+        id: i64,
+        #[serde(default)]
+        set: NotePatch,
+        /// Events to link it to, and to unlink it from: once checked, `set.events` says it all.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        link: Vec<i64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unlink: Vec<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<i64>,
+    },
+    /// Into the bin, from which the user can take it back for a week.
+    #[serde(rename = "delete_note")]
+    DeleteNote {
+        id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<i64>,
+    },
 }
 
 impl Change {
     /// The event it changes or removes; none for a new one.
     pub fn event_id(&self) -> Option<i64> {
         match self {
-            Change::Create { .. } => None,
             Change::Update { id, .. } | Change::Delete { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// What it changes or removes, an event or a note; none for something new.
+    pub fn target(&self) -> Option<(bool, i64)> {
+        match self {
+            Change::Update { id, .. } | Change::Delete { id, .. } => Some((false, *id)),
+            Change::UpdateNote { id, .. } | Change::DeleteNote { id, .. } => Some((true, *id)),
+            _ => None,
         }
     }
 }
 
-/// One event before and after a change applied: what undoing puts back.
+/// One event, or one note, before and after a change applied: what undoing puts back.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Op {
+    #[serde(default)]
     before: Option<Event>,
+    #[serde(default)]
     after: Option<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<NoteOp>,
+    /// The notes linked to a deleted event, linked again when it comes back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct NoteOp {
+    before: Option<Note>,
+    after: Option<Note>,
+}
+
+impl Op {
+    fn event(before: Option<Event>, after: Option<Event>) -> Op {
+        Op {
+            before,
+            after,
+            note: None,
+            links: Vec::new(),
+        }
+    }
+
+    fn note(before: Option<Note>, after: Option<Note>) -> Op {
+        Op {
+            before: None,
+            after: None,
+            note: Some(NoteOp { before, after }),
+            links: Vec::new(),
+        }
+    }
+}
+
+/// A note as the card reads it: event titles, not ids.
+fn note_readable(n: &Note, title_of: &dyn Fn(i64) -> Option<String>) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("title".into(), n.title.clone().into());
+    let text: String = n.body.chars().take(600).collect();
+    m.insert(
+        "text".into(),
+        if text.is_empty() {
+            Value::Null
+        } else {
+            text.into()
+        },
+    );
+    m.insert(
+        "list".into(),
+        if n.items.is_empty() {
+            Value::Null
+        } else {
+            n.items
+                .iter()
+                .map(|i| format!("{}{}", if i.done { "✓ " } else { "" }, i.text))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into()
+        },
+    );
+    m.insert(
+        "colour".into(),
+        n.tint.clone().map_or(Value::Null, Value::from),
+    );
+    m.insert("pinned".into(), n.pinned.into());
+    m.insert(
+        "where".into(),
+        match n.shelf.as_str() {
+            "archive" => "Archive",
+            "trash" => "Bin",
+            _ => "Notes",
+        }
+        .into(),
+    );
+    let linked: Vec<String> = n
+        .events
+        .iter()
+        .map(|e| title_of(*e).unwrap_or_else(|| format!("event {e}")))
+        .collect();
+    m.insert(
+        "linked".into(),
+        if linked.is_empty() {
+            Value::Null
+        } else {
+            linked.join(", ").into()
+        },
+    );
+    m
+}
+
+/// A new note as it will be.
+fn new_note(i: &NoteInput, shelf: String, events: Vec<i64>) -> Note {
+    Note {
+        id: 0,
+        title: i.title.clone(),
+        body: i.body.clone(),
+        items: i.items.clone(),
+        tint: i.tint.clone(),
+        pinned: i.pinned && shelf != "trash",
+        shelf,
+        by_nuo: true,
+        events,
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+fn note_err(n: usize, e: NoteError) -> String {
+    match e {
+        NoteError::NotFound => format!("change {}: no note with that id", n + 1),
+        e => format!("change {}: {e}", n + 1),
+    }
+}
+
+fn note_name(n: &Note) -> String {
+    let words = if n.title.is_empty() {
+        n.body.lines().next().unwrap_or("")
+    } else {
+        &n.title
+    };
+    let words: String = words.chars().take(40).collect();
+    if words.is_empty() {
+        "a note".into()
+    } else {
+        format!("“{words}”")
+    }
+}
+
+fn event_title(c: &Connection, id: i64) -> Option<String> {
+    super::event(c, id).ok().map(|e| e.title)
+}
+
+/// Each event there is, to link to.
+fn check_links(c: &Connection, n: usize, events: &[i64]) -> Result<(), String> {
+    for e in events {
+        if super::event(c, *e).is_err() {
+            return Err(format!("change {}: no event with id {e} to link", n + 1));
+        }
+    }
+    Ok(())
+}
+
+/// A note's update with its links worked out: the note, the patch as it applies, and the note after.
+fn note_update(
+    c: &Connection,
+    n: usize,
+    id: i64,
+    set: &NotePatch,
+    link: &[i64],
+    unlink: &[i64],
+) -> Result<(Note, NotePatch, Note), String> {
+    let before = notepad::note(c, id).map_err(|e| note_err(n, e))?;
+    let mut set = set.clone();
+    if !link.is_empty() || !unlink.is_empty() {
+        check_links(c, n, link)?;
+        let mut events = set.events.clone().unwrap_or_else(|| before.events.clone());
+        events.extend(
+            link.iter()
+                .filter(|e| !events.contains(e))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        events.retain(|e| !unlink.contains(e));
+        set.events = Some(events);
+    } else if let Some(events) = &set.events {
+        check_links(
+            c,
+            n,
+            events
+                .iter()
+                .filter(|e| !before.events.contains(e))
+                .copied()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        )?;
+    }
+    let after = notepad::patched(&before, &set).map_err(|e| note_err(n, e))?;
+    Ok((before, set, after))
 }
 
 /// The changes, checked against the calendar as it is, with what each one
@@ -73,6 +299,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
         .map(|k| (k.id, k.name))
         .collect();
     let mut touched = HashSet::new();
+    let mut touched_notes = HashSet::new();
     let deleted: HashSet<i64> = changes
         .iter()
         .filter_map(|ch| match ch {
@@ -89,7 +316,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
             e => format!("change {}: {e}", n + 1),
         };
         match ch {
-            Change::Create { event } => {
+            Change::Create { event, note } => {
                 let checked = super::check(event.clone()).map_err(at)?;
                 super::own_calendar(c, checked.calendar).map_err(at)?;
                 creates += 1;
@@ -97,7 +324,113 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     json!({"op": "create", "entity": "event", "id": null, "before": null,
                     "after": readable(&checked_view(&checked), &names), "changed": []}),
                 );
-                out.push(Change::Create { event });
+                if let Some(i) = &note {
+                    let (shelf, mut events) =
+                        notepad::check_input(i).map_err(|e| note_err(n, e))?;
+                    check_links(c, n, &events)?;
+                    events.push(0);
+                    let title = checked.title.clone();
+                    let view = note_readable(&new_note(i, shelf, events), &|e| {
+                        if e == 0 {
+                            Some(title.clone())
+                        } else {
+                            event_title(c, e)
+                        }
+                    });
+                    creates += 1;
+                    rows.push(
+                        json!({"op": "create", "entity": "note", "id": null, "before": null,
+                        "after": view, "changed": [], "linked": true}),
+                    );
+                }
+                out.push(Change::Create { event, note });
+            }
+            Change::CreateNote { note, task } => {
+                let (shelf, mut events) =
+                    notepad::check_input(&note).map_err(|e| note_err(n, e))?;
+                check_links(c, n, &events)?;
+                let task = task.map(|t| EventInput { task: true, ..t });
+                let mut task_title = None;
+                let mut task_row = None;
+                if let Some(t) = &task {
+                    let checked = super::check(t.clone()).map_err(at)?;
+                    super::own_calendar(c, checked.calendar).map_err(at)?;
+                    task_title = Some(checked.title.clone());
+                    events.push(0);
+                    task_row = Some(
+                        json!({"op": "create", "entity": "event", "id": null, "before": null,
+                        "after": readable(&checked_view(&checked), &names), "changed": [], "linked": true}),
+                    );
+                }
+                let view = note_readable(&new_note(&note, shelf, events), &|e| {
+                    if e == 0 {
+                        task_title.clone()
+                    } else {
+                        event_title(c, e)
+                    }
+                });
+                creates += 1;
+                rows.push(
+                    json!({"op": "create", "entity": "note", "id": null, "before": null,
+                    "after": view, "changed": []}),
+                );
+                if let Some(row) = task_row {
+                    creates += 1;
+                    rows.push(row);
+                }
+                out.push(Change::CreateNote { note, task });
+            }
+            Change::UpdateNote {
+                id,
+                set,
+                link,
+                unlink,
+                ..
+            } => {
+                if !touched_notes.insert(id) {
+                    return Err(format!(
+                        "change {}: note {id} is changed twice; put it in one change",
+                        n + 1
+                    ));
+                }
+                if set.is_empty() && link.is_empty() && unlink.is_empty() {
+                    return Err(format!("change {}: set holds nothing to change", n + 1));
+                }
+                let (before, set, after) = note_update(c, n, id, &set, &link, &unlink)?;
+                let title_of = |e| event_title(c, e);
+                let (b, a) = (
+                    note_readable(&before, &title_of),
+                    note_readable(&after, &title_of),
+                );
+                let changed: Vec<&String> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
+                if changed.is_empty() {
+                    return Err(format!("change {}: that's how note {id} already is", n + 1));
+                }
+                updates += 1;
+                rows.push(json!({"op": "update", "entity": "note", "id": id, "before": b, "after": a, "changed": changed}));
+                out.push(Change::UpdateNote {
+                    id,
+                    set,
+                    link: Vec::new(),
+                    unlink: Vec::new(),
+                    seen: Some(before.updated_at),
+                });
+            }
+            Change::DeleteNote { id, .. } => {
+                if !touched_notes.insert(id) {
+                    return Err(format!("change {}: note {id} is changed twice", n + 1));
+                }
+                let before = notepad::note(c, id).map_err(|e| note_err(n, e))?;
+                if before.shelf == "trash" {
+                    return Err(format!("change {}: note {id} is in the bin already", n + 1));
+                }
+                deletes += 1;
+                rows.push(json!({"op": "delete", "entity": "note", "id": id,
+                    "before": note_readable(&before, &|e| event_title(c, e)), "after": null, "changed": []}));
+                out.push(Change::DeleteNote {
+                    id,
+                    seen: Some(before.updated_at),
+                });
             }
             Change::Update { id, set, .. } => {
                 if !touched.insert(id) {
@@ -177,6 +510,18 @@ fn moved_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<Event>> {
 
 /// Whether `change` is an update that leaves its event as it already is.
 pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
+    if let Change::UpdateNote {
+        id,
+        set,
+        link,
+        unlink,
+        ..
+    } = change
+    {
+        let title_of = |_| None;
+        return note_update(c, 0, *id, set, link, unlink)
+            .is_ok_and(|(b, _, a)| note_readable(&b, &title_of) == note_readable(&a, &title_of));
+    }
     let Change::Update { id, set, .. } = change else {
         return false;
     };
@@ -316,6 +661,11 @@ pub fn apply(
     now: i64,
 ) -> Result<i64, ApplyError> {
     let tx = c.unchecked_transaction()?;
+    let gone_note = |n: usize, e: NoteError| match e {
+        NoteError::Db(e) => ApplyError::Db(e),
+        NoteError::NotFound => ApplyError::Stale(format!("change {}: the note is gone", n + 1)),
+        e => ApplyError::Stale(format!("change {}: {e}", n + 1)),
+    };
     let stale = |n: usize, e: CalendarError| match e {
         CalendarError::Db(e) => ApplyError::Db(e),
         CalendarError::NotFound => {
@@ -331,14 +681,70 @@ pub fn apply(
     let mut swept: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for (n, ch) in changes.iter().enumerate() {
         match ch {
-            Change::Create { event } => {
+            Change::Create { event, note } => {
                 let e = super::check(event.clone()).map_err(|e| stale(n, e))?;
                 super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                 let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
-                ops.push(Op {
-                    before: None,
-                    after: Some(super::event(&tx, id).map_err(|e| stale(n, e))?),
-                });
+                ops.push(Op::event(
+                    None,
+                    Some(super::event(&tx, id).map_err(|e| stale(n, e))?),
+                ));
+                if let Some(i) = note {
+                    let mut i = i.clone();
+                    if !i.events.contains(&id) {
+                        i.events.push(id);
+                    }
+                    let nid =
+                        notepad::insert(&tx, &i, None, true, now).map_err(|e| gone_note(n, e))?;
+                    ops.push(Op::note(
+                        None,
+                        Some(notepad::note(&tx, nid).map_err(|e| gone_note(n, e))?),
+                    ));
+                }
+            }
+            Change::CreateNote { note, task } => {
+                let nid =
+                    notepad::insert(&tx, note, None, true, now).map_err(|e| gone_note(n, e))?;
+                if let Some(t) = task {
+                    let e = super::check(EventInput {
+                        task: true,
+                        ..t.clone()
+                    })
+                    .map_err(|e| stale(n, e))?;
+                    super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                    let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
+                    ops.push(Op::event(
+                        None,
+                        Some(super::event(&tx, id).map_err(|e| stale(n, e))?),
+                    ));
+                    notepad::add_link(&tx, nid, id)?;
+                }
+                ops.push(Op::note(
+                    None,
+                    Some(notepad::note(&tx, nid).map_err(|e| gone_note(n, e))?),
+                ));
+            }
+            Change::UpdateNote { id, seen, .. } | Change::DeleteNote { id, seen } => {
+                let before = notepad::note(&tx, *id).map_err(|e| gone_note(n, e))?;
+                if seen.is_some_and(|s| s != before.updated_at) {
+                    return Err(ApplyError::Stale(format!(
+                        "change {}: the note {} was changed since",
+                        n + 1,
+                        note_name(&before)
+                    )));
+                }
+                let set = match ch {
+                    Change::UpdateNote { set, .. } => set.clone(),
+                    _ => NotePatch {
+                        shelf: Some("trash".into()),
+                        ..Default::default()
+                    },
+                };
+                notepad::update(&tx, *id, &set, true, now).map_err(|e| gone_note(n, e))?;
+                ops.push(Op::note(
+                    Some(before),
+                    Some(notepad::note(&tx, *id).map_err(|e| gone_note(n, e))?),
+                ));
             }
             Change::Update { id, set, seen } => {
                 // A moved occurrence gone with its series earlier in this batch has nothing to change.
@@ -359,10 +765,10 @@ pub fn apply(
                 }
                 super::update(&tx, *id, &e, now)?;
                 first_seen.entry(*id).or_insert(before.updated_at);
-                ops.push(Op {
-                    before: Some(before),
-                    after: Some(super::event(&tx, *id).map_err(|e| stale(n, e))?),
-                });
+                ops.push(Op::event(
+                    Some(before),
+                    Some(super::event(&tx, *id).map_err(|e| stale(n, e))?),
+                ));
             }
             Change::Delete { id, seen } => {
                 // Gone already with its series, earlier in this batch: nothing left to do.
@@ -385,21 +791,24 @@ pub fn apply(
                     first_seen.entry(was.id).or_insert(was.updated_at);
                 }
                 swept.extend(moved.iter().map(|m| m.id));
+                // The notes linked to them, linked again if the deletion is undone.
+                let links = notepad::linked_to(&tx, *id)?;
+                let moved_links = moved
+                    .iter()
+                    .map(|m| notepad::linked_to(&tx, m.id))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
                 tx.execute("DELETE FROM events WHERE recurrence_of = ?1", [id])?;
                 tx.execute("DELETE FROM events WHERE id = ?1", [id])?;
                 ops.push(Op {
-                    before: Some(before),
-                    after: None,
+                    links,
+                    ..Op::event(Some(before), None)
                 });
                 if let Some((was, is)) = series {
-                    ops.push(Op {
-                        before: Some(was),
-                        after: Some(is),
-                    });
+                    ops.push(Op::event(Some(was), Some(is)));
                 }
-                ops.extend(moved.into_iter().map(|m| Op {
-                    before: Some(m),
-                    after: None,
+                ops.extend(moved.into_iter().zip(moved_links).map(|(m, links)| Op {
+                    links,
+                    ..Op::event(Some(m), None)
                 }));
             }
         }
@@ -477,7 +886,40 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
     // Only an event's last change in the record says how it should be now:
     // one changed and then deleted by the same proposal is meant to be gone.
     let mut last_seen = std::collections::HashSet::new();
+    let mut notes_seen = std::collections::HashSet::new();
+    let mut note_restores: Vec<Note> = Vec::new();
     for op in ops.iter().rev() {
+        if let Some(n) = &op.note {
+            let id = n.after.as_ref().or(n.before.as_ref()).map(|n| n.id);
+            let last = id.is_some_and(|id| notes_seen.insert(id));
+            if let Some(after) = n.after.as_ref().filter(|_| last) {
+                match notepad::note(&tx, after.id) {
+                    Ok(now_is)
+                        if now_is.updated_at == after.updated_at
+                            && now_is.events == after.events => {}
+                    Ok(now_is) => {
+                        return Err(RevertError::Conflict(format!(
+                            "{} was changed since",
+                            note_name(&now_is)
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(RevertError::Conflict(format!(
+                            "{} was deleted since",
+                            note_name(after)
+                        )));
+                    }
+                }
+            }
+            match (&n.before, &n.after) {
+                (None, Some(after)) => {
+                    tx.execute("DELETE FROM notes WHERE id = ?1", [after.id])?;
+                }
+                (Some(before), _) => note_restores.push(before.clone()),
+                (None, None) => {}
+            }
+            continue;
+        }
         let id = op.after.as_ref().or(op.before.as_ref()).map(|e| e.id);
         let last = id.is_some_and(|id| last_seen.insert(id));
         if let Some(after) = op.after.as_ref().filter(|_| last) {
@@ -559,6 +1001,27 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 ..e.clone()
             },
         )?;
+    }
+    for n in &note_restores {
+        notepad::restore(&tx, n, now)?;
+    }
+    // A deleted event back, the notes that were linked to it are again, if they're still there.
+    for op in &ops {
+        let Some(e) = op
+            .before
+            .as_ref()
+            .filter(|_| op.after.is_none() && !op.links.is_empty())
+        else {
+            continue;
+        };
+        if super::event(&tx, e.id).is_err() {
+            continue;
+        }
+        for n in &op.links {
+            if notepad::note(&tx, *n).is_ok() {
+                notepad::add_link(&tx, *n, e.id)?;
+            }
+        }
     }
     tx.execute(
         "UPDATE records SET reverted_at = ?2 WHERE id = ?1",
@@ -856,5 +1319,178 @@ mod tests {
             let err = preview(&c, changes(bad)).unwrap_err();
             assert!(err.contains(says), "{err}");
         }
+    }
+
+    fn notes_now(c: &Connection) -> Vec<Note> {
+        notepad::notes(c).unwrap()
+    }
+
+    #[test]
+    fn a_note_with_its_task_is_one_change_and_undoes_as_one() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let batch = changes(json!([{"op": "create_note",
+            "note": {"title": "Before the review", "items": [{"text": "Numbers for Q4"}]},
+            "task": {"calendar": cal, "title": "Prepare the review", "start": "2026-12-18", "all_day": true}}]));
+        let (checked, view) = preview(&c, batch).unwrap();
+        let rows = view["changes"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0]["entity"].as_str(), rows[1]["entity"].as_str()),
+            (Some("note"), Some("event"))
+        );
+        assert_eq!(rows[1]["linked"], true);
+        assert_eq!(rows[0]["after"]["linked"], "Prepare the review");
+        assert_eq!(rows[1]["after"]["kind"], "task");
+        // One change as the turn counts them: it applies itself.
+        let proposed = crate::proposals::Proposed {
+            call_id: "c".into(),
+            summary: "s".into(),
+            changes: crate::proposals::Batch::Calendar(checked.clone()),
+            view: view.clone(),
+        };
+        assert!(crate::proposals::applies_itself(&[proposed]));
+        let record = apply(&c, 1, None, "Review prep", &checked, 5).unwrap();
+        let note = notes_now(&c).pop().unwrap();
+        assert!(note.by_nuo);
+        assert_eq!(note.events.len(), 1);
+        assert!(super::super::event(&c, note.events[0]).unwrap().task);
+        revert(&c, record, 6).unwrap();
+        assert!(notes_now(&c).is_empty());
+        assert!(super::super::event(&c, note.events[0]).is_err());
+    }
+
+    #[test]
+    fn an_event_with_its_note() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let (checked, view) = preview(
+            &c,
+            changes(json!([{"op": "create",
+            "event": {"calendar": cal, "title": "Porto", "start": "2026-12-30", "all_day": true},
+            "note": {"title": "Porto", "body": "Bridge at sunset"}}])),
+        )
+        .unwrap();
+        assert_eq!(view["changes"][1]["after"]["linked"], "Porto");
+        apply(&c, 1, None, "Porto", &checked, 5).unwrap();
+        let note = notes_now(&c).pop().unwrap();
+        assert_eq!(
+            super::super::event(&c, note.events[0]).unwrap().title,
+            "Porto"
+        );
+    }
+
+    #[test]
+    fn notes_change_link_bin_and_come_back() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(&c, input(cal, "Gym", "2026-12-15T07:30"), 1).unwrap();
+        let trip =
+            super::super::create_event(&c, input(cal, "Trip", "2026-12-20T07:30"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "Groceries".into(),
+                items: vec![notepad::Item {
+                    text: "Eggs".into(),
+                    done: false,
+                }],
+                events: vec![gym.id],
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let (checked, view) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id,
+            "set": {"items": [{"text": "Eggs", "done": true}, {"text": "Milk"}], "pinned": true},
+            "link": [trip.id], "unlink": [gym.id]}])),
+        )
+        .unwrap();
+        let row = &view["changes"][0];
+        assert_eq!(row["changed"], json!(["linked", "list", "pinned"]));
+        assert_eq!(row["after"]["list"], "✓ Eggs\nMilk");
+        assert_eq!(row["after"]["linked"], "Trip");
+        let record = apply(&c, 1, None, "Groceries", &checked, 5).unwrap();
+        let now = notepad::note(&c, n.id).unwrap();
+        assert_eq!(now.events, vec![trip.id]);
+        assert!(now.pinned && now.by_nuo && now.items[0].done);
+        // Asked again, it's how the note already is.
+        assert!(
+            preview(
+                &c,
+                changes(json!([{"op": "update_note", "id": n.id, "set": {"pinned": true}}]))
+            )
+            .is_err()
+        );
+        revert(&c, record, 6).unwrap();
+        let back = notepad::note(&c, n.id).unwrap();
+        assert_eq!(
+            (back.events.clone(), back.pinned, back.items.len()),
+            (vec![gym.id], false, 1)
+        );
+
+        // Into the bin, and back out.
+        let (checked, view) =
+            preview(&c, changes(json!([{"op": "delete_note", "id": n.id}]))).unwrap();
+        assert_eq!(view["changes"][0]["op"], "delete");
+        let record = apply(&c, 2, None, "Bin it", &checked, 7).unwrap();
+        assert_eq!(notepad::note(&c, n.id).unwrap().shelf, "trash");
+        assert!(preview(&c, changes(json!([{"op": "delete_note", "id": n.id}]))).is_err());
+        revert(&c, record, 8).unwrap();
+        assert_eq!(notepad::note(&c, n.id).unwrap().shelf, "notes");
+
+        // Changed by the user since it was proposed: approving fails.
+        let (checked, _) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "set": {"title": "Shop"}}])),
+        )
+        .unwrap();
+        notepad::change(
+            &c,
+            n.id,
+            serde_json::from_value(json!({"title": "Mine"})).unwrap(),
+            false,
+            9,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply(&c, 3, None, "x", &checked, 10),
+            Err(ApplyError::Stale(_))
+        ));
+        // Linking to an event that isn't there is said at once.
+        let err = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "link": [999]}])),
+        )
+        .unwrap_err();
+        assert!(err.contains("no event with id 999"), "{err}");
+    }
+
+    #[test]
+    fn an_event_deleted_and_undone_keeps_its_notes() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(&c, input(cal, "Gym", "2026-12-15T07:30"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "Routine".into(),
+                events: vec![gym.id],
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let (checked, _) = preview(&c, changes(json!([{"op": "delete", "id": gym.id}]))).unwrap();
+        let record = apply(&c, 1, None, "No gym", &checked, 5).unwrap();
+        assert!(notepad::note(&c, n.id).unwrap().events.is_empty());
+        revert(&c, record, 6).unwrap();
+        assert_eq!(notepad::note(&c, n.id).unwrap().events, vec![gym.id]);
     }
 }

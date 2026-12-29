@@ -73,7 +73,7 @@ pub struct Item {
     pub done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub id: i64,
     pub title: String,
@@ -89,43 +89,53 @@ pub struct Note {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoteInput {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub body: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<String>,
     #[serde(default)]
     pub pinned: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelf: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<i64>,
 }
 
 /// What changes: a field left out stays as it is; `tint: null` takes the colour off.
-#[derive(Debug, Default, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotePatch {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<Item>>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tint: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelf: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<i64>>,
+}
+
+impl NotePatch {
+    pub fn is_empty(&self) -> bool {
+        *self == NotePatch::default()
+    }
 }
 
 fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
@@ -283,14 +293,21 @@ pub fn create_once(
             return note(c, id);
         }
     }
-    check_text(&i.title, MAX_TITLE_CHARS, "title")?;
-    check_text(&i.body, MAX_BODY_CHARS, "body")?;
-    check_items(&i.items)?;
-    check_tint(&i.tint)?;
-    let shelf = i.shelf.unwrap_or_else(|| "notes".into());
-    check_shelf(&shelf)?;
-    let events = check_events(&i.events)?;
     let tx = c.unchecked_transaction()?;
+    let id = insert(&tx, &i, key, by_nuo, now)?;
+    tx.commit()?;
+    note(c, id)
+}
+
+/// Makes a note inside a transaction already open; its id.
+pub fn insert(
+    tx: &Connection,
+    i: &NoteInput,
+    key: Option<&str>,
+    by_nuo: bool,
+    now: i64,
+) -> Result<i64, NoteError> {
+    let (shelf, events) = check_input(i)?;
     tx.execute(
         "INSERT INTO notes (key, title, body, items, tint, pinned, shelf, by_nuo, trashed_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
@@ -308,9 +325,112 @@ pub fn create_once(
         ],
     )?;
     let id = tx.last_insert_rowid();
-    set_links(&tx, id, &events)?;
-    tx.commit()?;
-    note(c, id)
+    set_links(tx, id, &events)?;
+    Ok(id)
+}
+
+/// Checks a new note: where it goes, and its links as kept.
+pub fn check_input(i: &NoteInput) -> Result<(String, Vec<i64>), NoteError> {
+    check_text(&i.title, MAX_TITLE_CHARS, "title")?;
+    check_text(&i.body, MAX_BODY_CHARS, "body")?;
+    check_items(&i.items)?;
+    check_tint(&i.tint)?;
+    let shelf = i.shelf.clone().unwrap_or_else(|| "notes".into());
+    check_shelf(&shelf)?;
+    Ok((shelf, check_events(&i.events)?))
+}
+
+/// Note `n` as the patch would leave it, checked; its times as they are.
+pub fn patched(n: &Note, p: &NotePatch) -> Result<Note, NoteError> {
+    if let Some(t) = &p.title {
+        check_text(t, MAX_TITLE_CHARS, "title")?;
+    }
+    if let Some(b) = &p.body {
+        check_text(b, MAX_BODY_CHARS, "body")?;
+    }
+    if let Some(i) = &p.items {
+        check_items(i)?;
+    }
+    if let Some(t) = &p.tint {
+        check_tint(t)?;
+    }
+    if let Some(s) = &p.shelf {
+        check_shelf(s)?;
+    }
+    let shelf = p.shelf.clone().unwrap_or_else(|| n.shelf.clone());
+    Ok(Note {
+        title: p.title.clone().unwrap_or_else(|| n.title.clone()),
+        body: p.body.clone().unwrap_or_else(|| n.body.clone()),
+        items: p.items.clone().unwrap_or_else(|| n.items.clone()),
+        tint: p.tint.clone().unwrap_or_else(|| n.tint.clone()),
+        pinned: p.pinned.unwrap_or(n.pinned) && shelf != "trash",
+        events: match &p.events {
+            Some(e) => check_events(e)?,
+            None => n.events.clone(),
+        },
+        shelf,
+        ..n.clone()
+    })
+}
+
+/// Puts a note back exactly as it was, links and all, as when a change is undone.
+pub fn restore(c: &Connection, n: &Note, now: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO notes (id, title, body, items, tint, pinned, shelf, by_nuo, trashed_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            n.id,
+            n.title,
+            n.body,
+            serde_json::to_string(&n.items).expect("items serialize"),
+            n.tint,
+            n.pinned,
+            n.shelf,
+            n.by_nuo,
+            (n.shelf == "trash").then_some(now),
+            n.created_at,
+            now,
+        ],
+    )?;
+    set_links(c, n.id, &n.events)
+}
+
+/// Links note `id` to event `event` too, if it isn't already.
+pub fn add_link(c: &Connection, id: i64, event: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO note_links (note_id, event_id) VALUES (?1, ?2)",
+        params![id, event],
+    )?;
+    Ok(())
+}
+
+/// The notes linked to event `event`, by id.
+pub fn linked_to(c: &Connection, event: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut s =
+        c.prepare_cached("SELECT note_id FROM note_links WHERE event_id = ?1 ORDER BY rowid")?;
+    s.query_map([event], |r| r.get(0))?.collect()
+}
+
+/// Every link, as event → the notes linked to it (id and title), for reading the calendar.
+pub fn links_by_event(
+    c: &Connection,
+) -> rusqlite::Result<std::collections::HashMap<i64, Vec<(i64, String)>>> {
+    let mut s = c.prepare_cached(
+        "SELECT l.event_id, n.id, n.title FROM note_links l JOIN notes n ON n.id = l.note_id
+         WHERE n.shelf != 'trash' ORDER BY l.rowid",
+    )?;
+    let mut out: std::collections::HashMap<i64, Vec<(i64, String)>> = Default::default();
+    for r in s.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (e, n, t) = r?;
+        out.entry(e).or_default().push((n, t));
+    }
+    Ok(out)
 }
 
 /// Changes a note: only what the patch has. Into the bin, it's unpinned and its time there starts.
@@ -321,6 +441,20 @@ pub fn change(
     by_nuo: bool,
     now: i64,
 ) -> Result<Note, NoteError> {
+    let tx = c.unchecked_transaction()?;
+    update(&tx, id, &p, by_nuo, now)?;
+    tx.commit()?;
+    note(c, id)
+}
+
+/// Changes a note inside a transaction already open.
+pub fn update(
+    c: &Connection,
+    id: i64,
+    p: &NotePatch,
+    by_nuo: bool,
+    now: i64,
+) -> Result<(), NoteError> {
     let was = note(c, id)?;
     if let Some(t) = &p.title {
         check_text(t, MAX_TITLE_CHARS, "title")?;
@@ -349,8 +483,7 @@ pub fn change(
         None
     };
     let pinned = p.pinned.unwrap_or(was.pinned) && shelf != "trash";
-    let tx = c.unchecked_transaction()?;
-    tx.execute(
+    c.execute(
         "UPDATE notes SET title = ?2, body = ?3, items = ?4, tint = ?5, pinned = ?6, shelf = ?7, trashed_at = ?8,
             by_nuo = ?9, updated_at = ?10 WHERE id = ?1",
         params![
@@ -362,15 +495,14 @@ pub fn change(
             pinned,
             shelf,
             trashed,
-            by_nuo || (was.by_nuo && !changes_words(&p)),
+            by_nuo || (was.by_nuo && !changes_words(p)),
             now,
         ],
     )?;
     if let Some(e) = &events {
-        set_links(&tx, id, e)?;
+        set_links(c, id, e)?;
     }
-    tx.commit()?;
-    note(c, id)
+    Ok(())
 }
 
 /// Whether the user rewrote it: then it's no longer Nuo's words.

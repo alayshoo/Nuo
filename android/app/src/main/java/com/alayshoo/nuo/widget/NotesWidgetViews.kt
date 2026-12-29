@@ -33,7 +33,6 @@ object NotesWidgetViews {
             setEmptyView(R.id.notes_list, R.id.notes_empty)
             setTextViewText(R.id.notes_empty, context.getString(if (notes == null) R.string.widget_open else R.string.widget_notes_none))
             setPendingIntentTemplate(R.id.notes_list, open(context, null, 11, fillIn = true))
-            setOnClickPendingIntent(R.id.notes_title, open(context, NoteRequest.Tab, 12))
             setOnClickPendingIntent(R.id.notes_empty, open(context, NoteRequest.Tab, 12))
             setOnClickPendingIntent(R.id.notes_add, open(context, NoteRequest.New, 13))
         }

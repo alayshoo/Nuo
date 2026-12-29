@@ -1158,7 +1158,7 @@ class Session(
         },
         scope,
         onLedgerChanged = { refresh() },
-        onCalendarChanged = { calendar.reload() },
+        onCalendarChanged = { calendar.reload(); notes.reload() },
         keeper = chatCache,
     )
         private set

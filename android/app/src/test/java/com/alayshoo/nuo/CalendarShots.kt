@@ -1044,4 +1044,67 @@ class CalendarShots {
             compose.onNodeWithText(words, substring = true).assertExists()
         }
     }
+
+    /** Nuo's changes to notes: one applied with a chip, and several waiting on a card. */
+    @Test
+    fun notesProposal() {
+        fun j(v: String?): kotlinx.serialization.json.JsonElement = v?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull
+        fun note(title: String?, text: String? = null, list: String? = null, colour: String? = null, pinned: Boolean = false, where: String = "Notes", linked: String? = null) = mapOf(
+            "title" to j(title), "text" to j(text), "list" to j(list), "colour" to j(colour), "pinned" to kotlinx.serialization.json.JsonPrimitive(pinned), "where" to j(where), "linked" to j(linked),
+        )
+        val task = mapOf(
+            "title" to j("Prepare the Q4 review"), "calendar" to j("Work"), "colour" to j(null), "kind" to j("task"), "all_day" to kotlinx.serialization.json.JsonPrimitive(true),
+            "start" to j("2026-12-18"), "end" to j("2026-12-18"), "zone" to j(null), "place" to j(null), "notes" to j(null), "repeat" to j(null), "reminders" to j(null),
+        )
+        val Create = com.alayshoo.nuo.server.ProposedChange.Op.Create
+        val Update = com.alayshoo.nuo.server.ProposedChange.Op.Update
+        val Delete = com.alayshoo.nuo.server.ProposedChange.Op.Delete
+        fun ch(op: com.alayshoo.nuo.server.ProposedChange.Op, entity: String, before: Map<String, kotlinx.serialization.json.JsonElement>?, after: Map<String, kotlinx.serialization.json.JsonElement>?, changed: List<String> = emptyList(), linked: Boolean = false) =
+            com.alayshoo.nuo.server.ProposedChange(op, entity, 3, before, after, changed, linked)
+        val withTask = listOf(
+            ch(Create, "note", null, note("Before the review", list = "Numbers for Q4\nHiring plan\nRoadmap slides", colour = "sage", linked = "Prepare the Q4 review")),
+            ch(Create, "event", null, task + ("title" to j("Prepare the Q4 review")), linked = true),
+        )
+        val ticked = ch(
+            Update, "note",
+            note("Groceries", list = "Eggs\nOat milk\nBread", pinned = true),
+            note("Groceries", list = "✓ Eggs\nOat milk\nBread\nCoffee", pinned = true),
+            listOf("list"),
+        )
+        val binned = ch(Delete, "note", note("Old wifi password", text = "garden-42"), null)
+        val linked = ch(Update, "note", note("Porto trip", text = "Bridge at sunset"), note("Porto trip", text = "Bridge at sunset", linked = "Porto weekend"), listOf("linked"))
+        fun prop(summary: String, changes: List<com.alayshoo.nuo.server.ProposedChange>, applied: Boolean) = com.alayshoo.nuo.server.Proposal(
+            8, 1, 1, summary, if (applied) com.alayshoo.nuo.server.Proposal.Status.Applied else com.alayshoo.nuo.server.Proposal.Status.Pending, null, null, 0, null,
+            com.alayshoo.nuo.server.ProposalView(2, 1, 1, emptyList(), emptyList(), changes),
+            domain = "calendar", auto = applied,
+        )
+        val bulk = prop("Tidied your notes for the trip", withTask + listOf(ticked, linked, binned), applied = false)
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                val chats = remember { com.alayshoo.nuo.server.Chats(com.alayshoo.nuo.server.DemoChats(), scope) }
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surface)) {
+                    androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                        com.alayshoo.nuo.ui.chat.ProposalChip(prop("Review prep, with a task on Friday", withTask, applied = true)) {}
+                        com.alayshoo.nuo.ui.chat.ProposalChip(prop("Ticked off eggs, added coffee", listOf(ticked), applied = true)) {}
+                        com.alayshoo.nuo.ui.chat.ProposalChip(prop("Old wifi password", listOf(binned), applied = true)) {}
+                    }
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(horizontal = 16.dp)) {
+                        com.alayshoo.nuo.ui.chat.ProposalCard(bulk) {}
+                    }
+                    com.alayshoo.nuo.ui.chat.ProposalReview(bulk, chats, null, onClose = {})
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            dark = theme == "dark"
+            advance(1_500)
+            save("${theme}_31_notes_proposal")
+        }
+        for (words in listOf("Note added, with a task", "Note updated", "Note moved to the bin")) {
+            compose.onNodeWithText(words, substring = true).assertExists()
+        }
+    }
 }
