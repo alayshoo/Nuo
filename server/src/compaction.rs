@@ -408,7 +408,8 @@ pub fn finish(
         }
     }
     text.push_str(&proposals_section(&proposals));
-    // The main chat's task list, as it stands: its notes start from here.
+    // The main chat's task list, as it stands. It doesn't say what the user
+    // closed or wrote there meanwhile: the next turn's note still does.
     let main = crate::chat::is_main(&tx, id)?;
     if main && let Some(tasks) = crate::tasks::checkpoint_section(&tx)? {
         text.push_str(&format!("\n\n{tasks}"));
@@ -480,9 +481,6 @@ pub fn finish(
     // changed since.
     let mut next = known.clone();
     next.date = cx.today.to_string();
-    if main {
-        next.task_note = crate::tasks::last_note_id(&tx)?;
-    }
     next.memories = memories
         .iter()
         .map(|m| {
