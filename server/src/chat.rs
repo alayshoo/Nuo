@@ -493,11 +493,14 @@ pub fn history_from(
 /// Told to the model before the message its last turn ended early for.
 pub const INTERRUPTED: &str = "[This message came while you were still working on the one before it. What you had done so far is above. Read this first, then carry on with that work as well, unless this message changes or replaces it.]";
 
-/// Whether the conversation's last turn ended early for the user's next message.
+/// Whether the last turn that answered the user ended early for their next
+/// message. A check or a report may have come between.
 pub fn interrupted(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(conn
         .query_row(
-            "SELECT interrupted FROM turns WHERE conversation_id = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT interrupted FROM turns
+             WHERE conversation_id = ?1 AND check_id IS NULL AND wake IS NULL
+             ORDER BY id DESC LIMIT 1",
             [id],
             |r| r.get(0),
         )

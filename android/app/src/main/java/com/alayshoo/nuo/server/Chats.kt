@@ -150,6 +150,8 @@ data class Queued(
     val needsSetup: Boolean = false,
     /** Nuo was asked to stop for it. */
     val going: Boolean = false,
+    /** Times the connection dropped while its recording was being written out. */
+    val tries: Int = 0,
 )
 
 /** What Nuo has done so far on the message being answered, as the server streams it. */
@@ -410,6 +412,12 @@ class Chats(
     /** The message Nuo was asked to stop answering, and the recording being written out. */
     private var stopped: Long? = null
 
+    /** The waiting message Nuo was asked to stop for. */
+    private var stoppedFor: Long? = null
+
+    /** The server answered since a recording last failed to reach it: only then is it worth trying again. */
+    private var heard = true
+
     /** Asking Nuo to stop, or not to, one at a time and in order. */
     private var asking = kotlinx.coroutines.sync.Mutex()
     private var writing: Long? = null
@@ -454,8 +462,9 @@ class Chats(
         val q = queue.firstOrNull { it.id == id } ?: return
         queue = queue - q
         // Nuo needn't stop for it any more; the next in line, if there is one, asks again.
-        if (q.going) {
+        if (q.id == stoppedFor) {
             stopped = null
+            stoppedFor = null
             val turn = live?.turn
             val to = target(q)
             if (turn != null && to != null) launch { asking.withLock { backend.keepGoing(to, turn) } }
@@ -475,11 +484,13 @@ class Chats(
         writeOut()
         val stuck = pending?.takeIf { it.error != null && !it.lost }
         val failed = held + listOfNotNull(stuck)
-        val q = queue.firstOrNull { q -> failed.none { it.conversationId == target(q) && !(q.toMain && mainId == null) } } ?: return
+        val q = queue.firstOrNull { q ->
+            // The main chat's wait until it is known, without holding up the others.
+            !(q.toMain && mainId == null) && failed.none { it.conversationId == target(q) }
+        } ?: return
         // Its words first: a recording that can't be written out mustn't stop Nuo.
         if (q.audio != null && q.problem == null) return
         val to = target(q)
-        if (q.toMain && to == null) return
         val p = pending
         if (p != null && p !== stuck) {
             val turn = live?.takeIf { it.pendingId == p.id }?.turn
@@ -508,6 +519,7 @@ class Chats(
     private fun stopFor(q: Queued, p: Pending, to: Long, turn: Long) {
         if (stopped == p.id) return
         stopped = p.id
+        stoppedFor = q.id
         fun going(yes: Boolean) { queue = queue.map { if (it.id == q.id) it.copy(going = yes) else it } }
         going(true)
         launch {
@@ -530,7 +542,7 @@ class Chats(
 
     /** Writes out the first recording waiting, one at a time, once the server can be reached. */
     private fun writeOut() {
-        if (writing != null || unsynced || opening) return
+        if (writing != null || unsynced || opening || !heard) return
         val q = queue.firstOrNull { it.audio != null && it.problem == null } ?: return
         writing = q.id
         fun written(change: (Queued) -> Queued) {
@@ -543,8 +555,13 @@ class Chats(
             pump()
         }
         launch({ e ->
-            // The connection only: it stays in line, and is tried again once the server answers.
-            if (e is Unreachable) { writing = null; if (toBox == q.id) toBox = null }
+            // The connection only: it stays in line, and is tried again once the server answers. Not for ever, as each try may be paid for.
+            if (e is Unreachable && q.tries + 1 < WriteOutTries) {
+                writing = null
+                heard = false
+                if (toBox == q.id) toBox = null
+                queue = queue.map { if (it.id == q.id) it.copy(tries = it.tries + 1) else it }
+            }
             else written { it.copy(problem = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable") }
         }) {
             val text = backend.transcribe(q.audio!!, "audio/wav").trim()
@@ -586,7 +603,8 @@ class Chats(
         }
         // The server answers again: what couldn't be fetched can be now.
         if (sync == LedgerSync.Failed) resync()
-        if (openError != null && queuedHere.isNotEmpty()) retryOpen()
+        heard = true
+        if (openError != null && queue.isNotEmpty()) retryOpen()
         pump()
         keepLatest()
         if (written != null && visible && !opening && pending == null) {
@@ -1313,6 +1331,8 @@ class Chats(
         queue = emptyList()
         blankMain = false
         stopped = null
+        stoppedFor = null
+        heard = true
         asking = kotlinx.coroutines.sync.Mutex()
         writing = null
         toBox = null
@@ -1479,11 +1499,13 @@ class Chats(
         pump()
     }
 
-    /** A failed message left behind by moving on: its text goes back to the box rather than away; a recording waits in its chat. */
+    /** A failed message left behind by moving on: its text goes back to the box rather than away. A recording, or one others wait behind, waits in its chat. */
     private fun dropFailed() {
         val p = pending?.takeIf { it.error != null && !it.lost } ?: return
         pending = null
-        if (p.audio != null) held = held + p else keep(p.message, p.attachments)
+        // What waits behind it needs it to go first.
+        if (p.audio != null || queue.any { it.conversationId == p.conversationId && !it.toMain || p.conversationId != null && target(it) == p.conversationId }) held = held + p
+        else keep(p.message, p.attachments)
     }
 
     private fun keep(text: String, sent: List<Attachment> = emptyList()) {
@@ -1498,6 +1520,8 @@ class Chats(
     companion object {
         /** Well within what the server takes a request to make way for. */
         private const val AskAgainMs = 5_000L
+
+        private const val WriteOutTries = 3
 
         /** Files one message may carry. */
         const val MaxAttachments = 10

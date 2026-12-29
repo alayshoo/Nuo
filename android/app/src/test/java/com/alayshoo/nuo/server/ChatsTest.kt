@@ -96,7 +96,8 @@ class ChatsTest {
         /** The conversations asked to stop for a message, and the turn asked for each time. */
         val madeWay = mutableListOf<Long>()
         val turnsAsked = mutableListOf<Long>()
-        override suspend fun makeWay(id: Long, turn: Long) { madeWay += id; turnsAsked += turn }
+        var askFails: Exception? = null
+        override suspend fun makeWay(id: Long, turn: Long) { madeWay += id; turnsAsked += turn; askFails?.let { throw it } }
         /** The conversations told to go on after all. */
         val wentOn = mutableListOf<Long>()
         override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
@@ -689,6 +690,80 @@ class ChatsTest {
         fake.deaf = null
         chats.refreshList(); settle()
         assertEquals(listOf("Hi", "One", "How did I sleep?"), chats.exchanges.map { it.message })
+    }
+
+    /** Without a connection, a recording isn't uploaded again and again: once each time the server answers, and three times in all. */
+    @Test
+    fun aQueuedRecordingIsntTriedForEver() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.deaf = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        repeat(5) { chats.send("More $it"); settle() }
+        assertEquals(1, fake.recordings.size)
+        repeat(4) { chats.refreshList(); settle() }
+        assertEquals(3, fake.recordings.size)
+        assertTrue(chats.queue.first().problem != null)
+    }
+
+    /** Leaving a chat where one failed and another waits behind it: both stay, in order. */
+    @Test
+    fun whatWaitsBehindAFailureDoesntGoWithoutIt() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        fake.add(3, 0, "Ho")
+        chats.open(2); settle()
+        fake.store = false
+        fake.onChat = { throw ServerError(502, "llm_error", "no") }
+        chats.send("One"); settle()
+        chats.send("Two"); settle()
+        fake.store = true
+        fake.onChat = { it }
+        chats.open(3); settle()
+        assertEquals("", chats.draft)
+        assertEquals(1, fake.convos.getValue(2).exchanges.size)
+        chats.openFailed(); settle()
+        chats.retry(); settle()
+        assertEquals(listOf("Hi", "One", "Two"), chats.exchanges.map { it.message })
+    }
+
+    /** A message for a main chat not known yet doesn't hold up another chat's. */
+    @Test
+    fun theUnknownMainChatHoldsUpNoOther() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        val slow = CompletableDeferred<Unit>()
+        // Its own scope, ended with the test: it would wait for it otherwise.
+        val own = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val waiting = Chats(object : ChatBackend by fake {
+            override suspend fun main(): Conversation? { slow.await(); return null }
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
+                fake.chatStream(conversationId, message, attachments, dictated, onEvent)
+        }, own)
+        waiting.openMain(); settle()
+        waiting.send("Early")
+        waiting.open(2); settle()
+        waiting.send("Hello"); settle()
+        assertEquals(listOf("Hi", "Hello"), waiting.exchanges.map { it.message })
+        assertEquals(listOf("Early"), waiting.queue.map { it.message })
+        waiting.reset()
+        own.coroutineContext[Job]!!.cancel()
+    }
+
+    /** The request to stop failed and its message was taken back: the next one still asks. */
+    @Test
+    fun theNextAsksEvenIfTheFirstCouldnt() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        fake.askFails = Unreachable(java.net.ConnectException("refused"))
+        chats.send("One"); settle()
+        chats.send("Two"); chats.send("Three"); settle()
+        fake.askFails = null
+        chats.unqueue(chats.queue.first().id); settle()
+        assertEquals(2, fake.madeWay.size)
+        assertTrue(chats.queue.single().going)
     }
 
     /** Taken back, a message is in the box even if what is there already says the same. */
