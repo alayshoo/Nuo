@@ -217,6 +217,8 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
+    // The day the calendar's views are on.
+    var calendarDay by remember { mutableStateOf(today) }
     // Notes: a shell on demo notes for now, kept while the app is open.
     // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
     var notes by remember {
@@ -641,7 +643,7 @@ private fun Shell(
                             onSave = { e, opened -> calendars.save(e, opened) { real -> renameLinks(e.id, real) } },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
-                            onFocus = calendars::near,
+                            onFocus = { calendarDay = it; calendars.near(it) },
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),
@@ -826,8 +828,9 @@ private fun Shell(
                                 calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                            // The wheel may have taken the calendar's window months away: back to today, for the notes' links.
-                            onBack = { linking = null; calendars.near(today) },
+                            // The wheel may have taken the calendar's window months away: back to the day the calendar is on,
+                            // or to today, for the notes' links.
+                            onBack = { linking = null; calendars.near(calendarDay.takeIf { current == Destination.Calendar } ?: today) },
                             active = linking != null,
                             onMonth = { calendars.near(it.atDay(15)) },
                         )
@@ -1008,6 +1011,8 @@ private fun Shell(
  */
 @Composable
 private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, notes: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+    // The calendar keeps its place, and the day it was on, while another tab is up.
+    val kept = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -1023,7 +1028,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     ) { destination ->
         when (destination) {
             Destination.Nuo -> chat()
-            Destination.Calendar -> calendar()
+            Destination.Calendar -> kept.SaveableStateProvider(destination.name) { calendar() }
             Destination.Notes -> notes()
             Destination.Finance -> finance()
             Destination.Health -> health()

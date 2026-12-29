@@ -243,6 +243,14 @@ fun CalendarTab(
         if (request.add && draft == null) { editing = null; fill = request.event; draft = request.event?.start ?: today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
+    // Back to the tab, or to the app after Android closed it, the views are where they were left; on another day than
+    // that, they're on today instead.
+    var leftToday by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
+    remember {
+        if (leftToday != today.toEpochDay()) { anchor = today.toEpochDay(); focus = anchor; openings++ }
+        true
+    }
+    androidx.compose.runtime.SideEffect { leftToday = today.toEpochDay() }
     // An event asked for from a note: the views go to its day and it opens there.
     androidx.compose.runtime.LaunchedEffect(openEvent) {
         val e = openEvent ?: return@LaunchedEffect
