@@ -258,6 +258,8 @@ fun NotesTab(
                         // A new note kept: it stays open as the note it now is.
                         opened.value = closed.copy(id = keptId); onPage.value = closed.copy(id = keptId)
                         openId = keptId; draft = null
+                        // Refused by the store, it never shows: then the page closes, as for a note gone.
+                        seenOpen.value = keptId
                     }
                 }
                 keepOnLeave.value = ::keep
