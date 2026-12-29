@@ -1551,6 +1551,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn turning_all_day_or_timed_keeps_to_the_new_start() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let changed = |e: EventInput, patch: serde_json::Value| {
+            let e = create_event(&c, e, 5).unwrap();
+            let e = change_event(&c, e.id, serde_json::from_value(patch).unwrap(), 6).unwrap();
+            (e.start, e.end, e.zone)
+        };
+        let party = || EventInput {
+            end: Some("2026-12-25T00:00".into()),
+            zone: Some("Europe/Berlin".into()),
+            ..input(cal, "Party", "2026-12-24T20:00")
+        };
+        let day = |s: &str, e: &str| (s.to_string(), e.to_string(), None);
+        // All day has no zone, and an end at midnight isn't another day.
+        assert_eq!(
+            changed(party(), serde_json::json!({"all_day": true})),
+            day("2026-12-24", "2026-12-24")
+        );
+        // Moved as well: not still ending on the old day.
+        for start in ["2026-12-20", "2026-12-28"] {
+            assert_eq!(
+                changed(
+                    party(),
+                    serde_json::json!({"all_day": true, "start": start})
+                ),
+                day(start, start)
+            );
+        }
+        let trip = EventInput {
+            all_day: true,
+            end: Some("2026-12-18".into()),
+            ..input(cal, "Porto", "2026-12-14")
+        };
+        assert_eq!(
+            changed(
+                trip,
+                serde_json::json!({"all_day": false, "start": "2026-12-20T15:00"})
+            ),
+            day("2026-12-20T15:00", "2026-12-24T16:00")
+        );
+    }
+
+    #[test]
     fn an_events_moved_occurrences_are_found_by_index() {
         let c = db();
         for sql in [

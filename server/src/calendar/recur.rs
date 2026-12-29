@@ -487,6 +487,31 @@ mod tests {
     }
 
     #[test]
+    fn a_weekday_and_a_day_of_the_month_are_both_needed() {
+        // Friday the 13th, not every Friday and every 13th.
+        let r =
+            rule(serde_json::json!({"freq": "monthly", "by_day": ["FR"], "by_month_day": [13]}));
+        assert_eq!(
+            starts(&r, "2026-02-13T10:00", "2027-12-31T00:00"),
+            [
+                "2026-02-13T10:00",
+                "2026-03-13T10:00",
+                "2026-11-13T10:00",
+                "2027-08-13T10:00"
+            ]
+        );
+        // The first Saturday from the 7th on.
+        let days: Vec<i32> = (7..=13).collect();
+        let r = rule(
+            serde_json::json!({"freq": "monthly", "by_day": ["SA"], "by_month_day": days, "count": 2}),
+        );
+        assert_eq!(
+            starts(&r, "2026-12-01T10:00", "2027-12-31T00:00"),
+            ["2026-12-12T10:00", "2027-01-09T10:00"]
+        );
+    }
+
+    #[test]
     fn yearly_until_a_day_and_leap_days() {
         let r = rule(serde_json::json!({"freq": "yearly", "until": "2032-03-01"}));
         assert_eq!(

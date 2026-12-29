@@ -848,6 +848,37 @@ mod tests {
     }
 
     #[test]
+    fn a_yearly_rule_that_names_its_own_day_repeats() {
+        let rule = |rrule: &str| {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261225\r\nRRULE:{rrule}\r\nEND:VEVENT\r\n"
+            ));
+            parse(&text, LISBON).unwrap().items.remove(0).rule
+        };
+        // As Outlook writes a birthday, in whichever order.
+        for same in [
+            "FREQ=YEARLY",
+            "FREQ=YEARLY;BYMONTH=12",
+            "FREQ=YEARLY;INTERVAL=1;BYMONTHDAY=25;BYMONTH=12",
+            "BYMONTH=12;BYMONTHDAY=25;FREQ=YEARLY",
+        ] {
+            let r = rule(same).unwrap_or_else(|| panic!("{same}: no rule"));
+            assert_eq!((r.freq, r.by_month_day.len()), (Freq::Yearly, 0), "{same}");
+        }
+        // Other days than the start's: not a rule that can be followed.
+        for other in [
+            "FREQ=YEARLY;BYMONTH=6,12",
+            "FREQ=YEARLY;BYMONTH=6",
+            "FREQ=YEARLY;BYMONTHDAY=25",
+            "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=24,25",
+            "FREQ=YEARLY;BYMONTH=12;BYDAY=-1FR",
+            "FREQ=DAILY;BYMONTH=12",
+        ] {
+            assert_eq!(rule(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_weekday_that_isnt_one_is_no_rule_not_a_panic() {
         let text = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000\r\n\
              RRULE:FREQ=WEEKLY;BYDAY=€\r\nEND:VEVENT\r\n");

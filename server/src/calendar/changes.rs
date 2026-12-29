@@ -729,6 +729,54 @@ mod tests {
     }
 
     #[test]
+    fn a_series_made_all_day_keeps_its_skipped_and_moved_days_and_is_undone_whole() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                rule: Some(serde_json::from_value(json!({"freq": "daily", "count": 4})).unwrap()),
+                ..input(cal, "Gym", "2026-12-14T07:30")
+            },
+            1,
+        )
+        .unwrap();
+        let moved =
+            super::super::create_event(&c, input(cal, "Gym", "2026-12-16T19:00"), 1).unwrap();
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-16T07:30' WHERE id = ?2",
+            params![gym.id, moved.id],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE events SET exdates = '[\"2026-12-15T07:30\"]' WHERE id = ?1",
+            [gym.id],
+        )
+        .unwrap();
+        let shown = || -> Vec<String> {
+            let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+            crate::calendar::occurrences(&c, day(1), day(31), chrono_tz::Europe::Lisbon, &[])
+                .unwrap()
+                .into_iter()
+                .map(|o| o.start)
+                .collect()
+        };
+        let before = ["2026-12-14T07:30", "2026-12-16T19:00", "2026-12-17T07:30"];
+        assert_eq!(shown(), before);
+        // A day later too: the skipped and the moved one go with it.
+        let (batch, _) = preview(
+            &c,
+            changes(json!([{"op": "update", "id": gym.id,
+                "set": {"all_day": true, "start": "2026-12-15", "end": "2026-12-15"}}])),
+        )
+        .unwrap();
+        let record = apply(&c, 1, Some(1), "x", &batch, 2).unwrap();
+        assert_eq!(shown(), ["2026-12-15", "2026-12-16T19:00", "2026-12-18"]);
+        revert(&c, record, 3).unwrap();
+        assert_eq!(shown(), before);
+    }
+
+    #[test]
     fn deleting_a_series_shows_the_moved_occurrences_that_go_with_it() {
         let c = db();
         let cal = own(&c, "Personal");
