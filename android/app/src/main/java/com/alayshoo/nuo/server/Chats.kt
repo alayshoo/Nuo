@@ -1492,9 +1492,16 @@ class Chats(
         }
     }
 
-    /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
+    /**
+     * The turn in [c] that answers [p]: newer than what was there when it was
+     * sent, with its message. Sent before its chat had opened, what was there
+     * isn't known: then the turn's own time tells an old one with the same words.
+     */
     private fun answered(c: Conversation, p: Pending): Exchange? =
-        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.wake == null && it.message == p.message }
+        c.exchanges.firstOrNull {
+            it.turnId > p.after && it.check == null && it.wake == null && it.message == p.message &&
+                (p.conversationId == null || p.after >= 0 || it.startedAt <= 0 || it.startedAt >= p.sentAt - ClockSlackMs)
+        }
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)
