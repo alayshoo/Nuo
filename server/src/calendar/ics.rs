@@ -7,6 +7,8 @@
 //! RRULE that `recur` understands; a rule it can't follow keeps only the
 //! first occurrence.
 
+use std::collections::HashMap;
+
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 
 use super::recur::{Freq, Rule};
@@ -415,7 +417,7 @@ struct Draft {
     notes: Option<String>,
     rrule: Option<String>,
     exdates: Vec<When>,
-    recurrence_id: Option<(String, Option<chrono_tz::Tz>, bool)>,
+    recurrence_id: Option<When>,
     status: Option<String>,
     reminders: Vec<i64>,
 }
@@ -436,6 +438,8 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
     let mut out = Parsed::default();
     let mut stack: Vec<String> = Vec::new();
     let mut draft: Option<Draft> = None;
+    // The occurrence each of `out.items` replaces, as written.
+    let mut replaces: Vec<Option<When>> = Vec::new();
     for raw in unfold(text) {
         let Some(line) = split_line(&raw) else {
             continue;
@@ -463,8 +467,10 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
                     && stack.last().map(String::as_str) == Some("VCALENDAR")
                     && let Some(d) = draft.take()
                 {
+                    let slot = d.recurrence_id;
                     match finish(d, home) {
                         Some(item) => {
+                            replaces.push(slot);
                             out.items.push(item);
                             if out.items.len() > MAX_EVENTS {
                                 return Err(IcsError::TooMany);
@@ -519,9 +525,7 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
                         .filter_map(|v| parse_when(v, zone, date_only)),
                 );
             }
-            "RECURRENCE-ID" => {
-                d.recurrence_id = Some((line.value.trim().to_string(), zone, date_only))
-            }
+            "RECURRENCE-ID" => d.recurrence_id = parse_when(line.value.trim(), zone, date_only),
             "STATUS" => d.status = Some(line.value.trim().to_ascii_uppercase()),
             _ => {}
         }
@@ -531,6 +535,23 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
         && out.skipped == 0
     {
         return Err(IcsError::NotIcs);
+    }
+    // An occurrence can be moved to another zone, or to a whole day: which one it
+    // replaces is matched as its series writes its starts, not as it does its own.
+    let series: HashMap<String, (bool, Option<chrono_tz::Tz>)> = out
+        .items
+        .iter()
+        .rev()
+        .filter(|i| i.recurrence_id.is_none() && !i.cancelled)
+        .map(|i| {
+            let zone = i.zone.as_deref().and_then(|z| z.parse().ok());
+            (i.uid.clone(), (i.all_day, zone))
+        })
+        .collect();
+    for (item, slot) in out.items.iter_mut().zip(replaces) {
+        if let (Some(w), Some((all_day, zone))) = (slot, series.get(&item.uid)) {
+            item.recurrence_id = Some(stored(w, *all_day, *zone));
+        }
     }
     Ok(out)
 }
@@ -582,9 +603,7 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
         .iter()
         .map(|w| stored(*w, all_day, zone))
         .collect();
-    let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
-        parse_when(v, *tz, *date_only).map(|w| stored(w, all_day, zone))
-    });
+    let recurrence_id = d.recurrence_id.map(|w| stored(w, all_day, zone));
     // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
     let (start_s, end_s, zone) = match zone {
         Some(chrono_tz::UTC) if rule.is_none() && !all_day => {
