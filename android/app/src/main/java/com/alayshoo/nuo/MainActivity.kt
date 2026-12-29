@@ -54,6 +54,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
+        notesCopyFile = PrivateSealedFile(app, "notes-copy.sealed"), notesChangesFile = PrivateSealedFile(app, "notes-changes.sealed"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
         healthKept = { key -> com.alayshoo.nuo.health.SealedHealthStore(app, key) },
         shared = WidgetCalendar.orNull(app), scope = viewModelScope,

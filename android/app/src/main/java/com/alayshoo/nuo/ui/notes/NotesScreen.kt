@@ -109,9 +109,18 @@ fun NotesTab(
     onLink: (Long) -> Unit = {},
     /** Opens an event or task in the calendar. */
     onOpenEvent: (CalEvent) -> Unit = {},
-    /** A note to open, asked for from the calendar. */
+    /** A note to open, asked for from the calendar or the widget; [NewNoteRequest] for a new one. */
     openRequest: Long? = null,
     onOpenRequestShown: () -> Unit = {},
+    /** The id a new note is kept under until the server gives it one. */
+    newId: () -> Long = { -System.nanoTime() },
+    sync: com.alayshoo.nuo.server.LedgerSync = com.alayshoo.nuo.server.LedgerSync.Synced,
+    onSync: () -> Unit = {},
+    syncProblem: String? = null,
+    asOf: Long? = null,
+    /** Why the last change wasn't saved, until it's been read. */
+    unsaved: String? = null,
+    onUnsavedRead: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var grid by rememberSaveable { mutableStateOf(true) }
@@ -119,14 +128,18 @@ fun NotesTab(
     // The note open full page: an existing one by id, or a new one being written.
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    // Why the sync failed, opened from the warning.
+    var explaining by rememberSaveable { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
     androidx.compose.runtime.LaunchedEffect(openRequest) {
-        if (openRequest != null) { draft = null; openId = openRequest; onOpenRequestShown() }
+        if (openRequest == NewNoteRequest) { openId = null; draft = "note"; onOpenRequestShown() }
+        else if (openRequest != null) { draft = null; openId = openRequest; onOpenRequestShown() }
     }
     val shown = notes.shownIn(view, query)
     val pinned = if (view == NotesView.All) shown.filter { it.pinned } else emptyList()
     val others = shown - pinned.toSet()
     val open = openId?.let { id -> notes.firstOrNull { it.id == id } }
-        ?: draft?.let { kind -> Note(id = -1, items = if (kind == "list") listOf(NoteItem("")) else emptyList(), edited = now) }
+        ?: draft?.let { kind -> Note(id = DraftId, items = if (kind == "list") listOf(NoteItem("")) else emptyList(), edited = now) }
 
     Box(modifier.fillMaxSize().testTag("notes")) {
         val full = StaggeredGridItemSpan.FullLine
@@ -155,6 +168,7 @@ fun NotesTab(
             title = view.title,
             onOpenMenu = onOpenMenu,
             actions = {
+                com.alayshoo.nuo.ui.finance.SyncBadge(sync, { if (sync == com.alayshoo.nuo.server.LedgerSync.Failed && syncProblem != null) explaining = true else onSync() })
                 NuoIconButton(
                     icon = if (grid) R.drawable.ic_view_list else R.drawable.ic_view_grid,
                     contentDescription = if (grid) "Show as a list" else "Show as a grid",
@@ -195,10 +209,10 @@ fun NotesTab(
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
                     val edited = closed.copy(events = note.events)
-                    val isNew = edited.id < 0
+                    val isNew = edited.id == DraftId
                     when {
                         isNew && edited.isBlank -> {}
-                        isNew -> onSave(edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now))
+                        isNew -> onSave(edited.copy(id = newId(), edited = now))
                         edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
                     }
                     openId = null; draft = null; onPage.value = null
@@ -215,20 +229,29 @@ fun NotesTab(
                     onOpenEvent = { e -> onPage.value?.let(::keep); onOpenEvent(e) },
                     onLink = { edited ->
                         // A new note is kept first, so there's something to link.
-                        val kept = if (edited.id < 0) edited.copy(id = (notes.maxOfOrNull { it.id } ?: 0) + 1, edited = now) else edited.copy(events = note.events)
-                        if (edited.id < 0) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
+                        val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.copy(events = note.events)
+                        if (edited.id == DraftId) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
                         openId = kept.id; draft = null
                         onLink(kept.id)
                     },
                     onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
                     onClose = ::keep,
-                    onDelete = { if ((openId != null || draft != null) && it.id >= 0) onDelete(it); openId = null; draft = null; onPage.value = null },
+                    onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
             }
         }
         BackHandler(enabled = open == null && query.isNotEmpty()) { query = "" }
+        // A change that came to nothing is said right away: it has just gone from the wall.
+        com.alayshoo.nuo.ui.finance.SyncProblem(unsaved != null, unsaved, asOf, onRetry = onSync, onDismiss = onUnsavedRead, title = "That change wasn't saved", retry = "Sync again")
+        com.alayshoo.nuo.ui.finance.SyncProblem(explaining && syncProblem != null && unsaved == null, syncProblem, asOf, onRetry = onSync, onDismiss = { explaining = false })
     }
 }
+
+/** Asks [NotesTab] to open a new note, as from the widget. */
+const val NewNoteRequest = Long.MIN_VALUE
+
+/** The note being written, until it's kept under an id of its own. */
+internal const val DraftId = Long.MIN_VALUE + 1
 
 /** Search across titles, text and list lines. */
 @Composable

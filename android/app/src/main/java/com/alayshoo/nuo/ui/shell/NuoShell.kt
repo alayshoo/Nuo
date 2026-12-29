@@ -212,12 +212,9 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
-    // Notes: a shell on demo notes for now, kept while the app is open.
-    // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
-    var notes by remember {
-        mutableStateOf(session.notesShell ?: com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
-    }
-    androidx.compose.runtime.SideEffect { session.notesShell = notes }
+    // Notes: kept on the phone and synced with the server, as the calendar is.
+    val notesStore = session.notes
+    val notes = notesStore.notes
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
@@ -253,16 +250,17 @@ private fun Shell(
     val notesShown = remember(notes, shownEvents) { notes.map(::linkedShown) }
     fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
         val kept = linkedKept(n)
-        notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) kept else it } else notes + kept
+        notesStore.save(kept)
     }
     // A new event's stand-in id, which a note may already be linked to, becomes the one the server gave it.
     fun renameLinks(stand: Long, real: Long) {
-        notes = notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) }
+        notesStore.update(notesStore.notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) })
     }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
     val asked = request.takeIf { ready }
     androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
+    androidx.compose.runtime.LaunchedEffect(notesStore, ready) { if (ready) notesStore.open() }
     // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
     var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
@@ -633,7 +631,7 @@ private fun Shell(
                             noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
                                 linked = { id -> val key = calendars.linkKey(id); notes.filter { n -> n.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash && n.events.any { calendars.settled(it) == key } } },
                                 onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                                onUnlink = { note, event -> val key = calendars.linkKey(event); notes = notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it } },
+                                onUnlink = { note, event -> val key = calendars.linkKey(event); notesStore.update(notesStore.notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it }) },
                                 onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
                             ),
                             openEvent = eventToOpen,
@@ -646,8 +644,8 @@ private fun Shell(
                             view = notesView,
                             onView = { notesView = it },
                             onSave = ::keepNote,
-                            onDelete = { n -> notes = notes.filter { it.id != n.id } },
-                            onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                            onDelete = { n -> notesStore.delete(n.id) },
+                            onEmptyBin = notesStore::emptyBin,
                             onOpenMenu = { setMenu(true) },
                             now = calendarNow,
                             events = shownEvents,
@@ -655,6 +653,13 @@ private fun Shell(
                             onOpenEvent = { eventToOpen = it; current = Destination.Calendar },
                             openRequest = noteToOpen,
                             onOpenRequestShown = { noteToOpen = null },
+                            newId = notesStore::newId,
+                            sync = notesStore.sync,
+                            onSync = notesStore::reload,
+                            syncProblem = notesStore.syncProblem,
+                            asOf = notesStore.asOf,
+                            unsaved = notesStore.unsaved,
+                            onUnsavedRead = notesStore::clearUnsaved,
                         )
                     },
                     health = {
@@ -791,7 +796,8 @@ private fun Shell(
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
                             notes = notesShown,
-                            onNotes = { list -> notes = list.map(::linkedKept) },
+                            onNotes = { list -> notesStore.update(list.map(::linkedKept)) },
+                            newNoteId = notesStore::newId,
                             events = shownEvents,
                             calendars = calendarList,
                             today = today,
