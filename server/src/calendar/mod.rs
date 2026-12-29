@@ -93,6 +93,8 @@ pub const MIGRATIONS: &[&str] = &[
         WHERE recurrence_of IS NOT NULL",
     // The app's own name for a calendar it made, so one asked for twice is made once (see `create_calendar_once`).
     "ALTER TABLE calendars ADD COLUMN key TEXT",
+    // The user's notes, here so they can be linked to events (see `notepad`).
+    crate::notepad::SCHEMA,
 ];
 
 /// The colours an event or calendar can be, as the app names them.

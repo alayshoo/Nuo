@@ -279,6 +279,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/calendar/copy", get(cal_copy))
         .route("/v1/calendar/records/{id}/revert", post(cal_revert))
+        .route("/v1/notes", get(notes_list).post(note_create))
+        .route(
+            "/v1/notes/{id}",
+            axum::routing::patch(note_change).delete(note_delete),
+        )
         .route(
             "/v1/health/upload",
             post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
@@ -2937,6 +2942,78 @@ impl From<crate::calendar::CalendarError> for ApiError {
     }
 }
 
+impl From<crate::notepad::NoteError> for ApiError {
+    fn from(e: crate::notepad::NoteError) -> Self {
+        use crate::notepad::NoteError as E;
+        match e {
+            E::Invalid(why) => ApiError::InvalidNote(why),
+            E::NotFound => ApiError::NoteNotFound,
+            E::Db(e) => e.into(),
+        }
+    }
+}
+
+fn note_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::NoteNotFound)
+}
+
+fn note_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidNote(e.body_text()))
+}
+
+/// Every note, the bin's too, once what has been in the bin a week is gone.
+async fn notes_list(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        crate::notepad::empty_old_bin(c, now)?;
+        Ok(serde_json::json!({ "notes": crate::notepad::notes(c)? }))
+    })
+    .await
+    .map(Json)
+}
+
+/// Makes a note; sent again with the same `key`, it's the one made then.
+async fn note_create(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
+    body: Result<Json<crate::notepad::NoteInput>, JsonRejection>,
+) -> Result<Json<crate::notepad::Note>, ApiError> {
+    let key = q
+        .map(|axum::extract::Query(q)| q.key)
+        .map_err(|e| ApiError::InvalidNote(e.body_text()))?;
+    let i = note_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::notepad::create_once(c, i, key.as_deref(), false, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Changes a note: a field left out stays as it is.
+async fn note_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::notepad::NotePatch>, JsonRejection>,
+) -> Result<Json<crate::notepad::Note>, ApiError> {
+    let (id, p) = (note_id(id)?, note_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| Ok(crate::notepad::change(c, id, p, false, now)?))
+        .await
+        .map(Json)
+}
+
+/// Deletes a note for good. 204 when done.
+async fn note_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = note_id(id)?;
+    calendar_db(&state, move |c| Ok(crate::notepad::delete(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn calendar_db<R: Send + 'static>(
     state: &AppState,
     f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
@@ -3698,6 +3775,10 @@ pub enum ApiError {
     InvalidCalendar(String),
     /// A link's calendar, whose events change where they come from.
     CalendarReadOnly(String),
+    /// No such note.
+    NoteNotFound,
+    /// A note that doesn't make sense: why.
+    InvalidNote(String),
     Internal,
 }
 
@@ -3813,6 +3894,11 @@ impl ApiError {
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_device")
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
+            ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+            ApiError::InvalidNote(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note")
+            }
             ApiError::InvalidCalendar(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_calendar")
