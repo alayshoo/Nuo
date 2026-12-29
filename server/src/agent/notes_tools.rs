@@ -131,7 +131,7 @@ struct NotesArgs {
     search: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_text")]
     shelf: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_int")]
     id: Option<i64>,
 }
 
@@ -237,5 +237,22 @@ impl Tool for NotesQuery {
             })
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_is_asked_for_by_id_however_it_is_written() {
+        for (args, want) in [
+            (json!({}), None),
+            (json!({"id": 12}), Some(12)),
+            (json!({"id": "12"}), Some(12)),
+        ] {
+            let a: NotesArgs = parse_args(args.clone()).unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert_eq!(a.id, want, "{args}");
+        }
     }
 }
