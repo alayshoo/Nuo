@@ -271,6 +271,20 @@ pub fn update(
     {
         log.push(format!("Marked {s}."));
     }
+    // Nuo knows its own next steps; a closed task has none to clear.
+    if by == Author::User
+        && let Some(n) = &next_step
+        && *n != task.next_step.as_deref().unwrap_or_default()
+    {
+        if !n.is_empty() {
+            log.push(format!("Next step is now \"{n}\"."));
+        } else if !matches!(
+            new_status.as_deref().unwrap_or(&task.status),
+            "done" | "dropped"
+        ) {
+            log.push("Cleared the next step.".into());
+        }
+    }
     if let Some(n) = note {
         log.push(n);
     }
