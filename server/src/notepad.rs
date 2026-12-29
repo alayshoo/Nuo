@@ -194,7 +194,8 @@ fn check_key(key: &str) -> Result<&str, NoteError> {
         .ok_or_else(|| invalid("key: 8 to 64 letters, digits and dashes"))
 }
 
-const SELECT: &str = "SELECT id, title, body, items, tint, pinned, shelf, by_nuo, created_at, updated_at FROM notes";
+const SELECT: &str =
+    "SELECT id, title, body, items, tint, pinned, shelf, by_nuo, created_at, updated_at FROM notes";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     let items: String = r.get(3)?;
@@ -214,13 +215,15 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
 }
 
 fn links_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<i64>> {
-    let mut s = c.prepare_cached("SELECT event_id FROM note_links WHERE note_id = ?1 ORDER BY rowid")?;
+    let mut s =
+        c.prepare_cached("SELECT event_id FROM note_links WHERE note_id = ?1 ORDER BY rowid")?;
     s.query_map([id], |r| r.get(0))?.collect()
 }
 
 fn set_links(c: &Connection, id: i64, events: &[i64]) -> rusqlite::Result<()> {
     c.execute("DELETE FROM note_links WHERE note_id = ?1", [id])?;
-    let mut s = c.prepare_cached("INSERT OR IGNORE INTO note_links (note_id, event_id) VALUES (?1, ?2)")?;
+    let mut s =
+        c.prepare_cached("INSERT OR IGNORE INTO note_links (note_id, event_id) VALUES (?1, ?2)")?;
     for e in events {
         s.execute(params![id, e])?;
     }
@@ -272,7 +275,9 @@ pub fn create_once(
     if let Some(key) = key {
         check_key(key)?;
         if let Some(id) = c
-            .query_row("SELECT id FROM notes WHERE key = ?1", [key], |r| r.get::<_, i64>(0))
+            .query_row("SELECT id FROM notes WHERE key = ?1", [key], |r| {
+                r.get::<_, i64>(0)
+            })
             .optional()?
         {
             return note(c, id);
@@ -309,7 +314,13 @@ pub fn create_once(
 }
 
 /// Changes a note: only what the patch has. Into the bin, it's unpinned and its time there starts.
-pub fn change(c: &Connection, id: i64, p: NotePatch, by_nuo: bool, now: i64) -> Result<Note, NoteError> {
+pub fn change(
+    c: &Connection,
+    id: i64,
+    p: NotePatch,
+    by_nuo: bool,
+    now: i64,
+) -> Result<Note, NoteError> {
     let was = note(c, id)?;
     if let Some(t) = &p.title {
         check_text(t, MAX_TITLE_CHARS, "title")?;
@@ -331,7 +342,9 @@ pub fn change(c: &Connection, id: i64, p: NotePatch, by_nuo: bool, now: i64) -> 
     let trashed = if shelf == "trash" && was.shelf != "trash" {
         Some(now)
     } else if shelf == "trash" {
-        c.query_row("SELECT trashed_at FROM notes WHERE id = ?1", [id], |r| r.get(0))?
+        c.query_row("SELECT trashed_at FROM notes WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?
     } else {
         None
     };
@@ -387,7 +400,10 @@ mod tests {
     }
 
     fn input(title: &str) -> NoteInput {
-        NoteInput { title: title.into(), ..Default::default() }
+        NoteInput {
+            title: title.into(),
+            ..Default::default()
+        }
     }
 
     fn patch(json: &str) -> NotePatch {
@@ -412,7 +428,10 @@ mod tests {
             &c,
             NoteInput {
                 title: "Groceries".into(),
-                items: vec![Item { text: "Eggs".into(), done: false }],
+                items: vec![Item {
+                    text: "Eggs".into(),
+                    done: false,
+                }],
                 tint: Some("sage".into()),
                 pinned: true,
                 ..Default::default()
@@ -422,7 +441,14 @@ mod tests {
             1,
         )
         .unwrap();
-        let n2 = change(&c, n.id, patch(r#"{"items":[{"text":"Eggs","done":true}]}"#), false, 2).unwrap();
+        let n2 = change(
+            &c,
+            n.id,
+            patch(r#"{"items":[{"text":"Eggs","done":true}]}"#),
+            false,
+            2,
+        )
+        .unwrap();
         assert_eq!(n2.title, "Groceries");
         assert_eq!(n2.tint.as_deref(), Some("sage"));
         assert!(n2.items[0].done);
@@ -435,7 +461,17 @@ mod tests {
     #[test]
     fn the_bin_unpins_and_empties_after_a_week() {
         let c = vault();
-        let n = create_once(&c, NoteInput { pinned: true, ..input("Old") }, None, false, 0).unwrap();
+        let n = create_once(
+            &c,
+            NoteInput {
+                pinned: true,
+                ..input("Old")
+            },
+            None,
+            false,
+            0,
+        )
+        .unwrap();
         let day = 24 * 60 * 60 * 1000;
         let binned = change(&c, n.id, patch(r#"{"shelf":"trash"}"#), false, day).unwrap();
         assert!(!binned.pinned);
@@ -467,7 +503,17 @@ mod tests {
             .id
         };
         let (a, b) = (e("Porto trip"), e("Pack"));
-        let n = create_once(&c, NoteInput { events: vec![a, b, a, -7], ..input("Porto") }, None, false, 1).unwrap();
+        let n = create_once(
+            &c,
+            NoteInput {
+                events: vec![a, b, a, -7],
+                ..input("Porto")
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
         assert_eq!(n.events, vec![a, b, -7]);
         crate::calendar::delete_event(&c, a, 2).unwrap();
         assert_eq!(note(&c, n.id).unwrap().events, vec![b, -7]);
@@ -485,8 +531,16 @@ mod tests {
         let c = vault();
         let n = create_once(&c, input("From Nuo"), None, true, 1).unwrap();
         assert!(n.by_nuo);
-        assert!(change(&c, n.id, patch(r#"{"pinned":true}"#), false, 2).unwrap().by_nuo);
-        assert!(!change(&c, n.id, patch(r#"{"title":"Mine now"}"#), false, 3).unwrap().by_nuo);
+        assert!(
+            change(&c, n.id, patch(r#"{"pinned":true}"#), false, 2)
+                .unwrap()
+                .by_nuo
+        );
+        assert!(
+            !change(&c, n.id, patch(r#"{"title":"Mine now"}"#), false, 3)
+                .unwrap()
+                .by_nuo
+        );
     }
 
     #[test]
@@ -495,7 +549,31 @@ mod tests {
         let long = "x".repeat(MAX_TITLE_CHARS + 1);
         assert!(create_once(&c, input(&long), None, false, 1).is_err());
         let many = (0..=MAX_LINKS as i64).collect::<Vec<_>>();
-        assert!(create_once(&c, NoteInput { events: many, ..input("x") }, None, false, 1).is_err());
-        assert!(create_once(&c, NoteInput { shelf: Some("drawer".into()), ..input("x") }, None, false, 1).is_err());
+        assert!(
+            create_once(
+                &c,
+                NoteInput {
+                    events: many,
+                    ..input("x")
+                },
+                None,
+                false,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            create_once(
+                &c,
+                NoteInput {
+                    shelf: Some("drawer".into()),
+                    ..input("x")
+                },
+                None,
+                false,
+                1
+            )
+            .is_err()
+        );
     }
 }

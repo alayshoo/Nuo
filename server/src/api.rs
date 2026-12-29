@@ -2985,7 +2985,13 @@ async fn note_create(
     let i = note_body(body)?;
     let now = chrono::Utc::now().timestamp_millis();
     calendar_db(&state, move |c| {
-        Ok(crate::notepad::create_once(c, i, key.as_deref(), false, now)?)
+        Ok(crate::notepad::create_once(
+            c,
+            i,
+            key.as_deref(),
+            false,
+            now,
+        )?)
     })
     .await
     .map(Json)
@@ -2999,9 +3005,11 @@ async fn note_change(
 ) -> Result<Json<crate::notepad::Note>, ApiError> {
     let (id, p) = (note_id(id)?, note_body(body)?);
     let now = chrono::Utc::now().timestamp_millis();
-    calendar_db(&state, move |c| Ok(crate::notepad::change(c, id, p, false, now)?))
-        .await
-        .map(Json)
+    calendar_db(&state, move |c| {
+        Ok(crate::notepad::change(c, id, p, false, now)?)
+    })
+    .await
+    .map(Json)
 }
 
 /// Deletes a note for good. 204 when done.
