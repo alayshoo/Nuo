@@ -80,6 +80,7 @@ class ChatScrollShots {
         var openDelay = 0L
         var fail = false
         var report: Exchange? = null
+        var file: com.alayshoo.nuo.server.ChatFile? = null
 
         override suspend fun conversation(id: Long): Conversation {
             delay(openDelay)
@@ -90,7 +91,8 @@ class ChatScrollShots {
 
         override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
             if (fail) throw ServerError(500, "internal", null)
-            return demo.chatStream(conversationId, message, attachments, dictated, onEvent)
+            val reply = demo.chatStream(conversationId, message, attachments, dictated, onEvent)
+            return file?.let { reply.copy(exchange = reply.exchange.copy(files = listOf(it))) } ?: reply
         }
     }
 
@@ -581,19 +583,48 @@ class ChatScrollShots {
         finish()
     }
 
+    /** Noise, so that it takes longer than a frame to decode. */
+    private fun picture(): com.alayshoo.nuo.server.ChatFile {
+        val random = java.util.Random(1)
+        val bitmap = Bitmap.createBitmap(IntArray(1600 * 1200) { (0xFF shl 24) or random.nextInt(0xFFFFFF) }, 1600, 1200, Bitmap.Config.ARGB_8888)
+        val png = java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        return com.alayshoo.nuo.server.ChatFile(77, "chart.png", "image/png", png.size.toLong(), data = png)
+    }
+
+    /** Sent from far up, a message still gets to the top when a picture in the answer before it loads on the way. */
+    @Test
+    fun sendingFromFarUpPastAPicture() {
+        start()
+        server.file = picture()
+        type(question)
+        send()
+        fun height() = compose.onAllNodesWithTag("nuo-file").fetchSemanticsNodes().maxOfOrNull { it.size.height } ?: 0
+        repeat(150) { if (height() < 500) { Thread.sleep(20); advance(50) } }
+        assertTrue("The picture never showed", height() > 500)
+        advance(1_000)
+        server.file = null
+        repeat(4) {
+            compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 1_500f, durationMillis = 200) }
+            advance(1_500)
+        }
+        assertNull(top(question))
+        hold()
+        type("Thanks a lot")
+        send()
+        repeat(80) { Thread.sleep(16); advance(16) }
+        assertTrue("Not at the top: ${top("Thanks a lot")}", (top("Thanks a lot") ?: 9_999f) < 220f)
+        finish()
+    }
+
     /** A picture Nuo sent on its own keeps its height as it is answered, or the message would stop short of the top. */
     @Test
     fun replyingToAPicture() {
-        // Noise, so that it takes longer than a frame to decode.
-        val random = java.util.Random(1)
-        val picture = Bitmap.createBitmap(IntArray(1600 * 1200) { (0xFF shl 24) or random.nextInt(0xFFFFFF) }, 1600, 1200, Bitmap.Config.ARGB_8888)
-        val png = java.io.ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         fun height() = compose.onAllNodesWithTag("nuo-file").fetchSemanticsNodes().maxByOrNull { it.positionInRoot.y }?.size?.height
         start()
         type(question)
         send()
         advance(5_000)
-        val file = com.alayshoo.nuo.server.ChatFile(77, "chart.png", "image/png", png.size.toLong(), data = png)
+        val file = picture()
         server.report = Exchange(9_000, "", emptyList(), emptyList(), "The insurance quotes are in.", Stop.Done, listOf(file), 0.001, null, wake = "report")
         chats.refreshList()
         repeat(100) { if ((height() ?: 0) < 500) { Thread.sleep(20); advance(50) } }
