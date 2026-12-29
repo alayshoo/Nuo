@@ -897,7 +897,7 @@ private class Share(typed: BigDecimal?, inUnits: Boolean, pricing: Pricing) {
     val exact: BigDecimal? = if (units != null) units.multiply(pricing.price!!) else amount
 }
 
-private fun typedOf(value: String) = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+internal fun typedOf(value: String, units: Boolean = false) = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
 
 /** "12 units", "1 unit", "0.5 units". */
 internal fun unitsText(u: BigDecimal) = plain(u) + if (u.compareTo(BigDecimal.ONE) == 0) " unit" else " units"
