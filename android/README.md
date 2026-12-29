@@ -93,6 +93,10 @@ left out rather than half kept. To try it:
 adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/event --es title Dentist --es eventLocation Lisbon
 ```
 
+## The Dictate shortcut
+
+Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which can also be dragged out as an icon of its own. It opens the main chat already recording, after the fingerprint if Nuo is locked. Nothing is sent until the send arrow is tapped.
+
 ## Design review captures
 
 With a device or emulator connected:

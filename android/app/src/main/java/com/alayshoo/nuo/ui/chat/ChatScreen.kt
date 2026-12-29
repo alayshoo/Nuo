@@ -111,6 +111,9 @@ fun ChatScreen(
     dictation: Boolean? = null,
     /** The microphone; the phone's own unless one is given (screenshots). */
     voiceInput: VoiceInput? = null,
+    /** Starts listening by itself, as soon as the main chat is synced; [onDictated] once it has, or can't. */
+    dictate: Boolean = false,
+    onDictated: () -> Unit = {},
     /** Opens Nuo's side panel, with its checks; null on a server without them. */
     onChecks: (() -> Unit)? = null,
     /** Opens Nuo's side on task [id] (null: on the list). */
@@ -264,12 +267,17 @@ fun ChatScreen(
     // The microphone: asked for once, on the first tap; what it hears stays in memory until it is sent.
     val voice = voiceInput ?: remember(scope) { MicRecorder(scope) }
     androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.cancel() } }
+    val dictated by androidx.compose.runtime.rememberUpdatedState(onDictated)
     // Leaving the app lets go of the microphone and of what it heard: Android stops
     // a background app from hearing anything, so the rest would be silence.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(lifecycle, voice) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) voice.cancel()
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                voice.cancel()
+                // Still waiting to listen: not when the person comes back, however much later.
+                dictated()
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -297,6 +305,21 @@ fun ChatScreen(
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (allowed) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+    LaunchedEffect(dictate, chats.openId, chats.opening, chats.openError, chats.sync) {
+        if (!dictate) return@LaunchedEffect
+        // Nothing may cover the recording.
+        memoryShown = null; skillShown = null; summaryShown = null; explaining = false
+        when {
+            // Another chat was opened meanwhile.
+            chats.mainId != null && chats.openId != chats.mainId -> onDictated()
+            chats.openError != null || chats.sync == com.alayshoo.nuo.server.LedgerSync.Failed -> {
+                attachProblem = "Nuo couldn't reach your server, so it can't take dictation yet."
+                onDictated()
+            }
+            chats.opening || chats.unsynced -> {}
+            else -> { onDictated(); mic() }
+        }
     }
 
     val photos = androidx.activity.compose.rememberLauncherForActivityResult(

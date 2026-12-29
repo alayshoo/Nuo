@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What holding the app's icon offers. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="dictate"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_dictate"
+        android:shortcutShortLabel="@string/shortcut_dictate"
+        android:shortcutLongLabel="@string/shortcut_dictate_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.alayshoo.nuo"
+            android:targetClass="com.alayshoo.nuo.DictateActivity" />
+    </shortcut>
+</shortcuts>

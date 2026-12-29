@@ -72,7 +72,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+        <!-- The Dictate shortcut: shows nothing, and hands over to the app in its own task. Launchers open it as Nuo itself, so no other app can. -->
+        <activity
+            android:name=".DictateActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
         <!-- Nuo as a calendar app: other apps' "Add to calendar", a tap on a date, and "open the calendar".
              It shows nothing, and hands over to the app in its own task, never one inside the app that called. -->
         <activity
