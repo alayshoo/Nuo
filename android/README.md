@@ -95,7 +95,13 @@ adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/eve
 
 ## The Dictate shortcut
 
-Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which can also be dragged out as an icon of its own. It opens the main chat already recording, after the fingerprint if Nuo is locked. Nothing is sent until the send arrow is tapped.
+Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which can also be dragged out as an icon of its own. It always opens the main chat, already recording, after the fingerprint if Nuo is locked. It doesn't wait for the server: sent before the chat is synced, the message is queued.
+
+## Messages that can't go yet
+
+The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where it can be taken back, and goes by itself, in order (`Chats.queue`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. On a server from before that, the message waits for the whole answer.
+
+The queue is in memory only: it goes when the app locks itself (five minutes in the background) or is closed.
 
 ## Design review captures
 

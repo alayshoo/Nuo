@@ -11,6 +11,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.core.graphics.drawable.toBitmap
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -36,7 +37,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 
-/** The Dictate shortcut: what it starts, and that the app then listens in the main chat, once and only when it can. */
+/** The Dictate shortcut: what it starts, and that the app then listens at once, in the main chat. */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h914dp-420dpi")
@@ -51,11 +52,11 @@ class DictateShortcutTest {
         override val elapsedMs = 0L
         var started = 0
         override fun start(): Boolean { started++; recording = true; return true }
-        override fun stop(): ByteArray? { recording = false; return null }
+        override fun stop(): ByteArray? { recording = false; return byteArrayOf(1) }
         override fun cancel() { recording = false }
     }
 
-    /** The main chat comes when the test says, or fails to. */
+    /** The main chat comes when the test says. */
     private class Slow(val inner: DemoChats, val gate: CompletableDeferred<Unit>) : ChatBackend by inner {
         override suspend fun main(): Conversation? { gate.await(); return inner.main() }
         // Once the list has named it, the main chat is asked for by its id.
@@ -140,28 +141,20 @@ class DictateShortcutTest {
     }
 
     @Test
-    fun itWaitsForTheChatToSync() {
+    fun itListensBeforeTheChatIsSyncedAndSendsOnceItIs() {
         val gate = CompletableDeferred<Unit>()
-        show(Slow(DemoChats(), gate), Destination.Nuo)
+        val demo = DemoChats()
+        val session = show(Slow(demo, gate), Destination.Nuo)
         dictate = true
-        advance(2_000)
-        assertEquals(0, voice.started)
-        gate.complete(Unit)
-        advance(2_000)
+        advance(1_000)
         assertEquals(1, voice.started)
-    }
-
-    @Test
-    fun withoutTheServerItSaysSoAndDoesNotListenLater() {
-        val gate = CompletableDeferred<Unit>()
-        val session = show(Slow(DemoChats(), gate), Destination.Nuo)
-        dictate = true
-        advance(1_000)
-        gate.completeExceptionally(java.io.IOException("no network"))
-        advance(1_000)
-        compose.onNode(androidx.compose.ui.test.hasText("so it can't take dictation yet", substring = true)).assertExists()
-        session.chats.open(1)
-        advance(2_000)
-        assertEquals(0, voice.started)
+        compose.onNodeWithTag("send").performClick()
+        advance(500)
+        assertEquals(1, session.chats.queuedHere.size)
+        gate.complete(Unit)
+        advance(6_000)
+        assertTrue(session.chats.queue.isEmpty())
+        assertEquals(demo.heard, session.chats.exchanges.last().message)
+        assertTrue(session.chats.onMain)
     }
 }

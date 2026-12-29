@@ -117,6 +117,9 @@ pub struct TurnContext {
     pub charts: u32,
     /// Questions were asked with `ask_user` during this turn: once is enough.
     pub asked: bool,
+    /// Set while the turn runs once a message from the user waits for it:
+    /// it then ends after the round it is on. None: nothing can cut it short.
+    pub make_way: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl From<Workspace> for TurnContext {

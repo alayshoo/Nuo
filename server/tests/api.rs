@@ -4757,3 +4757,101 @@ async fn a_calendar_change_that_failed_or_was_taken_back_is_not_told_as_done() {
         "{report}"
     );
 }
+
+/// Stands in for the phone, which has another message while Nuo works.
+struct AnotherMessage(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+
+impl Tool for AnotherMessage {
+    fn name(&self) -> &'static str {
+        "slow_work"
+    }
+    fn description(&self) -> String {
+        "x".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn call<'a>(
+        &'a self,
+        _: &'a mut TurnContext,
+        _: Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        let started = self.0.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(s) = started {
+                let _ = s.send(());
+                // Long enough for the phone's call to come in.
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            Ok(json!("half the numbers"))
+        })
+    }
+}
+
+/// A message written while Nuo works goes in after the step it is on: the
+/// turn ends there, keeping what it did, and the next one is told to carry on.
+#[tokio::test]
+async fn a_message_meanwhile_goes_in_after_the_step_nuo_is_on() {
+    let model = scripted(vec![
+        answer("Hello."),
+        tool_call("w1", "slow_work", json!({})),
+        answer("Both done."),
+        tool_call("w2", "slow_work", json!({})),
+        answer("Not cut short."),
+    ]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tools = Registry::new();
+    tools.register(Arc::new(AnotherMessage(std::sync::Mutex::new(Some(tx)))));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, first) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    let id = first["conversation_id"].as_i64().unwrap();
+    let uri = format!("/v1/conversations/{id}/make_way");
+    // With nothing running, it does nothing, now or to the next turn.
+    let (status, _) = h.authed("POST", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let ask = |m: &str| Some(json!({"conversation_id": id, "message": m}));
+    let ((_, cut), ()) = tokio::join!(
+        h.authed("POST", "/v1/chat", ask("Add up the year")),
+        async {
+            rx.await.unwrap();
+            let (status, _) = h.authed("POST", &uri, None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+    );
+    assert_eq!(cut["stop"], "interrupted", "{cut}");
+    assert!(cut["reply"].is_null());
+    let (_, next) = h.authed("POST", "/v1/chat", ask("Only from March")).await;
+    assert_eq!(next["reply"], "Both done.");
+    {
+        let seen = model.seen.lock().unwrap();
+        let sent = &seen.last().unwrap().messages;
+        assert!(
+            sent.iter()
+                .any(|m| m.role == "tool" && m.content.as_deref() == Some("half the numbers"))
+        );
+        let last = sent.last().unwrap().content.clone().unwrap();
+        assert!(last.contains("carry on with that work"), "{last}");
+        assert!(last.ends_with("Only from March"), "{last}");
+    }
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["turns"][1]["stop"], "interrupted");
+    assert_eq!(conv["turns"][2]["stop"], "done");
+
+    // Nobody waiting: the next turn runs to its end, and isn't told it was cut short.
+    let (_, whole) = h.authed("POST", "/v1/chat", ask("And now?")).await;
+    assert_eq!(whole["reply"], "Not cut short.");
+    let seen = model.seen.lock().unwrap();
+    let last = seen
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .unwrap();
+    assert!(!last.content.as_deref().unwrap().contains("carry on"));
+}

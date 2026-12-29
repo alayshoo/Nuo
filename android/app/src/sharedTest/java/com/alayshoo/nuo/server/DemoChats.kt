@@ -809,14 +809,19 @@ class DemoChats(
         return heard
     }
 
+    /** Another message waits: the answer being worked on ends early, once [hold] lets it. */
+    private var cut = false
+    override suspend fun makeWay(id: Long) { cut = true }
+
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
+        val stopped = cut.also { cut = false }
         val id = conversationId ?: (summaries.filter { it.id != MAIN_ID }.maxOf { it.id } + 1)
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
-            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" },
-            Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" }.takeUnless { stopped },
+            if (stopped) Stop.Interrupted else Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
             uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
             dictated = dictated,
         )

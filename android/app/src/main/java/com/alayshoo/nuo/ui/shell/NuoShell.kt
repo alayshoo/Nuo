@@ -448,7 +448,7 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
-    // From the Dictate shortcut: once unlocked, the main chat with nothing over it, which listens as soon as it can.
+    // From the Dictate shortcut: once unlocked, the main chat with nothing over it, listening.
     var dictating by remember { mutableStateOf(false) }
     val dictateNow = dictate && ready
     androidx.compose.runtime.LaunchedEffect(dictateNow) {
@@ -465,8 +465,6 @@ private fun Shell(
         dictating = true
         onDictateShown()
     }
-    // Gone elsewhere before it could listen: it doesn't start by itself later.
-    androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo) dictating = false }
     PredictiveBackHandler(enabled = sideOpen && taskShown == null) { progress ->
         try {
             progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }

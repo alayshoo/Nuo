@@ -111,7 +111,7 @@ fun ChatScreen(
     dictation: Boolean? = null,
     /** The microphone; the phone's own unless one is given (screenshots). */
     voiceInput: VoiceInput? = null,
-    /** Starts listening by itself, as soon as the main chat is synced; [onDictated] once it has, or can't. */
+    /** Starts listening by itself; [onDictated] once it has, or can't. */
     dictate: Boolean = false,
     onDictated: () -> Unit = {},
     /** Opens Nuo's side panel, with its checks; null on a server without them. */
@@ -225,9 +225,6 @@ fun ChatScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var attachProblem by remember { mutableStateOf<String?>(null) }
-    // The send arrow was tapped while Nuo was still answering: said above the typing box until it is done.
-    var sentEarly by remember { mutableStateOf(false) }
-    LaunchedEffect(chats.answering) { sentEarly = false }
     fun take(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
         // Sending waits until these are read, so they go with the message they were picked for.
@@ -267,31 +264,23 @@ fun ChatScreen(
     // The microphone: asked for once, on the first tap; what it hears stays in memory until it is sent.
     val voice = voiceInput ?: remember(scope) { MicRecorder(scope) }
     androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.cancel() } }
-    val dictated by androidx.compose.runtime.rememberUpdatedState(onDictated)
     // Leaving the app lets go of the microphone and of what it heard: Android stops
     // a background app from hearing anything, so the rest would be silence.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(lifecycle, voice) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                voice.cancel()
-                // Still waiting to listen: not when the person comes back, however much later.
-                dictated()
-            }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) voice.cancel()
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    fun micProblem(): String? = when {
-        dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
-        chats.answering -> "One message at a time: you can talk to Nuo once it has answered."
-        else -> null
-    }
     fun listen() {
-        // Not until the chat is synced: the microphone is dimmed meanwhile.
-        if (chats.unsynced) return
-        // Checked again: a message may have gone out while the permission was asked for.
-        attachProblem = micProblem() ?: if (voice.start()) null else "Couldn't use the microphone. Another app may have it."
+        // Always at once: a message that can't go yet waits in the queue, once it is said.
+        attachProblem = when {
+            dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+            voice.start() -> null
+            else -> "Couldn't use the microphone. Another app may have it."
+        }
     }
     val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -299,27 +288,17 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
-        if (chats.unsynced) return
-        attachProblem = micProblem()
-        if (attachProblem != null) return
+        if (dictation == false) return listen()
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (allowed) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
     }
-    LaunchedEffect(dictate, chats.openId, chats.opening, chats.openError, chats.sync) {
+    LaunchedEffect(dictate) {
         if (!dictate) return@LaunchedEffect
         // Nothing may cover the recording.
         memoryShown = null; skillShown = null; summaryShown = null; explaining = false
-        when {
-            // Another chat was opened meanwhile.
-            chats.mainId != null && chats.openId != chats.mainId -> onDictated()
-            chats.openError != null || chats.sync == com.alayshoo.nuo.server.LedgerSync.Failed -> {
-                attachProblem = "Nuo couldn't reach your server, so it can't take dictation yet."
-                onDictated()
-            }
-            chats.opening || chats.unsynced -> {}
-            else -> { onDictated(); mic() }
-        }
+        onDictated()
+        mic()
     }
 
     val photos = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -452,13 +431,9 @@ fun ChatScreen(
                     scope.launch { list.glideTo(groups.lastIndex + head) { it.offset + tail.height - list.room(tail) } }
                 })
             }
-            val wait = when {
-                chats.busyElsewhere -> "Nuo is answering in another chat. You can send this once it's done."
-                sentEarly && chats.answering -> "Nuo is still answering. You can send this once it's done."
-                else -> null
-            }
+            val queued = chats.queuedHere
             // A line above the box needs the page solid behind it, or the conversation shows through its words.
-            val fade = if (attachProblem != null || wait != null) Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface), endY = with(density) { 20.dp.toPx() })
+            val fade = if (attachProblem != null || queued.isNotEmpty()) Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface), endY = with(density) { 20.dp.toPx() })
             else Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface)
             Column(
                 Modifier
@@ -476,23 +451,22 @@ fun ChatScreen(
                         modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                     )
                 }
-                if (wait != null) {
-                    Text(
-                        wait,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        // Read out as it appears: it is the answer to a tap on Send.
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                    )
-                }
+                QueuedMessages(
+                    queued,
+                    why = when {
+                        chats.openError != null || chats.sync == LedgerSync.Failed -> "Will go once your server can be reached"
+                        chats.opening || chats.unsynced -> "Will go once this chat is synced"
+                        chats.busyElsewhere -> "Will go once Nuo is done in another chat"
+                        chats.pending?.error != null -> "Will go after the message above"
+                        queued.any { it.going } -> "Nuo will read this after the step it's on"
+                        else -> "Next in line"
+                    },
+                    onRemove = chats::unqueue,
+                )
                 Composer(
                     text = chats.draft,
                     onText = { chats.draft = it; attachProblem = null },
-                    // One message at a time, and only once the chat is synced: until then what is typed waits in the
-                    // box, and the arrow looks it.
-                    canSend = chats.canSend,
                     onSend = {
-                        sentEarly = chats.answering
                         attachProblem = if (chats.readingFiles > 0) "One moment: the files are still being read." else null
                         send(chats.draft)
                     },
@@ -504,21 +478,10 @@ fun ChatScreen(
                     onPickFiles = { documents.launch(arrayOf("application/pdf", "image/*", "text/*")) },
                     voice = voice,
                     onMic = ::mic,
-                    canDictate = !chats.unsynced,
                     onCancelVoice = { voice.cancel() },
-                    onSendVoice = send@{
-                        // Kept recording until it can go, so a busy moment doesn't throw it away.
-                        if (chats.unsynced && !chats.answering) return@send
-                        if (!chats.canSend) {
-                            attachProblem = "One message at a time: you can send this once Nuo is ready."
-                            return@send
-                        }
+                    onSendVoice = {
                         val audio = voice.stop()
-                        attachProblem = when {
-                            audio == null -> "Nothing was recorded."
-                            !chats.sendVoice(audio) -> "One message at a time: you can talk to Nuo once it has answered."
-                            else -> null
-                        }
+                        attachProblem = if (audio == null || !chats.sendVoice(audio)) "Nothing was recorded." else null
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -701,6 +664,53 @@ private fun UserMessage(
 /** The person's message box, a shade stronger while it is held. */
 @Composable
 private fun bubble(held: Boolean) = MaterialTheme.colorScheme.run { if (held) secondaryContainer else surfaceContainer }
+
+/**
+ * The messages waiting to go, above the typing box: each can be taken back
+ * until Nuo is stopping for it, and a line says what they wait for.
+ */
+@Composable
+private fun QueuedMessages(queued: List<com.alayshoo.nuo.server.Queued>, why: String, onRemove: (Long) -> Unit) {
+    if (queued.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("queued"),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Two in full; the rest are counted, so a long queue doesn't cover the chat.
+        queued.take(2).forEach { q ->
+            androidx.compose.runtime.key(q.id) {
+                Row(
+                    Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
+                        .padding(start = if (q.dictated) 12.dp else 16.dp, end = if (q.going) 16.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (q.dictated) {
+                        Icon(painterResource(R.drawable.ic_mic), "Dictated", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        q.message.ifEmpty { if (q.audio != null) "Voice message" else q.attachments.joinToString { it.name } },
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp),
+                    )
+                    if (!q.going) com.alayshoo.nuo.ui.components.NuoIconButton(
+                        R.drawable.ic_close, "Don't send this", onClick = { onRemove(q.id) }, tint = colors.onSurfaceVariant,
+                        modifier = Modifier.testTag("unqueue"),
+                    )
+                }
+            }
+        }
+        val more = queued.size - 2
+        Text(
+            if (more > 0) "$more more · $why" else why,
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(end = 8.dp),
+        )
+    }
+}
 
 /**
  * A spoken message. While its words are on their way the box says so, with

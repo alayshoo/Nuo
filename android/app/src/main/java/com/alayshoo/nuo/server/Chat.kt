@@ -101,13 +101,14 @@ data class Attachment(val name: String, val mediaType: String, val bytes: ByteAr
 data class ToolUse(val tool: String, val arguments: JsonElement?, val result: String?, val ok: Boolean, val error: String?, val durationMs: Long)
 
 /** How a turn ended: an answer, or a limit it ran into. */
-enum class Stop { Done, Empty, MaxRounds, Budget, Timeout;
+enum class Stop { Done, Empty, MaxRounds, Budget, Timeout, Interrupted;
     companion object {
         fun of(s: String?) = when (s) {
             "empty" -> Empty
             "max_rounds" -> MaxRounds
             "budget" -> Budget
             "timeout" -> Timeout
+            "interrupted" -> Interrupted
             else -> Done
         }
     }

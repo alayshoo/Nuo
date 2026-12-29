@@ -93,6 +93,9 @@ class ChatsTest {
             return convos.getValue(id)
         }
         override suspend fun file(conversationId: Long, fileId: Long) = ByteArray(0)
+        /** The conversations asked to stop for a message; null is a server from before it. */
+        var madeWay: MutableList<Long>? = mutableListOf()
+        override suspend fun makeWay(id: Long) { madeWay?.add(id) ?: throw ServerError(404, "http_404", null) }
     }
 
     companion object {
@@ -142,12 +145,12 @@ class ChatsTest {
         assertEquals(5L, chats.asOf)
         assertEquals(1, chats.opened)
         assertFalse(chats.canSend)
-        assertFalse(chats.send("Four"))
-        assertFalse(chats.sendVoice(byteArrayOf(1)))
+        // Sent already, it waits for them, then goes by itself.
+        assertTrue(chats.send("Four")); settle()
+        assertEquals(listOf("Four"), chats.queuedHere.map { it.message })
         assertEquals(0, fake.chats)
         gate.complete(Unit); settle()
-        assertEquals(listOf("One", "Two", "Three"), chats.exchanges.map { it.message })
-        assertTrue(chats.send("Four")); settle()
+        assertTrue(chats.queue.isEmpty())
         assertEquals(listOf("One", "Two", "Three", "Four"), chats.exchanges.map { it.message })
         assertEquals(LedgerSync.Synced, chats.sync)
         assertEquals(0.0, chats.earlierCostUsd, 0.0)
@@ -162,7 +165,7 @@ class ChatsTest {
         assertEquals(LedgerSync.Failed, chats.sync)
         assertNull(chats.openError)
         assertEquals(2, chats.exchanges.size)
-        assertFalse(chats.send("Five"))
+        assertFalse(chats.canSend)
         // A new chat has nothing to sync first.
         chats.newChat()
         assertTrue(chats.canSend)
@@ -333,9 +336,6 @@ class ChatsTest {
         assertTrue(p.dictated)
         assertEquals("", p.message)
         assertEquals(0, fake.chats)
-        // One message at a time, spoken or typed.
-        assertFalse(chats.sendVoice(audio))
-        assertFalse(chats.send("Also this"))
         fake.ears!!.complete(Unit)
         settle()
         assertNull(chats.pending)
@@ -472,6 +472,93 @@ class ChatsTest {
         chats.delete(3); settle()
         assertNull(chats.pending)
         assertTrue(chats.canSend)
+    }
+
+    /** Messages sent while Nuo works wait, stop it after its step, and go in order; one can be taken back. */
+    @Test
+    fun messagesWaitTheirTurnWhileNuoWorks() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.stream = listOf(TurnEvent.Round(1))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        assertTrue(chats.send("Two"))
+        assertTrue(chats.sendVoice(byteArrayOf(1)))
+        assertTrue(chats.send("Never mind"))
+        settle()
+        assertEquals(listOf(2L), fake.madeWay)
+        // The recording is written out while it waits.
+        assertEquals(listOf("Two", "How did I sleep?", "Never mind"), chats.queuedHere.map { it.message })
+        // Nuo is stopping for the first: too late to take it back.
+        chats.unqueue(chats.queue[0].id)
+        assertEquals(3, chats.queue.size)
+        chats.unqueue(chats.queue[2].id)
+        assertEquals("Never mind", chats.draft)
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf("Hi", "One", "Two", "How did I sleep?"), chats.exchanges.map { it.message })
+        assertEquals(listOf(false, false, true), fake.dictated)
+        assertTrue(chats.queue.isEmpty())
+        assertNull(chats.pending)
+    }
+
+    /** What is said before the main chat is even known goes there, whatever is opened meanwhile. */
+    @Test
+    fun aMessageForTheMainChatWaitsForIt() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "Side")
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : ChatBackend by fake {
+            override suspend fun main(): Conversation? { gate.await(); return fake.main() }
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(slow, scope)
+        chats.openMain(); settle()
+        assertTrue(chats.sendVoice(byteArrayOf(1))); settle()
+        assertEquals(1, chats.queuedHere.size)
+        assertEquals(0, fake.recordings.size)
+        chats.open(1); settle()
+        assertTrue(chats.queuedHere.isEmpty())
+        chats.openMain(); settle()
+        assertEquals(1, chats.queuedHere.size)
+        gate.complete(Unit); settle()
+        assertEquals(listOf("How did I sleep?"), fake.convos.getValue(99).exchanges.map { it.message })
+        assertEquals(listOf("Side"), fake.convos.getValue(1).exchanges.map { it.message })
+        chats.reset(); scope.coroutineContext[Job]!!.cancel()
+    }
+
+    /** Messages sent to a new chat all go to the one the first of them makes. */
+    @Test
+    fun aNewChatsMessagesStayTogether() = test { fake, chats ->
+        fake.gate = CompletableDeferred()
+        fake.madeWay = null
+        fake.stream = listOf(TurnEvent.Round(1))
+        chats.send("Plan a trip"); settle()
+        chats.send("To Lisbon"); settle()
+        chats.send("In May"); settle()
+        fake.gate!!.complete(Unit); settle()
+        assertEquals(listOf(1L), fake.convos.keys.toList())
+        assertEquals(listOf("Plan a trip", "To Lisbon", "In May"), chats.exchanges.map { it.message })
+    }
+
+    /** One that fails holds the rest back until it is tried again or dropped; a recording that can't be written out says so in turn. */
+    @Test
+    fun aFailureHoldsTheQueue() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        fake.gate = CompletableDeferred()
+        fake.stream = listOf(TurnEvent.Round(1))
+        fake.deaf = ServerError(502, "transcription_error", "no")
+        chats.send("One"); settle()
+        chats.sendVoice(byteArrayOf(1)); settle()
+        chats.send("Two"); settle()
+        // Nothing to stop Nuo for.
+        assertEquals(emptyList<Long>(), fake.madeWay)
+        fake.gate!!.complete(Unit); settle()
+        assertTrue(chats.pending!!.error!!.contains("couldn't write that out"))
+        assertEquals(listOf("Two"), chats.queuedHere.map { it.message })
+        fake.deaf = null
+        chats.retry(); settle()
+        assertEquals(listOf("Hi", "One", "How did I sleep?", "Two"), chats.exchanges.map { it.message })
     }
 
     @Test

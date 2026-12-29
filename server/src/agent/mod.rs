@@ -243,6 +243,9 @@ pub enum StopReason {
     MaxRounds,
     Budget,
     Timeout,
+    /// The user wrote meanwhile: the turn ended after the round it was on,
+    /// so their message goes in now (see [`tools::TurnContext::make_way`]).
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -705,6 +708,13 @@ impl Agent {
             }
             if spent {
                 break StopReason::Budget;
+            }
+            if ctx
+                .make_way
+                .as_ref()
+                .is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                break StopReason::Interrupted;
             }
         };
 

@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 use axum::{
@@ -73,6 +73,9 @@ pub struct AppState {
     /// Messages waiting for their conversation, by conversation: a check
     /// due there waits for them, so they don't queue behind every check.
     chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
+    /// Turns answering the user, by conversation: set to end one after the
+    /// round it is on, as another message waits for it.
+    chat_answering: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -115,6 +118,7 @@ impl AppState {
             chat_compacting: Arc::default(),
             chat_checking: Arc::default(),
             chat_waiting: Arc::default(),
+            chat_answering: Arc::default(),
             fx: None,
             links: None,
             push: Arc::default(),
@@ -239,6 +243,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
+        .route("/v1/conversations/{id}/make_way", post(make_way))
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -1304,6 +1309,38 @@ impl Drop for Waiting {
     }
 }
 
+/// A turn answering the user, which another message can end early while it lives.
+struct Answering {
+    map: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+    id: i64,
+}
+
+impl Answering {
+    fn new(state: &AppState, id: i64) -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        let map = state.chat_answering.clone();
+        map.lock().unwrap().insert(id, flag.clone());
+        (Self { map, id }, flag)
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// The user has another message for this conversation: the turn answering
+/// them there ends after the round it is on, keeping what it did, and the
+/// phone sends the message once it has. Nothing to do if none is running; a
+/// check, or a thread's work, is left to finish.
+async fn make_way(State(state): State<AppState>, Path(id): Path<i64>) -> StatusCode {
+    if let Some(flag) = state.chat_answering.lock().unwrap().get(&id) {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// Marks a conversation as being compacted while it lives.
 struct Compacting {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -1629,6 +1666,12 @@ async fn start_turn_for(
         // Dropped in reverse: free before unmarked, so a message waiting on it goes.
         let _checking = checking;
         let busy = busy;
+        // Dropped before `busy`, so it is never the next turn's that goes.
+        let answering = body
+            .conversation_id
+            .filter(|_| wake.is_none())
+            .map(|id| Answering::new(&state, id));
+        let mut cut_short = false;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1677,6 +1720,10 @@ async fn start_turn_for(
             .iter()
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
+        if let Some(id) = body.conversation_id {
+            cut_short = chat_db(&state, move |c| chat::interrupted(c, id)).await?;
+        }
+        ctx.make_way = answering.as_ref().map(|(_, flag)| flag.clone());
         ctx.vaults = Some(state.vaults.clone());
         ctx.push = Some(state.push.clone());
         ctx.background = Some(state.background.clone());
@@ -1748,6 +1795,9 @@ async fn start_turn_for(
                 add_note(n);
             }
             task_note = Some(last);
+        }
+        if cut_short && wake.is_none() {
+            add_note(chat::INTERRUPTED.into());
         }
         // What woke the turn comes last, after any note of what changed.
         let woken = wake.as_ref().map(|w| match w {
@@ -1839,6 +1889,7 @@ async fn start_turn_for(
             })
             .or(thread_title);
         let turn = Arc::new(turn);
+        drop(answering);
 
         let model = agent.model_id().to_string();
         let mut saved = {
@@ -1861,7 +1912,9 @@ async fn start_turn_for(
             .await?
         };
         // Stored first, so the change is never made without its card.
-        if proposals::applies_itself(&turn.proposals)
+        // One cut short may have had more to propose, so its change waits for the user.
+        if turn.stop != StopReason::Interrupted
+            && proposals::applies_itself(&turn.proposals)
             && let Some(p) = saved.proposals.iter_mut().find(|p| p.domain == "calendar")
         {
             *p = apply_unasked(&state, p.clone()).await;
@@ -2259,6 +2312,7 @@ fn stopped_short(stop: &StopReason) -> Option<&'static str> {
         StopReason::MaxRounds => Some("it reached the most model calls one turn may make"),
         StopReason::Budget => Some("it reached the cost or token budget of one turn"),
         StopReason::Timeout => Some("it ran out of time for one turn"),
+        StopReason::Interrupted => Some("the user wrote meanwhile"),
     }
 }
 
