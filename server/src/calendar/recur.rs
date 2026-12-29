@@ -367,7 +367,8 @@ impl Rule {
     }
 }
 
-/// The days of the month starting `first` that a monthly rule picks.
+/// The days of the month starting `first` that a monthly rule picks. With days
+/// of the month and weekdays both, those that are both: Friday the 13th.
 fn month_days(
     first: NaiveDate,
     start: NaiveDate,
@@ -382,6 +383,7 @@ fn month_days(
             out.push(first.with_day(day as u32).expect("in the month"));
         }
     }
+    let dates = out.len();
     for &(n, w) in by_day {
         // The first such weekday, and how many the month has.
         let day = 1 + w.days_since(first.weekday());
@@ -396,6 +398,10 @@ fn month_days(
             Some(n) if n > 0 => pick(n - 1),
             Some(n) => pick(many + n),
         }
+    }
+    if !by_month_day.is_empty() && !by_day.is_empty() {
+        let weekdays = out.split_off(dates);
+        out.retain(|d| weekdays.contains(d));
     }
     if by_month_day.is_empty() && by_day.is_empty() {
         // The start's day; months without it are skipped.

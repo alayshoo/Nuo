@@ -235,11 +235,14 @@ class Recurrence(
         return out
     }
 
-    /** The days a monthly rule picks: the start's when it names none, in the months that have it. */
+    /**
+     * The days a monthly rule picks: the start's when it names none, in the months that have it. With days of the
+     * month and weekdays both, those that are both: Friday the 13th.
+     */
     private fun daysOf(month: YearMonth, startDay: Int): List<LocalDate> {
         val len = month.lengthOfMonth()
+        val dates = byMonthDay.map { if (it > 0) it else len + 1 + it }
         val days = ArrayList<Int>()
-        byMonthDay.mapTo(days) { if (it > 0) it else len + 1 + it }
         for ((n, w) in byDay) {
             val all = (1..len).filter { month.atDay(it).dayOfWeek == w }
             when {
@@ -248,8 +251,13 @@ class Recurrence(
                 else -> all.getOrNull(all.size + n)?.let(days::add)
             }
         }
-        if (byMonthDay.isEmpty() && byDay.isEmpty()) days += startDay
-        return days.filter { it in 1..len }.distinct().sorted().map(month::atDay)
+        val picked = when {
+            byMonthDay.isEmpty() && byDay.isEmpty() -> listOf(startDay)
+            byMonthDay.isEmpty() -> days
+            byDay.isEmpty() -> dates
+            else -> dates.filter { it in days }
+        }
+        return picked.filter { it in 1..len }.distinct().sorted().map(month::atDay)
     }
 
     companion object {
