@@ -54,6 +54,16 @@ internal fun exchangeGroups(turns: List<Turn>): List<List<Turn>> {
     return groups
 }
 
+/**
+ * The groups with everything from the one known by [key] on made one: what
+ * Nuo writes of its own after that answer goes in the room left under it, so
+ * the only empty space in a conversation is at its very end.
+ */
+internal fun gatheredFrom(key: String?, groups: List<List<Turn>>): List<List<Turn>> {
+    val at = if (key == null) -1 else groups.indexOfFirst { it.first().key == key }
+    return if (at < 0 || at == groups.lastIndex) groups else groups.take(at) + listOf(groups.drop(at).flatten())
+}
+
 /** What the last row of the conversation measured to, for scrolling to it. */
 internal class ConversationTail {
     /** How tall what is written in it is, without the room it holds for the rest of an answer. */

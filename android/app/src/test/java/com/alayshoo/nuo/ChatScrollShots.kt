@@ -403,6 +403,25 @@ class ChatScrollShots {
         finish()
     }
 
+    /** Scrolled back up, a short answer has the next message right under it, not a screen's worth of nothing. */
+    @Test
+    fun noGapAboveTheNextMessage() {
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        type("And last year?")
+        send()
+        advance(5_000)
+        assertTrue(top("And last year?")!! < 300f)
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = centerY, endY = centerY + 700f, durationMillis = 400) }
+        advance(2_000)
+        save("scroll_no_gap")
+        val answered = compose.onAllNodesWithTag("answer-details").fetchSemanticsNodes()
+            .map { it.positionInRoot.y + it.size.height }.filter { it < top("And last year?")!! + 60f }.max()
+        assertTrue("A gap of ${top("And last year?")!! - answered}", top("And last year?")!! - answered < 150f)
+    }
+
     /** Try again leaves the message where it is. */
     @Test
     fun tryingAgain() {
@@ -459,7 +478,7 @@ class ChatScrollShots {
         still()
     }
 
-    /** Nuo writing something of its own doesn't move a short answer being read. */
+    /** Nuo writing something of its own doesn't move a short answer being read, and goes right under it. */
     @Test
     fun nuoWritesOnItsOwn() {
         start()
@@ -471,9 +490,9 @@ class ChatScrollShots {
         chats.refreshList()
         repeat(40) { advance(16); assertEquals(sent, top(question)!!, 1f) }
         assertEquals("The report never arrived", 9_000L, chats.exchanges.last().turnId)
-        compose.onNodeWithTag("jump-to-latest").performClick()
-        advance(1_000)
+        save("scroll_nuo_writes")
         assertTrue(top("The insurance quotes are in.")!! < composerTop())
+        compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
     }
 
     /** A long dictated message, once its words are in, goes on to its end. */
@@ -536,7 +555,7 @@ class ChatScrollShots {
         assertTrue("Covered: ${end()}", end()!! < composerTop())
     }
 
-    /** Answering something Nuo wrote on its own glides too, with a short answer's room still above it. */
+    /** Answering something Nuo wrote on its own glides too. */
     @Test
     fun replyingToNuo() {
         start()
@@ -546,8 +565,6 @@ class ChatScrollShots {
         val report = "The insurance quotes are in."
         server.report = Exchange(9_000, "", emptyList(), emptyList(), report, Stop.Done, emptyList(), 0.001, null, wake = "report")
         chats.refreshList()
-        advance(1_000)
-        compose.onNodeWithTag("jump-to-latest").performClick()
         advance(1_000)
         hold()
         type("Thanks, which is cheapest?")
