@@ -7,7 +7,7 @@
 //! RRULE that `recur` understands; a rule it can't follow keeps only the
 //! first occurrence.
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 
 use super::recur::{Freq, Rule};
 use super::{fmt_day, fmt_local};
@@ -279,9 +279,10 @@ fn parse_duration(s: &str) -> Option<Duration> {
     Some(if neg { -total } else { total })
 }
 
-/// RRULE, if `recur` can follow it. `zone` and `home`: for an UNTIL in UTC.
-fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
+/// RRULE, if `recur` can follow it, of an event on `start` (its first day). `zone`: for an UNTIL in UTC.
+fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
     let mut freq = None;
+    let mut months: Vec<u32> = Vec::new();
     let mut rule = Rule {
         freq: Freq::Daily,
         interval: 1,
@@ -343,18 +344,28 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
             // a rule picks, so a rule with them isn't followed.
             "WKST" => {}
             "BYMONTH" => {
-                // A yearly rule on the start's own month is the same rule.
-                if freq != Some(Freq::Yearly) || !rule.by_day.is_empty() {
-                    return None;
-                }
+                months = v
+                    .split(',')
+                    .map(|m| m.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .ok()?
             }
             _ => return None,
         }
     }
-    rule.freq = freq?;
-    // A yearly rule by weekday (the last Sunday of March) isn't followed.
-    if rule.freq == Freq::Yearly && (!rule.by_day.is_empty() || !rule.by_month_day.is_empty()) {
+    let freq = freq?;
+    rule.freq = freq;
+    // A yearly rule on the start's own month, and day of it, is the same as one that
+    // names neither. Any other, or by weekday (the last Sunday of March), isn't followed.
+    if months.iter().any(|m| *m != start.month()) || (!months.is_empty() && freq != Freq::Yearly) {
         return None;
+    }
+    if freq == Freq::Yearly {
+        let own_day = !months.is_empty() && rule.by_month_day == [start.day() as i32];
+        if !rule.by_day.is_empty() || !(rule.by_month_day.is_empty() || own_day) {
+            return None;
+        }
+        rule.by_month_day.clear();
     }
     // A weekly rule's numbered days ("1MO") mean every such weekday.
     if rule.freq != Freq::Monthly {
@@ -561,7 +572,11 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
             (fmt_local(s), fmt_local(end.max(s)))
         }
     };
-    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, zone));
+    let first = match start {
+        When::Day(s) => s,
+        When::Local(s, _) => s.date(),
+    };
+    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, first, zone));
     let exdates = d
         .exdates
         .iter()
