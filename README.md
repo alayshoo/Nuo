@@ -12,6 +12,7 @@ A private personal AI agent for health and finances. It runs on a small self-man
 | [03-data-ingestion](docs/03-data-ingestion.md) | Health Connect to server pipeline, storage model |
 | [04-agent-and-routines](docs/04-agent-and-routines.md) | Agent loop, tools, proactive routines, alerting |
 | [05-home-server](docs/05-home-server.md) | Running the server on the home laptop (WSL2 + Tailscale) |
+| [06-protonmail-plan](docs/06-protonmail-plan.md) | Plan for reading Proton Mail through the phone: decisions, reasoning, order of work (not built) |
 
 ## Code
 
