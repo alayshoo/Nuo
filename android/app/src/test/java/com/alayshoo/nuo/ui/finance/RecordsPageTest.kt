@@ -21,6 +21,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -63,10 +64,16 @@ class RecordsPageTest {
     @After
     fun stop() = http.stop(0)
 
+    /** Waits for [met], letting the answers that came back to the main thread through. */
+    private fun until(met: () -> Boolean) = compose.waitUntil(20_000) {
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        met()
+    }
+
     private fun open(): Session {
         val session = Session(MemoryCredentialStore("http://127.0.0.1:${http.address.port}", Credentials("token", ByteArray(32))), JvmArgon2)
         compose.runOnUiThread { session.start(); session.unlock() }
-        compose.waitUntil(20_000) { session.finance is FinanceState.Loaded }
+        until { session.finance is FinanceState.Loaded }
         compose.setContent {
             NuoTheme {
                 CompositionLocalProvider(LocalSession provides session) {
@@ -81,7 +88,7 @@ class RecordsPageTest {
     fun revertingAsksTheServer() {
         open()
         compose.onNodeWithText("Revert").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("Reverted").fetchSemanticsNodes().isNotEmpty() }
+        until { compose.onAllNodesWithText("Reverted").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, asked.count { it == "POST /v1/finance/records/7/revert" })
         // It can't be put back from here, so nothing offers to.
         compose.onNodeWithText("Restore").assertDoesNotExist()
@@ -93,7 +100,7 @@ class RecordsPageTest {
         refuses = "the row it added changed since"
         open()
         compose.onNodeWithText("Revert").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("The row it added changed since").fetchSemanticsNodes().isNotEmpty() }
+        until { compose.onAllNodesWithText("The row it added changed since").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Reverted").assertDoesNotExist()
         compose.onNodeWithText("Revert").assertExists()
     }
