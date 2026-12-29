@@ -17,4 +17,13 @@ class MarkdownTest {
         assertEquals(listOf("really"), italics("It is _really_, truly so."))
         assertEquals(listOf("a_b"), italics("(_a_b_)"))
     }
+
+    /** With spaces around it, an asterisk is a sum's, not emphasis. */
+    @Test
+    fun asterisksInASumStay() {
+        for (sum in listOf("3 * 4 * 5 = 60", "2 ** 3 ** 2")) assertEquals(sum, inline(sum).text)
+        assertEquals("That is so: 3 * 4.", inline("That is *so*: 3 * 4.").text)
+        assertEquals(listOf("so"), italics("That is *so*: 3 * 4."))
+        assertEquals("Very much", inline("**Very** *much*").text)
+    }
 }

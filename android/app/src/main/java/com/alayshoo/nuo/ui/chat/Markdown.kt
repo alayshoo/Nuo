@@ -197,7 +197,8 @@ private fun startsBlock(lines: List<String>, i: Int): Boolean {
 private const val WordBefore = """(?<![\p{L}\p{N}_])"""
 private const val WordAfter = """(?![\p{L}\p{N}_])"""
 
-private val Inline = Regex("""\*\*(.+?)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(.+?)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
+// Asterisks sit against what they mark: with spaces inside them they are a sum's, as in 3 * 4 * 5.
+private val Inline = Regex("""\*\*(?!\s)(.+?)(?<!\s)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(?![\s*])(.+?)(?<!\s)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
 
 /** Inline Markdown to styled text. [code] styles `code` spans. */
 fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {
