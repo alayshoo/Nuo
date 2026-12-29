@@ -1,10 +1,10 @@
 package com.alayshoo.nuo.ui.chat
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -52,6 +52,25 @@ internal fun exchangeGroups(turns: List<Turn>): List<List<Turn>> {
         else groups.last() += t
     }
     return groups
+}
+
+/**
+ * The groups with everything after the one known by [key] made part of it:
+ * what Nuo writes of its own after that answer goes in the room left under
+ * it, so the only empty space in a conversation is at its very end. What was
+ * put together stays so, remembered in [joined], once a later message is the
+ * one known by [key]: rows taken apart are built anew, and a picture in one
+ * would lose its height for a moment, just as the list moves.
+ */
+internal fun gatheredFrom(key: String?, groups: List<List<Turn>>, joined: MutableSet<String>): List<List<Turn>> {
+    val at = if (key == null) -1 else groups.indexOfFirst { it.first().key == key }
+    if (at >= 0) groups.drop(at + 1).forEach { joined += it.first().key }
+    if (joined.isEmpty()) return groups
+    val rows = mutableListOf<List<Turn>>()
+    groups.forEach { g ->
+        if (rows.isNotEmpty() && g.first().key in joined) rows[rows.lastIndex] = rows.last() + g else rows += g
+    }
+    return rows
 }
 
 /** What the last row of the conversation measured to, for scrolling to it. */
@@ -107,9 +126,9 @@ internal fun LazyListState.belowEnd(tail: ConversationTail): Int {
 }
 
 /**
- * Moves smoothly to row [index], by the [distance] measured once it is laid
- * out. From far away it first cuts to nearby, so the way there is never longer
- * than about a screen.
+ * Moves smoothly to row [index], by the [distance] measured as it goes: a
+ * picture above, loading on the way, pushes the row down. From far away it
+ * first cuts to nearby, so the way there is never longer than about a screen.
  */
 internal suspend fun LazyListState.glideTo(index: Int, distance: (LazyListItemInfo) -> Int) {
     // The row, and the room it holds, may only have been asked for in this frame.
@@ -122,7 +141,19 @@ internal suspend fun LazyListState.glideTo(index: Int, distance: (LazyListItemIn
     // A row can be many screens long: all but the last screen of the way is cut too.
     val glide = by.coerceIn(-screen, screen)
     if (glide != by) scrollBy((by - glide).toFloat())
-    animateScrollBy(glide.toFloat(), tween(380, easing = FastOutSlowInEasing))
+    var done = 0f
+    scroll {
+        animate(0f, 1f, animationSpec = tween(380, easing = FastOutSlowInEasing)) { now, _ ->
+            // Out of sight for a moment, it is about a screen further the same way.
+            val left = row()?.let(distance)?.toFloat() ?: if (glide < 0) -screen.toFloat() else screen.toFloat()
+            if (done < 1f) scrollBy(left * ((now - done) / (1f - done)))
+            done = now
+        }
+    }
+    // Pushed out of sight at the very end, or moved by the last frame's layout.
+    withFrameNanos { }
+    if (row() == null) scrollToItem(index)
+    row()?.let(distance)?.takeIf { it != 0 }?.let { scrollBy(it.toFloat()) }
 }
 
 /**

@@ -80,6 +80,7 @@ class ChatScrollShots {
         var openDelay = 0L
         var fail = false
         var report: Exchange? = null
+        var file: com.alayshoo.nuo.server.ChatFile? = null
 
         override suspend fun conversation(id: Long): Conversation {
             delay(openDelay)
@@ -90,7 +91,8 @@ class ChatScrollShots {
 
         override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
             if (fail) throw ServerError(500, "internal", null)
-            return demo.chatStream(conversationId, message, attachments, dictated, onEvent)
+            val reply = demo.chatStream(conversationId, message, attachments, dictated, onEvent)
+            return file?.let { reply.copy(exchange = reply.exchange.copy(files = listOf(it))) } ?: reply
         }
     }
 
@@ -395,6 +397,25 @@ class ChatScrollShots {
         finish()
     }
 
+    /** Scrolled back up, a short answer has the next message right under it, not a screen's worth of nothing. */
+    @Test
+    fun noGapAboveTheNextMessage() {
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        type("And last year?")
+        send()
+        advance(5_000)
+        assertTrue(top("And last year?")!! < 300f)
+        compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = centerY, endY = centerY + 700f, durationMillis = 400) }
+        advance(2_000)
+        save("scroll_no_gap")
+        val answered = compose.onAllNodesWithTag("answer-details").fetchSemanticsNodes()
+            .map { it.positionInRoot.y + it.size.height }.filter { it < top("And last year?")!! + 60f }.max()
+        assertTrue("A gap of ${top("And last year?")!! - answered}", top("And last year?")!! - answered < 150f)
+    }
+
     /** Try again leaves the message where it is. */
     @Test
     fun tryingAgain() {
@@ -451,7 +472,7 @@ class ChatScrollShots {
         still()
     }
 
-    /** Nuo writing something of its own doesn't move a short answer being read. */
+    /** Nuo writing something of its own doesn't move a short answer being read, and goes right under it. */
     @Test
     fun nuoWritesOnItsOwn() {
         start()
@@ -463,9 +484,9 @@ class ChatScrollShots {
         chats.refreshList()
         repeat(40) { advance(16); assertEquals(sent, top(question)!!, 1f) }
         assertEquals("The report never arrived", 9_000L, chats.exchanges.last().turnId)
-        compose.onNodeWithTag("jump-to-latest").performClick()
-        advance(1_000)
+        save("scroll_nuo_writes")
         assertTrue(top("The insurance quotes are in.")!! < composerTop())
+        compose.onAllNodesWithTag("jump-to-latest").assertCountEquals(0)
     }
 
     /** A long dictated message, once its words are in, goes on to its end. */
@@ -528,7 +549,7 @@ class ChatScrollShots {
         assertTrue("Covered: ${end()}", end()!! < composerTop())
     }
 
-    /** Answering something Nuo wrote on its own glides too, with a short answer's room still above it. */
+    /** Answering something Nuo wrote on its own glides too. */
     @Test
     fun replyingToNuo() {
         start()
@@ -538,8 +559,6 @@ class ChatScrollShots {
         val report = "The insurance quotes are in."
         server.report = Exchange(9_000, "", emptyList(), emptyList(), report, Stop.Done, emptyList(), 0.001, null, wake = "report")
         chats.refreshList()
-        advance(1_000)
-        compose.onNodeWithTag("jump-to-latest").performClick()
         advance(1_000)
         hold()
         type("Thanks, which is cheapest?")
@@ -553,6 +572,62 @@ class ChatScrollShots {
         }
         advance(1_000)
         assertTrue(top("Thanks, which is cheapest?")!! < 300f)
+        finish()
+    }
+
+    /** Noise, so that it takes longer than a frame to decode. */
+    private fun picture(): com.alayshoo.nuo.server.ChatFile {
+        val random = java.util.Random(1)
+        val bitmap = Bitmap.createBitmap(IntArray(1600 * 1200) { (0xFF shl 24) or random.nextInt(0xFFFFFF) }, 1600, 1200, Bitmap.Config.ARGB_8888)
+        val png = java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        return com.alayshoo.nuo.server.ChatFile(77, "chart.png", "image/png", png.size.toLong(), data = png)
+    }
+
+    /** Sent from far up, a message still gets to the top when a picture in the answer before it loads on the way. */
+    @Test
+    fun sendingFromFarUpPastAPicture() {
+        start()
+        server.file = picture()
+        type(question)
+        send()
+        fun height() = compose.onAllNodesWithTag("nuo-file").fetchSemanticsNodes().maxOfOrNull { it.size.height } ?: 0
+        repeat(150) { if (height() < 500) { Thread.sleep(20); advance(50) } }
+        assertTrue("The picture never showed", height() > 500)
+        advance(1_000)
+        server.file = null
+        repeat(4) {
+            compose.onNodeWithTag("conversation").performTouchInput { swipeDown(startY = top + 200f, endY = top + 1_500f, durationMillis = 200) }
+            advance(1_500)
+        }
+        assertNull(top(question))
+        hold()
+        type("Thanks a lot")
+        send()
+        repeat(80) { Thread.sleep(16); advance(16) }
+        assertTrue("Not at the top: ${top("Thanks a lot")}", (top("Thanks a lot") ?: 9_999f) < 220f)
+        finish()
+    }
+
+    /** A picture Nuo sent on its own keeps its height as it is answered, or the message would stop short of the top. */
+    @Test
+    fun replyingToAPicture() {
+        fun height() = compose.onAllNodesWithTag("nuo-file").fetchSemanticsNodes().maxByOrNull { it.positionInRoot.y }?.size?.height
+        start()
+        type(question)
+        send()
+        advance(5_000)
+        val file = picture()
+        server.report = Exchange(9_000, "", emptyList(), emptyList(), "The insurance quotes are in.", Stop.Done, listOf(file), 0.001, null, wake = "report")
+        chats.refreshList()
+        repeat(100) { if ((height() ?: 0) < 500) { Thread.sleep(20); advance(50) } }
+        val shown = height()!!
+        assertTrue("The picture never showed: $shown", shown > 500)
+        hold()
+        type("Thanks a lot")
+        send()
+        repeat(5) { advance(16); assertEquals("The picture changed height", shown, height()) }
+        repeat(60) { Thread.sleep(5); advance(16) }
+        assertTrue("Not at the top: ${top("Thanks a lot")}", top("Thanks a lot")!! < 300f)
         finish()
     }
 
