@@ -598,11 +598,6 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
         When::Local(s, _) => s.date(),
     };
     let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, first, zone));
-    let exdates = d
-        .exdates
-        .iter()
-        .map(|w| stored(*w, all_day, zone))
-        .collect();
     let recurrence_id = d.recurrence_id.map(|w| stored(w, all_day, zone));
     // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
     let (start_s, end_s, zone) = match zone {
@@ -621,6 +616,11 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
         }
         _ => (start_s, end_s, zone),
     };
+    let exdates = d
+        .exdates
+        .iter()
+        .map(|w| stored(*w, all_day, zone))
+        .collect();
     let mut reminders = d.reminders;
     reminders.retain(|m| (0..=40 * 24 * 60).contains(m));
     reminders.sort_unstable();

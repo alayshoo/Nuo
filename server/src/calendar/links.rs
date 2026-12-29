@@ -120,6 +120,12 @@ pub fn store(
         parsed.items.iter().partition(|i| i.recurrence_id.is_some());
     // By UID, not looked for in every one of `moves` for each event: a file can hold thousands of both.
     let mut cancelled: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut slots: HashSet<(&str, &str)> = HashSet::new();
+    for m in &moves {
+        if let Some(rid) = &m.recurrence_id {
+            slots.insert((&m.uid, rid));
+        }
+    }
     for m in moves.iter().filter(|m| m.cancelled) {
         if let Some(rid) = &m.recurrence_id {
             cancelled.entry(&m.uid).or_default().push(rid);
@@ -127,6 +133,14 @@ pub fn store(
     }
     for item in firsts {
         if item.cancelled || masters.contains_key(&item.uid) {
+            continue;
+        }
+        // One that shows only its first occurrence (a rule that isn't followed), and that
+        // one was moved, cancelled or skipped: nothing of its own is left.
+        if item.rule.is_none()
+            && (item.exdates.contains(&item.start)
+                || slots.contains(&(item.uid.as_str(), item.start.as_str())))
+        {
             continue;
         }
         let mut e = to_event(item, calendar, now);
