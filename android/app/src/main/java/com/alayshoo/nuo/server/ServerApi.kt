@@ -653,6 +653,20 @@ class ServerApi(address: String, var token: String? = null) {
 
     private fun keyed(key: String?) = key?.let { "?key=$it" }.orEmpty()
 
+    /** Every note, the bin's too, as the server writes them. */
+    suspend fun notes(): List<JsonObject> = (request("GET", "/v1/notes").jsonObject["notes"] as JsonArray).map { it.jsonObject }
+
+    /** Sent again with the same [key], it isn't made twice. */
+    suspend fun createNote(body: JsonObject, key: String? = null): Long = request("POST", "/v1/notes" + keyed(key), body).jsonObject.long("id")
+
+    suspend fun changeNote(id: Long, patch: JsonObject) {
+        request("PATCH", "/v1/notes/$id", patch).jsonObject.long("id")
+    }
+
+    suspend fun deleteNote(id: Long) {
+        done(request("DELETE", "/v1/notes/$id"))
+    }
+
     /** A deletion answers with nothing: a page of something is from somewhere else, and nothing was deleted. */
     private fun done(answer: JsonElement) {
         if ((answer as? JsonPrimitive)?.content?.isBlank() != true) throw Unreachable(IOException("that wasn't the Nuo server"))

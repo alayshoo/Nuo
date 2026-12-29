@@ -159,6 +159,8 @@ data class ProposedChange(
     val after: Map<String, JsonElement>?,
     /** For edits: the fields that differ. */
     val changed: List<String>,
+    /** Made alongside the change before it, as a note's linked task: part of that one. */
+    val linked: Boolean = false,
 ) {
     enum class Op { Create, Update, Delete }
 
@@ -279,5 +281,6 @@ object AgentJson {
         before = (o["before"] as? JsonObject)?.toMap(),
         after = (o["after"] as? JsonObject)?.toMap(),
         changed = (o["changed"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+        linked = o.strOrNull("linked") == "true",
     )
 }
