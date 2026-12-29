@@ -71,11 +71,17 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
         CalendarChange.Op.DeleteCalendar -> CalendarContents(calendars.filter { it.id != c.id }, events.filter { it.calendar != c.id })
     }
 
-    /** A repeating event whose start moves takes its skipped days and moved occurrences with it; those follow it to another calendar too. */
+    /** A repeating event whose start moves, or turns from a time to a whole day or back, takes its skipped days and moved occurrences with it; those follow it to another calendar too. */
     private fun changed(was: KeptEvent, now: KeptEvent): CalendarContents {
-        val moves = was.rule != null && was.allDay == now.allDay && was.start != now.start
-        val by = if (moves) Duration.between(moment(was.start), moment(now.start)) else Duration.ZERO
-        fun shifted(s: String) = written(moment(s).plus(by), was.allDay)
+        val moves = was.rule != null && was.start != now.start
+        val from = moment(was.start)
+        val to = moment(now.start)
+        fun shifted(s: String): String {
+            val t = moment(s)
+            // Made all-day, one at another time than the start's isn't an occurrence.
+            if (now.allDay && !was.allDay && t.toLocalTime() != from.toLocalTime()) return s
+            return written(t.plus(Duration.between(from, to)), now.allDay)
+        }
         val after = if (moves) now.with("exdates" to JsonArray(was.exdates.map { JsonPrimitive(shifted(it)) })) else now
         val all = events.map { e ->
             when {

@@ -1049,28 +1049,17 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 // A series moved back takes its moved occurrences back with it.
                 if let Some(after) = after
                     && before.rule.is_some()
-                    && before.all_day == after.all_day
                     && before.start != after.start
                 {
-                    super::shift_overrides(
-                        &tx,
-                        after.id,
-                        &after.start,
-                        &before.start,
-                        before.all_day,
-                    )?;
+                    super::shift_overrides(&tx, after.id, &after.start, &before.start)?;
                     // And those already waiting to come back, deleted by this same proposal.
                     for r in restores
                         .iter_mut()
                         .filter(|r: &&mut Event| r.recurrence_of == Some(after.id))
                     {
                         if let Some(rid) = &r.recurrence_id {
-                            r.recurrence_id = Some(super::shifted(
-                                rid,
-                                &after.start,
-                                &before.start,
-                                before.all_day,
-                            ));
+                            r.recurrence_id =
+                                Some(super::shifted(rid, &after.start, &before.start));
                         }
                     }
                 }

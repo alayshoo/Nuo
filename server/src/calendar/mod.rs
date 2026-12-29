@@ -834,19 +834,26 @@ pub fn insert(
     Ok(c.last_insert_rowid())
 }
 
-/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`.
-pub(crate) fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
-    if all_day {
-        match (parse_day(s), parse_day(from), parse_day(to)) {
-            (Some(s), Some(a), Some(b)) => fmt_day(s + (b - a)),
-            _ => s.to_string(),
-        }
-    } else {
-        match (parse_local(s), parse_local(from), parse_local(to)) {
-            (Some(s), Some(a), Some(b)) => fmt_local(s + (b - a)),
-            _ => s.to_string(),
-        }
-    }
+/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`,
+/// which may have turned from a time to a whole day or back.
+pub(crate) fn shifted(s: &str, from: &str, to: &str) -> String {
+    let moved = match (parse_day(from), parse_day(to)) {
+        (Some(a), Some(b)) => parse_day(s).map(|s| fmt_day(s + (b - a))),
+        (None, None) => match (parse_local(s), parse_local(from), parse_local(to)) {
+            (Some(s), Some(a), Some(b)) => Some(fmt_local(s + (b - a))),
+            _ => None,
+        },
+        // One at another time than the start's isn't an occurrence.
+        (None, Some(b)) => match (parse_local(s), parse_local(from)) {
+            (Some(s), Some(a)) if s.time() == a.time() => Some(fmt_day(s.date() + (b - a.date()))),
+            _ => None,
+        },
+        (Some(a), None) => match (parse_day(s), parse_local(to)) {
+            (Some(s), Some(b)) => Some(fmt_local((s + (b.date() - a)).and_time(b.time()))),
+            _ => None,
+        },
+    };
+    moved.unwrap_or_else(|| s.to_string())
 }
 
 /// A repeating event's start moved from `from` to `to`: the occurrences its
@@ -856,7 +863,6 @@ pub(crate) fn shift_overrides(
     id: i64,
     from: &str,
     to: &str,
-    all_day: bool,
 ) -> rusqlite::Result<()> {
     let rows: Vec<(i64, String)> = c
         .prepare("SELECT id, recurrence_id FROM events WHERE recurrence_of = ?1 AND recurrence_id IS NOT NULL")?
@@ -865,7 +871,7 @@ pub(crate) fn shift_overrides(
     for (o, rid) in rows {
         c.execute(
             "UPDATE events SET recurrence_id = ?2 WHERE id = ?1",
-            params![o, shifted(&rid, from, to, all_day)],
+            params![o, shifted(&rid, from, to)],
         )?;
     }
     Ok(())
@@ -874,28 +880,24 @@ pub(crate) fn shift_overrides(
 /// Changes an event in place. A repeating one whose start moves takes its
 /// skipped days and moved occurrences with it.
 pub fn update(c: &Connection, id: i64, e: &Checked, now: i64) -> rusqlite::Result<()> {
-    let was: Option<(String, bool, bool, String)> = c
+    let was: Option<(String, bool, String)> = c
         .query_row(
-            "SELECT start, all_day, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
+            "SELECT start, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((from, all_day, repeats, exdates)) = was
+    if let Some((from, repeats, exdates)) = was
         && repeats
-        && all_day == e.all_day
         && from != e.start
     {
         let days: Vec<String> = serde_json::from_str(&exdates).unwrap_or_default();
-        let days: Vec<String> = days
-            .iter()
-            .map(|d| shifted(d, &from, &e.start, all_day))
-            .collect();
+        let days: Vec<String> = days.iter().map(|d| shifted(d, &from, &e.start)).collect();
         c.execute(
             "UPDATE events SET exdates = ?2 WHERE id = ?1",
             params![id, serde_json::to_string(&days).expect("serializable")],
         )?;
-        shift_overrides(c, id, &from, &e.start, all_day)?;
+        shift_overrides(c, id, &from, &e.start)?;
     }
     // Its moved occurrences go where it goes.
     c.execute(
