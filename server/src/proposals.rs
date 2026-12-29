@@ -86,14 +86,16 @@ pub struct Proposed {
 }
 
 /// Whether a turn's calendar proposal is applied without asking: it is the
-/// turn's only one and changes a single event. With more than one event
+/// turn's only one and changes a single event or note. With more than one event
 /// changed in the turn, all of them wait for the user. Counted as the card
 /// shows them: a series deleted with its moved occurrences is more than one.
 pub fn applies_itself(proposed: &[Proposed]) -> bool {
     let mut events = proposed.iter().filter_map(|p| match &p.changes {
         Batch::Calendar(c) => Some(
-            c.len()
-                .max(p.view["changes"].as_array().map_or(0, Vec::len)),
+            // What's made alongside another, as a note with its event, is part of it.
+            c.len().max(p.view["changes"].as_array().map_or(0, |rows| {
+                rows.iter().filter(|r| r["linked"] != true).count()
+            })),
         ),
         Batch::Finance(_) => None,
     });

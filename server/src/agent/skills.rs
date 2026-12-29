@@ -41,6 +41,7 @@ pub struct Skill {
 const SOURCES: &[(&str, &str)] = &[
     ("finance.md", include_str!("skills/finance.md")),
     ("calendar.md", include_str!("skills/calendar.md")),
+    ("notes.md", include_str!("skills/notes.md")),
     ("web.md", include_str!("skills/web.md")),
 ];
 
@@ -245,6 +246,17 @@ mod tests {
         let names: std::collections::BTreeSet<_> = catalog().iter().map(|s| s.name).collect();
         assert_eq!(names.len(), catalog().len());
         assert!(catalog().iter().all(|s| !s.instructions.is_empty()));
+    }
+
+    /// A tool is loaded by the first skill naming it, so none names one another does.
+    #[test]
+    fn no_tool_is_in_two_skills() {
+        let mut seen = std::collections::HashSet::new();
+        for t in catalog().iter().flat_map(|s| &s.tools) {
+            assert!(seen.insert(*t), "{t} is in two skills");
+        }
+        let notes = catalog().iter().find(|s| s.name == "notes").unwrap();
+        assert_eq!(notes.tools, ["notes_query", "propose_note_changes"]);
     }
 
     #[test]

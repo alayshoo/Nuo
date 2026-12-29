@@ -93,6 +93,8 @@ pub const MIGRATIONS: &[&str] = &[
         WHERE recurrence_of IS NOT NULL",
     // The app's own name for a calendar it made, so one asked for twice is made once (see `create_calendar_once`).
     "ALTER TABLE calendars ADD COLUMN key TEXT",
+    // The user's notes, here so they can be linked to events (see `notepad`).
+    crate::notepad::SCHEMA,
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -272,7 +274,8 @@ pub struct EventInput {
     pub tint: Option<String>,
     #[serde(default)]
     pub place: Option<String>,
-    #[serde(default)]
+    /// The event's description; Nuo's tools call it that, beside the user's notes.
+    #[serde(default, alias = "description")]
     pub notes: Option<String>,
     #[serde(default)]
     pub reminders: Vec<i64>,
@@ -318,6 +321,7 @@ pub struct EventPatch {
     pub place: Option<Option<String>>,
     #[serde(
         default,
+        alias = "description",
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
