@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ic_mic in ink, in the middle of an adaptive icon: the Dictate shortcut. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="1.9"
+        android:scaleY="1.9"
+        android:translateX="31.2"
+        android:translateY="31.2">
+        <path
+            android:strokeColor="#FF03363D"
+            android:strokeWidth="2.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M12,3.5A3,3 0,0 1,15 6.5V11.5A3,3 0,0 1,9 11.5V6.5A3,3 0,0 1,12 3.5ZM5.75,11.25A6.25,6.25 0,0 0,18.25 11.25M12,17.5V20.5" />
+    </group>
+</vector>

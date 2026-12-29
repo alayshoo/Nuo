@@ -117,6 +117,62 @@ pub struct TurnContext {
     pub charts: u32,
     /// Questions were asked with `ask_user` during this turn: once is enough.
     pub asked: bool,
+    /// Set while the turn runs once a message from the user waits for it:
+    /// it then ends after the round it is on. None: nothing can cut it short.
+    pub make_way: Option<Arc<MakeWay>>,
+}
+
+/// Lets a message from the user end the turn that is running. Asked for a
+/// short while at a time: a phone that went away with the message stops
+/// asking, and the turn goes on rather than ending for nothing.
+#[derive(Debug)]
+pub struct MakeWay {
+    /// Names the turn, so a request that arrives late doesn't end the next one.
+    pub turn: i64,
+    until: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl MakeWay {
+    /// The phone asks again every few seconds while the message waits.
+    pub const LASTS: std::time::Duration = std::time::Duration::from_secs(15);
+
+    pub fn new(turn: i64) -> Self {
+        Self {
+            turn,
+            until: Default::default(),
+        }
+    }
+
+    pub fn ask(&self, now: std::time::Instant) {
+        *self.until.lock().unwrap() = Some(now + Self::LASTS);
+    }
+
+    pub fn take_back(&self) {
+        *self.until.lock().unwrap() = None;
+    }
+
+    pub fn asked(&self, now: std::time::Instant) -> bool {
+        self.until.lock().unwrap().is_some_and(|t| now < t)
+    }
+}
+
+#[cfg(test)]
+mod make_way_tests {
+    use super::MakeWay;
+
+    #[test]
+    fn it_runs_out_unless_asked_again() {
+        let now = std::time::Instant::now();
+        let w = MakeWay::new(1);
+        assert!(!w.asked(now));
+        w.ask(now);
+        assert!(w.asked(now + MakeWay::LASTS / 2));
+        assert!(!w.asked(now + MakeWay::LASTS));
+        w.ask(now + MakeWay::LASTS);
+        assert!(w.asked(now + MakeWay::LASTS));
+        w.take_back();
+        assert!(!w.asked(now + MakeWay::LASTS));
+    }
 }
 
 impl From<Workspace> for TurnContext {

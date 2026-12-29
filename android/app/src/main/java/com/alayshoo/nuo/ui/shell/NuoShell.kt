@@ -172,8 +172,11 @@ fun NuoShell(
     /** The conversation a tapped notification came from, until it's open. */
     openConversation: Long? = null,
     onConversationShown: () -> Unit = {},
+    /** The Dictate shortcut was used: the main chat opens, listening. */
+    dictate: Boolean = false,
+    onDictateShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, dictate, onDictateShown) }
 }
 
 @Composable
@@ -193,6 +196,8 @@ private fun Shell(
     onRequestShown: () -> Unit,
     openConversation: Long?,
     onConversationShown: () -> Unit,
+    dictate: Boolean,
+    onDictateShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -443,6 +448,23 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
+    // From the Dictate shortcut: once unlocked, the main chat with nothing over it, listening.
+    var dictating by remember { mutableStateOf(false) }
+    val dictateNow = dictate && ready
+    androidx.compose.runtime.LaunchedEffect(dictateNow) {
+        if (!dictateNow) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false; linking = null
+        if (menuOpen) setMenu(false)
+        if (sideOpen) setSide(false)
+        if (reviewing != null) setReview(null)
+        focus.clearFocus()
+        current = Destination.Nuo
+        session.chats.openMain()
+        // Open already, but its last fetch failed: tried again.
+        if (session.chats.sync == com.alayshoo.nuo.server.LedgerSync.Failed) session.chats.resync()
+        dictating = true
+        onDictateShown()
+    }
     PredictiveBackHandler(enabled = sideOpen && taskShown == null) { progress ->
         try {
             progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }
@@ -583,11 +605,12 @@ private fun Shell(
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
                         // Whether the server has checks: asked until it answers, then once a minute
-                        // the list, so a check that writes while the app is open shows up.
+                        // the list, so a check that writes while the app is open shows up, and what
+                        // waits for the server goes once it is back.
                         androidx.compose.runtime.LaunchedEffect(Unit) {
                             while (true) {
                                 if (session.chats.checksSupported == null) session.chats.refreshChecks()
-                                else if (session.chats.checksSupported == true && session.chats.mainId != null) {
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null || session.chats.queue.isNotEmpty()) {
                                     session.chats.refreshList()
                                     // The checks too while they're shown: one that ran has moved on or gone.
                                     if (sideOpen) { session.chats.refreshChecks(); session.chats.refreshTasks() }
@@ -602,6 +625,7 @@ private fun Shell(
                             // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
                             dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
                             voiceInput = voiceInput,
+                            dictate = dictating, onDictated = { dictating = false },
                             // Shown once the server turns out to have checks.
                             onChecks = if (session.chats.checksSupported == true) ({ setSide(true) }) else null,
                             onTask = { id -> if (session.chats.checksSupported == true) { taskShown = id; setSide(true) } },

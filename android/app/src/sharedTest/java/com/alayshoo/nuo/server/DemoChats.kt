@@ -772,7 +772,7 @@ class DemoChats(
             summaryHold?.await()
             conversation(conversationId)
         }
-        onEvent(TurnEvent.Round(1))
+        onEvent(TurnEvent.Round(1, turn = 1))
         if (attachments.isNotEmpty()) {
             // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
             attachments.forEachIndexed { i, a ->
@@ -792,7 +792,7 @@ class DemoChats(
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
-        onEvent(TurnEvent.Round(2))
+        onEvent(TurnEvent.Round(2, turn = 1))
         writing?.let { pieces -> for (piece in pieces) { written += piece; onEvent(TurnEvent.Text(2, piece)) } }
             ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
         return chat(conversationId, message, attachments, dictated)
@@ -809,14 +809,20 @@ class DemoChats(
         return heard
     }
 
+    /** Another message waits: the answer being worked on ends early, once [hold] lets it. */
+    private var cut = false
+    override suspend fun makeWay(id: Long, turn: Long) { cut = true }
+    override suspend fun keepGoing(id: Long, turn: Long) { cut = false }
+
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
+        val stopped = cut.also { cut = false }
         val id = conversationId ?: (summaries.filter { it.id != MAIN_ID }.maxOf { it.id } + 1)
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
-            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" },
-            Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" }.takeUnless { stopped },
+            if (stopped) Stop.Interrupted else Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
             uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
             dictated = dictated,
         )

@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::{
-    agent::Turn,
+    agent::{StopReason, Turn},
     gateway::{Message, ToolCall},
     notes::Known,
     python::File,
@@ -90,6 +90,9 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE INDEX turns_conversation ON turns(conversation_id, id, cost_usd)",
     // A turn's single calendar change is applied without approval.
     crate::proposals::AUTO_MIGRATION,
+    // A turn that ended early for the user's next message. Its `stop` is
+    // stored as `done`: that column's CHECK is from before there were any.
+    "ALTER TABLE turns ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0",
 ];
 
 const CONVERSATIONS: &str = "
@@ -487,6 +490,24 @@ pub fn history_from(
     .collect()
 }
 
+/// Told to the model before the message its last turn ended early for.
+pub const INTERRUPTED: &str = "[This message came while you were still working on the one before it. What you had done so far is above. Read this first, then carry on with that work as well, unless this message changes or replaces it.]";
+
+/// Whether the last turn that answered the user ended early for their next
+/// message. A check or a report may have come between.
+pub fn interrupted(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT interrupted FROM turns
+             WHERE conversation_id = ?1 AND check_id IS NULL AND wake IS NULL
+             ORDER BY id DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Told to the model before a dictated message.
 pub const DICTATED: &str =
     "[Dictated: spoken and transcribed, so a word may be misheard. Read it for what was meant.]";
@@ -758,15 +779,21 @@ pub fn save_turn(
         "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NULL",
         params![conversation_id, frozen.system_prompt],
     )?;
-    let stop = serde_json::to_value(turn.stop)
+    let interrupted = turn.stop == StopReason::Interrupted;
+    let stop = if interrupted {
+        StopReason::Done
+    } else {
+        turn.stop
+    };
+    let stop = serde_json::to_value(stop)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
     tx.execute(
         "INSERT INTO turns (conversation_id, model, stop, started_at, finished_at, model_calls,
                             prompt_tokens, completion_tokens, cost_usd, trace,
-                            cached_tokens, cache_write_tokens)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            cached_tokens, cache_write_tokens, interrupted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             conversation_id,
             model,
@@ -780,6 +807,7 @@ pub fn save_turn(
             serde_json::to_string(&turn.trace).unwrap_or_else(|_| "[]".into()),
             turn.usage.cached_tokens as i64,
             turn.usage.cache_write_tokens as i64,
+            interrupted,
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
@@ -1098,7 +1126,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let turns = conn
         .prepare(
-            "SELECT id, model, stop, started_at, finished_at, model_calls, prompt_tokens,
+            "SELECT id, model, CASE interrupted WHEN 1 THEN 'interrupted' ELSE stop END, started_at, finished_at, model_calls, prompt_tokens,
                     completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id,
                     wake, wake_text
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
@@ -1208,7 +1236,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        agent::{StopReason, TraceStep, TurnUsage},
+        agent::{TraceStep, TurnUsage},
         gateway::{FunctionCall, ToolCall},
     };
 

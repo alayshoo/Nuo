@@ -300,6 +300,8 @@ class OfflineCalendarTest {
             start()
             assertTrue(store.unsaved!!.contains("Dentist, Ana"))
             on { store.clearUnsaved() }
+            // Kept in the background: closed before that, it would rightly be told again.
+            repeat(500) { if (files.changes?.contains("Dentist, Ana") == true) delay(10) }
             start()
             assertNull(store.unsaved)
         }

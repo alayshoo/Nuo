@@ -51,6 +51,23 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** The conversation a tapped notification came from, until the app is unlocked and has opened it. */
     var openConversation by mutableStateOf<Long?>(null)
 
+    /** The Dictate shortcut was used, and the app isn't unlocked yet to answer it. */
+    var dictate by mutableStateOf(false)
+        private set
+    private var dictateAskedAt = 0L
+
+    fun askDictate() {
+        dictateAskedAt = android.os.SystemClock.elapsedRealtime()
+        dictate = true
+    }
+
+    fun dictateShown() { dictate = false }
+
+    /** Asked for a while ago and never unlocked: opened again for something else, Nuo mustn't start recording. */
+    fun dropOldDictate() {
+        if (android.os.SystemClock.elapsedRealtime() - dictateAskedAt > 60_000) dictate = false
+    }
+
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
@@ -161,6 +178,7 @@ class MainActivity : FragmentActivity() {
         if (!again) {
             (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
             conversationOf(intent)?.let { model.openConversation = it }
+            if (DictateActivity.asked(intent)) model.askDictate()
         }
 
         setContent {
@@ -169,6 +187,7 @@ class MainActivity : FragmentActivity() {
                     NuoShell(
                         session, request = model.request, onRequestShown = { model.request = null },
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
+                        dictate = model.dictate, onDictateShown = { model.dictateShown() },
                     )
                 }
             }
@@ -179,6 +198,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
         conversationOf(intent)?.let { model.openConversation = it }
+        if (DictateActivity.asked(intent)) model.askDictate()
     }
 
     /** A tapped notification's conversation: its push's data, which Android puts in the intent's extras. */
@@ -191,6 +211,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        model.dropOldDictate()
         model.relock.back()
     }
 
