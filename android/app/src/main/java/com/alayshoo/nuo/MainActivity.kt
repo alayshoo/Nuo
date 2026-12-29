@@ -51,13 +51,16 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** The conversation a tapped notification came from, until the app is unlocked and has opened it. */
     var openConversation by mutableStateOf<Long?>(null)
 
+    /** A note the notes widget asked for (see NoteRequest), until the app is unlocked and has opened it. */
+    var openNote by mutableStateOf<Long?>(null)
+
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
         notesCopyFile = PrivateSealedFile(app, "notes-copy.sealed"), notesChangesFile = PrivateSealedFile(app, "notes-changes.sealed"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
         healthKept = { key -> com.alayshoo.nuo.health.SealedHealthStore(app, key) },
-        shared = WidgetCalendar.orNull(app), scope = viewModelScope,
+        shared = WidgetCalendar.orNull(app), sharedNotes = com.alayshoo.nuo.widget.WidgetNotesShared.orNull(app), scope = viewModelScope,
         clearHandedOver = { SharedFiles.clear(app) },
         pushToken = { com.alayshoo.nuo.push.Push.token() },
     ).apply {
@@ -89,6 +92,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     init {
         runCatching { connectivity.registerDefaultNetworkCallback(network) }
         CalendarWidget.placed = fillWidget
+        com.alayshoo.nuo.widget.NotesWidget.placed = fillWidget
         com.alayshoo.nuo.push.Push.ensureChannels(app)
         // Any left by a restart of the phone, which forgets alarms.
         viewModelScope.launch(Dispatchers.IO) { SharedFiles.sweep(app) }
@@ -97,6 +101,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     override fun onCleared() {
         runCatching { connectivity.unregisterNetworkCallback(network) }
         if (CalendarWidget.placed === fillWidget) CalendarWidget.placed = null
+        if (com.alayshoo.nuo.widget.NotesWidget.placed === fillWidget) com.alayshoo.nuo.widget.NotesWidget.placed = null
         // The background timer goes with this: nothing else would wipe the master key.
         session.lockApp()
     }
@@ -162,6 +167,7 @@ class MainActivity : FragmentActivity() {
         if (!again) {
             (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
             conversationOf(intent)?.let { model.openConversation = it }
+            com.alayshoo.nuo.widget.NoteRequest.of(intent)?.let { model.openNote = it }
         }
 
         setContent {
@@ -170,6 +176,7 @@ class MainActivity : FragmentActivity() {
                     NuoShell(
                         session, request = model.request, onRequestShown = { model.request = null },
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
+                        openNote = model.openNote, onNoteShown = { model.openNote = null },
                     )
                 }
             }
@@ -180,6 +187,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
         conversationOf(intent)?.let { model.openConversation = it }
+        com.alayshoo.nuo.widget.NoteRequest.of(intent)?.let { model.openNote = it }
     }
 
     /** A tapped notification's conversation: its push's data, which Android puts in the intent's extras. */

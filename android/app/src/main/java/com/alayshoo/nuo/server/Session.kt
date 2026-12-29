@@ -975,6 +975,7 @@ class Session(
      */
     fun republish() {
         if (demoMode) return
+        notes.republish()
         val key = masterKey?.copyOf() ?: return
         val gen = generation
         // Read in turn with the writes, so an older calendar can't replace a newer one.

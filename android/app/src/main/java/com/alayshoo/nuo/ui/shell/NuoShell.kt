@@ -172,8 +172,11 @@ fun NuoShell(
     /** The conversation a tapped notification came from, until it's open. */
     openConversation: Long? = null,
     onConversationShown: () -> Unit = {},
+    /** What a tap on the notes widget asked for (see NoteRequest), until it's open. */
+    openNote: Long? = null,
+    onNoteShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown) }
 }
 
 @Composable
@@ -193,6 +196,8 @@ private fun Shell(
     onRequestShown: () -> Unit,
     openConversation: Long?,
     onConversationShown: () -> Unit,
+    openNote: Long?,
+    onNoteShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -395,6 +400,23 @@ private fun Shell(
         current = Destination.Nuo
         session.chats.open(tapped)
         onConversationShown()
+    }
+
+    // From the notes widget: the Notes tab, on the note tapped or a new one.
+    val tappedNote = openNote.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(tappedNote) {
+        if (tappedNote == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        linking = null
+        notesView = com.alayshoo.nuo.ui.notes.NotesView.All
+        current = Destination.Notes
+        noteToOpen = when (tappedNote) {
+            com.alayshoo.nuo.widget.NoteRequest.Tab -> null
+            com.alayshoo.nuo.widget.NoteRequest.New -> com.alayshoo.nuo.ui.notes.NewNoteRequest
+            else -> notesStore.shownId(tappedNote)
+        }
+        onNoteShown()
     }
 
     fun setReview(id: Long?, velocity: Float = 0f) {
