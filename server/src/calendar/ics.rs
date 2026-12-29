@@ -77,6 +77,28 @@ impl Line<'_> {
     }
 }
 
+/// A file's bytes as text. Lines are folded by bytes, so a fold can be inside a letter:
+/// those are joined here, before what's left of the letter is lost.
+pub fn decode(bytes: &[u8]) -> String {
+    let mut whole = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let fold = match &bytes[i..] {
+            [b'\r', b'\n', b' ' | b'\t', ..] => 3,
+            [b'\n', b' ' | b'\t', ..] => 2,
+            _ => 0,
+        };
+        // The next byte goes on with a letter.
+        if fold > 0 && bytes.get(i + fold).is_some_and(|b| b & 0xC0 == 0x80) {
+            i += fold;
+            continue;
+        }
+        whole.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&whole).into_owned()
+}
+
 /// Lines joined back where they were folded.
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -915,6 +937,21 @@ mod tests {
         ] {
             assert!(rule(start, same).is_some(), "{same}");
         }
+    }
+
+    #[test]
+    fn a_line_folded_inside_a_letter_is_read_whole() {
+        // Lines are folded by bytes, so some servers cut one through an accented letter.
+        let mut file = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261215T090000\r\nSUMMARY:Reuni~o em Set~bal\r\nEND:VEVENT\r\n").into_bytes();
+        for (letter, fold) in [("ã", &b"\r\n "[..]), ("ú", b"\n\t")] {
+            let at = file.iter().position(|b| *b == b'~').unwrap();
+            let l = letter.as_bytes();
+            file.splice(at..=at, [&l[..1], fold, &l[1..]].concat());
+        }
+        let p = parse(&decode(&file), LISBON).unwrap();
+        assert_eq!(p.items[0].title, "Reunião em Setúbal");
+        // Any other fold is left to `unfold`, and bytes that aren't text are marked.
+        assert_eq!(decode(b"a\r\n b\xff"), "a\r\n b\u{fffd}");
     }
 
     #[test]

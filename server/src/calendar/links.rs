@@ -563,7 +563,7 @@ impl Links {
                 return Err("the calendar is over 10 MB".into());
             }
         }
-        Ok(Some((String::from_utf8_lossy(&body).into_owned(), etag)))
+        Ok(Some((ics::decode(&body), etag)))
     }
 }
 
