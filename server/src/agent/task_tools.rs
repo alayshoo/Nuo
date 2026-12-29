@@ -537,8 +537,7 @@ mod tests {
             (json!({"include_closed": true}), true),
             (json!({"include_closed": "true"}), true),
         ] {
-            let a: ListArgs = parse_args(args.clone())
-                .unwrap_or_else(|e| panic!("{args}: {e}"));
+            let a: ListArgs = parse_args(args.clone()).unwrap_or_else(|e| panic!("{args}: {e}"));
             assert_eq!(a.include_closed, want, "{args}");
         }
     }

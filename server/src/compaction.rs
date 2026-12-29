@@ -627,7 +627,7 @@ fn proposals_section(proposals: &[crate::proposals::Proposal]) -> String {
             out.push_str(&format!(
                 "\n- \"{}\": {}",
                 p.summary,
-                crate::proposals::meaning(&p.status, p.auto)
+                crate::proposals::standing(p)
             ));
         }
     }
@@ -1231,7 +1231,10 @@ mod tests {
             ),
         );
         let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
-        assert!(!plan.transcript.contains("Tidy up"), "the last turn is kept");
+        assert!(
+            !plan.transcript.contains("Tidy up"),
+            "the last turn is kept"
+        );
         let cx = cx(&[], 10_000);
         assert!(finish(&c, &plan, &summary("## What the user wants\nNone."), &cx).unwrap());
         let first = history(&c, id).unwrap()[0].content.clone().unwrap();
