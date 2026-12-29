@@ -564,15 +564,19 @@ enum Kept<'a> {
     Skill(&'a UserSkill),
 }
 
-/// The last message in which the model read or wrote each memory, or
-/// loaded or wrote each skill.
+/// The last message in which the model read or wrote each memory's text, or
+/// loaded or wrote each skill's instructions. A write of only the other
+/// fields doesn't repeat the text, so it doesn't count.
 fn uses(conn: &Connection, id: i64) -> rusqlite::Result<HashMap<Use, i64>> {
     let mut out = HashMap::new();
     for (message_id, m) in crate::chat::history_from(conn, id, 0)? {
         for c in m.tool_calls.iter().flatten() {
             let args: serde_json::Value =
                 serde_json::from_str(&c.function.arguments).unwrap_or_default();
+            let wrote = |field: &str| args[field].as_str().is_some_and(|t| !t.trim().is_empty());
             let u = match c.function.name.as_str() {
+                "write_memory" if !wrote("text") => None,
+                "write_skill" if !wrote("instructions") => None,
                 "read_memory" | "write_memory" => args["id"]
                     .as_i64()
                     .or_else(|| args["id"].as_str().and_then(|s| s.trim().parse().ok()))
