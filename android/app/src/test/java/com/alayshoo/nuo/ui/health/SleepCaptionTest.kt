@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.ui.health
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.health.DayValue
@@ -45,6 +47,7 @@ class SleepCaptionTest {
     fun andOnItsPage() {
         compose.setContent { NuoTheme { HealthDetail(widget, slept(today.minusDays(6)), HealthPeriod.Week, onBack = {}) } }
         compose.onNodeWithText("Last night").assertDoesNotExist()
-        compose.onNodeWithText("3 Dec").assertExists()
+        // Under the figure, and in the list of days.
+        compose.onAllNodesWithText("3 Dec").assertCountEquals(2)
     }
 }
