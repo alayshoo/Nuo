@@ -4758,6 +4758,81 @@ async fn a_calendar_change_that_failed_or_was_taken_back_is_not_told_as_done() {
     );
 }
 
+#[tokio::test]
+async fn notes_are_made_once_changed_by_field_and_linked_to_events() {
+    let h = harness(true);
+    h.unlock().await;
+    let (_, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Personal", "tint": "pink"})),
+        )
+        .await;
+    let (_, trip) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(
+                json!({"calendar": cal["id"], "title": "Porto", "all_day": true,
+                        "start": "2026-12-30", "end": "2026-12-31"}),
+            ),
+        )
+        .await;
+    let body = json!({"title": "Porto", "items": [{"text": "Passport", "done": false}],
+                      "tint": "sky", "events": [trip["id"]]});
+    let (status, made) = h
+        .authed("POST", "/v1/notes?key=note-abc-123", Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    // Sent again, as when the answer got lost: the same note.
+    let (_, again) = h
+        .authed("POST", "/v1/notes?key=note-abc-123", Some(body))
+        .await;
+    assert_eq!(made["id"], again["id"]);
+    let id = made["id"].as_i64().unwrap();
+    let (status, changed) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/notes/{id}"),
+            Some(json!({"pinned": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["tint"], "sky");
+    assert_eq!(changed["events"], json!([trip["id"]]));
+    let (status, bad) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/notes/{id}"),
+            Some(json!({"tint": "neon"})),
+        )
+        .await;
+    assert_eq!(
+        (status, bad["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_note"))
+    );
+    // The event deleted, the link goes with it.
+    let (status, _) = h
+        .authed(
+            "DELETE",
+            &format!("/v1/calendar/events/{}", trip["id"]),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    assert_eq!(all["notes"][0]["events"], json!([]));
+    assert_eq!(all["notes"][0]["pinned"], true);
+    let (status, _) = h.authed("DELETE", &format!("/v1/notes/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, gone) = h.authed("DELETE", &format!("/v1/notes/{id}"), None).await;
+    assert_eq!(
+        (status, gone["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("note_not_found"))
+    );
+}
+
 /// Stands in for the phone, which has another message while Nuo works.
 struct AnotherMessage(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<i64>>>);
 

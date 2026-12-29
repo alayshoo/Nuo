@@ -16,6 +16,7 @@ pub mod hardening;
 pub mod health;
 pub mod keys;
 pub mod memory;
+pub mod notepad;
 pub mod notes;
 pub mod notifications;
 pub mod proposals;

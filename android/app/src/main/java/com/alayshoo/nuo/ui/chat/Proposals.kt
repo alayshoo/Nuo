@@ -116,14 +116,24 @@ private fun Proposal.Status.chipWords(): String = when (this) {
     Proposal.Status.Reverted -> "Changes undone"
 }
 
-/** "Event added", "Task updated": what a single calendar change did; null for any other proposal, or one not in place. */
+/** Only notes change, but for what's made alongside them. */
+internal fun Proposal.notesOnly() = domain == "calendar" && view.changes.filter { !it.linked }.let { c -> c.isNotEmpty() && c.all { it.entity == "note" } }
+
+/** "Event added", "Task updated", "Note added, with a task": what a single calendar change did; null for any other proposal, or one not in place. */
 internal fun Proposal.calendarWords(): String? {
-    val change = view.changes.singleOrNull()?.takeIf { domain == "calendar" && status == Proposal.Status.Applied } ?: return null
-    val what = if (change.row.text("kind") == "task") "Task" else "Event"
+    if (domain != "calendar" || status != Proposal.Status.Applied) return null
+    val change = view.changes.filter { !it.linked }.singleOrNull() ?: return null
+    fun kind(c: ProposedChange) = when {
+        c.entity == "note" -> "note"
+        c.row.text("kind") == "task" -> "task"
+        else -> "event"
+    }
+    val what = kind(change).replaceFirstChar { it.uppercase() }
+    val with = view.changes.firstOrNull { it.linked }?.let { ", with a ${kind(it)}" }.orEmpty()
     return when (change.op) {
-        ProposedChange.Op.Create -> "$what added"
+        ProposedChange.Op.Create -> "$what added$with"
         ProposedChange.Op.Update -> "$what updated"
-        ProposedChange.Op.Delete -> "$what removed"
+        ProposedChange.Op.Delete -> if (change.entity == "note") "Note moved to the bin" else "$what removed"
     }
 }
 
@@ -153,7 +163,7 @@ internal fun ProposalCard(p: Proposal, onReview: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
-                Icon(painterResource(if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), if (p.domain == "calendar") "Calendar changes" else "Finance changes", tint = colors.onPrimary, modifier = Modifier.size(20.dp))
+                Icon(painterResource(if (p.notesOnly()) R.drawable.ic_tab_notes else if (p.domain == "calendar") R.drawable.ic_tab_calendar else R.drawable.ic_records), if (p.notesOnly()) "Note changes" else if (p.domain == "calendar") "Calendar changes" else "Finance changes", tint = colors.onPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(14.dp))
             Text(p.summary, style = CardTitle, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -203,7 +213,7 @@ private fun OpCount(op: ProposedChange.Op, n: Int, word: String) {
 internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val calendar = p.calendarWords()
-    val icon = if (calendar != null) R.drawable.ic_tab_calendar else when (p.status) {
+    val icon = if (calendar != null) (if (p.notesOnly()) R.drawable.ic_tab_notes else R.drawable.ic_tab_calendar) else when (p.status) {
         Proposal.Status.Applied, Proposal.Status.Applying -> R.drawable.ic_check
         Proposal.Status.Reverted -> R.drawable.ic_revert
         else -> R.drawable.ic_minus
@@ -332,7 +342,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
 }
 
 private const val GroupCap = 8
-private val EntityOrder = listOf("event", "transaction", "snapshot", "product", "institution", "asset_class", "category", "goal", "goal_source")
+private val EntityOrder = listOf("event", "note", "transaction", "snapshot", "product", "institution", "asset_class", "category", "goal", "goal_source")
 
 private fun opWord(op: ProposedChange.Op) = when (op) {
     ProposedChange.Op.Create -> "new"
@@ -343,6 +353,7 @@ private fun opWord(op: ProposedChange.Op) = when (op) {
 private fun entityTitle(entity: String, n: Int): String = when (entity) {
     "transaction" -> if (n == 1) "Transaction" else "Transactions"
     "event" -> if (n == 1) "Event" else "Events"
+    "note" -> if (n == 1) "Note" else "Notes"
     "snapshot" -> if (n == 1) "Balance" else "Balances"
     "product" -> if (n == 1) "Account" else "Accounts"
     "institution" -> if (n == 1) "Institution" else "Institutions"
@@ -603,6 +614,7 @@ private fun NoteField(note: String, onNote: (String) -> Unit) {
 private fun title(entity: String, r: Map<String, kotlinx.serialization.json.JsonElement>): String = when (entity) {
     "transaction" -> r.text("description") ?: "Transaction"
     "event" -> r.text("title") ?: "Event"
+    "note" -> r.text("title") ?: r.text("text")?.lineSequence()?.firstOrNull()?.take(60) ?: r.text("list")?.lineSequence()?.firstOrNull()?.removePrefix("✓ ")?.let { "List: $it" } ?: "Note"
     "snapshot" -> r.text("product")?.let { "$it balance" } ?: "Balance"
     "goal_source" -> r.text("product")?.let { p -> r.text("goal")?.let { "$p towards $it" } ?: p } ?: "Money for a goal"
     else -> r.text("name") ?: r.text("full_name") ?: entityTitle(entity, 1)
@@ -612,6 +624,14 @@ private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.J
     *when (entity) {
         "transaction" -> arrayOf(path(r.text("parent_category"), r.text("category")) ?: r.text("kind")?.let(::plainWord), r.text("product"), r.text("date")?.let(::day))
         "event" -> arrayOf(r.text("calendar"), eventWhen(r), r.text("place"), r.text("repeat")?.replaceFirstChar { it.uppercase() }, r.text("colour")?.let(::plainWord))
+        "note" -> arrayOf(
+            r.text("list")?.lines()?.let { l -> l.count { !it.startsWith("✓ ") }.let { open -> if (open == l.size) "${l.size} to do" else "$open to do, ${l.size - open} done" } }
+                ?: r.text("text")?.takeIf { r.text("title") != null }?.lineSequence()?.firstOrNull()?.take(60),
+            r.text("where")?.takeIf { it != "Notes" },
+            if (truthy(r.text("pinned"))) "Pinned" else null,
+            r.text("colour")?.let(::plainWord),
+            r.text("linked")?.let { "Linked to $it" },
+        )
         "snapshot" -> arrayOf(r.text("institution"), r.text("date")?.let(::day), r.text("quantity")?.let { "$it units" })
         "product" -> arrayOf(r.text("institution"), r.text("asset_class"), r.text("identifier"), if (truthy(r.text("is_liability"))) "Liability" else null)
         "institution" -> arrayOf(r.text("type")?.let(::plainWord), r.text("notes"))
@@ -637,6 +657,15 @@ private fun edits(c: ProposedChange): List<Triple<String, String, String>> {
     val a = c.after.orEmpty()
     val fields = c.changed.ifEmpty { a.keys.filter { b[it] != a[it] } }
     if (c.entity == "event") return eventEdits(fields, b, a)
+    if (c.entity == "note") return fields.map { f ->
+        fun v(r: Map<String, kotlinx.serialization.json.JsonElement>) = when (f) {
+            "pinned" -> if (truthy(r.text(f))) "Pinned" else "Not pinned"
+            "colour" -> r.text(f)?.let(::plainWord) ?: "None"
+            "list" -> r.text(f)?.replace("\n", ", ") ?: "None"
+            else -> r.text(f) ?: "None"
+        }
+        Triple(when (f) { "linked" -> "Linked to"; "where" -> "Where"; else -> fieldName(f) }, v(b), v(a))
+    }
     return buildList {
         if ("category" in fields || "parent_category" in fields) {
             add(Triple("Category", path(b.text("parent_category"), b.text("category")) ?: "None", path(a.text("parent_category"), a.text("category")) ?: "None"))

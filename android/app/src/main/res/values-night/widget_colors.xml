@@ -8,4 +8,5 @@
     <color name="widget_on_free">#DAD7D3</color>
     <color name="widget_accent">#C4E2E6</color>
     <color name="widget_on_accent">#161615</color>
+    <color name="widget_note_plain">#2C2F31</color>
 </resources>

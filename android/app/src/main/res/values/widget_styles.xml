@@ -26,6 +26,17 @@
         <item name="android:textColor">#D1141414</item>
         <item name="android:textSize">12sp</item>
     </style>
+    <!-- On a note's card, coloured when drawn: the app's own colours, by day or by night. -->
+    <style name="Widget.NoteTitle" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_title</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">600</item>
+    </style>
+    <style name="Widget.NoteBody" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_title</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:lineSpacingMultiplier">1.1</item>
+    </style>
     <style name="Widget.DayName" parent="@android:style/TextAppearance.DeviceDefault">
         <item name="android:textColor">@color/widget_quiet</item>
         <item name="android:textSize">12sp</item>

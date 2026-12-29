@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An empty tick box, for a list line still to do. Coloured when drawn. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.6"
+        android:pathData="M4.5,1.8H11.5A2.7,2.7 0,0 1,14.2 4.5V11.5A2.7,2.7 0,0 1,11.5 14.2H4.5A2.7,2.7 0,0 1,1.8 11.5V4.5A2.7,2.7 0,0 1,4.5 1.8Z" />
+</vector>
