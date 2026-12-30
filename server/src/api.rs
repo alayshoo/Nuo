@@ -88,7 +88,41 @@ pub struct AppState {
     pub background: Arc<crate::tasks::Background>,
     /// Threads running at once.
     threads: Arc<tokio::sync::Semaphore>,
+    /// What's under way, for a restart to wait for (see [`AppState::hold_quiet`]).
+    work: Arc<Work>,
 }
+
+/// Turns under way, and when a device last asked for something.
+#[derive(Default)]
+struct Work {
+    turns: std::sync::atomic::AtomicUsize,
+    asked: Mutex<Option<std::time::Instant>>,
+}
+
+/// A turn, counted in [`Work`] while this lives.
+struct Turning(Arc<Work>);
+
+impl Turning {
+    fn new(state: &AppState) -> Self {
+        state
+            .work
+            .turns
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(state.work.clone())
+    }
+}
+
+impl Drop for Turning {
+    fn drop(&mut self) {
+        self.0
+            .turns
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How long no device has to have asked for anything before the server
+/// moves to a newer version: it's away for a few seconds.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The agent of the moment. Built at unlock and after every settings
 /// change, dropped at lock, so the API key is in memory only while the
@@ -125,6 +159,53 @@ impl AppState {
             push: Arc::default(),
             background: Arc::default(),
             threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
+            work: Arc::default(),
+        }
+    }
+
+    /// If nothing is going on, a hold that keeps it so: no turn starts, and
+    /// nothing is unlocked, locked or set, while it's kept.
+    pub async fn hold_quiet(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let hold = self.agents.changing.lock().await;
+        let quiet = self.work.turns.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && self.chat_compacting.lock().unwrap().is_empty()
+            && self
+                .work
+                .asked
+                .lock()
+                .unwrap()
+                .is_none_or(|t| t.elapsed() >= QUIET);
+        quiet.then_some(hold)
+    }
+
+    /// Open the vaults that were open in the version before this one, and
+    /// go on as after an unlock (see `restart`).
+    pub async fn resume(&self, keys: crate::restart::Keys) {
+        if keys.is_empty() {
+            return;
+        }
+        let _one = self.agents.changing.lock().await;
+        let vaults = self.vaults.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (domain, key) in keys {
+                // Left locked: the phone opens it with the rest.
+                if let Err(e) = vaults.unlock(domain, &key, false) {
+                    tracing::warn!(domain = domain.as_str(), error = %e, "not open after the update");
+                }
+            }
+        })
+        .await;
+        self.rebuild_agent().await;
+        self.wake_syncs();
+    }
+
+    /// The vaults are open: what waits for them can go on.
+    fn wake_syncs(&self) {
+        if let Some(fx) = &self.fx {
+            fx.wake();
+        }
+        if let Some(links) = &self.links {
+            links.wake();
         }
     }
 
@@ -358,6 +439,7 @@ fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
+    *state.work.asked.lock().unwrap() = Some(std::time::Instant::now());
     let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
     match state.auth.device(token) {
         Ok(Some(PairedDevice::RemovedComputer)) => Err(ApiError::ComputerRemoved),
@@ -388,6 +470,8 @@ async fn require_device(State(state): State<AppState>, req: Request, next: Next)
 
 #[derive(Serialize)]
 struct Status {
+    /// The server's own.
+    version: &'static str,
     /// False until the server is set up (from the app, `/v1/setup`).
     initialized: bool,
     vaults: Vec<VaultStatus>,
@@ -416,6 +500,7 @@ struct VaultStatus {
 
 async fn status(State(state): State<AppState>) -> Json<Status> {
     Json(Status {
+        version: env!("CARGO_PKG_VERSION"),
         initialized: state.vaults.is_initialized(),
         vaults: Domain::ALL
             .into_iter()
@@ -726,12 +811,7 @@ async fn unlock(
     // match what is open.
     state.rebuild_agent().await;
     unlocked?;
-    if let Some(fx) = &state.fx {
-        fx.wake();
-    }
-    if let Some(links) = &state.links {
-        links.wake();
-    }
+    state.wake_syncs();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1824,17 +1904,18 @@ async fn start_turn_for(
     // Waits out an unlock, lock or settings change in progress, so the
     // vaults' state and the agent are read together: a chat just after
     // unlocking finds the agent built, and one during a lock says locked.
-    let agent = {
+    let (agent, turning) = {
         let _settled = state.agents.changing.lock().await;
+        // Counted while that's held, so a restart sees it or it sees the restart.
+        let turning = Turning::new(&state);
         if Domain::ALL
             .into_iter()
             .any(|d| state.vaults.state(d) != VaultState::Unlocked)
         {
             return Err(ApiError::Vault(VaultError::Locked));
         }
-        state.agent()
-    }
-    .ok_or(ApiError::AgentUnavailable)?;
+        (state.agent().ok_or(ApiError::AgentUnavailable)?, turning)
+    };
     let message = body.message.trim().to_string();
     if (message.is_empty() && body.attachments.is_empty() && wake.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
@@ -1860,6 +1941,7 @@ async fn start_turn_for(
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
+        let _turning = turning;
         // Dropped in reverse: free before unmarked, so a message waiting on it goes.
         let _checking = checking;
         let busy = busy;

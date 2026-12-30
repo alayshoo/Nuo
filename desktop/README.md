@@ -19,6 +19,11 @@ attaches it to the run as `nuo-windows`. It installs for your user only, with
 no administrator, and a newer one installs over it. It isn't signed, so Windows
 asks before running it.
 
+Each time it starts, Nuo looks for a newer build on GitHub. If there is one, a
+card in the corner offers it: nothing is downloaded or installed until you press
+Update. It then closes, installs it and opens again. Every release counts, whichever
+app it was made for, as the computer's version is the build number.
+
 Then, on the phone: settings, Computers, and ask for a code. The computer has
 to reach the server, so it needs to be on the same tailnet.
 

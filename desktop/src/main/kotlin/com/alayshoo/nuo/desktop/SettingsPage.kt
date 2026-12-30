@@ -73,6 +73,7 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
         Card {
             Fact("Name", session.name)
             Fact("Server", session.address)
+            WindowsInstaller.build?.let { Fact("Nuo", "build $it") }
         }
         ConfirmPill(
             "Unpair this computer",

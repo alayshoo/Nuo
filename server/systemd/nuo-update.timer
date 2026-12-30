@@ -1,0 +1,10 @@
+[Unit]
+Description=Update nuo-server, at boot and twice a day
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=12h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,34 @@
+# Puts the newest release of nuo-server in place of the installed one (docs/05-home-server.md).
+# Only the file: the running server sees it and moves over by itself, at a quiet moment and
+# with its vaults still open. It runs as root, to write /usr/local/bin, and can reach little else;
+# a release is installed only if it's signed with Nuo's key.
+[Unit]
+Description=Update nuo-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=NUO_CONFIG=/etc/nuo/nuo.toml
+ExecStart=/usr/local/bin/nuo-server update
+TimeoutStartSec=15min
+
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin
+InaccessiblePaths=-/var/lib/nuo
+# Under WSL2: no Windows drives, and no way to start Windows programs (see nuo-holidays.service).
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl
+InaccessiblePaths=-/run/WSL -/init
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=1G

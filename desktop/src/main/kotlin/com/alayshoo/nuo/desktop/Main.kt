@@ -76,8 +76,13 @@ fun main(args: Array<String>) {
         val keys = remember { Shortcuts() }
         var shown by remember { mutableStateOf(true) }
         // What was just written is on the disk before the app is gone.
-        fun end() { if (shown) { shown = false; scope.launch { session.written(); exitApplication() } } }
+        fun end(then: () -> Unit = {}) { if (shown) { shown = false; scope.launch { session.written(); then(); exitApplication() } } }
         val quit = { keys.leaving { end() } }
+        val updates = remember {
+            DeskUpdates(WindowsInstaller.build.takeIf { onWindows && "--demo" !in args }, File(dir, "update"), scope) { msi ->
+                keys.leaving { end { WindowsInstaller.exe?.let { WindowsInstaller.start(msi, it) } } }
+            }.apply { look() }
+        }
         // When the user last did anything, for the idle lock.
         var active by remember { mutableStateOf(System.currentTimeMillis()) }
         remember {
@@ -143,7 +148,7 @@ fun main(args: Array<String>) {
                         drag = { frame?.drag() },
                     )
                 }
-                CompositionLocalProvider(LocalWindow provides controls) { DeskApp(session, keys) }
+                CompositionLocalProvider(LocalWindow provides controls) { DeskApp(session, keys, updates = updates) }
             }
         }
     }

@@ -25,6 +25,7 @@ master key ──HKDF-SHA256 ("nuo/vault/<domain>/v1")──► one SQLCipher ke
 - **Setup, from the phone:** the app asks for the passphrase (at least 12 characters; four or five random words recommended), picks a random salt and the Argon2id costs, and derives the master key itself. `POST /v1/setup` sends only the parameters and the key; the server checks the parameters against a floor (Argon2id, a salt of at least 16 bytes, at least 64 MiB and 3 passes), creates every vault, writes `kdf.json`, and pairs the phone. It answers only while the server has never been set up: between installing the server and setting it up from the app, any device on the tailnet could claim it, so set it up right after installing.
 - **Unlock:** `POST /v1/unlock` with the master key (the phone derives it from `/v1/kdf`; the route also takes the passphrase, but the app never sends it). Every vault opens at once.
 - The server keeps the keys **in RAM only**, never on disk or in logs. A reboot or `POST /v1/lock` drops them; routines then pause until the next unlock.
+- **A newer version of the server takes over without a lock:** the process replaces itself with the new binary and hands it the open vaults' keys through a pipe, which is kernel memory: never the disk, the environment or the command line. For this the server keeps each open vault's key beside SQLCipher's own copy, wiped when the vault locks; not the master key, so a vault added in the new version waits for the phone. What this trusts is the binary on the disk, which only root can change, and which the updater takes only if signed (below).
 - **Recovery is the passphrase.** Forgetting it means the data is gone, by design. Losing the phone costs nothing: pair a new one with the passphrase, which cuts the old one off.
 - Implemented: locking a vault closes its SQLCipher connection (with `cipher_memory_security` on, so freed memory is wiped); buffers holding the passphrase or keys are zeroized; the process is marked non-dumpable and the systemd unit sets `LimitCORE=0`.
 - Open: should the server lock itself after N days of no phone contact?
@@ -92,6 +93,13 @@ Either way, add an application-layer layer of device authentication so a leaked 
   - **Removing** one on the phone ends its access at once; the computer deletes what it kept the next time it reaches the server, which remembers the last 50 removed (by token hash, not name) to tell them. A server that merely doesn't know a computer, as after a restore, has it delete nothing. Pairing a new phone leaves the computers paired, so after losing a phone, check that list too.
   - The server keeps each computer's name, when it was added and its token's SHA-256 in `computers.json`, beside the phone's token hash. The names aren't encrypted: tokens are checked while the vaults are locked.
   - A computer can add a calendar from a link, which the server fetches: so its token can have the server ask any address it can reach, its own network's too. What comes back is only ever read as a calendar.
+
+## Updates
+
+- The phone, the server and the Windows app update themselves from the project's GitHub releases. Each release's description (its version, and its files' SHA-256) is signed in CI with the app's signing key; the server and the Windows app have the public half built in and refuse anything else, and Android itself refuses an APK signed with another key. So someone who can only change files on GitHub can't get code onto a device. Someone who can push to `main`, or read the repository's secrets, can: that account needs its own strong protection.
+- An older release can't be passed off as a new one: the version is signed too, and only a higher one is taken.
+- GitHub sees each device's IP address and that it asked, nothing more: requests carry no sign-in, no name and no version.
+- On the server, the updater runs as root to write the binary, with the vaults, the Windows drives and everything else but `/usr/local/bin` closed to it.
 
 ## Notifications
 
