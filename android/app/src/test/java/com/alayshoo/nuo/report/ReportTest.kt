@@ -6,6 +6,10 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -74,7 +78,8 @@ class ReportTest {
         assertFalse("walking", detects(hz = 2.0, peakG = 0.8, ms = 10_000))
         assertFalse("a gentle shake", detects(hz = 4.0, peakG = 2.0, ms = 3_000))
         assertFalse("one knock", detects(hz = 4.0, peakG = 5.0, ms = 240))
-        assertFalse("running", detects(hz = 1.4, peakG = 3.0, ms = 10_000))
+        // Each swing peaks twice, so this is 3.3 landings a second.
+        assertFalse("running", detects(hz = 1.65, peakG = 3.5, ms = 10_000))
         val d = ShakeDetector()
         assertFalse("one long push", (0L..2_000L step 20).any { d.add(40f, 0f, 0f, it) })
     }
@@ -121,7 +126,15 @@ class ReportTest {
         assertTrue(body, body.startsWith("It says 0") && body.endsWith("- Screen: Finance"))
         assertTrue(body, Regex("""- Nuo \d+\.\d+\.\d+ \(build \d+\)\n""").containsMatchIn(body))
         assertFalse(reports.open)
-        assertEquals("", reports.title)
+
+        // It may not have been submitted there: still here, until a new one is started.
+        shakeThePhone()
+        compose.onNodeWithText("The total is wrong").assertExists()
+        shot("report_again", compose.onNodeWithTag("report-window"))
+        compose.onNodeWithText("Start a new one").performClick()
+        compose.onNodeWithText("The total is wrong").assertDoesNotExist()
+        compose.onNodeWithText("Start a new one").assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
 
         // Turned off, a shake does nothing.
         compose.runOnIdle { reports.shakeOpens = false }
@@ -132,10 +145,25 @@ class ReportTest {
     }
 
     @Test
+    fun lockingTheAppDropsTheDraft() {
+        val reports = IssueReports(app)
+        var unlocked by mutableStateOf(false)
+        compose.setContent { LaunchedEffect(Unit) { reports.clearOnLock { unlocked } } }
+        compose.waitForIdle()
+        // Written on the unlock screen, it stays through unlocking.
+        reports.title = "Can't unlock"
+        reports.start("Connecting or unlocking")
+        compose.runOnIdle { unlocked = true }
+        compose.runOnIdle { assertEquals("Can't unlock", reports.title); assertTrue(reports.open) }
+        compose.runOnIdle { unlocked = false }
+        compose.runOnIdle { assertEquals("", reports.title); assertFalse(reports.open) }
+    }
+
+    @Test
     fun tooLongForGitHubSaysSo() {
         val reports = IssueReports(app)
         reports.title = "Long"
-        reports.text = "é".repeat(2_000)
+        reports.text = "é".repeat(800)
         reports.start(null)
         compose.setContent { NuoTheme(dark = false) { ReportWindow(reports) } }
         compose.onNodeWithText("Continue on GitHub").assertIsNotEnabled()

@@ -31,7 +31,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -85,6 +87,12 @@ internal fun ReportWindow(reports: IssueReports, modifier: Modifier = Modifier) 
             "GitHub opens with this filled in, and you submit it there. Issues are public, so leave out anything private.",
             style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer,
         )
+        if (reports.handedOver) {
+            Spacer(Modifier.height(12.dp))
+            Text("This one was opened on GitHub already.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+            Spacer(Modifier.height(10.dp))
+            ActionPill("Start a new one", primary = false, enabled = true, onClick = reports::clear)
+        }
         FieldLabel("Title")
         MemoryField(reports.title, { reports.title = it }, "What's wrong", singleLine = true, tag = "report-title")
         FieldLabel("What happened")
@@ -98,13 +106,13 @@ internal fun ReportWindow(reports: IssueReports, modifier: Modifier = Modifier) 
         }
         if (problem != null) {
             Spacer(Modifier.height(12.dp))
-            Text(problem, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+            Text(problem, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         Spacer(Modifier.height(18.dp))
         ActionPill("Continue on GitHub", primary = true, enabled = reports.title.isNotBlank() && !reports.tooLong) {
             val view = Intent(Intent.ACTION_VIEW, Uri.parse(reports.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             failed = runCatching { context.startActivity(view) }.isFailure
-            if (!failed) reports.handedOver()
+            if (!failed) reports.handOver()
         }
         ActionPill("Close", primary = false, enabled = true, quiet = true, onClick = reports::close)
     }

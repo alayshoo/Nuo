@@ -47,7 +47,7 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 
 - **Events from other apps** ("Add to calendar", or an `.ics` file opened or shared) come in one way: any app can ask Nuo to add one, and the form opens filled in, after the fingerprint as usual. A file opens the import page instead. Only the fields the form has are read, nothing is saved until the user taps Save or Import, and nothing goes back to the app that asked. Nuo's events aren't put in Android's shared calendar, where every app with the calendar permission could read them.
 
-- **Issue reports** (a hard shake of the phone, or Settings) open GitHub's new-issue page in the browser with the text filled in; the user submits it there, and the app holds no GitHub key. The repository is public, so a report has only what the user typed, the app's and Android's versions, the phone's model and the general name of the screen ("Finance"), all shown before it goes. Never add chats, health, finance or notes data, logs or screenshots to it. The accelerometer is read only while the app is in front.
+- **Issue reports** (a hard shake of the phone, or Settings) open GitHub's new-issue page in the browser with the text filled in; the user submits it there, and the app holds no GitHub key. The repository is public, so a report has only what the user typed, the app's and Android's versions, the phone's model and the general name of the screen ("Finance"), all shown before it goes. Never add chats, health, finance or notes data, logs or screenshots to it. The draft is kept in memory only, and dropped when the app locks, as the window opens without a fingerprint. The accelerometer is read only while the app is in front.
 
 ### The open bucket
 

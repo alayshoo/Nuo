@@ -35,10 +35,11 @@ class ShakeDetector {
     }
 
     companion object {
-        /** Lying still is 1 g; walking stays under 2, running can pass it. */
+        /** Lying still is 1 g, and walking stays under 2. */
         const val JoltG = 2.7f
         const val CalmG = 1.8f
-        const val Jolts = 4
+        /** Five in a second is four a second: running passes [JoltG], but lands three times a second or so. */
+        const val Jolts = 5
         const val WindowMs = 1_000L
     }
 }

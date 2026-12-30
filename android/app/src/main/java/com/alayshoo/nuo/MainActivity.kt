@@ -114,6 +114,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         CalendarWidget.placed = fillWidget
         com.alayshoo.nuo.widget.NotesWidget.placed = fillWidget
         com.alayshoo.nuo.push.Push.ensureChannels(app)
+        viewModelScope.launch { reports.clearOnLock { session.phase is com.alayshoo.nuo.server.Phase.Ready } }
         // Any left by a restart of the phone, which forgets alarms.
         viewModelScope.launch(Dispatchers.IO) { SharedFiles.sweep(app) }
     }

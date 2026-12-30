@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import java.net.URLEncoder
 
 /**
@@ -55,20 +56,39 @@ class IssueReports(context: Context) {
     /** Closes the window; the draft stays for next time. */
     fun close() { open = false }
 
-    /** GitHub has the report now. */
-    fun handedOver() {
-        title = ""
-        text = ""
+    /** The draft was opened on GitHub. Whether it was submitted there isn't known, so it stays until cleared. */
+    var handedOver by mutableStateOf(false)
+        private set
+
+    fun handOver() {
+        handedOver = true
         open = false
     }
 
+    fun clear() {
+        title = ""
+        text = ""
+        handedOver = false
+    }
+
+    /** Drops the draft and closes the window each time the app locks: it can be opened without a fingerprint. */
+    suspend fun clearOnLock(unlocked: () -> Boolean) = snapshotFlow(unlocked).collect {
+        if (!it) {
+            clear()
+            open = false
+        }
+    }
+
     val url: String get() = issueUrl(title, text, details)
-    val tooLong: Boolean get() = url.length > MaxUrl
+    val tooLong: Boolean get() = encode(url).length > MaxUrl
 
     companion object {
         private const val NewIssue = "https://github.com/alayshoo/nuo/issues/new"
 
-        /** GitHub refuses addresses past about 8 KB. */
+        /**
+         * Signed out, GitHub passes the address through its sign-in page, encoded once
+         * more, and forgets it past about 8 KB: so the length is counted that way.
+         */
         const val MaxUrl = 7_500
 
         internal fun details(version: String, screen: String?): String = listOfNotNull(
