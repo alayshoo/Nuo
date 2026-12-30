@@ -268,6 +268,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(cal_change).delete(cal_delete),
         )
         .route("/v1/calendar/calendars/{id}/refresh", post(cal_refresh))
+        .route("/v1/calendar/calendars/{id}/merge", post(cal_merge))
         .route("/v1/calendar/links", post(cal_subscribe))
         .route("/v1/calendar/holidays", get(cal_holidays))
         .route(
@@ -3218,6 +3219,28 @@ async fn cal_delete(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeBody {
+    /// The calendar its events go to: one of Nuo's own.
+    into: i64,
+}
+
+/// Moves a calendar's events into another and removes it. The one they went to.
+async fn cal_merge(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<MergeBody>, JsonRejection>,
+) -> Result<Json<crate::calendar::Calendar>, ApiError> {
+    let (id, b) = (cal_id(id)?, cal_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::merge_calendar(c, id, b.into, now)?)
+    })
+    .await
+    .map(Json)
 }
 
 /// A calendar and what fetching or importing into it did.

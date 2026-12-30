@@ -30,6 +30,8 @@ interface CalendarBackend {
     /** A null field stays as it is. */
     suspend fun changeCalendar(id: Long, name: String?, tint: EventTint?, hidden: Boolean?): Cal
     suspend fun deleteCalendar(id: Long)
+    /** Moves every event of calendar [from] into [into] and removes [from]; the one they went to. */
+    suspend fun mergeCalendar(from: Long, into: Long): Cal
     suspend fun refreshCalendar(id: Long): Cal
     suspend fun subscribe(url: String, name: String, tint: EventTint): Cal
     /** The countries whose public holidays can be added, by name. */
@@ -524,6 +526,11 @@ class CalendarStore(
 
     override fun remove(id: Long, done: (String?) -> Unit) = act(done) { backend.deleteCalendar(id); keeper?.leaveOut(id) }
 
+    override fun merge(from: Long, into: Long, done: (String?) -> Unit) = errand(done) {
+        // Hidden from now on, and so from the widget too, even if the fetch after this fails.
+        if (backend.mergeCalendar(from, into).hidden) keeper?.leaveOut(from)
+    }
+
     override fun chooseFile(picked: (PickedIcs?) -> Unit) = chooser(picked)
 
     companion object {
@@ -548,6 +555,7 @@ abstract class ServerCalendarBackend : CalendarServer {
     override suspend fun changeCalendar(id: Long, name: String?, tint: EventTint?, hidden: Boolean?) =
         call { it.changeCalendar(id, name, tint?.let(CalendarJson::tintName), hidden) }
     override suspend fun deleteCalendar(id: Long) = call { it.deleteCalendar(id) }
+    override suspend fun mergeCalendar(from: Long, into: Long) = call { it.mergeCalendar(from, into) }
     override suspend fun refreshCalendar(id: Long) = call { it.refreshCalendar(id) }
     override suspend fun subscribe(url: String, name: String, tint: EventTint) = call { it.subscribeCalendar(url, name, CalendarJson.tintName(tint)) }
     override suspend fun holidayCountries() = call { it.holidayCountries() }
@@ -602,6 +610,13 @@ class MemoryCalendarBackend(private val seed: (today: LocalDate, now: Long) -> P
         return cals[i]
     }
     override suspend fun deleteCalendar(id: Long) { cals.removeAll { it.id == id }; all.removeAll { it.calendar == id } }
+    override suspend fun mergeCalendar(from: Long, into: Long): Cal {
+        val gone = cals.firstOrNull { it.id == from }?.let(::counted) ?: throw ServerError(404, "calendar_not_found", null)
+        val i = cals.indexOfFirst { it.id == into }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
+        cals[i] = cals[i].copy(count = counted(cals[i]).count + gone.count)
+        all.replaceAll { if (it.calendar == from) it.copy(calendar = into) else it }
+        return counted(cals[i]).also { cals.removeAll { it.id == from } }
+    }
     override suspend fun refreshCalendar(id: Long): Cal {
         val i = cals.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: throw ServerError(404, "calendar_not_found", null)
         cals[i] = cals[i].copy(refreshedAt = System.currentTimeMillis(), error = null)

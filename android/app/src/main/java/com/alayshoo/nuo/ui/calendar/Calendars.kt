@@ -116,6 +116,8 @@ interface CalendarActions {
     fun change(cal: Cal, done: (String?) -> Unit)
     fun refresh(id: Long, done: (String?) -> Unit)
     fun remove(id: Long, done: (String?) -> Unit)
+    /** Moves every event of calendar [from] into [into], one of Nuo's own, and removes [from]. */
+    fun merge(from: Long, into: Long, done: (String?) -> Unit)
     /** Opens the phone's file picker; [picked] gets the file, or null when nothing was chosen. */
     fun chooseFile(picked: (PickedIcs?) -> Unit)
 }
@@ -124,7 +126,7 @@ interface CalendarActions {
  * The calendars, from the Calendar menu: Nuo's own, the links it fetches,
  * and the ways to add one: a new calendar, a calendar's address, or an
  * .ics file. A calendar opens to change its name and colour, refresh a
- * link, or remove it.
+ * link, merge it into another, or remove it.
  */
 @Composable
 fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, onBack: () -> Unit, modifier: Modifier = Modifier,
@@ -134,17 +136,18 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
     /** A file from another app: the page opens on importing it, and leaves once that's done. */
     opened: IcsImport? = null,
 ) {
-    // "" is the list; "new", "link" and "file" add one; "holidays" picks countries; "c<id>" is one calendar.
+    // "" is the list; "new", "link" and "file" add one; "holidays" picks countries; "c<id>" is one calendar, and "m<id>" merges it into another.
     var at by rememberSaveable { mutableStateOf(if (opened != null) "file" else "") }
     LaunchedEffect(opened) { if (opened != null) at = "file" }
-    val back = { if (at.isEmpty() || (at == "file" && opened != null)) onBack() else at = "" }
+    val back = { if (at.isEmpty() || (at == "file" && opened != null)) onBack() else at = if (at.startsWith("m")) "c" + at.drop(1) else "" }
     BackHandler { back() }
     // Something finished: back to the list, if that isn't where the user already went.
     val done = { at = "" }
     AnimatedContent(
         targetState = at,
         transitionSpec = {
-            val dir = if (targetState.isNotEmpty()) 1 else -1
+            fun depth(page: String) = if (page.isEmpty()) 0 else if (page.startsWith("m")) 2 else 1
+            val dir = if (depth(targetState) > depth(initialState)) 1 else -1
             val slide = spring<IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
             (fadeIn() + slideInHorizontally(slide) { dir * it / 10 }) togetherWith (fadeOut() + slideOutHorizontally(slide) { -dir * it / 10 })
         },
@@ -158,7 +161,10 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
                 page == "link" -> NewLink(calendars, actions, done)
                 page == "holidays" -> Holidays(calendars, actions)
                 page == "file" -> ImportFile(calendars, actions, opened) { if (opened != null) onBack() else at = "" }
-                else -> calendars.firstOrNull { "c${it.id}" == page }?.let { CalendarPage(it, now, actions, done) }
+                page.startsWith("m") -> calendars.firstOrNull { "m${it.id}" == page }?.let { MergeCalendar(it, calendars, actions, done) }
+                else -> calendars.firstOrNull { "c${it.id}" == page }?.let { c ->
+                    CalendarPage(c, now, actions, onMerge = { at = "m${c.id}" }.takeIf { mergeTargets(c, calendars).isNotEmpty() }, onDone = done)
+                }
             }
             NuoTopBar(
                 title = when (page) {
@@ -167,7 +173,7 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
                     "link" -> "Add a calendar link"
                     "file" -> "Import a file"
                     "holidays" -> "Public holidays"
-                    else -> calendars.firstOrNull { "c${it.id}" == page }?.name ?: "Calendar"
+                    else -> if (page.startsWith("m")) "Merge calendar" else calendars.firstOrNull { "c${it.id}" == page }?.name ?: "Calendar"
                 },
                 onOpenMenu = back,
                 icon = R.drawable.ic_back, iconDescription = "Back",
@@ -557,9 +563,54 @@ private fun Choice(label: String, @Suppress("UNUSED_PARAMETER") id: Long?, on: B
     }
 }
 
-/** One calendar: its name and colour, a link's address and freshness, and the way to remove it. */
+/** The calendars [c] can be merged into: Nuo's own but itself. A country's holidays stay on their own. */
+private fun mergeTargets(c: Cal, calendars: List<Cal>): List<Cal> =
+    if (c.holidaysOf != null) emptyList() else calendars.filter { !it.readOnly && it.id != c.id }
+
+/** Picks the calendar [c]'s events go to; [c] itself goes once they have. */
 @Composable
-private fun CalendarPage(c: Cal, now: Long, actions: CalendarActions, onDone: () -> Unit) {
+private fun MergeCalendar(c: Cal, calendars: List<Cal>, actions: CalendarActions, onDone: () -> Unit) {
+    val targets = mergeTargets(c, calendars)
+    var picked by rememberSaveable(c.id) { mutableStateOf<Long?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    // With only one to choose, it's chosen.
+    val into = targets.firstOrNull { it.id == picked } ?: targets.singleOrNull()
+    Page {
+        Intro(
+            if (c.readOnly) "The events of ${c.name} move to the calendar you pick, yours to change from then on. Nuo stops fetching the link, so what changes where it comes from no longer shows here."
+            else "The events of ${c.name} move to the calendar you pick, and ${c.name} is removed.",
+        )
+        Card {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                CalSwatch(c.tint)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(c.name, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(events(c.count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+        }
+        Section("Merge into")
+        Card { targets.forEach { t -> Choice(t.name, t.id, t.id == into?.id, t.tint) { if (!busy) picked = t.id } } }
+        Intro(
+            "They take its colour, except those with one of their own. " +
+                (if (into?.hidden == true) "${into.name} is hidden, so they will be too. " else "") + "This can't be undone.",
+        )
+        Problem(problem)
+        ActionPill(if (busy) "Merging…" else if (into == null) "Merge" else "Merge into ${into.name}", primary = true, enabled = into != null && !busy) {
+            if (into != null) {
+                busy = true
+                problem = null
+                actions.merge(c.id, into.id) { busy = false; problem = it; if (it == null) onDone() }
+            }
+        }
+    }
+}
+
+/** One calendar: its name and colour, a link's address and freshness, and the ways to merge it into another ([onMerge], null when there's none) or remove it. */
+@Composable
+private fun CalendarPage(c: Cal, now: Long, actions: CalendarActions, onMerge: (() -> Unit)?, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var name by rememberSaveable(c.id) { mutableStateOf(c.name) }
     var tint by rememberSaveable(c.id) { mutableStateOf(c.tint) }
@@ -599,6 +650,7 @@ private fun CalendarPage(c: Cal, now: Long, actions: CalendarActions, onDone: ()
             actions.change(c.copy(name = name.trim(), tint = tint)) { problem = it; if (it == null) onDone() }
         }
         Spacer(Modifier.height(8.dp))
+        if (onMerge != null) ActionPill("Merge into another calendar", primary = false, enabled = true, onClick = onMerge)
         ConfirmPill(
             "Remove calendar",
             if (c.readOnly) "Its events go from Nuo, not from where they come from." else "Its ${events(c.count)} go too.",
@@ -646,6 +698,12 @@ class PhoneCalendars(
 
     override fun remove(id: Long, done: (String?) -> Unit) {
         calendars.removeAll { it.id == id }; done(null)
+    }
+
+    override fun merge(from: Long, into: Long, done: (String?) -> Unit) {
+        val moved = calendars.firstOrNull { it.id == from }?.count ?: 0
+        calendars.indexOfFirst { it.id == into }.takeIf { it >= 0 }?.let { calendars[it] = calendars[it].copy(count = calendars[it].count + moved) }
+        calendars.removeAll { it.id == from }; done(null)
     }
 
     override fun chooseFile(picked: (PickedIcs?) -> Unit) = choose(picked)

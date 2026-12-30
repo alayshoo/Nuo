@@ -760,6 +760,41 @@ pub fn delete_calendar(c: &Connection, id: i64) -> Result<(), CalendarError> {
     Ok(())
 }
 
+/// Moves every event of `from` into `into`, one of Nuo's own, and removes
+/// `from`. The events keep their ids, so notes stay linked to them, and when
+/// they last changed, so what Nuo proposed or did to them still stands. A
+/// link's calendar can be merged too: its events are Nuo's own from then on,
+/// and its address is fetched no more. Returns `into`.
+pub fn merge_calendar(
+    c: &Connection,
+    from: i64,
+    into: i64,
+    now: i64,
+) -> Result<Calendar, CalendarError> {
+    let gone = calendar(c, from)?;
+    if from == into {
+        return Err(invalid("into: another calendar than the one merged"));
+    }
+    if gone.tint == holidays::TINT {
+        return Err(invalid(
+            "a country's holidays can't be merged into another calendar",
+        ));
+    }
+    own_calendar(c, into)?;
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE events SET calendar_id = ?2 WHERE calendar_id = ?1",
+        [from, into],
+    )?;
+    tx.execute("DELETE FROM calendars WHERE id = ?1", [from])?;
+    tx.execute(
+        "UPDATE calendars SET updated_at = ?2 WHERE id = ?1",
+        [into, now],
+    )?;
+    tx.commit()?;
+    calendar(c, into)
+}
+
 /// The calendar `id`, which must be Nuo's own for its events to change.
 pub fn own_calendar(c: &Connection, id: i64) -> Result<Calendar, CalendarError> {
     let cal = calendar(c, id).map_err(|e| match e {
@@ -1859,6 +1894,72 @@ pub(crate) mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn merging_moves_every_event_and_removes_the_calendar() {
+        let c = db();
+        let (club, mine) = (own(&c, "Climbing club"), own(&c, "Mine"));
+        create_event(&c, input(mine, "Dentist", "2026-12-15T09:30"), 1).unwrap();
+        let mut weekly = input(club, "Session", "2026-12-15T18:00");
+        weekly.rule = Some(serde_json::from_str(r#"{"freq": "weekly"}"#).unwrap());
+        let series = create_event(&c, weekly, 1).unwrap().id;
+        let moved = create_event(&c, input(club, "Session", "2026-12-23T18:00"), 1)
+            .unwrap()
+            .id;
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-22T18:00' WHERE id = ?2",
+            [series, moved],
+        )
+        .unwrap();
+
+        let into = merge_calendar(&c, club, mine, 5).unwrap();
+        // The moved occurrence is part of its series.
+        assert_eq!((into.id, into.count), (mine, 2));
+        assert!(matches!(calendar(&c, club), Err(CalendarError::NotFound)));
+        for id in [series, moved] {
+            let e = event(&c, id).unwrap();
+            assert_eq!((e.calendar, e.updated_at), (mine, 1));
+        }
+        assert_eq!(event(&c, moved).unwrap().recurrence_of, Some(series));
+    }
+
+    #[test]
+    fn a_link_merges_into_nuos_own_and_nothing_into_a_link() {
+        let c = db();
+        let mine = own(&c, "Mine");
+        let link = |url: &str, tint: &str| create_link(&c, "Link", tint, url, 1).unwrap().id;
+        let feed = link("https://example.com/a.ics", "sky");
+        let portugal = link("holidays:PT", holidays::TINT);
+        let e = create_event(&c, input(mine, "Match", "2026-12-15T18:00"), 1)
+            .unwrap()
+            .id;
+        c.execute(
+            "UPDATE events SET calendar_id = ?2 WHERE id = ?1",
+            [e, feed],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            merge_calendar(&c, mine, feed, 2),
+            Err(CalendarError::ReadOnly(_))
+        ));
+        for (from, into) in [(mine, mine), (portugal, mine), (mine, 999)] {
+            assert!(matches!(
+                merge_calendar(&c, from, into, 2),
+                Err(CalendarError::Invalid(_))
+            ));
+        }
+        assert!(matches!(
+            merge_calendar(&c, 999, mine, 2),
+            Err(CalendarError::NotFound)
+        ));
+        // Refused, nothing moved.
+        assert_eq!(event(&c, e).unwrap().calendar, feed);
+
+        merge_calendar(&c, feed, mine, 2).unwrap();
+        // Read-only before, the user's to change now.
+        assert_eq!(own_event(&c, e).unwrap().calendar, mine);
     }
 
     /// The app expands repeats and applies changes itself while the server is

@@ -509,6 +509,44 @@ class CalendarShots {
         save("light_26_own_calendar")
     }
 
+    /** An imported calendar merged into Personal, from the calendars page. */
+    @Test
+    fun merge() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        val now = clock.millis()
+        val list = androidx.compose.runtime.mutableStateListOf(*com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now).toTypedArray())
+        list.add(2, com.alayshoo.nuo.ui.calendar.Cal(90, "Climbing club", com.alayshoo.nuo.ui.calendar.EventTint.Lavender, count = 12))
+        val actions = com.alayshoo.nuo.ui.calendar.PhoneCalendars(list, { now }) { it(null) }
+        compose.setContent { NuoTheme(dark = dark) { com.alayshoo.nuo.ui.calendar.CalendarsScreen(list, actions, now, onBack = {}) } }
+        advance(1_000)
+        save("light_30_merge_before")
+        compose.onNodeWithText("Climbing club").performClick()
+        advance(1_000)
+        save("light_31_merge_from_calendar")
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        advance(1_000)
+        save("light_32_merge_choose")
+        compose.onNodeWithText("Personal").performClick()
+        advance(500)
+        for (theme in listOf("dark", "light")) {
+            dark = theme == "dark"
+            advance(1_000)
+            save("${theme}_33_merge_chosen")
+        }
+        compose.onNodeWithText("Merge into Personal").performScrollTo().performClick()
+        advance(1_000)
+        compose.onNodeWithText("Climbing club").assertDoesNotExist()
+        compose.onNodeWithText("33 events").assertExists()
+        save("light_34_merge_after")
+        // A link's calendar says what is lost.
+        compose.onNodeWithText("Proton").performClick()
+        advance(1_000)
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        advance(1_000)
+        save("light_35_merge_link")
+    }
+
     /** A link's event opens without the pencil, and the menu lists every calendar with a way to manage them. */
     @Test
     fun readOnly() {
