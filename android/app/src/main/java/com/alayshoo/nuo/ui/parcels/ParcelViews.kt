@@ -335,6 +335,8 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
     // The postcode, or what it was that was missing: asked again with it.
     LaunchedEffect(extra) {
         val p = found ?: return@LaunchedEffect
+        // Changed while it was being asked: that lookup is off.
+        looking = false
         if (need == null || extra.isBlank()) return@LaunchedEffect
         delay(900)
         looking = true

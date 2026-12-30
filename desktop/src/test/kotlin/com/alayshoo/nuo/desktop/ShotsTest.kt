@@ -148,6 +148,21 @@ class ShotsTest {
         assertEquals(false, note().pinned)
     }
 
+    /** Kept a moment after it's made, a pin can still be undone. */
+    @Test fun aKeptPinIsUndone() = page { s ->
+        fun note() = s.notes.notes.single { it.id == 8L }
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-8").performClick()
+        onNodeWithContentDescription("Pin").performClick()
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        assertEquals(true, note().pinned)
+        onNodeWithContentDescription("Undo").performClick()
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        assertEquals(false, note().pinned)
+    }
+
     /** Binned at once, without a question, so there's a way back beside it. */
     @Test fun aBinnedNoteComesBack() = page { s ->
         onNodeWithTag("side-Notes").performClick()

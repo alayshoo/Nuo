@@ -5641,7 +5641,7 @@ async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
         .route(
             "/v1/carriers",
             routing::get(|| async {
-                Json(json!({"ctt": {"displayName": "CTT Portugal", "tracking": {}},
+                Json(json!({"ups": {"displayName": "UPS", "tracking": {}}, "ctt": {"displayName": "CTT Portugal", "tracking": {}},
                             "gls": {"displayName": "GLS", "tracking": {"refresh": {"minMinutes": 60}}}}))
             }),
         )
@@ -5649,13 +5649,16 @@ async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
             "/v1/detect",
             routing::post(|Json(b): Json<Value>| async move {
                 let t = b["text"].as_str().unwrap();
-                Json(if t.contains("RR123456785PT") {
+                if t.contains("BUSY") {
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "Rate limit exceeded"})));
+                }
+                (StatusCode::OK, Json(if t.contains("RR123456785PT") {
                     json!({"trackingNumber": "RR123456785PT", "carrier": "ctt", "confidence": "high", "candidates": ["ctt"]})
                 } else if t.contains("5550001") {
                     json!({"trackingNumber": "5550001", "carrier": "unknown", "confidence": "low", "candidates": ["gls", "ctt"]})
                 } else {
                     json!({"trackingNumber": "", "carrier": "unknown", "confidence": "none", "candidates": []})
-                })
+                }))
             }),
         )
         .route(
@@ -5667,6 +5670,17 @@ async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
             routing::post(move |Json(b): Json<Value>| {
                 let stage = *now_at.lock().unwrap();
                 async move {
+                    let refused = |more: Value| (StatusCode::BAD_REQUEST, Json(more));
+                    // As the service does, it won't say what it was.
+                    if !b["trackingUrl"].is_null() || b["postcode"].as_str().is_some_and(|p| p.len() < 5) {
+                        return refused(json!({"error": "Invalid tracking input"}));
+                    }
+                    if b["number"] == "5550002" {
+                        return refused(json!({"error": "x", "field": "trackingUrl", "hint": {"kind": "input_required", "field": "trackingUrl"}}));
+                    }
+                    if b["number"] == "5550003" {
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "Rate limit exceeded"})));
+                    }
                     if b["carrier"] == "gls" && b["postcode"].is_null() {
                         return (
                             StatusCode::BAD_REQUEST,
@@ -5686,6 +5700,49 @@ async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), stage)
+}
+
+#[tokio::test]
+async fn a_carrier_that_refuses_what_it_was_given_is_asked_with_less() {
+    use nuo_server::parcels::{Answer, ParcelInput, State, TrackError, Tracker};
+    let (url, _) = fake_tracker().await;
+    let t = Tracker::new(&url).unwrap();
+    let look = async |body: Value| {
+        let p: ParcelInput = serde_json::from_value(body).unwrap();
+        t.look(&p, &State::default(), 1_000).await
+    };
+    let nothing = |a: Answer| match a {
+        Answer::Nothing {
+            why,
+            needs,
+            lasting,
+            ..
+        } => (why, needs, lasting),
+        a => panic!("{a:?}"),
+    };
+    // It finds the parcel by its number, and takes no link.
+    let a = look(json!({"number": "1Z999AA10123456784", "carrier": "ups", "url": "https://www.ups.com/track?tracknum=1Z999AA10123456784"})).await;
+    assert!(matches!(a, Answer::Said { .. }), "{a:?}");
+    // A mistyped postcode is still asked for.
+    let a = look(json!({"number": "5550001", "carrier": "gls", "details": {"postcode": "100"}}));
+    assert_eq!(
+        nothing(a.await),
+        (
+            "GLS didn't take that postcode.".into(),
+            Some("postcode".into()),
+            true
+        )
+    );
+    let (why, needs, lasting) = nothing(look(json!({"number": "5550002", "carrier": "ups"})).await);
+    assert!(
+        why.contains("tracking link") && needs.is_none() && lasting,
+        "{why}"
+    );
+    // Its limit reached says nothing of the parcel.
+    let busy = look(json!({"number": "5550003", "carrier": "ups"})).await;
+    assert_eq!(busy, Answer::Busy);
+    assert_eq!(look(json!({"number": "BUSY123"})).await, Answer::Busy);
+    assert!(matches!(t.find("BUSY123").await, Err(TrackError::Busy)));
 }
 
 #[tokio::test]

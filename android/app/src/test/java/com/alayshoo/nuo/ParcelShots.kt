@@ -147,6 +147,6 @@ class ParcelShots {
         compose.onNodeWithContentDescription("Unpin").performClick(); advance(1_000)
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
         assertFalse(note(8).pinned)
-        assertEquals(false, note(8).parcel?.wasPinned)
+        assertEquals(null, note(8).parcel?.wasPinned)
     }
 }

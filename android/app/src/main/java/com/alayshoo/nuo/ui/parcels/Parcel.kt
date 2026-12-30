@@ -27,7 +27,7 @@ data class Parcel(
     val url: String? = null,
     /** What some carriers ask for besides the number: the postcode, say. */
     val details: Map<String, String> = emptyMap(),
-    /** Whether the note was pinned before it was tracked; none once that has been put back. */
+    /** Whether the note was pinned before it was tracked; none once that has been put back, or the user has pinned or unpinned it. */
     val wasPinned: Boolean? = null,
     val stage: String? = null,
     /** The day it should arrive. */
@@ -51,11 +51,10 @@ data class Parcel(
     val unknown: Boolean get() = checkedAt == null && problem == null
 }
 
-/** The note tracking [p]: pinned while it does, with how it was before kept for later. */
-fun Note.tracking(p: Parcel): Note = copy(
-    parcel = p.copy(wasPinned = parcel?.wasPinned ?: pinned),
-    pinned = shelf == NoteShelf.Notes || pinned,
-)
+/** The note tracking [p]: pinned while it does, with how it was before kept for later. The same one again leaves the pin as it is. */
+fun Note.tracking(p: Parcel): Note =
+    if (parcel?.number == p.number) copy(parcel = p.copy(wasPinned = parcel.wasPinned))
+    else copy(parcel = p.copy(wasPinned = parcel?.wasPinned ?: pinned), pinned = shelf == NoteShelf.Notes || pinned)
 
 /** The note without its parcel, pinned or not as it was before it had one. */
 fun Note.untracked(): Note = copy(

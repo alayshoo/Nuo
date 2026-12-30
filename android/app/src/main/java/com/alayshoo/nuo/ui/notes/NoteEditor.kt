@@ -136,6 +136,8 @@ internal fun NoteEditor(
     fun redo() { future.removeLastOrNull()?.let { past.add(n); n = it; typing = null } }
     // Pinned or not by its parcel meanwhile (see NotesTab): the page follows, and undoing doesn't undo it.
     androidx.compose.runtime.LaunchedEffect(note.pinned) {
+        // The page's own change, now saved, isn't one to follow.
+        if (n.pinned == note.pinned) return@LaunchedEffect
         n = n.copy(pinned = note.pinned)
         past.replaceAll { it.copy(pinned = note.pinned) }
         future.replaceAll { it.copy(pinned = note.pinned) }

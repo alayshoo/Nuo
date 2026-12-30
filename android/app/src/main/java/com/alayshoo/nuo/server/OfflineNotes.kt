@@ -7,6 +7,7 @@ import com.alayshoo.nuo.ui.notes.NoteTint
 import com.alayshoo.nuo.ui.notes.oneLine
 import com.alayshoo.nuo.ui.parcels.Parcel
 import com.alayshoo.nuo.ui.parcels.ParcelEvent
+import com.alayshoo.nuo.ui.parcels.untracked
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -163,7 +164,10 @@ object NotesJson {
         if (now.body != was.body) put("body", now.body)
         if (now.items.map { it.text to it.done } != was.items.map { it.text to it.done }) put("items", items(now.items))
         if (now.tint != was.tint) put("tint", now.tint?.let(::tintName))
-        if (now.pinned != was.pinned) put("pinned", now.pinned)
+        // Unpinned only because its parcel goes: whoever has the note last says how it was before,
+        // as it may have been pinned by hand on another device since.
+        val letGo = was.parcel?.wasPinned != null && now.parcel == null && now.shelf == was.shelf && now.pinned == was.untracked().pinned
+        if (now.pinned != was.pinned && !letGo) put("pinned", now.pinned)
         if (now.shelf != was.shelf) put("shelf", shelfName(now.shelf))
         if (now.events != was.events) put("events", JsonArray(now.events.map { JsonPrimitive(it) }))
         // What its carrier says of it is the server's to change.
@@ -196,10 +200,14 @@ object NotesJson {
             // As the server does: into the bin, it's unpinned; rewritten, it's no longer Nuo's words.
             if (m["shelf"]?.let { (it as? JsonPrimitive)?.content } == "trash") m = m + ("pinned" to JsonPrimitive(false))
             if (rewrites(n, c.body)) m = m + ("by_nuo" to JsonPrimitive(false))
-            // Pinned or not by hand while it tracks a parcel: that's how it stays after.
+            // Pinned or not by hand while it tracks a parcel: from then on the pin is the user's.
             val tracked = n["parcel"] as? JsonObject
             if (tracked?.strOrNull("was_pinned") != null && "parcel" !in c.body && "shelf" !in c.body) {
-                c.body["pinned"]?.takeIf { it != n["pinned"] }?.let { m = m + ("parcel" to JsonObject(tracked + ("was_pinned" to it))) }
+                c.body["pinned"]?.takeIf { it != n["pinned"] }?.let { m = m + ("parcel" to JsonObject(tracked + ("was_pinned" to JsonNull))) }
+            }
+            // Let go, it's pinned or not as before.
+            if (c.body["parcel"] == JsonNull && "pinned" !in c.body && JsonObject(m).strOrNull("shelf") == "notes") {
+                tracked?.get("was_pinned")?.takeIf { it != JsonNull }?.let { m = m + ("pinned" to it) }
             }
             // Back on the wall while its parcel is on its way, it's pinned again.
             if (tracked?.strOrNull("was_pinned") != null && n.strOrNull("shelf") != "notes" && c.body.strOrNull("shelf") == "notes" && "pinned" !in c.body) {

@@ -79,13 +79,19 @@ class OfflineNotesTest {
         assertEquals("in_transit", now(1).parcel?.stage)
         // Unpinned by hand while it's tracked: that's how it stays.
         now(2).let { notes.change(it, it.copy(pinned = false)) }
-        assertEquals(false, now(2).parcel?.wasPinned)
+        assertNull(now(2).parcel?.wasPinned)
+        // Not pinned again by a postcode, nor by the archive and back.
+        now(2).let { notes.change(it, it.tracking(it.parcel!!.copy(details = mapOf("postcode" to "1000-001")))) }
+        now(2).let { notes.change(it, it.copy(shelf = NoteShelf.Archive)) }
+        now(2).let { notes.change(it, it.copy(shelf = NoteShelf.Notes)) }
+        assertEquals(false, now(2).pinned)
         // Into the bin and back, it's pinned for its parcel again.
         now(1).let { notes.change(it, it.copy(shelf = NoteShelf.Trash, pinned = false)) }
         assertEquals(false, now(1).pinned)
         now(1).let { notes.change(it, it.copy(shelf = NoteShelf.Notes)) }
         assertTrue(now(1).pinned)
         for (id in listOf(1L, 2L)) now(id).let { notes.change(it, it.untracked()) }
+        for (id in listOf(1L, 2L)) { assertEquals(false, now(id).pinned); assertNull(now(id).parcel) }
         server.away = false
         notes.sync()
         for (id in listOf(1L, 2L)) { assertEquals(false, now(id).pinned); assertNull(now(id).parcel) }
@@ -107,7 +113,7 @@ class OfflineNotesTest {
         // News from the carrier isn't a change to send; stopping is.
         val tracked = was.tracking(p)
         assertTrue(NotesJson.patch(tracked, tracked.copy(parcel = tracked.parcel!!.copy(stage = "delivered"))).isEmpty())
-        assertEquals("""{"pinned":false,"parcel":null}""", NotesJson.patch(tracked, tracked.untracked()).toString())
+        assertEquals("""{"parcel":null}""", NotesJson.patch(tracked, tracked.untracked()).toString())
     }
 
     @Test

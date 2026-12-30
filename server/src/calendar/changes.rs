@@ -245,7 +245,7 @@ fn new_note(i: &NoteInput, shelf: String, events: Vec<i64>) -> Note {
         body: i.body.clone(),
         items: i.items.clone(),
         tint: i.tint.clone(),
-        pinned: (i.pinned || parcel.is_some()) && shelf != "trash",
+        pinned: (i.pinned || (parcel.is_some() && shelf == "notes")) && shelf != "trash",
         shelf,
         by_nuo: true,
         events,

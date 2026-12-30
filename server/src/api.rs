@@ -3337,8 +3337,10 @@ async fn parcel_find(
     let b = parcel_body(body)?;
     match parcels(&state)?.find(&b.text).await {
         Ok(f) => Ok(Json(f)),
-        Err(crate::parcels::TrackError::Away) => Err(ApiError::ParcelsAway),
-        Err(e) => Err(ApiError::InvalidParcel(e.to_string())),
+        Err(e @ crate::parcels::TrackError::NoNumber) => {
+            Err(ApiError::InvalidParcel(e.to_string()))
+        }
+        Err(_) => Err(ApiError::ParcelsAway),
     }
 }
 
@@ -3377,7 +3379,7 @@ async fn parcel_look(
             out.state.problem = Some(why);
             out.state.needs = needs;
         }
-        Answer::Away => return Err(ApiError::ParcelsAway),
+        Answer::Away | Answer::Busy => return Err(ApiError::ParcelsAway),
     }
     Ok(Json(out))
 }

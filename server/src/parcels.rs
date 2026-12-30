@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -36,7 +36,7 @@ pub const SCHEMA: &str = "
         carrier_name TEXT,
         url TEXT,                   -- the tracking link it came from, for carriers that ask for it
         details TEXT NOT NULL DEFAULT '{}',     -- JSON: what some carriers ask for, such as the postcode
-        was_pinned INTEGER,         -- the note before it was tracked; NULL once that has been put back
+        was_pinned INTEGER,         -- the note before it was tracked; NULL once that's put back, or it's pinned or unpinned by hand
         state TEXT NOT NULL DEFAULT '{}',       -- JSON: what the carrier last said (State)
         next_at INTEGER,            -- ms: when to ask again; NULL once there's nothing more to ask
         failures INTEGER NOT NULL DEFAULT 0,
@@ -146,7 +146,8 @@ pub struct Parcel {
     pub url: Option<String>,
     #[serde(default)]
     pub details: BTreeMap<String, String>,
-    /// Whether the note was pinned before; none once that has been put back.
+    /// Whether the note was pinned before; none once that has been put back, or
+    /// the user has pinned or unpinned it: from then on the pin is theirs.
     #[serde(default)]
     pub was_pinned: Option<bool>,
     #[serde(default)]
@@ -253,10 +254,13 @@ impl ParcelInput {
                 .or_else(|| same.and_then(|p| p.url.clone())),
             details,
             // Another parcel on a note already pinned for one: how it was before the first.
-            was_pinned: was
-                .and_then(|p| p.was_pinned)
-                .or(self.was_pinned)
-                .or(Some(pinned)),
+            was_pinned: match same {
+                Some(p) => p.was_pinned,
+                None => was
+                    .and_then(|p| p.was_pinned)
+                    .or(self.was_pinned)
+                    .or(Some(pinned)),
+            },
             delivered_at: keeps_carrier.and_then(|p| p.delivered_at),
             state: keeps_carrier.map(|p| p.state.clone()).unwrap_or_default(),
         }
@@ -454,9 +458,12 @@ pub enum Answer {
     },
     /// The tracking service itself can't be reached.
     Away,
+    /// It has too much to do now to say anything of this one.
+    Busy,
 }
 
 pub const AWAY: &str = "The parcel tracking service isn't running on the server.";
+const BUSY: &str = "The parcel tracking service is busy. Nuo tries again shortly.";
 
 /// Keeps what came back for a parcel, unless it changed meanwhile. The
 /// stage it has just reached, if that's news.
@@ -508,9 +515,9 @@ fn keep(
             }
             .max(after.min(DAY));
         }
-        Answer::Away => {
+        Answer::Away | Answer::Busy => {
             if p.state.checked_at.is_none() {
-                p.state.problem = Some(AWAY.into());
+                p.state.problem = Some(if a == Answer::Busy { BUSY } else { AWAY }.into());
             }
             failures = d.failures;
             next = 5 * MINUTE;
@@ -633,6 +640,8 @@ pub struct Found {
 pub enum TrackError {
     #[error("{AWAY}")]
     Away,
+    #[error("{BUSY}")]
+    Busy,
     #[error("There's no tracking number in that.")]
     NoNumber,
 }
@@ -644,12 +653,14 @@ struct Known {
     min_wait: i64,
 }
 
+type Carriers = Arc<HashMap<String, Known>>;
+
 /// Asks the tracking service, and keeps the parcels current while the vault is open.
 pub struct Tracker {
     http: reqwest::Client,
     base: String,
-    /// The service's carriers, fetched once.
-    carriers: tokio::sync::Mutex<Option<Arc<HashMap<String, Known>>>>,
+    /// The service's carriers, and when they were fetched.
+    carriers: tokio::sync::Mutex<Option<(Instant, Carriers)>>,
     wake: tokio::sync::Notify,
     /// Whether the service was away last time, so it's logged once.
     away: Mutex<bool>,
@@ -657,6 +668,10 @@ pub struct Tracker {
 
 /// How often the loop looks for parcels that are due.
 const TICK: Duration = Duration::from_secs(60);
+/// How long the carriers' names and pace are kept: an updated service has new ones.
+const CARRIERS_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most text to look for a number in, as sent (bytes): the service takes 16 KB.
+const MAX_TEXT: usize = 12_000;
 /// What one lookup may take, at the service and here.
 const LOOK_MS: i64 = 60_000;
 
@@ -703,22 +718,26 @@ impl Tracker {
         }
     }
 
-    async fn known(&self) -> Option<Arc<HashMap<String, Known>>> {
+    async fn known(&self) -> Option<Carriers> {
         let mut held = self.carriers.lock().await;
-        if let Some(k) = &*held {
+        if let Some((at, k)) = &*held
+            && at.elapsed() < CARRIERS_KEPT
+        {
             return Some(k.clone());
         }
-        let all: HashMap<String, Value> = self
-            .http
-            .get(format!("{}/v1/carriers", self.base))
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json()
-            .await
-            .ok()?;
+        let got = async {
+            self.http
+                .get(format!("{}/v1/carriers", self.base))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<HashMap<String, Value>>()
+                .await
+        };
+        let Ok(all) = got.await else {
+            // Old ones will do.
+            return held.as_ref().map(|(_, k)| k.clone());
+        };
         let known: HashMap<String, Known> = all
             .into_iter()
             .filter_map(|(id, v)| {
@@ -729,7 +748,7 @@ impl Tracker {
             })
             .collect();
         let known = Arc::new(known);
-        *held = Some(known.clone());
+        *held = Some((Instant::now(), known.clone()));
         Some(known)
     }
 
@@ -745,16 +764,34 @@ impl Tracker {
         }
     }
 
+    /// What the service makes of a number: its answer, null for one it doesn't take.
+    async fn recognized(&self, path: &str, body: &Value) -> Result<Value, TrackError> {
+        let (status, v) = self.ask(path, body).await.ok_or(TrackError::Away)?;
+        match status.as_u16() {
+            200..=299 => Ok(v),
+            400 => Ok(Value::Null),
+            // Its limit reached, or no room for more: that says nothing of the number.
+            _ => Err(TrackError::Busy),
+        }
+    }
+
     /// The number in what was pasted, and whose it looks like. Asks no carrier.
     pub async fn find(&self, text: &str) -> Result<Found, TrackError> {
-        let text: String = text.chars().take(8_000).collect();
-        let (status, v) = self
-            .ask("/v1/detect", &json!({ "text": text }))
-            .await
-            .ok_or(TrackError::Away)?;
-        if status.is_server_error() {
-            return Err(TrackError::Away);
-        }
+        let mut size = 0;
+        let text: String = text
+            .chars()
+            .take_while(|c| {
+                size += match c {
+                    '"' | '\\' | '\n' | '\r' | '\t' => 2,
+                    c if c.is_control() => 6,
+                    c => c.len_utf8(),
+                };
+                size <= MAX_TEXT
+            })
+            .collect();
+        let v = self
+            .recognized("/v1/detect", &json!({ "text": text }))
+            .await?;
         let number = ParcelInput {
             number: v["trackingNumber"].as_str().unwrap_or_default().into(),
             ..Default::default()
@@ -789,10 +826,9 @@ impl Tracker {
 
     /// Whose number it is: what the number says, or which of the possible carriers knows it.
     async fn whose(&self, number: &str) -> Result<Option<String>, TrackError> {
-        let (_, v) = self
-            .ask("/v1/detect", &json!({ "text": number }))
-            .await
-            .ok_or(TrackError::Away)?;
+        let v = self
+            .recognized("/v1/detect", &json!({ "text": number }))
+            .await?;
         let named = |v: &Value| {
             v["carrier"]
                 .as_str()
@@ -807,13 +843,12 @@ impl Tracker {
         if v["candidates"].as_array().is_none_or(|c| c.is_empty()) {
             return Ok(None);
         }
-        let (_, v) = self
-            .ask(
+        let v = self
+            .recognized(
                 "/v1/recognize",
                 &json!({ "number": number, "budgetMs": 30_000 }),
             )
-            .await
-            .ok_or(TrackError::Away)?;
+            .await?;
         Ok(named(&v))
     }
 
@@ -834,6 +869,7 @@ impl Tracker {
                         carrier_name: None,
                     };
                 }
+                Err(TrackError::Busy) => return Answer::Busy,
                 Err(_) => return Answer::Away,
             },
         };
@@ -845,9 +881,27 @@ impl Tracker {
         for (k, v) in &p.details {
             body[k.as_str()] = json!(v);
         }
-        let Some((status, v)) = self.ask("/v1/track", &body).await else {
+        let Some((mut status, mut v)) = self.ask("/v1/track", &body).await else {
             return Answer::Away;
         };
+        // Refused without saying what's wrong: a carrier that finds the parcel by its number won't
+        // take a link or a postcode, nor one that does a mistyped one. So it's asked with less.
+        let extras: [Vec<&str>; 2] = [
+            p.url.iter().map(|_| "trackingUrl").collect(),
+            p.details.keys().map(String::as_str).collect(),
+        ];
+        for extra in extras.iter().filter(|e| !e.is_empty()) {
+            if !refused(status, &v) {
+                break;
+            }
+            for k in extra {
+                body.as_object_mut().expect("an object").remove(*k);
+            }
+            let Some(again) = self.ask("/v1/track", &body).await else {
+                return Answer::Away;
+            };
+            (status, v) = again;
+        }
         if status.is_success() && v["result"].is_object() {
             return Answer::Said {
                 state: read(&v["result"], before, now),
@@ -856,12 +910,24 @@ impl Tracker {
             };
         }
         let hint = &v["hint"];
-        let needs = v["field"]
-            .as_str()
-            .or(hint["field"].as_str())
-            .filter(|f| DETAILS.contains(f))
-            .map(String::from);
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS && hint.is_null() {
+            return Answer::Busy;
+        }
+        let field = v["field"].as_str().or(hint["field"].as_str());
+        let needs = field.and_then(detail).map(String::from);
         let (why, lasting) = match (needs.as_deref(), hint["kind"].as_str()) {
+            // What was given isn't it.
+            (Some(f), _) if p.details.contains_key(f) => (
+                format!(
+                    "{name} didn't take {}.",
+                    match f {
+                        "postcode" => "that postcode",
+                        "phoneDigits" => "those digits of the phone number",
+                        _ => "that house number",
+                    }
+                ),
+                true,
+            ),
             (Some(f), _) => (
                 format!(
                     "{name} needs {} to say where it is.",
@@ -873,6 +939,17 @@ impl Tracker {
                 ),
                 true,
             ),
+            _ if field == Some("trackingUrl") => (
+                format!(
+                    "{name} shows it only through the tracking link it sent. Track it with that link instead."
+                ),
+                true,
+            ),
+            _ if field.is_some() => (
+                format!("{name} asks for more than Nuo can give, so it's only on its own site."),
+                true,
+            ),
+            _ if refused(status, &v) => (format!("That isn't a number {name} uses."), true),
             (_, Some("invalid_input")) => (format!("That isn't a number {name} uses."), true),
             (_, Some("not_found")) => (
                 format!("{name} doesn't know this number yet. It can take a day after it's sent."),
@@ -933,6 +1010,7 @@ impl Tracker {
             };
             let answer = self.look(&p, &d.parcel.state, now).await;
             let away = answer == Answer::Away;
+            let busy = answer == Answer::Busy;
             if std::mem::replace(&mut *self.away.lock().unwrap(), away) != away {
                 if away {
                     tracing::warn!(url = %self.base, "parcels: the tracking service can't be reached");
@@ -941,7 +1019,7 @@ impl Tracker {
                 }
             }
             let min_wait = match (&d.parcel.carrier, self.known().await) {
-                (Some(c), Some(k)) if !away => k.get(c).map_or(0, |c| c.min_wait),
+                (Some(c), Some(k)) if !away && !busy => k.get(c).map_or(0, |c| c.min_wait),
                 _ => 0,
             };
             let v = vaults.clone();
@@ -969,9 +1047,26 @@ impl Tracker {
                 Err(_) => {}
             }
             asked += 1;
+            // The others stay due, for the next round.
+            if busy {
+                break;
+            }
         }
         asked
     }
+}
+
+/// Whether the service turned down what it was asked without saying what is wrong with it.
+fn refused(status: reqwest::StatusCode, v: &Value) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST && v["hint"].is_null() && v["field"].is_null()
+}
+
+/// Which of [`DETAILS`] a carrier means: some name it in words, as "the recipient postcode".
+fn detail(field: &str) -> Option<&'static str> {
+    DETAILS.iter().copied().find(|d| *d == field).or_else(|| {
+        let f = field.to_lowercase();
+        (f.contains("postcode") || f.contains("zip code")).then_some("postcode")
+    })
 }
 
 /// The service's `result` as Nuo keeps it: only where the parcel is and when
@@ -1096,6 +1191,54 @@ mod tests {
         change(&c, n.id, r#"{"pinned":false}"#);
         change(&c, n.id, r#"{"pinned":true}"#);
         assert!(change(&c, n.id, r#"{"parcel":null}"#).pinned);
+    }
+
+    #[test]
+    fn a_pin_changed_by_hand_is_left_alone_from_then_on() {
+        let c = vault();
+        let n = note(&c, r#"{"title":"Shoes"}"#);
+        change(&c, n.id, TRACK);
+        change(&c, n.id, r#"{"pinned":false}"#);
+        // Not by its postcode, nor by a trip to the archive and back.
+        let more = r#"{"parcel":{"number":"RR123456785PT","details":{"postcode":"1000-001"}}}"#;
+        assert!(!change(&c, n.id, more).pinned);
+        change(&c, n.id, r#"{"shelf":"archive"}"#);
+        assert!(!change(&c, n.id, r#"{"shelf":"notes"}"#).pinned);
+        // Pinned again on one device, stopped on another that hasn't heard.
+        change(&c, n.id, r#"{"pinned":true}"#);
+        assert!(change(&c, n.id, r#"{"parcel":null}"#).pinned);
+        // Another parcel starts afresh.
+        change(&c, n.id, r#"{"pinned":false}"#);
+        assert!(change(&c, n.id, TRACK).pinned);
+        assert!(!change(&c, n.id, r#"{"parcel":null}"#).pinned);
+    }
+
+    #[test]
+    fn only_a_note_on_the_wall_is_pinned_for_its_parcel() {
+        let c = vault();
+        let n = note(&c, r#"{"title":"Shoes","shelf":"archive"}"#);
+        assert!(!change(&c, n.id, TRACK).pinned);
+        assert!(change(&c, n.id, r#"{"shelf":"notes"}"#).pinned);
+        assert!(!change(&c, n.id, r#"{"parcel":null}"#).pinned);
+        let made = note(
+            &c,
+            r#"{"title":"Hat","shelf":"archive","parcel":{"number":"RR123456785PT"}}"#,
+        );
+        assert!(!made.pinned && made.parcel.is_some());
+    }
+
+    #[test]
+    fn a_carrier_s_words_for_what_it_needs() {
+        for (f, is) in [
+            ("postcode", Some("postcode")),
+            ("the recipient postcode", Some("postcode")),
+            ("the delivery ZIP code", Some("postcode")),
+            ("phoneDigits", Some("phoneDigits")),
+            ("trackingUrl", None),
+            ("recipient verification", None),
+        ] {
+            assert_eq!(detail(f), is, "{f}");
+        }
     }
 
     #[test]

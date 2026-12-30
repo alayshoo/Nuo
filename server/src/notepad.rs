@@ -250,9 +250,10 @@ fn check_shelf(s: &str) -> Result<(), NoteError> {
 
 /// Whether note `was` is pinned once changed by `p` onto `shelf`, and its parcel then.
 ///
-/// Tracking a parcel pins the note, and stopping puts back how it was. Pinned
-/// or unpinned by hand meanwhile, that's how it stays after. One back on the
-/// wall with its parcel, from the archive or the bin, is pinned for it again.
+/// Tracking a parcel pins a note on the wall, and stopping puts back how it
+/// was. Once the user pins or unpins it meanwhile, the parcel leaves the pin
+/// alone for good. One back on the wall with its parcel, from the archive or
+/// the bin, is pinned for it again.
 fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parcel>), NoteError> {
     let live = was.parcel.as_ref().and_then(|x| x.was_pinned);
     let (pinned, parcel) = match &p.parcel {
@@ -261,8 +262,9 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
                 .check()
                 .map_err(invalid)?
                 .onto(was.parcel.as_ref(), was.pinned);
-            // One known to be delivered already, its note let go, isn't pinned again.
-            let pin = x.delivered_at.is_none() || live.is_some();
+            // The same one again, as with its postcode added, leaves the pin as it is.
+            let new = was.parcel.as_ref().is_none_or(|w| w.number != x.number);
+            let pin = new && shelf == "notes";
             (p.pinned.unwrap_or(pin || was.pinned), Some(x))
         }
         Some(None) => {
@@ -276,7 +278,7 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
                 && x.was_pinned.is_some()
                 && now != was.pinned
             {
-                x.was_pinned = Some(now);
+                x.was_pinned = None;
             }
             let back = was.shelf != "notes" && shelf == "notes" && live.is_some();
             (p.pinned.unwrap_or(was.pinned || back), x)
@@ -440,7 +442,7 @@ pub fn insert(
             i.body,
             serde_json::to_string(&i.items).expect("items serialize"),
             i.tint,
-            (i.pinned || parcel.is_some()) && shelf != "trash",
+            (i.pinned || (parcel.is_some() && shelf == "notes")) && shelf != "trash",
             shelf,
             by_nuo,
             (shelf == "trash").then_some(now),
