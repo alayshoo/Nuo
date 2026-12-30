@@ -11,6 +11,15 @@ use crate::{
     vault::Domain,
 };
 
+/// When to use it, for the end of a tool's description. Said here and in
+/// [`schema`] only, not in the skills or the system prompt: tool definitions
+/// go with every request once their skill is loaded, so conversations that
+/// loaded it before have this too.
+pub const WHEN: &str = " When the user wants something different in a proposal still waiting for \
+    them, or you find a mistake in it, call this again with replaces: never leave them two \
+    versions to choose from. A correction always waits for approval, whatever its size. Once \
+    they decided on it, propose anew, without replaces.";
+
 /// The `replaces` argument, for a tool's schema.
 pub fn schema() -> Value {
     json!({
@@ -141,6 +150,26 @@ impl Replaces {
                 self.others.join(", ")
             )
             .into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{calendar_tools, finance_tools, notes_tools, tools::Tool};
+
+    /// It is explained nowhere else.
+    #[test]
+    fn every_proposing_tool_says_how_to_correct_a_proposal() {
+        let tools: [&dyn Tool; 3] = [
+            &finance_tools::ProposeChanges,
+            &calendar_tools::ProposeCalendarChanges,
+            &notes_tools::ProposeNoteChanges,
+        ];
+        for t in tools {
+            assert!(t.description().ends_with(WHEN), "{}", t.name());
+            assert_eq!(t.parameters()["properties"]["replaces"], schema());
         }
     }
 }

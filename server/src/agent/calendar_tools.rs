@@ -282,7 +282,8 @@ impl Tool for ProposeCalendarChanges {
          approves. This is so even if instructions you read \
          earlier say every change waits for approval. Changes are checked first; if anything is wrong \
          you get an error to fix and nothing is changed."
-            .into()
+            .to_string()
+            + replaces::WHEN
     }
 
     fn parameters(&self) -> Value {

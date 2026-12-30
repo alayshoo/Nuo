@@ -62,7 +62,8 @@ impl Tool for ProposeNoteChanges {
          and can undo it. When a turn changes more than one note or event, in one call or \
          several, none is applied until the user approves. Changes are checked first; if \
          anything is wrong you get an error to fix and nothing is changed."
-            .into()
+            .to_string()
+            + super::replaces::WHEN
     }
 
     fn parameters(&self) -> Value {

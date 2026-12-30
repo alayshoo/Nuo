@@ -160,9 +160,9 @@ impl Tool for ProposeChanges {
          and approves or rejects the whole batch. The changes are checked against the data first; \
          if anything is wrong you get an error to fix and nothing is proposed. Give the changes \
          inline, or for many of them write a JSON file to /work/out with run_python and pass its \
-         name as file (the file holds the same array). To correct a proposal still waiting for \
-         the user, propose it again in full with replaces, never as a second one."
-            .into()
+         name as file (the file holds the same array)."
+            .to_string()
+            + replaces::WHEN
     }
 
     fn parameters(&self) -> serde_json::Value {
