@@ -25,6 +25,11 @@ CI (`.github/workflows/build.yml`) builds a minified release APK on every push
 and pull request and attaches it to the run as `nuo-apk`. The version code
 counts up with the run number.
 
+The version (`versionName` in `app/build.gradle.kts`) is MAJOR.MINOR.PATCH, set
+by hand as each pull request is merged; the merge skill
+(`.claude/skills/independent-review-merge`) has the rules. The server has its
+own, in `server/Cargo.toml`.
+
 With the signing secrets set, every push to `main` also publishes a GitHub
 release (`build-<n>`) with the signed APK, ready to download and install on the
 phone. Without them, builds fall back to the runner's throwaway debug key and

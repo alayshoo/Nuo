@@ -119,6 +119,7 @@ class ReportTest {
         assertEquals("The total is wrong", started.data!!.getQueryParameter("title"))
         val body = started.data!!.getQueryParameter("body")!!
         assertTrue(body, body.startsWith("It says 0") && body.endsWith("- Screen: Finance"))
+        assertTrue(body, Regex("""- Nuo \d+\.\d+\.\d+ \(build \d+\)\n""").containsMatchIn(body))
         assertFalse(reports.open)
         assertEquals("", reports.title)
 

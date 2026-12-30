@@ -16,7 +16,11 @@ import java.net.URLEncoder
  */
 class IssueReports(context: Context) {
     private val prefs = context.getSharedPreferences("report", Context.MODE_PRIVATE)
-    private val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "unknown"
+    /** The version and the build: branches build the same version many times over. */
+    private val version = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        "${info.versionName} (build ${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)})"
+    }.getOrDefault("unknown version")
 
     /** Whether the phone can feel a shake at all. */
     val canShake = accelerometer(context) != null
