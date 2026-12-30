@@ -511,7 +511,7 @@ impl Agent {
     /// The system prompt a conversation starting `today` gets, with these
     /// memories and user's skills, as the main chat or a side chat:
     /// rendered on its first turn and replayed as it was (see `notes`)
-    /// until a compaction renders it again.
+    /// until an update of its instructions or a compaction renders it again.
     pub fn system_prompt(
         &self,
         today: &str,
@@ -520,14 +520,24 @@ impl Agent {
         main: bool,
         thread: bool,
     ) -> String {
-        let base: Vec<&str> = self
-            .tools
+        let base = self.base_tools(main, thread);
+        prompt::system_prompt(today, &base, &self.skills, memories, user_skills, main)
+    }
+
+    /// Changes when the instructions [`Agent::system_prompt`] renders do,
+    /// not with the date, the memories or the user's skills.
+    pub fn instructions_digest(&self, main: bool, thread: bool) -> String {
+        prompt::instructions_digest(&self.base_tools(main, thread), &self.skills, main)
+    }
+
+    /// The tools offered from the start, without loading a skill.
+    fn base_tools(&self, main: bool, thread: bool) -> Vec<&'static str> {
+        self.tools
             .names()
             .into_iter()
             .filter(|t| Self::skill_of(t).is_none())
             .filter(|t| self.placed(t, main, thread))
-            .collect();
-        prompt::system_prompt(today, &base, &self.skills, memories, user_skills, main)
+            .collect()
     }
 
     /// The skills the model can load here.

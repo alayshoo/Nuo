@@ -1914,14 +1914,22 @@ async fn start_turn_for(
         })
         .await?;
         // The system prompt its first turn rendered, and a note for what
-        // changed since; a conversation without one is frozen here.
+        // changed since; a conversation without one is frozen here. After an
+        // update of Nuo the prompt is rendered again, or a conversation that
+        // goes on (the main chat never ends) would keep the old instructions.
         let zone = agent.zone();
         ctx.zone = zone;
         let today = crate::agent::prompt::today(zone);
         let fresh = frozen.is_none();
+        let instructions = agent.instructions_digest(ctx.main, ctx.thread);
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
+                let system_prompt = if known.instructions.as_ref() == Some(&instructions) {
+                    system_prompt
+                } else {
+                    agent.system_prompt(&today, &memories, &user_skills, ctx.main, ctx.thread)
+                };
                 chat::Frozen {
                     system_prompt,
                     known,
@@ -1936,9 +1944,10 @@ async fn start_turn_for(
                 let start = started
                     .filter(|_| !history.is_empty())
                     .map_or_else(|| today.clone(), |t| crate::agent::prompt::day_of(t, zone));
-                let (note, known) =
+                let (note, mut known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
+                known.instructions = Some(instructions.clone());
                 chat::Frozen {
                     system_prompt: agent.system_prompt(
                         &start,
@@ -1952,12 +1961,18 @@ async fn start_turn_for(
                 }
             }
         };
+        let updated = frozen
+            .known
+            .updated(&instructions, &agent.skill_instructions(), &ctx.skills);
         let mut add_note = |more: String| {
             frozen.note = Some(match frozen.note.take() {
                 Some(n) => format!("{n}\n\n{more}"),
                 None => more,
             });
         };
+        if let Some(n) = updated {
+            add_note(n);
+        }
         // The main chat is told what the user changed in its task list (a
         // conversation starting now knows the list as it is).
         let mut task_note = None;
