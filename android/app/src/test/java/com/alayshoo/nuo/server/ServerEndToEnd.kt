@@ -195,10 +195,27 @@ class ServerEndToEnd {
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 
-        // The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import.
+        val day = java.time.LocalDate.of(2027, 3, 1)
+        calendar(api, day)
+        notesOnTwoDevices(api)
+        calendarKeptOnThePhone(api, day)
+
+        // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
+        kotlinx.coroutines.delay(1_500)
+        val old = api.token
+        val again = ServerApi(url).pair(key)
+        assertNotEquals(old, again)
+        val rejected = try { api.status(); null } catch (e: ServerError) { e.code }
+        assertEquals("unauthorized", rejected)
+        api.token = again
+        api.lock()
+        assertEquals("locked", api.status().vaults["finance"])
+    }
+
+    /** The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import. Apart from the test above, which is as long as one method can be. */
+    private suspend fun calendar(api: ServerApi, day: java.time.LocalDate) {
         assertEquals("Europe/Lisbon", api.updateSettings(mapOf("time_zone" to "Europe/Lisbon")).timeZone)
         val work = api.createCalendar("E2E work", "teal")
-        val day = java.time.LocalDate.of(2027, 3, 1)
         val standup = com.alayshoo.nuo.ui.calendar.CalEvent(
             0, "Stand-up", day.atTime(9, 30), day.atTime(9, 45), calendar = work.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
             repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
@@ -239,19 +256,6 @@ class ServerEndToEnd {
         api.deleteEvent(id)
         api.deleteCalendar(work.id)
         assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
-        notesOnTwoDevices(api)
-        calendarKeptOnThePhone(api, day)
-
-        // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
-        kotlinx.coroutines.delay(1_500)
-        val old = api.token
-        val again = ServerApi(url).pair(key)
-        assertNotEquals(old, again)
-        val rejected = try { api.status(); null } catch (e: ServerError) { e.code }
-        assertEquals("unauthorized", rejected)
-        api.token = again
-        api.lock()
-        assertEquals("locked", api.status().vaults["finance"])
     }
 
     /**
