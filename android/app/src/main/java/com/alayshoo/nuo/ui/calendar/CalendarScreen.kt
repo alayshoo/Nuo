@@ -112,37 +112,33 @@ internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
 
 /**
  * A card for an event or task; a task that's done fades back. Events are
- * filled rounded boxes. Tasks are capsules: filled in the agenda, where they
- * wear their tick; elsewhere only outlined, so they read apart from events
- * at any size.
+ * filled rounded boxes. Tasks are capsules, only outlined, so they read apart
+ * from events at any size.
  */
 @Composable
-internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
+internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
     val fade by animateFloatAsState(if (e.done) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "done")
-    return graphicsLayer { alpha = fade }.calCard(e, corner, filled)
+    return graphicsLayer { alpha = fade }.calCard(e, corner)
 }
 
 /** The card under an event or task, as [eventCard] describes. */
 @Composable
-internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
+internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
     val tint = e.tint.color
-    return when {
-        !e.task -> eventBox(tint, corner)
-        filled -> clip(CircleShape).background(tint)
-        else -> CircleShape.let { clip(it).background(MaterialTheme.colorScheme.surface).border(1.5.dp, tint, it) }
-    }
+    return if (!e.task) eventBox(tint, corner)
+    else CircleShape.let { clip(it).background(MaterialTheme.colorScheme.surface).border(1.5.dp, tint, it) }
 }
 
 /** Text on the card: dark on a filled one, the page's own ink on an outlined task. */
 @Composable
-internal fun CalEvent.ink(filled: Boolean = false): Color = if (task && !filled) MaterialTheme.colorScheme.onSurface else tint.onFill()
+internal fun CalEvent.ink(): Color = if (task) MaterialTheme.colorScheme.onSurface else tint.onFill()
 
 /**
  * A task's tick: a ring while it's to do; done, the ring fills and a check
- * pops in on a bouncy spring. With [onClick] it ticks (or unticks) right there.
+ * pops in on a bouncy spring, in [check]. With [onClick] it ticks (or unticks) right there.
  */
 @Composable
-internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, check: Color = Color.White, onClick: (() -> Unit)? = null) {
     val fill by animateFloatAsState(if (done) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = 600f), label = "tick")
     Box(
         modifier
@@ -160,7 +156,7 @@ internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.uni
             Modifier.fillMaxSize().graphicsLayer { scaleX = fill; scaleY = fill }.clip(CircleShape).background(color),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(painterResource(R.drawable.ic_check), null, tint = Color.White, modifier = Modifier.fillMaxSize().padding(size / 6))
+            Icon(painterResource(R.drawable.ic_check), null, tint = check, modifier = Modifier.fillMaxSize().padding(size / 6))
         }
     }
 }
