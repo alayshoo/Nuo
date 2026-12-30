@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::calendar_tools::{Kind, compact, failed, propose, with_calendar};
+use super::calendar_tools::{Kind, compact, failed, propose, rule_schema, with_calendar};
 use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::calendar;
@@ -57,8 +57,8 @@ impl Tool for ProposeNoteChanges {
     fn description(&self) -> String {
         "Change the user's notes: notes and lists to add, change or remove, and their links to \
          events and tasks. A text or a list is replaced whole: read the note by id first, as \
-         a list of notes cuts long text short. When a turn changes a single note (one made with a linked task counts \
-         as one), it is applied as the turn ends, without approval: the user sees a small card \
+         a list of notes cuts long text short. When a turn changes a single note (with a task made for it \
+         counts as one), it is applied as the turn ends, without approval: the user sees a small card \
          and can undo it. When a turn changes more than one note or event, in one call or \
          several, none is applied until the user approves. Changes are checked first; if \
          anything is wrong you get an error to fix and nothing is changed."
@@ -78,7 +78,8 @@ impl Tool for ProposeNoteChanges {
                 "all_day": {"type": "boolean"},
                 "start": {"type": "string", "description": "When it's due: YYYY-MM-DD, or YYYY-MM-DDTHH:MM."},
                 "zone": {"type": ["string", "null"]},
-                "reminders": {"type": "array", "items": {"type": "integer"}, "description": "Minutes before it's due to remind."}
+                "reminders": {"type": "array", "items": {"type": "integer"}, "description": "Minutes before it's due to remind; [0] when it is. None if left out."},
+                "rule": rule_schema()
             },
             "required": ["calendar", "title", "start"],
             "additionalProperties": false
@@ -103,7 +104,7 @@ impl Tool for ProposeNoteChanges {
                         "required": ["op"],
                         "additionalProperties": false
                     },
-                    "description": "create: {op, note}, and task to make a new task linked to it; update: {op, id, set, link, unlink}, each only if needed; delete: {op, id} puts it in the bin, where the user can take it back for a week."
+                    "description": "create: {op, note}, and task to make a new task linked to it; update: {op, id, set, link, unlink, task}, each only if needed (task makes a new task linked to the note); delete: {op, id} puts it in the bin, where the user can take it back for a week."
                 },
                 "replaces": super::replaces::schema()
             },

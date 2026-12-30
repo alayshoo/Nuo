@@ -47,6 +47,8 @@ The threat to design for is an **AFU extraction**: after the first unlock follow
 
 - **Events from other apps** ("Add to calendar", or an `.ics` file opened or shared) come in one way: any app can ask Nuo to add one, and the form opens filled in, after the fingerprint as usual. A file opens the import page instead. Only the fields the form has are read, nothing is saved until the user taps Save or Import, and nothing goes back to the app that asked. Nuo's events aren't put in Android's shared calendar, where every app with the calendar permission could read them.
 
+- **Issue reports** (a hard shake of the phone, or Settings) open GitHub's new-issue page in the browser with the text filled in; the user submits it there, and the app holds no GitHub key. The repository is public, so a report has only what the user typed, the app's and Android's versions, the phone's model and the general name of the screen ("Finance"), all shown before it goes. Never add chats, health, finance or notes data, logs or screenshots to it. The draft is kept in memory only, and dropped when the app locks, as the window opens without a fingerprint. The accelerometer is read only while the app is in front.
+
 ### The open bucket
 
 Some things have to work while Nuo is locked and can't ask for a fingerprint, such as the Home Screen widget. What they need goes in a second, separate store, `OpenBucket`. **Nothing may be put in it that isn't listed here.**
@@ -84,6 +86,12 @@ The agent's `run_python` tool runs model-written code, so it is treated as untru
 Either way, add an application-layer layer of device authentication so a leaked URL is useless.
 
 - Implemented (v0): a random 256-bit device token, returned once and stored only as its SHA-256. The phone gets one at setup, or later from `POST /v1/pair` by proving it knows the passphrase: it sends the master key derived from it, which the server checks against a vault without unlocking anything. Pairing revokes the previous token, and forgets the phones registered for push, so a lost phone gets no more notifications. Pairing attempts are taken one at a time. Each wrong key doubles the wait before the next attempt from the same address (1 s, up to 60 s, forgotten an hour after the last wrong key), on top of the Argon2id derivation each guess costs the guesser. The wait is per address so that a device sending wrong keys can't keep the phone from pairing; behind a local reverse proxy (`tailscale serve`, say) every caller would share one address, and one wait. Every route except `/healthz`, `/v1/kdf`, `/v1/setup` and `/v1/pair` requires the token. A signed-request scheme with a device key pair in the Android Keystore can replace it later.
+
+- **Computers** pair beside the phone, with less: a computer's token reaches the calendar and the notes and nothing else (no finance, health, chats, settings, unlocking or locking). The limit is in the server's router, where every other route asks for the phone's token.
+  - **Pairing:** the phone asks for a one-time code (Settings, Computers), which is typed on the computer. A code has 40 random bits, lasts five minutes, works once, and stops after five wrong tries; it is kept in memory only. The computer never sees the passphrase or the master key, so it can't unlock the server: after a restart it waits for the phone to.
+  - **Removing** one on the phone ends its access at once; the computer deletes what it kept the next time it reaches the server, which remembers the last 50 removed (by token hash, not name) to tell them. A server that merely doesn't know a computer, as after a restore, has it delete nothing. Pairing a new phone leaves the computers paired, so after losing a phone, check that list too.
+  - The server keeps each computer's name, when it was added and its token's SHA-256 in `computers.json`, beside the phone's token hash. The names aren't encrypted: tokens are checked while the vaults are locked.
+  - A computer can add a calendar from a link, which the server fetches: so its token can have the server ask any address it can reach, its own network's too. What comes back is only ever read as a calendar.
 
 ## Notifications
 

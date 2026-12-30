@@ -53,11 +53,13 @@ fn to_event(item: &Item, calendar: i64, now: i64) -> Event {
         notes: item.notes.clone(),
         reminders: item.reminders.clone(),
         rule: item.rule.clone(),
+        done_on: Vec::new(),
         exdates: item.exdates.clone(),
         recurrence_of: None,
         recurrence_id: item.recurrence_id.clone(),
         updated_at: now,
     }
+    .settled()
 }
 
 /// Writes `items` into `calendar`. `replace`: the calendar is the link they

@@ -1,4 +1,5 @@
-//! HTTP API. Everything except `/healthz` needs the paired device's token.
+//! HTTP API. All but a few routes need a paired device's token: the phone's
+//! for everything, or a computer's for the calendar and the notes.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +30,7 @@ use crate::{
         Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
         tools::{MakeWay, TurnContext, Workspace},
     },
-    auth::DeviceAuth,
+    auth::{self, Computer, Device as PairedDevice, DeviceAuth, PairError},
     chat,
     finance::{
         changes::{self, ApplyError, RevertError},
@@ -173,7 +174,7 @@ impl AppState {
 const CHAT_BODY_LIMIT: usize = (MAX_UPLOAD_TOTAL / 3 + 1) * 4 + 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
-    let protected = Router::new()
+    let phone = Router::new()
         .route("/v1/status", get(status))
         .route("/v1/unlock", post(unlock))
         .route("/v1/lock", post(lock))
@@ -262,6 +263,35 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/proposals/{id}/approve", post(approve_proposal))
         .route("/v1/proposals/{id}/reject", post(reject_proposal))
         .route("/v1/finance/records/{id}/revert", post(revert_record))
+        .route("/v1/calendar/records/{id}/revert", post(cal_revert))
+        .route("/v1/computers", get(list_computers))
+        .route("/v1/computers/code", post(computer_code))
+        .route("/v1/computers/{id}", axum::routing::delete(remove_computer))
+        .route(
+            "/v1/health/upload",
+            post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
+        )
+        .route("/v1/health/backup", get(health_backup))
+        .route("/v1/health/rows", get(health_rows))
+        .route("/v1/health/forget", post(forget_health))
+        .route("/v1/memories", get(list_memories).post(create_memory))
+        .route("/v1/memories/changes", get(memory_changes))
+        .route(
+            "/v1/memories/{id}",
+            get(get_memory).patch(edit_memory).delete(delete_memory),
+        )
+        .route("/v1/memories/{id}/restore", post(restore_memory))
+        .route("/v1/skills", get(list_skills).post(create_skill))
+        .route(
+            "/v1/skills/{id}",
+            get(get_skill).patch(edit_skill).delete(delete_skill),
+        )
+        .route("/v1/skills/{id}/restore", post(restore_skill))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_phone));
+
+    // What a computer reaches too: the calendar and the notes, nothing else.
+    // A route added here is open to every paired computer.
+    let shared = Router::new()
         .route("/v1/calendar/calendars", get(cal_list).post(cal_create))
         .route(
             "/v1/calendar/calendars/{id}",
@@ -287,7 +317,6 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(cal_event_change).delete(cal_event_delete),
         )
         .route("/v1/calendar/copy", get(cal_copy))
-        .route("/v1/calendar/records/{id}/revert", post(cal_revert))
         // A note at its limits (1000 lines of 1000 characters, each up to four bytes) is past the default.
         .route(
             "/v1/notes",
@@ -301,39 +330,24 @@ pub fn router(state: AppState) -> Router {
                 .delete(note_delete)
                 .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
-        .route(
-            "/v1/health/upload",
-            post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
-        )
-        .route("/v1/health/backup", get(health_backup))
-        .route("/v1/health/rows", get(health_rows))
-        .route("/v1/health/forget", post(forget_health))
-        .route("/v1/memories", get(list_memories).post(create_memory))
-        .route("/v1/memories/changes", get(memory_changes))
-        .route(
-            "/v1/memories/{id}",
-            get(get_memory).patch(edit_memory).delete(delete_memory),
-        )
-        .route("/v1/memories/{id}/restore", post(restore_memory))
-        .route("/v1/skills", get(list_skills).post(create_skill))
-        .route(
-            "/v1/skills/{id}",
-            get(get_skill).patch(edit_skill).delete(delete_skill),
-        )
-        .route("/v1/skills/{id}/restore", post(restore_skill))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
         ));
 
-    // Without the device token: what a phone needs before it has one.
+    // Without a token: what a device needs before it has one.
     let open = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/kdf", get(kdf))
         .route("/v1/setup", post(setup))
-        .route("/v1/pair", post(pair));
+        .route("/v1/pair", post(pair))
+        .route("/v1/computers/pair", post(pair_computer));
 
-    Router::new().merge(open).merge(protected).with_state(state)
+    Router::new()
+        .merge(open)
+        .merge(shared)
+        .merge(phone)
+        .with_state(state)
 }
 
 /// The token a request came with.
@@ -342,10 +356,32 @@ fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
     value.strip_prefix("Bearer ")
 }
 
+fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
+    let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
+    match state.auth.device(token) {
+        Ok(Some(PairedDevice::RemovedComputer)) => Err(ApiError::ComputerRemoved),
+        Ok(d) => d.ok_or(ApiError::Unauthorized),
+        Err(e) => {
+            tracing::error!(error = %e, "reading the paired devices");
+            Err(ApiError::Internal)
+        }
+    }
+}
+
+/// Lets the phone through, and no computer.
+async fn require_phone(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    match device(&state, &req) {
+        Ok(PairedDevice::Phone) => next.run(req).await,
+        Ok(_) => ApiError::PhoneOnly.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Lets any paired device through.
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    match bearer(req.headers()) {
-        Some(t) if state.auth.verify(t) => next.run(req).await,
-        _ => ApiError::Unauthorized.into_response(),
+    match device(&state, &req) {
+        Ok(_) => next.run(req).await,
+        Err(e) => e.into_response(),
     }
 }
 
@@ -433,10 +469,15 @@ async fn setup(
     tokio::task::spawn_blocking(move || vaults.init_with_master_key(&key, body.kdf))
         .await
         .map_err(|_| ApiError::Internal)??;
-    let token = state.auth.pair().map_err(|e| {
-        tracing::error!(error = %e, "pairing after setup");
-        ApiError::Internal
-    })?;
+    // Computers left from vaults that are gone don't get into the new ones.
+    let token = state
+        .auth
+        .forget_computers()
+        .and_then(|()| state.auth.pair())
+        .map_err(|e| {
+            tracing::error!(error = %e, "pairing after setup");
+            ApiError::Internal
+        })?;
     tracing::info!("set up from the phone, and paired it");
     Ok((
         StatusCode::CREATED,
@@ -455,7 +496,7 @@ struct PairBody {
 
 /// Pair a phone that proves it knows the passphrase, by the master key
 /// derived from it (`/v1/kdf` has the parameters). Revokes the previously
-/// paired device. Attempts are taken one at a time, and each wrong key
+/// paired phone; computers stay paired. Attempts are taken one at a time, and each wrong key
 /// doubles the wait before the next from the same address (1 s up to
 /// 60 s): one device sending wrong keys can't keep another from pairing.
 async fn pair(
@@ -519,10 +560,104 @@ async fn pair(
     if !matches!(again, Ok(Ok(_))) {
         tracing::error!("the old phone's pushes may not have been stopped: pair again");
     }
-    tracing::info!("phone paired; the previous device is revoked");
+    tracing::info!("phone paired; the previous phone is revoked");
     Ok(Json(Paired {
         device_token: token.to_string(),
     }))
+}
+
+/// The computers paired, oldest first.
+async fn list_computers(State(state): State<AppState>) -> Result<Json<Vec<Computer>>, ApiError> {
+    state.auth.computers().map(Json).map_err(|e| {
+        tracing::error!(error = %e, "listing computers");
+        ApiError::Internal
+    })
+}
+
+#[derive(Serialize)]
+struct ComputerCode {
+    code: String,
+    /// Seconds.
+    expires_in: u64,
+}
+
+/// A one-time code to type on a computer, which pairs it. Asking again
+/// replaces the one before.
+async fn computer_code(State(state): State<AppState>) -> Result<Json<ComputerCode>, ApiError> {
+    let code = state.auth.new_code().map_err(|e| {
+        tracing::error!(error = %e, "making a pairing code");
+        ApiError::Internal
+    })?;
+    Ok(Json(ComputerCode {
+        code: code.to_string(),
+        expires_in: auth::CODE_LIFETIME.as_secs(),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairComputerBody {
+    code: SecretString,
+    /// What the phone lists it as.
+    name: String,
+}
+
+#[derive(Serialize)]
+struct PairedComputer {
+    /// Shown once: the server keeps only its hash.
+    device_token: String,
+    computer: Computer,
+}
+
+/// Pair a computer that has the phone's code. It gets a token of its own,
+/// for the calendar and the notes only; the phone stays paired.
+async fn pair_computer(
+    State(state): State<AppState>,
+    body: Result<Json<PairComputerBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<PairedComputer>), ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::BadRequest)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (computer, token) = state
+        .auth
+        .pair_computer(body.code.expose_secret(), &body.name, now)
+        .map_err(|e| match e {
+            PairError::WrongCode => {
+                tracing::warn!("a computer tried to pair with a code that doesn't work");
+                ApiError::WrongCode
+            }
+            PairError::Invalid(why) => ApiError::InvalidComputer(why.into()),
+            PairError::Other(e) => {
+                tracing::error!(error = %e, "pairing a computer");
+                ApiError::Internal
+            }
+        })?;
+    tracing::info!(id = computer.id, "computer paired");
+    Ok((
+        StatusCode::CREATED,
+        Json(PairedComputer {
+            device_token: token.to_string(),
+            computer,
+        }),
+    ))
+}
+
+/// Remove a computer: its token stops working at once. 204 when done.
+async fn remove_computer(
+    State(state): State<AppState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Path(id) = id.map_err(|_| ApiError::ComputerNotFound)?;
+    match state.auth.remove_computer(&id) {
+        Ok(true) => {
+            tracing::info!(id, "computer removed");
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(false) => Err(ApiError::ComputerNotFound),
+        Err(e) => {
+            tracing::error!(error = %e, "removing a computer");
+            Err(ApiError::Internal)
+        }
+    }
 }
 
 const PAIR_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -1780,14 +1915,22 @@ async fn start_turn_for(
         })
         .await?;
         // The system prompt its first turn rendered, and a note for what
-        // changed since; a conversation without one is frozen here.
+        // changed since; a conversation without one is frozen here. After an
+        // update of Nuo the prompt is rendered again, or a conversation that
+        // goes on (the main chat never ends) would keep the old instructions.
         let zone = agent.zone();
         ctx.zone = zone;
         let today = crate::agent::prompt::today(zone);
         let fresh = frozen.is_none();
+        let instructions = agent.instructions_digest(ctx.main, ctx.thread);
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
+                let system_prompt = if known.instructions.as_ref() == Some(&instructions) {
+                    system_prompt
+                } else {
+                    agent.system_prompt(&today, &memories, &user_skills, ctx.main, ctx.thread)
+                };
                 chat::Frozen {
                     system_prompt,
                     known,
@@ -1802,9 +1945,10 @@ async fn start_turn_for(
                 let start = started
                     .filter(|_| !history.is_empty())
                     .map_or_else(|| today.clone(), |t| crate::agent::prompt::day_of(t, zone));
-                let (note, known) =
+                let (note, mut known) =
                     crate::notes::Known::at_start(&start, &memories, &user_skills, &proposals)
                         .note(&today, &memories, &user_skills, &proposals);
+                known.instructions = Some(instructions.clone());
                 chat::Frozen {
                     system_prompt: agent.system_prompt(
                         &start,
@@ -1818,12 +1962,18 @@ async fn start_turn_for(
                 }
             }
         };
+        let updated = frozen
+            .known
+            .updated(&instructions, &agent.skill_instructions(), &ctx.skills);
         let mut add_note = |more: String| {
             frozen.note = Some(match frozen.note.take() {
                 Some(n) => format!("{n}\n\n{more}"),
                 None => more,
             });
         };
+        if let Some(n) = updated {
+            add_note(n);
+        }
         // The main chat is told what the user changed in its task list (a
         // conversation starting now knows the list as it is).
         let mut task_note = None;
@@ -3844,6 +3994,15 @@ async fn memory_changes(
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
+    /// A computer asked for something only the phone gets.
+    PhoneOnly,
+    /// The phone removed this computer, which deletes what it keeps.
+    ComputerRemoved,
+    /// The code to pair a computer is wrong, used or has run out.
+    WrongCode,
+    /// A computer that can't be paired: why.
+    InvalidComputer(String),
+    ComputerNotFound,
     BadRequest,
     Vault(VaultError),
     AgentUnavailable,
@@ -4022,6 +4181,14 @@ impl ApiError {
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+            ApiError::PhoneOnly => (StatusCode::FORBIDDEN, "phone_only"),
+            ApiError::ComputerRemoved => (StatusCode::UNAUTHORIZED, "computer_removed"),
+            ApiError::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
+            ApiError::InvalidComputer(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_computer")
+            }
+            ApiError::ComputerNotFound => (StatusCode::NOT_FOUND, "computer_not_found"),
             ApiError::InvalidNote(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note")

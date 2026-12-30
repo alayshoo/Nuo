@@ -49,7 +49,7 @@ class OfflineCalendarTest {
                 val (from, to) = r.jsonArray.map { LocalDate.parse(it.jsonPrimitive.content) }
                 contents.occurrences(from, to, ZoneId.of(f.str("home"))).map { o ->
                     fun w(t: java.time.LocalDateTime) = if (o.event.allDay) t.toLocalDate().toString() else t.toString()
-                    "${o.eventId} c${o.event.calendar} ${w(o.event.start)}..${w(o.event.end)} first ${o.firstStart?.let(::w) ?: "-"}"
+                    "${o.eventId} c${o.event.calendar} ${w(o.event.start)}..${w(o.event.end)} first ${o.firstStart?.let(::w) ?: "-"}${if (o.event.done) " done" else ""}"
                 }
             }
             val expected = step.getValue("shows").jsonArray.map { r -> r.jsonArray.map { it.jsonPrimitive.content } }
@@ -176,6 +176,35 @@ class OfflineCalendarTest {
             assertTrue("Long ago" in titles() && "Gym" in titles())
             act { near(LocalDate.of(2031, 12, 1)) }
             assertTrue("Far off" in titles() && "Gym" in titles())
+        }
+    }
+
+    /** Ticking one week off leaves the others to do, here and on the server, in the event's own zone too. */
+    @Test
+    fun aRepeatingTaskIsTickedOffOneOccurrenceAtATime() {
+        val weekly = JsonObject(mapOf("freq" to JsonPrimitive("weekly")))
+        val bins = server.add("Bins", "2027-02-22T09:00", "2027-02-22T09:00", "task" to JsonPrimitive(true), "rule" to weekly, "zone" to JsonPrimitive("America/New_York"))
+        phone {
+            suspend fun done() = on { store.events.filter { it.title == "Bins" && it.done }.map { it.start.toLocalDate() } }
+            suspend fun on(date: LocalDate) = on { store.events.first { it.title == "Bins" && it.start.toLocalDate() == date } }
+            server.away = true
+            val second = on(day)
+            act { toggle(second) }
+            assertEquals(listOf(day), done())
+            start()
+            assertEquals(listOf(day), done())
+            server.asked.clear()
+            back()
+            assertEquals(listOf("change $bins [done, occurrences]", "copy"), server.asked.toList())
+            assertEquals(listOf("2027-03-01T09:00"), server.now.events.single().doneOn)
+            // Another, and the first back on.
+            val third = on(day.plusWeeks(1))
+            act { toggle(third) }
+            assertEquals(listOf(day, day.plusWeeks(1)), done())
+            val again = on(day)
+            act { toggle(again) }
+            assertEquals(listOf(day.plusWeeks(1)), done())
+            assertNull(store.unsaved)
         }
     }
 

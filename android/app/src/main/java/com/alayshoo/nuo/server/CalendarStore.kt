@@ -87,7 +87,7 @@ interface CalendarKeeper {
  * server can't be reached: [sync] says which of the two is on screen.
  *
  * A repeating event comes as one entry per occurrence. Changing one
- * changes them all: a move shifts the whole series by the same amount,
+ * changes them all, but for ticking a task off: a move shifts the whole series by the same amount,
  * and deleting one deletes the event.
  */
 class CalendarStore(
@@ -149,6 +149,8 @@ class CalendarStore(
     private var retry: Job? = null
     private var retries = 0
     private var pending = 0
+    /** A change made here is still being written down: [reset] now would lose it. */
+    val saving: Boolean get() = pending > 0
 
     /**
      * Opens the calendar on [today]: shows what the phone kept, then fetches
@@ -269,7 +271,7 @@ class CalendarStore(
                 keep(cals, occ, r, at) { from, to -> backend.occurrences(from, to) { tints[it] } }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
                     tellRefused()
@@ -277,8 +279,8 @@ class CalendarStore(
                     val n = backend.waiting
                     syncProblem = describe(e) + when (n) {
                         0 -> ""
-                        1 -> " 1 change you made is kept on this phone, and is sent once it can be."
-                        else -> " $n changes you made are kept on this phone, and are sent once they can be."
+                        1 -> " 1 change you made is kept on $ThisDevice, and is sent once it can be."
+                        else -> " $n changes you made are kept on $ThisDevice, and are sent once they can be."
                     }
                     if (n > 0) retryLater()
                 }
@@ -375,7 +377,7 @@ class CalendarStore(
                 if (gen == generation) { notice = null; onDone() }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
                     // The fetch after this may fail too, as when the server is away: go back to what it had now.
@@ -451,12 +453,14 @@ class CalendarStore(
         write(::notSaved) { backend.deleteEvent(src.eventId) }
     }
 
-    /** Ticks a task off, or back on. */
+    /** Ticks a task off, or back on; of a repeating one, only this occurrence. */
     fun toggle(e: CalEvent) {
         val src = sources[e.id] ?: return
         val now = !e.done
-        events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
-        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar), moved = false) }
+        events = events.map { if (it.id == e.id) it.copy(done = now) else it }
+        // As the server has it, whose start names the occurrence: [e]'s may be on the phone's clock.
+        val was = src.event.copy(done = e.done)
+        write(::notSaved) { backend.changeEvent(src.eventId, was, was.copy(done = now), tintOf(e.calendar), moved = false) }
     }
 
     /** Shows or hides a calendar's events. */
@@ -480,7 +484,7 @@ class CalendarStore(
                 if (gen == generation) { notice = null; done(null) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) describe(e).let { notice = it; done(it) }
             } finally {
@@ -501,7 +505,7 @@ class CalendarStore(
                 if (gen == generation) done(list, null)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) done(null, describe(e))
             }
@@ -539,7 +543,7 @@ class CalendarStore(
         internal const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
-        private const val NotHere = "The event hasn't loaded on this phone. Go to its day in the calendar and try again."
+        private const val NotHere = "The event hasn't loaded on $ThisDevice. Go to its day in the calendar and try again."
         private const val StaleAfterMs = 5 * 60_000L
         private const val FirstRetryMs = 30_000L
         private const val LastRetryMs = 10 * 60_000L
@@ -548,7 +552,7 @@ class CalendarStore(
 
 /** The calendar on the server; [call] reaches it, unlocking it first if it has to. */
 abstract class ServerCalendarBackend : CalendarServer {
-    protected abstract suspend fun <T> call(block: suspend (ServerApi) -> T): T
+    protected abstract suspend fun <T> call(block: suspend (DeviceApi) -> T): T
 
     override suspend fun calendars() = call { it.calendars() }
     override suspend fun createCalendar(name: String, tint: EventTint) = call { it.createCalendar(name, CalendarJson.tintName(tint)) }

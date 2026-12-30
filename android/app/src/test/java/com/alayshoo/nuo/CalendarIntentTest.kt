@@ -1,5 +1,7 @@
 package com.alayshoo.nuo
 
+import com.alayshoo.nuo.ui.calendar.of
+import com.alayshoo.nuo.ui.calendar.repeat
 import android.app.Application
 import android.content.ContentUris
 import android.content.Intent

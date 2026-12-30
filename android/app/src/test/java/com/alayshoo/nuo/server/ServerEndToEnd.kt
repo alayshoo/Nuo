@@ -53,6 +53,20 @@ class ServerEndToEnd {
         // A new chat model starts at its own default level.
         assertEquals(null, api.updateSettings(mapOf("chat_model" to "anthropic/claude-other")).chatReasoning)
 
+        // Computers: one pairs with a code from the phone, then is removed.
+        val (code, seconds) = api.computerCode()
+        assertEquals(300L, seconds)
+        val pc = java.net.URI("$url/v1/computers/pair").toURL().openConnection() as java.net.HttpURLConnection
+        pc.doOutput = true
+        pc.setRequestProperty("Content-Type", "application/json")
+        pc.outputStream.use { it.write("""{"code":"$code","name":"Laptop"}""".toByteArray()) }
+        assertEquals(201, pc.responseCode)
+        val laptop = api.computers().single()
+        assertEquals("Laptop", laptop.name)
+        api.removeComputer(laptop.id)
+        assertEquals(emptyList<Computer>(), api.computers())
+        assertEquals("computer_not_found", try { api.removeComputer(laptop.id); null } catch (e: ServerError) { e.code })
+
         // Memories: written, edited, deleted and brought back, every state kept.
         val m = api.createMemory("Pays rent on the 1st.", "Rent day", pinned = false)
         val edited = api.editMemory(m.id, "Pays rent on the 2nd.", "Rent day", pinned = true)
@@ -181,16 +195,33 @@ class ServerEndToEnd {
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 
-        // The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import.
+        val day = java.time.LocalDate.of(2027, 3, 1)
+        calendar(api, day)
+        notesOnTwoDevices(api)
+        calendarKeptOnThePhone(api, day)
+
+        // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
+        kotlinx.coroutines.delay(1_500)
+        val old = api.token
+        val again = ServerApi(url).pair(key)
+        assertNotEquals(old, again)
+        val rejected = try { api.status(); null } catch (e: ServerError) { e.code }
+        assertEquals("unauthorized", rejected)
+        api.token = again
+        api.lock()
+        assertEquals("locked", api.status().vaults["finance"])
+    }
+
+    /** The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import. Apart from the test above, which is as long as one method can be. */
+    private suspend fun calendar(api: ServerApi, day: java.time.LocalDate) {
         assertEquals("Europe/Lisbon", api.updateSettings(mapOf("time_zone" to "Europe/Lisbon")).timeZone)
         val work = api.createCalendar("E2E work", "teal")
-        val day = java.time.LocalDate.of(2027, 3, 1)
         val standup = com.alayshoo.nuo.ui.calendar.CalEvent(
             0, "Stand-up", day.atTime(9, 30), day.atTime(9, 45), calendar = work.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
             repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
         )
         val id = api.createEvent(CalendarJson.eventJson(standup, work.tint))
-        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = block(api) }
+        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
         val weeks = backend.occurrences(day, day.plusDays(20)) { if (it == work.id) work.tint else null }
         assertEquals(3, weeks.size)
         assertTrue(weeks.all { it.eventId == id && it.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Weekly && it.event.reminders == listOf(10) })
@@ -200,8 +231,13 @@ class ServerEndToEnd {
         val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
         backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint, moved = true)
         assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
-        // Only the changed field goes: the patch for a tick is just done.
+        // Only the changed field goes: the patch for a tick is just done, and of a weekly task, which week.
         assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)
+        val bins = api.createEvent(CalendarJson.eventJson(standup.copy(title = "Bins", start = day.atTime(20, 0), end = day.atTime(20, 0), task = true), work.tint))
+        suspend fun binDays() = backend.occurrences(day, day.plusDays(20)) { work.tint }.filter { it.eventId == bins }.map { it.event }
+        val week = binDays()[1]
+        backend.changeEvent(bins, week, week.copy(done = true), work.tint, moved = false)
+        assertEquals(listOf(false, true, false), binDays().map { it.done })
         val ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:E2E club\r\nBEGIN:VEVENT\r\nUID:e2e-1\r\nDTSTART:20270305T180000Z\r\nDTEND:20270305T190000Z\r\nSUMMARY:Climbing\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         val club = api.importCalendar(ics, null, "", "sage")
         assertEquals("E2E club", club.name)
@@ -226,18 +262,6 @@ class ServerEndToEnd {
         api.deleteEvent(id)
         api.deleteCalendar(work.id)
         assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
-        calendarKeptOnThePhone(api, day)
-
-        // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
-        kotlinx.coroutines.delay(1_500)
-        val old = api.token
-        val again = ServerApi(url).pair(key)
-        assertNotEquals(old, again)
-        val rejected = try { api.status(); null } catch (e: ServerError) { e.code }
-        assertEquals("unauthorized", rejected)
-        api.token = again
-        api.lock()
-        assertEquals("locked", api.status().vaults["finance"])
     }
 
     /**
@@ -452,10 +476,33 @@ class ServerEndToEnd {
         api.lock()
     }
 
+    /** A note edited on two devices, neither having seen the other's: both texts are kept, and a list's lines join. */
+    private suspend fun notesOnTwoDevices(api: ServerApi) {
+        val server = object : ServerNotesBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
+        val phone = OfflineNotes(server, MemoryNotesFiles())
+        val laptop = OfflineNotes(server, MemoryNotesFiles())
+        val at = java.time.LocalDateTime.now()
+        phone.create(com.alayshoo.nuo.ui.notes.Note(-1, "E2E trip", "Plan", edited = at))
+        phone.create(com.alayshoo.nuo.ui.notes.Note(-2, "E2E shop", items = listOf(com.alayshoo.nuo.ui.notes.NoteItem("Milk")), edited = at))
+        phone.sync(); laptop.sync()
+        suspend fun OfflineNotes.of(title: String) = notes()!!.filter { it.title.startsWith(title) }
+        suspend fun OfflineNotes.edit(title: String, f: (com.alayshoo.nuo.ui.notes.Note) -> com.alayshoo.nuo.ui.notes.Note) = of(title).single().let { change(it, f(it)) }
+        phone.edit("E2E trip") { it.copy(body = "Plan by train") }
+        laptop.edit("E2E trip") { it.copy(body = "Plan by car") }
+        phone.edit("E2E shop") { it.copy(items = it.items + com.alayshoo.nuo.ui.notes.NoteItem("Eggs")) }
+        laptop.edit("E2E shop") { it.copy(items = it.items.map { i -> i.copy(done = true) }) }
+        phone.sync(); laptop.sync(); phone.sync()
+        for (device in listOf(phone, laptop)) {
+            assertEquals(mapOf("E2E trip" to "Plan by car", "E2E trip (other version)" to "Plan by train"), device.of("E2E trip").associate { it.title to it.body })
+            assertEquals(listOf("Milk" to true, "Eggs" to false), device.of("E2E shop").single().items.map { it.text to it.done })
+        }
+        (laptop.of("E2E trip") + laptop.of("E2E shop")).forEach { api.deleteNote(it.id) }
+    }
+
     /** The same calendar kept on the phone: made and changed with the server away, sent once it's back. */
     private suspend fun calendarKeptOnThePhone(api: ServerApi, day: java.time.LocalDate) {
         var away = false
-        val far = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = if (away) throw Unreachable(java.io.IOException()) else block(api) }
+        val far = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = if (away) throw Unreachable(java.io.IOException()) else block(api) }
         val offline = OfflineCalendar(far, object : CalendarFiles {
             override suspend fun copy(): CalendarCopy? = null
             override suspend fun changes(): CalendarChanges? = null

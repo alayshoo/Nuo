@@ -108,7 +108,7 @@ class OfflineCalendar(
     private val files: CalendarFiles,
     private val today: () -> LocalDate = LocalDate::now,
     private val home: () -> ZoneId = ZoneId::systemDefault,
-    private val describe: (Throwable) -> String = Session::describe,
+    private val describe: (Throwable) -> String = ::describeProblem,
 ) : CalendarBackend by server {
     private var copy: CalendarCopy? = null
     private var changes: List<CalendarChange> = emptyList()
@@ -149,7 +149,7 @@ class OfflineCalendar(
     }
 
     /** Stops what was under way when the app locked. */
-    private fun still(e: Int) { if (e != epoch) throw Session.SignedOut() }
+    private fun still(e: Int) { if (e != epoch) throw SignedOut() }
 
     override fun close() {
         epoch++
@@ -208,7 +208,7 @@ class OfflineCalendar(
         } catch (e: Exception) {
             // Not on the phone's storage, it would be gone with the app: better said now than lost later.
             changes = changes.filter { it.key != change.key }
-            throw IllegalStateException("This phone couldn't keep that change. Check it has free space, then try again.")
+            throw IllegalStateException("${ThisDevice.replaceFirstChar { it.uppercase() }} couldn't keep that change. Check it has free space, then try again.")
         }
     }
 
