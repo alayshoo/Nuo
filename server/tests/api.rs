@@ -5371,6 +5371,155 @@ async fn a_message_taken_back_lets_nuo_go_on() {
     assert_eq!(turn["reply"], "All of it.");
 }
 
+/// Answers from its script, but one call writes the start of an answer and
+/// then goes quiet, as if still writing it.
+struct StopsMidway {
+    script: Arc<Scripted>,
+    quiet_at: usize,
+    writing: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl ChatModel for StopsMidway {
+    fn chat<'a>(
+        &'a self,
+        req: &'a ChatRequest,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        self.script.chat(req)
+    }
+
+    fn chat_stream<'a>(
+        &'a self,
+        req: &'a ChatRequest,
+        on_text: nuo_server::gateway::OnText<'a>,
+    ) -> BoxFuture<'a, Result<ChatResponse, GatewayError>> {
+        Box::pin(async move {
+            let asked = self.script.seen.lock().unwrap().len();
+            let quiet = (asked == self.quiet_at)
+                .then(|| self.writing.lock().unwrap().take())
+                .flatten();
+            if let Some(tx) = quiet {
+                on_text(nuo_server::gateway::Streamed::Text("Rent was the "));
+                on_text(nuo_server::gateway::Streamed::Text("largest"));
+                let _ = tx.send(());
+                return std::future::pending().await;
+            }
+            self.script.chat(req).await
+        })
+    }
+}
+
+/// Stop, pressed while Nuo writes: the turn ends right there, what it did and
+/// wrote is kept, and the next message is told not to go on with it.
+#[tokio::test]
+async fn stopping_nuo_midway_keeps_what_it_wrote() {
+    let script = scripted(vec![
+        answer("Hello."),
+        tool_call("w1", "slow_work", json!({})),
+        answer("Sure."),
+    ]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (writing, wrote) = tokio::sync::oneshot::channel();
+    let mut tools = Registry::new();
+    tools.register(Arc::new(AnotherMessage(std::sync::Mutex::new(Some(tx)))));
+    let model = Arc::new(StopsMidway {
+        script: script.clone(),
+        quiet_at: 2,
+        writing: std::sync::Mutex::new(Some(writing)),
+    });
+    let agent = Agent::new(model, "test/model".into(), tools, AgentConfig::default());
+    let h = harness_with(true, Some(agent));
+    h.unlock().await;
+    let (_, first) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    let id = first["conversation_id"].as_i64().unwrap();
+    let ask = |m: &str| Some(json!({"conversation_id": id, "message": m}));
+    let stop = |turn: i64| format!("/v1/conversations/{id}/stop?turn={turn}");
+    // With nothing running, it does nothing.
+    let (status, _) = h.authed("POST", &stop(1), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let ((status, cut), ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(
+            async {
+                let cut = h.authed("POST", "/v1/chat", ask("Add up the year")).await;
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                cut
+            },
+            async {
+                let turn = rx.await.unwrap();
+                wrote.await.unwrap();
+                // Meant for another turn, it stops nothing.
+                h.authed("POST", &stop(turn + 1), None).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                assert!(!ended.load(std::sync::atomic::Ordering::SeqCst));
+                h.authed("POST", &stop(turn), None).await;
+            }
+        )
+    })
+    .await
+    .expect("the turn ends once stopped");
+    assert_eq!(status, StatusCode::OK, "{cut}");
+    assert_eq!(cut["stop"], "stopped", "{cut}");
+    assert_eq!(cut["reply"], "Rent was the largest");
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(conv["turns"][1]["stop"], "stopped");
+
+    let (_, next) = h.authed("POST", "/v1/chat", ask("What's for lunch?")).await;
+    assert_eq!(next["reply"], "Sure.");
+    let seen = script.seen.lock().unwrap();
+    let sent = &seen.last().unwrap().messages;
+    assert!(
+        sent.iter()
+            .any(|m| m.role == "assistant" && m.content.as_deref() == Some("Rent was the largest"))
+    );
+    let last = sent.last().unwrap().content.clone().unwrap();
+    assert!(last.contains("Don't pick that work up again"), "{last}");
+    assert!(last.ends_with("What's for lunch?"), "{last}");
+}
+
+/// Stop, pressed while a tool runs: it finishes, the ones after it don't
+/// start, and Nuo isn't asked for more.
+#[tokio::test]
+async fn stopping_nuo_at_a_tool_runs_no_more_of_them() {
+    let two = json!({"model": "test/model", "choices": [{"message": {"role": "assistant", "content": "Adding up.",
+        "tool_calls": [
+            {"id": "w1", "type": "function", "function": {"name": "slow_work", "arguments": "{}"}},
+            {"id": "w2", "type": "function", "function": {"name": "slow_work", "arguments": "{}"}}]}}]});
+    let model = scripted(vec![answer("Hello."), two, answer("Never said.")]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tools = Registry::new();
+    tools.register(Arc::new(AnotherMessage(std::sync::Mutex::new(Some(tx)))));
+    let h = harness_with(true, Some(agent_with(model.clone(), tools)));
+    h.unlock().await;
+    let (_, first) = h.authed("POST", "/v1/chat", Some(say("hi"))).await;
+    let id = first["conversation_id"].as_i64().unwrap();
+    let ((_, cut), ()) = tokio::join!(
+        h.authed(
+            "POST",
+            "/v1/chat",
+            Some(json!({"conversation_id": id, "message": "Add up the year"}))
+        ),
+        async {
+            let turn = rx.await.unwrap();
+            let uri = format!("/v1/conversations/{id}/stop?turn={turn}");
+            h.authed("POST", &uri, None).await;
+        }
+    );
+    assert_eq!(cut["stop"], "stopped", "{cut}");
+    assert!(cut["reply"].is_null(), "{cut}");
+    assert_eq!(cut["trace"].as_array().unwrap().len(), 1, "{cut}");
+    let last = cut["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .contains("the user stopped you")
+    );
+    assert_eq!(model.seen.lock().unwrap().len(), 2);
+}
+
 /// Corrections of a single event: one made and taken back in the same turn
 /// leaves nothing, and a second one to the same event leaves one card.
 #[tokio::test]

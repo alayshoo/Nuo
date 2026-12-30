@@ -135,6 +135,8 @@ internal fun Line(
     onClickLabel: String? = null,
     /** Marks the row as needing a look: a soft red behind it, inset so its text stays in line with the others. */
     warn: Boolean = false,
+    /** More for a subtitle that explains or warns, which has to be read whole. */
+    subtitleLines: Int = 1,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
@@ -154,7 +156,7 @@ internal fun Line(
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = RowTitle, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) {
             Spacer(Modifier.width(12.dp))
@@ -281,7 +283,7 @@ private fun RecordsPage(ledger: Ledger) {
     }
 }
 
-private val TimeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
+private val TimeFormat = DateTimeFormatter.ofPattern("H:mm", Locale.UK)
 
 @Composable
 private fun RecordCard(r: Record, expanded: Boolean, enabled: Boolean, error: String?, onToggle: () -> Unit, onRevert: () -> Unit) {

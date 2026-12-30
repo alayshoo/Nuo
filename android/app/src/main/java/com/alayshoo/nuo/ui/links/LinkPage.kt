@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteShelf
@@ -246,7 +247,6 @@ private fun LinkRow(linked: Boolean, onToggle: () -> Unit, tag: String, mark: @C
 
 private val MonthShort = DateTimeFormatter.ofPattern("MMM")
 private val DayHead = DateTimeFormatter.ofPattern("EEE d MMM")
-private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
  * The months on a wheel: they scroll sideways and settle with one in the
@@ -405,8 +405,8 @@ fun LazyListScope.calendarItems(events: List<CalEvent>, month: YearMonth, query:
             val time = when {
                 e.allDay && e.lastDay != e.firstDay -> "Until ${e.lastDay.format(DayHead)}"
                 e.allDay -> if (e.task) "Any time" else "All day"
-                e.task -> "Due ${e.start.format(Clock)}"
-                else -> "${e.start.format(Clock)} – ${e.end.format(Clock)}"
+                e.task -> "Due ${hm(e.start.toLocalTime())}"
+                else -> "${hm(e.start.toLocalTime())} – ${hm(e.end.toLocalTime())}"
             }
             LinkRow(
                 e.id in linked, { onToggle(e) }, "pick-event-${e.id}",

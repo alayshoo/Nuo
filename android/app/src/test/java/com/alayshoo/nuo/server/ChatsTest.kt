@@ -102,6 +102,12 @@ class ChatsTest {
         val turnsAsked = mutableListOf<Long>()
         var askFails: Exception? = null
         override suspend fun makeWay(id: Long, turn: Long) { madeWay += id; turnsAsked += turn; askFails?.let { throw it } }
+        /** The turns stopped for good, by conversation. */
+        val halted = mutableListOf<Pair<Long, Long>>()
+        override suspend fun stop(id: Long, turn: Long) { halted += id to turn; askFails?.let { throw it } }
+        /** What a search finds. */
+        var found = emptyList<ChatFound>()
+        override suspend fun search(query: String) = found
         /** The conversations told to go on after all. */
         val wentOn = mutableListOf<Long>()
         override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
@@ -542,6 +548,60 @@ class ChatsTest {
         assertEquals(listOf(false, true), fake.dictated)
         assertTrue(chats.queue.isEmpty())
         assertNull(chats.pending)
+    }
+
+    /** Stop ends the answer being worked on, once; what waits then goes. Not offered by a server that can't. */
+    @Test
+    fun stoppingNuo() = test { fake, chats ->
+        fake.add(2, 0, "Hi")
+        chats.open(2); settle()
+        assertFalse(chats.canStop)
+        fake.stream = listOf(TurnEvent.Round(1, turn = 7))
+        fake.gate = CompletableDeferred()
+        chats.send("One"); settle()
+        assertFalse(chats.canStop)
+        fake.gate!!.complete(Unit); settle()
+
+        fake.stream = listOf(TurnEvent.Round(1, turn = 8, stoppable = true))
+        fake.gate = CompletableDeferred()
+        chats.send("Two"); settle()
+        assertTrue(chats.canStop)
+        // Not reached: it can be pressed again.
+        fake.askFails = Unreachable(java.net.ConnectException("refused"))
+        chats.stop(); settle()
+        assertFalse(chats.stoppingHere)
+        fake.askFails = null
+        chats.stop(); chats.stop(); settle()
+        assertTrue(chats.stoppingHere)
+        assertEquals(listOf(2L to 8L, 2L to 8L), fake.halted)
+        // Another chat has nothing to stop.
+        chats.newChat()
+        assertFalse(chats.canStop)
+        chats.open(2); settle()
+        fake.gate!!.complete(Unit); settle()
+        assertFalse(chats.canStop)
+        assertFalse(chats.stoppingHere)
+        assertEquals(listOf("Hi", "One", "Two"), chats.exchanges.map { it.message })
+    }
+
+    /** A search leaves out Nuo's threads; opening what it found goes to that message, even in the chat already open. */
+    @Test
+    fun openingWhatASearchFound() = test { fake, chats ->
+        fake.add(1, 100, "One"); fake.add(2, 200, "Two")
+        chats.refreshList(); settle()
+        fake.found = listOf(ChatFound(1, 41, true, listOf(ChatFound.Piece("One", true))))
+        assertEquals(fake.found, chats.search("one").getOrThrow())
+        chats.openAt(1, 41)
+        assertEquals(41L, chats.goTo)
+        settle()
+        assertEquals(1L, chats.openId)
+        assertEquals(41L, chats.goTo)
+        chats.wentTo()
+        chats.openAt(1, 42); settle()
+        assertEquals(42L, chats.goTo)
+        // Another chat opened instead: it isn't looked for there.
+        chats.open(2); settle()
+        assertNull(chats.goTo)
     }
 
     /** A message Nuo is already stopping for can be taken back: Nuo goes on, or stops for the next one instead. */

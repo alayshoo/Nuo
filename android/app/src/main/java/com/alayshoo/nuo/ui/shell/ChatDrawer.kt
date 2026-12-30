@@ -60,7 +60,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.alayshoo.nuo.server.ChatFound
 import com.alayshoo.nuo.server.ChatListState
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -117,6 +123,10 @@ fun ChatDrawer(
     onMemories: () -> Unit = {},
     /** Opens the user's skills. */
     onSkills: () -> Unit = {},
+    /** Searches what was said in the chats, on the server; null to search titles only. */
+    onSearch: (suspend (String) -> Result<List<ChatFound>>)? = null,
+    /** Opens a chat at the message a search found. */
+    onOpenAt: (chat: Long, message: Long) -> Unit = { chat, _ -> onSelect(chat) },
 ) {
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
@@ -128,6 +138,22 @@ fun ChatDrawer(
         if (query.isBlank()) chats else chats.filter { it.title.contains(query.trim(), ignoreCase = true) }
     }
     val mainShown = main != null && (query.isBlank() || main.title.contains(query.trim(), ignoreCase = true))
+    // What was said, asked of the server once the typing pauses; what the last search found stays until then.
+    val q = query.trim()
+    var found by remember { mutableStateOf<List<ChatFound>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    // Only the titles were searched: the server wasn't reached.
+    var titlesOnly by remember { mutableStateOf(false) }
+    LaunchedEffect(q, onSearch != null) {
+        titlesOnly = false
+        if (q.length < 2 || onSearch == null) { found = emptyList(); searching = false; return@LaunchedEffect }
+        searching = true
+        delay(300)
+        val result = onSearch(q)
+        found = result.getOrDefault(emptyList())
+        titlesOnly = result.isFailure
+        searching = false
+    }
     var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
 
     Column(
@@ -152,13 +178,14 @@ fun ChatDrawer(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = ListInset, end = ListInset, top = 4.dp, bottom = ListInset),
         ) {
+            val none = if (searching) "Searching" else if (found.isEmpty()) "Nothing matches \u201c$q\u201d" else null
             val empty = when {
                 state is ChatListState.Failed -> state.message
                 state is ChatListState.Loading -> "Loading chats"
                 state is ChatListState.Loaded && chats.isEmpty() && main != null ->
-                    if (query.isBlank()) "Side chats go here: one-off conversations about a single thing. Start one with the plus." else if (mainShown) null else "No chats match"
+                    if (query.isBlank()) "Side chats go here: one-off conversations about a single thing. Start one with the plus." else if (mainShown) null else none
                 state is ChatListState.Loaded && chats.isEmpty() -> "No chats yet. Start one with the plus."
-                state is ChatListState.Loaded && shown.isEmpty() -> if (mainShown) null else "No chats match"
+                state is ChatListState.Loaded && shown.isEmpty() -> if (mainShown) null else none
                 else -> null
             }
             if (notice != null) {
@@ -202,6 +229,21 @@ fun ChatDrawer(
                         )
                     }
                 }
+            }
+            if (found.isNotEmpty()) {
+                item(key = "found-head") {
+                    Text("In messages", style = GroupLabelStyle, color = colors.primary, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp))
+                }
+                items(found, key = { "found-${it.conversationId}" }) { f ->
+                    FoundRow(all.firstOrNull { it.id == f.conversationId }?.title ?: "Chat", f) { onOpenAt(f.conversationId, f.messageId) }
+                }
+            }
+            if (titlesOnly && q.isNotEmpty()) item(key = "titles-only") {
+                Text(
+                    "Only the titles were searched. What was said is on your server, which couldn't be reached.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
     }
@@ -262,6 +304,31 @@ private fun KeptRow(icon: Int, label: String, onClick: () -> Unit, modifier: Mod
             label,
             style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
             color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false,
+        )
+    }
+}
+
+/** A chat found by what was said in it: its title, and the words around the match, whoever said them. */
+@Composable
+private fun FoundRow(title: String, found: ChatFound, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(BottomCorner))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("found-${found.conversationId}"),
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            buildAnnotatedString {
+                if (found.mine) append("You: ")
+                found.snippet.forEach { p ->
+                    if (p.match) withStyle(SpanStyle(color = colors.onSurface, fontWeight = FontWeight.SemiBold)) { append(p.text) } else append(p.text)
+                }
+            },
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -343,7 +410,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modi
                     .height(ControlSize)
                     .clip(CircleShape)
                     .background(colors.surfaceContainer)
-                    .padding(start = 14.dp, end = 16.dp),
+                    .padding(start = 14.dp, end = if (query.isEmpty()) 16.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -355,6 +422,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modi
                     if (query.isEmpty()) Text("Search chats", style = style.copy(color = colors.onSurfaceVariant))
                     field()
                 }
+                if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, tint = colors.onSurfaceVariant, iconSize = 18.dp)
             }
         },
     )

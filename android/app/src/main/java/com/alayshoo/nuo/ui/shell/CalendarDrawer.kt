@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.CalendarView
+import com.alayshoo.nuo.ui.calendar.icon
 import com.alayshoo.nuo.ui.theme.Poppins
 
 private val Inset = 12.dp
@@ -41,15 +44,6 @@ private val RowHeight = 52.dp
 private val DrawerShape = RoundedCornerShape(topEnd = Inset + RowHeight / 2, bottomEnd = Inset + RowHeight / 2)
 private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 private val LabelStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
-
-private val CalendarView.icon: Int
-    get() = when (this) {
-        CalendarView.Agenda -> R.drawable.ic_cal_agenda
-        CalendarView.Day -> R.drawable.ic_cal_day
-        CalendarView.ThreeDays -> R.drawable.ic_cal_3day
-        CalendarView.Week -> R.drawable.ic_cal_week
-        CalendarView.Month -> R.drawable.ic_cal_month
-    }
 
 /**
  * The menu behind the burger on the Calendar tab: the views, as in the other
@@ -72,6 +66,8 @@ fun CalendarDrawer(
         modifier
             .clip(DrawerShape)
             .background(colors.surface)
+            // With many calendars the list outgrows the menu, and Manage is at its end.
+            .verticalScroll(rememberScrollState())
             .padding(Inset),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

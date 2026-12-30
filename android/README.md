@@ -73,6 +73,12 @@ builds cannot update the installed app.
 | `app/src/main/res/font/` | Poppins ExtraBold, Figtree, Crimson Pro (SIL OFL, licences in `assets/licenses/`) |
 | `app/src/androidTest/` | Frame-by-frame captures for design review (shell and chat) |
 
+## Changing the calendar's view
+
+Three ways: the menu, a tap on the month in the title (`ViewMenu`), and holding the Calendar tab, which brings the views up over the dock (`ViewStrip`). Slide to one and let go, or let go first and tap one; from another tab this opens the calendar in that view.
+
+Times of day are written without a leading zero everywhere, 7:30 rather than 07:30, notifications and Nuo's own words included: use `hm()`.
+
 ## The calendar offline
 
 The phone keeps the calendar itself, from five years back to five ahead (`OfflineCalendar`), and works from that copy: it shows events, works out repeats and takes changes with or without the server. Changes to events, tasks and calendars are saved on the phone first, then sent in order when the server can be reached: at once, on a new network, when the app comes back, or by itself every so often while it's open and unlocked. A change sends only the fields it touched, so one made on the server meanwhile stays unless it's to the same field, where the last to arrive wins. A change the server won't have, such as one to an event deleted there, is named on the screen and dropped.
@@ -106,6 +112,10 @@ Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which 
 ## Messages that can't go yet
 
 The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where its ✕ puts it back in the box to edit (a dictated one as its words), and goes by itself at the first opportunity (`Chats.queue`): everything waiting for a chat goes together, as one message in the order it was written, with a box each in the chat (`Bubbles`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. Taken back in time (`DELETE` on the same path), Nuo goes on as if it never came. The request names the turn (each `round` event carries it) and lasts 15 seconds; the phone asks again every 5 while the message waits, so if it goes away Nuo's work isn't left half done. On a server from before that, the message waits for the whole answer.
+
+While Nuo answers, a stop button comes in at the right end of the typing box, with the microphone to its left; with something typed, or while dictating, it is the send arrow instead (`Chats.stop`, `POST /v1/conversations/{id}/stop?turn=`). The server cuts what Nuo is writing at once, or lets the tool it is running finish and starts no other; what it did and wrote so far is stored as the answer, and Nuo is told with the next message not to pick that work up again unasked. Messages waiting in the queue then go. A `round` event says whether its turn is `stoppable`: on a server from before this, and for the first message of a new chat (which has no conversation yet), there is no button.
+
+The search in the chats menu filters titles as you type and asks the server for what was said (`GET /v1/conversations/search`); a result opens its chat at that message. Without the server, it searches titles only and says so.
 
 A message that fails holds up only its own chat's: it waits there to be tried again, and another chat on screen says so. A recording that couldn't be written out for lack of a connection stays in line.
 

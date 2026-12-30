@@ -53,6 +53,9 @@ const SNIPPET_WORDS: i64 = 16;
 pub struct Filter {
     /// Leave this conversation out (the one the model is in).
     pub exclude: Option<i64>,
+    /// Leave out the threads Nuo works in on its own, which aren't the
+    /// user's chats.
+    pub no_threads: bool,
     /// Only messages written on or after this day, in `zone`.
     pub since: Option<NaiveDate>,
     /// Only messages written on or before this day.
@@ -160,8 +163,10 @@ fn matching(
          ORDER BY bm25(message_search), rowid DESC",
     )?;
     let mut ranked = ranked.query([fts])?;
-    let mut message =
-        conn.prepare("SELECT conversation_id, role, created_at FROM messages WHERE id = ?1")?;
+    let mut message = conn.prepare(
+        "SELECT m.conversation_id, m.role, m.created_at, c.task_id IS NOT NULL
+             FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?1",
+    )?;
     // Grouped by conversation, in the order of each one's best match.
     let mut found: Vec<Found> = Vec::new();
     let mut at: HashMap<i64, usize> = HashMap::new();
@@ -170,15 +175,21 @@ fn matching(
         && let Some(row) = ranked.next()?
     {
         let message_id: i64 = row.get(0)?;
-        let Some((conversation_id, role, created_at)) = message
+        let Some((conversation_id, role, created_at, thread)) = message
             .query_row([message_id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
             })
             .optional()?
         else {
             continue;
         };
         if filter.exclude == Some(conversation_id)
+            || (filter.no_threads && thread)
             || from.is_some_and(|t| created_at < t)
             || to.is_some_and(|t| created_at >= t)
         {
@@ -249,6 +260,7 @@ fn by_date(conn: &Connection, filter: &Filter, limit: usize) -> rusqlite::Result
         "SELECT c.id, c.title, c.created_at, c.updated_at
          FROM conversations c
          WHERE (?1 IS NULL OR c.id <> ?1)
+           AND (NOT ?5 OR c.task_id IS NULL)
            AND EXISTS (
                SELECT 1 FROM messages m
                WHERE m.conversation_id = c.id
@@ -257,15 +269,18 @@ fn by_date(conn: &Connection, filter: &Filter, limit: usize) -> rusqlite::Result
          ORDER BY c.updated_at DESC, c.id DESC
          LIMIT ?4",
     )?;
-    stmt.query_map(params![filter.exclude, from, to, limit as i64], |r| {
-        Ok(Found {
-            conversation_id: r.get(0)?,
-            title: r.get(1)?,
-            created_at: r.get(2)?,
-            updated_at: r.get(3)?,
-            hits: Vec::new(),
-        })
-    })?
+    stmt.query_map(
+        params![filter.exclude, from, to, limit as i64, filter.no_threads],
+        |r| {
+            Ok(Found {
+                conversation_id: r.get(0)?,
+                title: r.get(1)?,
+                created_at: r.get(2)?,
+                updated_at: r.get(3)?,
+                hits: Vec::new(),
+            })
+        },
+    )?
     .collect()
 }
 
@@ -827,6 +842,38 @@ mod tests {
         assert_eq!(one.len(), 1);
     }
 
+    /// Threads don't take the places of the user's own chats.
+    #[test]
+    fn threads_can_be_left_out() {
+        let c = db();
+        let mine = conversation(&c, "mine", 1, &[("user", "a long talk about insurance")]);
+        c.execute(
+            "INSERT INTO tasks (title, status, created_at, updated_at) VALUES ('t', 'open', 1, 1)",
+            [],
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let thread = conversation(&c, "thread", 2, &[("assistant", "insurance")]);
+            c.execute(
+                "UPDATE conversations SET task_id = 1 WHERE id = ?1",
+                [thread],
+            )
+            .unwrap();
+        }
+        let f = Filter {
+            no_threads: true,
+            limit: 2,
+            ..filter()
+        };
+        assert_eq!(ids(&search(&c, "insurance", &f, ("", "")).unwrap()), [mine]);
+        let by_day = Filter {
+            since: NaiveDate::from_ymd_opt(1969, 12, 1),
+            ..f
+        };
+        assert_eq!(ids(&search(&c, "", &by_day, ("", "")).unwrap()), [mine]);
+        assert_eq!(find(&c, "insurance").len(), 4);
+    }
+
     #[test]
     fn filters_by_day_and_lists_by_day_without_words() {
         let c = db();
@@ -879,7 +926,7 @@ mod tests {
     #[test]
     fn the_migration_indexes_messages_already_stored() {
         let c = Connection::open_in_memory().unwrap();
-        let (before, _) = crate::chat::MIGRATIONS.split_at(
+        let (before, onwards) = crate::chat::MIGRATIONS.split_at(
             crate::chat::MIGRATIONS
                 .iter()
                 .position(|m| *m == MIGRATION)
@@ -889,7 +936,10 @@ mod tests {
             c.execute_batch(m).unwrap();
         }
         let id = conversation(&c, "x", 1, &[("user", "older words"), ("tool", "older")]);
-        c.execute_batch(MIGRATION).unwrap();
+        // This one, then those after it, as an upgrade runs them.
+        for m in onwards {
+            c.execute_batch(m).unwrap();
+        }
         assert_eq!(ids(&find(&c, "older")), [id]);
         assert_eq!(find(&c, "older")[0].hits.len(), 1);
     }

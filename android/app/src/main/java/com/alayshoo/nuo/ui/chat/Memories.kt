@@ -655,7 +655,7 @@ private fun marked(ws: List<String>, keep: BooleanArray, style: SpanStyle): Anno
 
 // Times.
 
-private val TimeOfDay = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
+private val TimeOfDay = DateTimeFormatter.ofPattern("H:mm", Locale.UK)
 private val DayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
 private val DayMonthYear = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK)
 

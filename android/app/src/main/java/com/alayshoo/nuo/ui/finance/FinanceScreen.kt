@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -306,7 +307,8 @@ internal fun SlidingToggle(labels: List<String>, selected: Int, onSelect: (Int) 
                 .width(slot)
                 .fillMaxHeight()
                 .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f), spotColor = Color.Black.copy(alpha = 0.12f))
-                .background(colors.surfaceContainerHigh),
+                // In the dark a raised box is barely lighter than the track; a track's colour stands out.
+                .background(if (colors.surface.luminance() < 0.5f) colors.surfaceContainerHighest else colors.surfaceContainerHigh),
         )
         Row(Modifier.fillMaxSize()) {
             labels.forEachIndexed { i, label ->

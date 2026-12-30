@@ -53,6 +53,7 @@ import com.alayshoo.nuo.ui.finance.SyncProblem
 import com.alayshoo.nuo.ui.links.LinkKeys
 import com.alayshoo.nuo.ui.notes.BinLine
 import com.alayshoo.nuo.ui.notes.Empty
+import com.alayshoo.nuo.ui.notes.Moved
 import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteCard
 import com.alayshoo.nuo.ui.notes.NoteEditor
@@ -61,8 +62,10 @@ import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NotesView
 import com.alayshoo.nuo.ui.notes.SearchPill
 import com.alayshoo.nuo.ui.notes.SectionHead
+import com.alayshoo.nuo.ui.notes.UndoMove
 import com.alayshoo.nuo.ui.notes.changedSince
 import com.alayshoo.nuo.ui.notes.shownIn
+import com.alayshoo.nuo.ui.notes.withoutBlankLines
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
@@ -111,9 +114,12 @@ internal class OpenNote(
 
     /** Keeps the note as it's left, [n], maybe on another shelf, [then] goes on. */
     fun leave(n: Note, then: () -> Unit) {
-        if (n.shelf != shown.shelf) leaving = n else shown = n
-        keep(then)
+        if (n.shelf != shown.shelf) { leaving = n; shown = n.copy(shelf = shown.shelf, pinned = shown.pinned) } else shown = n
+        done(then)
     }
+
+    /** Keeps the note as its page closes, without the lines started and never written. */
+    fun done(then: (() -> Unit)? = null) { shown = shown.withoutBlankLines(); keep(then) }
 
     fun keep(then: (() -> Unit)? = null) {
         if (then != null) after += then
@@ -184,14 +190,18 @@ internal fun NotesPage(
     var open by remember { mutableStateOf<OpenNote?>(null) }
     // The editor starts afresh each time a note is opened, even the same one.
     var openings by remember { mutableIntStateOf(0) }
+    // The note just archived, binned or put back, while that can still be undone.
+    var moved by remember { mutableStateOf<Moved?>(null) }
     // Goes up as the page changes, so it's kept a moment after the typing stops.
     var typed by remember { mutableIntStateOf(0) }
     // From the store itself: what's called later than it was drawn, as after a pause in the typing, finds the note as it is by then.
     fun stored(id: Long) = store.notes.firstOrNull { it.id == id }?.let(links::shown)
     /** Keeps what's on the page, [then] goes on. What can't be kept stays on the page, with why. */
     fun keep(then: (() -> Unit)? = null) { open.let { if (it == null) then?.invoke() else it.keep(then) } }
-    fun close(then: () -> Unit = {}) = keep { open = null; then() }
-    fun show(n: Note, new: Boolean = false) = keep {
+    /** As [keep], with the page about to close. */
+    fun done(then: () -> Unit) { open.let { if (it == null) then() else it.done(then) } }
+    fun close(then: () -> Unit = {}) = done { open = null; then() }
+    fun show(n: Note, new: Boolean = false) = done {
         openings++
         open = OpenNote(n.id, n, new, { stored(n.id) }, links::save)
     }
@@ -210,7 +220,7 @@ internal fun NotesPage(
         onAsked()
     }
     // A note that isn't on the shelf now shown closes.
-    LaunchedEffect(view) { open?.let { o -> if (listOf(stored(o.id) ?: o.page).shownIn(view, "").isEmpty()) keep { if (open === o) open = null } } }
+    LaunchedEffect(view) { open?.let { o -> if (listOf(stored(o.id) ?: o.page).shownIn(view, "").isEmpty()) done { if (open === o) open = null } } }
     LaunchedEffect(typed) { if (typed > 0) { delay(1_200); keep() } }
     // Deleted elsewhere while open: it closes, once it's been in the list.
     val there = open?.let { o -> notes.firstOrNull { it.id == o.id } }
@@ -219,7 +229,7 @@ internal fun NotesPage(
     // Not one that has just gone because it couldn't be kept: its words are only on the page.
     LaunchedEffect(there == null, open) { if (there == null && open?.isNew == false && seen === open) open = null }
     SideEffect { keys.keep = ::keep }
-    DisposableEffect(Unit) { onDispose { keep(); keys.nothingOpen() } }
+    DisposableEffect(Unit) { onDispose { done {}; keys.nothingOpen() } }
 
     var explaining by remember { mutableStateOf(false) }
     LaunchedEffect(store.syncProblem) { if (store.syncProblem == null) explaining = false }
@@ -283,7 +293,21 @@ internal fun NotesPage(
                             onOpenEvent = { close { onOpenEvent(it) } },
                             onLink = { keep { if (stored(o.id) != null) onLink(o.id) } },
                             onUnlink = { e -> stored(o.id)?.let { links.save(it.copy(events = it.events - e.id)) } },
-                            onClose = { n -> if (open === o) o.leave(n) { if (open === o) open = null } },
+                            onClose = { n ->
+                                if (open === o) {
+                                    val before = stored(o.id)
+                                    val from = before?.shelf ?: o.draft.shelf
+                                    o.leave(n) {
+                                        // Not for one dropped because nothing was ever written in it.
+                                        val after = stored(o.id)
+                                        if (after != null && after.shelf != from) {
+                                            val only = before != null && after.copy(shelf = from, pinned = before.pinned, edited = before.edited) == before
+                                            moved = Moved(o.id, from, after.shelf, before?.pinned ?: false, before?.edited?.takeIf { only })
+                                        }
+                                        if (open === o) open = null
+                                    }
+                                }
+                            },
                             onDelete = { if (stored(o.id) != null) store.delete(o.id); open = null },
                             onChange = { if (open === o && o.show(it)) typed++ },
                             newer = { shown -> if (open === o) o.newer(shown) else null },
@@ -292,6 +316,12 @@ internal fun NotesPage(
                     }
                 }
             }
+        }
+        UndoMove(moved, Modifier.align(Alignment.BottomStart).padding(20.dp), onGone = { moved = null }) { m ->
+            moved = null
+            fun back() { stored(m.id)?.let { n -> links.save(m.back(n), n) } }
+            // Opened again from where it went, it closes first, with what was written there kept.
+            if (open?.id == m.id) close(::back) else back()
         }
         SyncProblem(store.unsaved != null, store.unsaved, store.asOf, onRetry = store::reload, onDismiss = store::clearUnsaved, title = "That change wasn't saved", retry = "Sync again")
         SyncProblem(explaining && store.syncProblem != null && store.unsaved == null, store.syncProblem, store.asOf, onRetry = store::reload, onDismiss = { explaining = false })

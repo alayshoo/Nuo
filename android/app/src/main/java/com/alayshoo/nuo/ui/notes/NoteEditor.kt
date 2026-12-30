@@ -37,12 +37,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,10 +88,11 @@ private val Retracted = 28.dp
 /**
  * A note, full page, in its own colour: title, then its text or its list,
  * then what it's linked to. Pin, link and archive sit at the top; colour,
- * the list switch and the bin at the bottom. Colour and the bin each open a
- * tray: the note's colour draws back up and the tray sits on the plain page
- * under it. Leaving saves the note; a
- * new one left blank is dropped.
+ * the list switch and the bin at the bottom. Archive and the bin act at once
+ * and close the note, as the wall then offers to undo it; only deleting for
+ * good, from the bin, asks first. That and colour open a tray: the note's
+ * colour draws back up and the tray sits on the plain page under it. Leaving
+ * saves the note; a new one left blank is dropped.
  */
 @Composable
 internal fun NoteEditor(
@@ -140,6 +144,13 @@ internal fun NoteEditor(
     fun toggle(t: Tray) { tray = if (tray == t) Tray.None else t }
     BackHandler { if (askTicked) askTicked = false else if (tray != Tray.None) tray = Tray.None else onClose(n) }
     com.alayshoo.nuo.ui.components.TintTopBand(bg.copy(alpha = bg.alpha * band))
+    // A new note is there to be written in: once it has risen into place, the cursor goes to it.
+    val write = remember(note.id) { FocusRequester() }
+    var writeItem by remember(note.id) { mutableStateOf<Long?>(null) }
+    val landed = band > 0.95f
+    androidx.compose.runtime.LaunchedEffect(landed) {
+        if (landed && note.id == DraftId && n.isBlank) { if (n.isList) writeItem = n.items.first().id else write.requestFocus() }
+    }
 
     Box(modifier.fillMaxSize()) {
     Column(
@@ -206,8 +217,8 @@ internal fun NoteEditor(
                         if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard && n.items.any { !it.done }) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
                     },
                 )
-                if (n.isList) ListEditor(n.items) { items, field -> edit(n.copy(items = items), field) }
-                else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
+                if (n.isList) ListEditor(n.items, { n.items }, writeItem, { writeItem = it }) { items, field -> edit(n.copy(items = items), field) }
+                else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"), write)
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
                 val linked = linkedTo(note, events, now)
@@ -248,7 +259,9 @@ internal fun NoteEditor(
                 )
                 Spacer(Modifier.weight(1f))
                 if (!inBin) Spacer(Modifier.width(48.dp))
-                ToolButton(R.drawable.ic_trash, if (inBin) "Delete for good" else "Move to bin", tray == Tray.Delete) { toggle(Tray.Delete) }
+                ToolButton(R.drawable.ic_trash, if (inBin) "Delete for good" else "Move to bin", tray == Tray.Delete) {
+                    if (inBin) toggle(Tray.Delete) else onClose(n.copy(shelf = NoteShelf.Trash, pinned = false))
+                }
             }
         }
         // With a tray open, a tap anywhere on the note closes it.
@@ -274,10 +287,9 @@ internal fun NoteEditor(
                 when (t) {
                     Tray.Colour -> ColourTray(n.tint) { edit(n.copy(tint = it)) }
                     Tray.Delete -> ConfirmTray(
-                        if (inBin) "Delete this note for good? It can't be brought back." else "Move this note to the bin? It stays there for 7 days.",
-                        if (inBin) "Delete for good" else "Move to bin",
+                        "Delete this note for good? It can't be brought back.", "Delete for good",
                         onCancel = { tray = Tray.None },
-                        onConfirm = { if (inBin) onDelete(n) else onClose(n.copy(shelf = NoteShelf.Trash, pinned = false)) },
+                        onConfirm = { onDelete(n) },
                     )
                     Tray.None -> Spacer(Modifier.height(1.dp))
                 }
@@ -398,7 +410,7 @@ private fun Note.toList() = copy(items = body.lines().filter { it.isNotBlank() }
 /** Text on the page. With [onEnter], Enter does that instead of breaking the line, on screen or on a keyboard. */
 @Composable
 private fun Field(
-    value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier,
+    value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier, focus: FocusRequester? = null,
     onEnter: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -408,9 +420,9 @@ private fun Field(
             value, onValue,
             textStyle = style.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = if (onEnter == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = if (onEnter == null) ImeAction.Default else ImeAction.Next),
             keyboardActions = if (onEnter == null) KeyboardActions.Default else KeyboardActions(onNext = { onEnter() }),
-            modifier = Modifier.fillMaxWidth().then(
+            modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(
                 if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent {
                     if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
                     if (it.type == KeyEventType.KeyDown) onEnter()
@@ -426,9 +438,18 @@ private fun Field(
  * Ticking one plays out where it is (the box fills with a bounce, a line
  * strikes through the words) before it moves down to the ticked ones, and it
  * eases into its new place; unticking runs the same the other way.
+ * The keyboard's Next starts another line under the one being written.
  */
 @Composable
-private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: String?) -> Unit) {
+private fun ListEditor(
+    items: List<NoteItem>,
+    /** The lines as they are at this moment: a keyboard can correct a word and press Next before the page has caught up. */
+    current: () -> List<NoteItem>,
+    /** The line the cursor is to go to, until it has. */
+    write: Long?,
+    onWrite: (Long?) -> Unit,
+    onItems: (List<NoteItem>, field: String?) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Lines just ticked or unticked, by the group they were in: the change is made at once (so saving,
@@ -437,9 +458,20 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
     fun groupOf(item: NoteItem) = turning[item.id] ?: item.done
     // Lines that have just moved between groups: only they ease in; the rest are simply there.
     val moved = remember { mutableSetOf<Long>() }
-    fun replace(id: Long, f: (NoteItem) -> NoteItem) = items.map { if (it.id == id) f(it) else it }
+    fun replace(id: Long, f: (NoteItem) -> NoteItem) = current().map { if (it.id == id) f(it) else it }
+    fun add(after: NoteItem? = null) {
+        val items = current()
+        // A line left empty is already the next one.
+        if (after != null && items.none { it.id == after.id && it.text.isNotBlank() }) return
+        val new = NoteItem("")
+        val at = if (after == null) items.size else items.indexOfFirst { it.id == after.id } + 1
+        onItems(items.take(at) + new + items.drop(at), null)
+        onWrite(new.id)
+    }
     @Composable
     fun line(item: NoteItem) {
+        val focus = remember { FocusRequester() }
+        androidx.compose.runtime.LaunchedEffect(write == item.id) { if (write == item.id) { focus.requestFocus(); onWrite(null) } }
         val shownDone = item.done
         // 0 to 1 as the line is struck: the words' line draws across, the box fills.
         val strike by animateFloatAsState(
@@ -491,9 +523,12 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
                     BasicTextField(
                         item.text, { t -> onItems(replace(item.id) { it.copy(text = t) }, "item-${item.id}") },
                         singleLine = true, textStyle = style, cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { add(item) }),
                         onTextLayout = { width = it.size.width.coerceAtMost(it.getLineRight(0).toInt().coerceAtLeast(0)) },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(focus)
                             .drawWithContent {
                                 drawContent()
                                 if (strike > 0f && width > 0) {
@@ -503,7 +538,7 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
                             },
                     )
                 }
-                NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(items.filter { it.id != item.id }, null) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
+                NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(current().filter { it.id != item.id }, null) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
             }
         }
     }
@@ -513,7 +548,7 @@ private fun ListEditor(items: List<NoteItem>, onItems: (List<NoteItem>, field: S
             .fillMaxWidth()
             .height(44.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button) { onItems(items + NoteItem(""), null) },
+            .clickable(role = Role.Button) { add() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
