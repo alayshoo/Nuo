@@ -106,6 +106,19 @@ data class ServerSettings(
     val readingModelUsed: String? get() = readingModel ?: chatModel
 }
 
+/** A computer paired with the server, which reaches the calendar and the notes only. [addedAt] is epoch ms. */
+data class Computer(val id: String, val name: String, val addedAt: Long)
+
+/** A one-time code that pairs a computer, until [until] (ms on the clock that keeps going in sleep, whatever the time is set to). */
+data class ComputerCode(val code: String, val until: Long) {
+    fun secondsLeft(): Long = ((until - now() + 999) / 1000).coerceAtLeast(0)
+
+    companion object {
+        fun lasting(code: String, seconds: Long) = ComputerCode(code, now() + seconds * 1000)
+        private fun now() = android.os.SystemClock.elapsedRealtime()
+    }
+}
+
 /**
  * The Nuo server's HTTP API (server/README.md). Plain HTTP over the tailnet,
  * JSON in and out; every call runs off the main thread. [token] is the device
@@ -144,6 +157,19 @@ class ServerApi(address: String, var token: String? = null) {
     /** No more pushes to this phone. */
     suspend fun forgetPushDevice(token: String) {
         request("DELETE", "/v1/push/devices", buildJsonObject { put("token", token) })
+    }
+
+    /** The computers paired, oldest first. */
+    suspend fun computers(): List<Computer> = request("GET", "/v1/computers").jsonArray.map { it.jsonObject }.map {
+        Computer(it.str("id"), it.str("name"), it.long("added_at"))
+    }
+
+    /** A new code to pair a computer with, and the seconds it lasts; the one before stops working. */
+    suspend fun computerCode(): Pair<String, Long> =
+        request("POST", "/v1/computers/code").jsonObject.let { it.str("code") to it.long("expires_in") }
+
+    suspend fun removeComputer(id: String) {
+        request("DELETE", "/v1/computers/$id")
     }
 
     suspend fun lock() {

@@ -1585,6 +1585,7 @@ async fn the_phone_sets_the_key_and_models() {
 #[tokio::test]
 async fn the_phone_sets_up_the_server_and_is_paired() {
     let h = harness(false);
+    let (left_over, _) = add_computer(&h, "Laptop").await;
     let (status, b) = h.call("GET", "/v1/kdf", None, None).await;
     assert_eq!(
         (status, b["error"].as_str()),
@@ -1636,7 +1637,9 @@ async fn the_phone_sets_up_the_server_and_is_paired() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{b}");
     let token = b["device_token"].as_str().unwrap().to_owned();
-    // Pairing the phone revoked whatever was paired before.
+    // Pairing the phone revoked whatever was paired before, computers too.
+    let (status, _) = h.call("GET", "/v1/notes", Some(&left_over), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         h.authed("GET", "/v1/status", None).await.0,
         StatusCode::UNAUTHORIZED
@@ -1784,6 +1787,218 @@ async fn a_phone_pairs_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Pairs a computer with a code from the phone: its token and id.
+async fn add_computer(h: &Harness, name: &str) -> (String, String) {
+    let (status, b) = h.authed("POST", "/v1/computers/code", None).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["expires_in"], 300);
+    let body = json!({"code": b["code"], "name": name});
+    let (status, b) = h.call("POST", "/v1/computers/pair", None, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    assert_eq!(b["computer"]["name"], name);
+    (
+        b["device_token"].as_str().unwrap().to_owned(),
+        b["computer"]["id"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// A computer works beside the phone, on the calendar and the notes.
+#[tokio::test]
+async fn a_computer_reaches_the_calendar_and_notes() {
+    let h = harness(true);
+    let (pc, _) = add_computer(&h, "Laptop").await;
+    // Paired is not unlocked: the phone does that.
+    let (status, b) = h.call("GET", "/v1/notes", Some(&pc), None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+    h.unlock().await;
+
+    let (status, note) = h
+        .call(
+            "POST",
+            "/v1/notes",
+            Some(&pc),
+            Some(json!({"title": "From the laptop"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{note}");
+    let (_, b) = h.authed("GET", "/v1/notes", None).await;
+    assert_eq!(b["notes"][0]["title"], "From the laptop");
+    let uri = format!("/v1/notes/{}", note["id"]);
+    let (status, _) = h
+        .call("PATCH", &uri, Some(&pc), Some(json!({"pinned": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h.call("DELETE", &uri, Some(&pc), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, cal) = h
+        .call(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(&pc),
+            Some(json!({"name": "Work", "tint": "pink"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cal}");
+    let event = json!({"calendar": cal["id"], "title": "Review", "start": "2026-12-30T10:00"});
+    let (status, b) = h
+        .call("POST", "/v1/calendar/events", Some(&pc), Some(event))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    for uri in [
+        "/v1/calendar/copy?from=2026-12-01&to=2026-12-31",
+        "/v1/calendar/events?from=2026-12-01&to=2026-12-31",
+    ] {
+        let (status, b) = h.call("GET", uri, Some(&pc), None).await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+        assert_eq!(b["events"][0]["title"], "Review");
+    }
+}
+
+/// Every route in the router's source, but for those a computer may use,
+/// refuses its token. Read from the source, so a new route is covered too.
+#[tokio::test]
+async fn a_computer_reaches_nothing_else() {
+    let h = harness(true);
+    h.unlock().await;
+    let (pc, id) = add_computer(&h, "Laptop").await;
+    let source = include_str!("../src/api.rs");
+    let source = &source[source.find("pub fn router(").unwrap()..];
+    let source = &source[..source.find("\n}\n").unwrap()];
+    let open = ["/v1/kdf", "/v1/setup", "/v1/pair", "/v1/computers/pair"];
+    let mut refused = 0;
+    for path in source.split('"').filter(|s| s.starts_with("/v1/")) {
+        let shared = path.starts_with("/v1/notes")
+            || (path.starts_with("/v1/calendar/") && !path.starts_with("/v1/calendar/records/"));
+        if shared || open.contains(&path) {
+            continue;
+        }
+        let uri = path
+            .replace("{file_id}", "1")
+            .replace("{product_id}", "1")
+            .replace(
+                "{id}",
+                if path.starts_with("/v1/computers/") {
+                    &id
+                } else {
+                    "1"
+                },
+            );
+        for method in ["GET", "POST", "PATCH", "PUT", "DELETE"] {
+            let (status, b) = h.call(method, &uri, Some(&pc), Some(json!({}))).await;
+            // A method the route doesn't have never gets as far as the token.
+            if status == StatusCode::METHOD_NOT_ALLOWED {
+                continue;
+            }
+            assert_eq!(
+                (status, b["error"].as_str()),
+                (StatusCode::FORBIDDEN, Some("phone_only")),
+                "{method} {uri}"
+            );
+            refused += 1;
+        }
+    }
+    assert!(refused > 60, "only {refused} routes checked");
+    // Still paired, and still unlocked: none of that did anything.
+    assert_eq!(
+        h.call("GET", "/v1/notes", Some(&pc), None).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn the_phone_lists_and_removes_computers() {
+    let mut h = harness(true);
+    h.unlock().await;
+    let (_, b) = h.authed("GET", "/v1/computers", None).await;
+    assert_eq!(b, json!([]));
+    let (one, one_id) = add_computer(&h, "Laptop").await;
+    let (two, _) = add_computer(&h, "Desktop").await;
+    let (_, b) = h.authed("GET", "/v1/computers", None).await;
+    assert_eq!(b[0]["name"], "Laptop");
+    assert_eq!(b[1]["name"], "Desktop");
+    assert!(b[0]["added_at"].as_i64().unwrap() > 0);
+    assert!(b[0].get("token_sha256").is_none(), "{b}");
+
+    let uri = format!("/v1/computers/{one_id}");
+    assert_eq!(
+        h.authed("DELETE", &uri, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, b) = h.authed("DELETE", &uri, None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("computer_not_found"))
+    );
+    assert_eq!(
+        h.call("GET", "/v1/notes", Some(&one), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A new phone signs out the old one, but no computer.
+    let master = h
+        .vaults
+        .kdf_params()
+        .unwrap()
+        .master_key(PASSPHRASE.as_bytes())
+        .unwrap();
+    let key = json!({"master_key": STANDARD.encode(*master)});
+    let (_, b) = h.call("POST", "/v1/pair", None, Some(key)).await;
+    let old = std::mem::replace(&mut h.token, b["device_token"].as_str().unwrap().into());
+    assert_eq!(
+        h.call("GET", "/v1/notes", Some(&old), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.call("GET", "/v1/notes", Some(&two), None).await.0,
+        StatusCode::OK
+    );
+    let (_, b) = h.authed("GET", "/v1/computers", None).await;
+    assert_eq!(b.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_computer_code_works_once_and_not_for_guessing() {
+    let h = harness(true);
+    let pair = |code: &str| json!({"code": code, "name": "Laptop"});
+    let refused = (StatusCode::FORBIDDEN, Some("wrong_code"));
+    let ask = async || {
+        let (_, b) = h.authed("POST", "/v1/computers/code", None).await;
+        b["code"].as_str().unwrap().to_owned()
+    };
+    let send = async |body: Value| h.call("POST", "/v1/computers/pair", None, Some(body)).await;
+
+    // None asked for yet; and asking takes the phone.
+    let (status, b) = send(pair("")).await;
+    assert_eq!((status, b["error"].as_str()), refused);
+    let (status, _) = h.call("POST", "/v1/computers/code", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A bad name doesn't use the code up, and typing it loosely is fine.
+    let code = ask().await;
+    assert_eq!(code.len(), 8);
+    let (status, b) = send(json!({"code": code, "name": " "})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_computer"))
+    );
+    let loose = format!(" {}-{} ", &code[..4], &code[4..]).to_lowercase();
+    assert_eq!(send(pair(&loose)).await.0, StatusCode::CREATED);
+    let (status, b) = send(pair(&code)).await;
+    assert_eq!((status, b["error"].as_str()), refused, "used twice");
+
+    // Five wrong tries and even the right code is refused.
+    let code = ask().await;
+    for _ in 0..5 {
+        assert_eq!(send(pair("00000000")).await.0, StatusCode::FORBIDDEN);
+    }
+    let (status, b) = send(pair(&code)).await;
+    assert_eq!((status, b["error"].as_str()), refused, "after guessing");
 }
 
 /// Each address waits out its own wrong keys: a device guessing can't keep

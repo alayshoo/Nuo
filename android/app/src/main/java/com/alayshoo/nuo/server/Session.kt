@@ -147,6 +147,19 @@ class Session(
     var speechModels: ModelsState by mutableStateOf(ModelsState.Loading)
         internal set
 
+    /** The computers paired with the server; null until it has said. */
+    var computers: List<Computer>? by mutableStateOf(null)
+        private set
+    /** Why the computers couldn't be loaded, if they couldn't. */
+    var computersError: String? by mutableStateOf(null)
+        private set
+    /** The code on screen to pair a computer with. */
+    var computerCode: ComputerCode? by mutableStateOf(null)
+        private set
+    /** The name of the computer the last code paired. */
+    var computerAdded: String? by mutableStateOf(null)
+        private set
+
     val address: String get() = store.address.orEmpty()
 
     /** Set when the app starts locked, so the unlock prompt shows by itself once rather than after every lock. */
@@ -387,11 +400,71 @@ class Session(
         resync = null
         settings = null
         settingsError = null
+        computers = null
+        computersError = null
+        computerCode = null
+        computerAdded = null
         busy = false
         chats.reset()
         chatCache.close()
         calendar.reset()
         notes.reset()
+    }
+
+    /** Asks which computers are paired. One that wasn't there before has used the code, which goes. */
+    suspend fun refreshComputers() {
+        if (demoMode) {
+            computers = computers ?: listOf(Computer("1", "Laptop", 1_798_000_000_000))
+            return
+        }
+        val gen = generation
+        try {
+            val now = server { it.computers() }
+            if (gen != generation) return
+            val before = computers
+            computers = now
+            computersError = null
+            if (computerCode != null && before != null) {
+                now.firstOrNull { c -> before.none { it.id == c.id } }?.let {
+                    computerCode = null
+                    computerAdded = it.name
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SignedOut) {
+        } catch (e: Exception) {
+            if (gen == generation) computersError = describe(e)
+        }
+    }
+
+    /** Gets a code to type on a computer, which pairs it. */
+    fun addComputer() = run {
+        computerAdded = null
+        if (demoMode) {
+            computerCode = ComputerCode.lasting("K7PM4XQD", 300)
+            return@run
+        }
+        // First, so the one the code pairs is known to be new.
+        computers = server { it.computers() }
+        val (code, seconds) = server { it.computerCode() }
+        computerCode = ComputerCode.lasting(code, seconds)
+    }
+
+    /** The code has run out. */
+    fun endComputerCode() { computerCode = null }
+
+    fun removeComputer(id: String) = run {
+        computerAdded = null
+        if (!demoMode) {
+            try {
+                server { it.removeComputer(id) }
+            } catch (e: ServerError) {
+                // Gone already is what was wanted.
+                if (e.code != "computer_not_found") throw e
+            }
+        }
+        computers = computers?.filter { it.id != id }
     }
 
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */

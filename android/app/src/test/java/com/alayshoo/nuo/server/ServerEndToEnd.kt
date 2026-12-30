@@ -53,6 +53,20 @@ class ServerEndToEnd {
         // A new chat model starts at its own default level.
         assertEquals(null, api.updateSettings(mapOf("chat_model" to "anthropic/claude-other")).chatReasoning)
 
+        // Computers: one pairs with a code from the phone, then is removed.
+        val (code, seconds) = api.computerCode()
+        assertEquals(300L, seconds)
+        val pc = java.net.URI("$url/v1/computers/pair").toURL().openConnection() as java.net.HttpURLConnection
+        pc.doOutput = true
+        pc.setRequestProperty("Content-Type", "application/json")
+        pc.outputStream.use { it.write("""{"code":"$code","name":"Laptop"}""".toByteArray()) }
+        assertEquals(201, pc.responseCode)
+        val laptop = api.computers().single()
+        assertEquals("Laptop", laptop.name)
+        api.removeComputer(laptop.id)
+        assertEquals(emptyList<Computer>(), api.computers())
+        assertEquals("computer_not_found", try { api.removeComputer(laptop.id); null } catch (e: ServerError) { e.code })
+
         // Memories: written, edited, deleted and brought back, every state kept.
         val m = api.createMemory("Pays rent on the 1st.", "Rent day", pinned = false)
         val edited = api.editMemory(m.id, "Pays rent on the 2nd.", "Rent day", pinned = true)
