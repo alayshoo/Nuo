@@ -13,7 +13,8 @@ sidebar and pages laid out for a wide screen, and pairing and locking.
 
 ## Install
 
-CI (`.github/workflows/desktop.yml`) builds an installer on every push and
+Every release (`build-<n>`) has the installer, `nuo-<n>.msi`, beside the phone's
+APK. CI (`.github/workflows/build.yml`) also builds it on every branch push and
 attaches it to the run as `nuo-windows`. It installs for your user only, with
 no administrator, and a newer one installs over it. It isn't signed, so Windows
 asks before running it.
