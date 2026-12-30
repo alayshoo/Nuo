@@ -260,18 +260,6 @@ fn note_name(n: &Note) -> String {
     }
 }
 
-/// What a note's `task` makes: a task, or, repeating, an event. A series has one
-/// tick for all of it, so ticking a repeating task off would silence its reminders.
-fn beside_note(t: EventInput) -> EventInput {
-    let task = t.rule.is_none();
-    EventInput {
-        task,
-        // A moment, as a task is, rather than an hour.
-        end: t.end.or_else(|| (!task).then(|| t.start.clone())),
-        ..t
-    }
-}
-
 fn event_title(c: &Connection, id: i64) -> Option<String> {
     super::event(c, id).ok().map(|e| e.title)
 }
@@ -423,7 +411,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     notepad::check_input(&note).map_err(|e| note_err(n, e))?;
                 check_new_note(n, &shelf, &events, task.is_some())?;
                 check_links(c, n, &events)?;
-                let task = task.map(beside_note);
+                let task = task.map(|t| EventInput { task: true, ..t });
                 let mut task_title = None;
                 let mut task_row = None;
                 if let Some(t) = &task {
@@ -472,7 +460,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     return Err(format!("change {}: set holds nothing to change", n + 1));
                 }
                 let (before, set, mut after) = note_update(c, n, id, &set, &link, &unlink)?;
-                let task = task.map(beside_note);
+                let task = task.map(|t| EventInput { task: true, ..t });
                 let mut task_title = None;
                 let mut task_row = None;
                 if let Some(t) = &task {
@@ -555,6 +543,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     return Err(format!("change {}: set holds nothing to change", n + 1));
                 }
                 let before = super::own_event(c, id).map_err(at)?;
+                set.check_ticks(&before).map_err(at)?;
                 let checked = super::check(set.onto(&before)).map_err(at)?;
                 if checked.calendar != before.calendar {
                     super::own_calendar(c, checked.calendar).map_err(at)?;
@@ -563,15 +552,49 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     readable(&event_view(&before), &names),
                     readable(&checked_view(&checked), &names),
                 );
-                let changed: Vec<&String> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
-                if changed.is_empty() {
+                // A row for each occurrence ticked, the first with whatever else changes.
+                let mut sides = vec![(b.clone(), a.clone())];
+                if let Some(done) = set.done.filter(|_| before.rule.is_some()) {
+                    let on = set
+                        .occurrences
+                        .iter()
+                        .filter_map(|s| before.occurrence_at(s));
+                    for (i, s) in on.enumerate() {
+                        let (mut was, mut is) =
+                            (b.clone(), if i == 0 { a.clone() } else { b.clone() });
+                        was.insert("done".into(), before.done_on.contains(&s).into());
+                        is.insert("done".into(), done.into());
+                        // Which one: where it is, unless the series moves too.
+                        if set.start.is_none() && set.end.is_none() && set.all_day.is_none() {
+                            let end = super::keep_length(&before, &s).unwrap_or_else(|| s.clone());
+                            for side in [&mut was, &mut is] {
+                                side.insert("start".into(), s.clone().into());
+                                side.insert("end".into(), end.clone().into());
+                            }
+                        }
+                        if i == 0 {
+                            sides.clear();
+                        }
+                        sides.push((was, is));
+                    }
+                }
+                let mut same = true;
+                for (b, a) in sides {
+                    let changed: Vec<&String> =
+                        a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
+                    if changed.is_empty() {
+                        continue;
+                    }
+                    same = false;
+                    updates += 1;
+                    rows.push(json!({"op": "update", "entity": "event", "id": id, "before": b, "after": a, "changed": changed}));
+                }
+                if same {
                     return Err(format!(
                         "change {}: that's how event {id} already is",
                         n + 1
                     ));
                 }
-                updates += 1;
-                rows.push(json!({"op": "update", "entity": "event", "id": id, "before": b, "after": a, "changed": changed}));
                 out.push(Change::Update {
                     id,
                     set,
@@ -640,10 +663,12 @@ pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
     };
     let names = Default::default();
     super::own_event(c, *id).is_ok_and(|before| {
-        super::check(set.onto(&before)).is_ok_and(|e| {
-            e.calendar == before.calendar
-                && readable(&checked_view(&e), &names) == readable(&event_view(&before), &names)
-        })
+        set.check_ticks(&before).is_ok()
+            && super::check(set.onto(&before)).is_ok_and(|e| {
+                e.calendar == before.calendar
+                    && e.done_on == before.done_on
+                    && readable(&checked_view(&e), &names) == readable(&event_view(&before), &names)
+            })
     })
 }
 
@@ -713,7 +738,8 @@ fn readable(v: &View<'_>, names: &std::collections::HashMap<i64, String>) -> Map
     m.insert("start".into(), v.start.into());
     m.insert("end".into(), v.end.into());
     m.insert("zone".into(), v.zone.map_or(Value::Null, Value::from));
-    if v.task {
+    // A repeating one has a tick for each occurrence, shown where one is ticked.
+    if v.task && v.rule.is_none() {
         m.insert("done".into(), v.done.into());
     }
     // None: the calendar's own.
@@ -822,7 +848,11 @@ pub fn apply(
                 let nid =
                     notepad::insert(&tx, note, None, true, now).map_err(|e| gone_note(n, e))?;
                 if let Some(t) = task {
-                    let e = super::check(beside_note(t.clone())).map_err(|e| stale(n, e))?;
+                    let e = super::check(EventInput {
+                        task: true,
+                        ..t.clone()
+                    })
+                    .map_err(|e| stale(n, e))?;
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                     let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
@@ -881,7 +911,11 @@ pub fn apply(
                 };
                 // Before the note in the record, so undoing looks at the note while the task is there.
                 if let Change::UpdateNote { task: Some(t), .. } = ch {
-                    let e = super::check(beside_note(t.clone())).map_err(|e| stale(n, e))?;
+                    let e = super::check(EventInput {
+                        task: true,
+                        ..t.clone()
+                    })
+                    .map_err(|e| stale(n, e))?;
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                     let event = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
@@ -911,6 +945,7 @@ pub fn apply(
                         before.title
                     )));
                 }
+                set.check_ticks(&before).map_err(|e| stale(n, e))?;
                 let e = super::check(set.onto(&before)).map_err(|e| stale(n, e))?;
                 if e.calendar != before.calendar {
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
@@ -1623,7 +1658,7 @@ mod tests {
         assert_eq!((now.body.as_str(), now.events.len()), ("Charger, socks", 1));
         assert_ne!(now.events[0], gym.id);
 
-        // A repeating one is an event, which has nothing to tick off for good.
+        // It can repeat, and is a task all the same.
         let weekly = json!({"calendar": cal, "title": "Repack", "start": "2026-12-18T19:00",
             "reminders": [0], "rule": {"freq": "weekly"}});
         let (checked, view) = preview(
@@ -1631,11 +1666,11 @@ mod tests {
             changes(json!([{"op": "update_note", "id": n.id, "task": weekly}])),
         )
         .unwrap();
-        assert_eq!(view["changes"][1]["after"]["kind"], "event");
+        assert_eq!(view["changes"][1]["after"]["kind"], "task");
         apply(&c, 4, None, "Repack", &checked, 8).unwrap();
         let events = notepad::note(&c, n.id).unwrap().events;
         let made = super::super::event(&c, *events.last().unwrap()).unwrap();
-        assert!(!made.task && made.rule.is_some() && made.end == made.start);
+        assert!(made.task && made.rule.is_some());
 
         // Not for a note in the bin.
         let (checked, _) =
@@ -1647,6 +1682,41 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("in the bin"), "{err}");
+    }
+
+    #[test]
+    fn an_occurrence_ticked_shows_which_and_is_undone() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let bins = super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                task: true,
+                reminders: vec![0],
+                rule: Some(serde_json::from_value(json!({"freq": "weekly"})).unwrap()),
+                ..input(cal, "Bins", "2027-01-04T09:00")
+            },
+            1,
+        )
+        .unwrap();
+        let tick = |on: Value| json!([{"op": "update", "id": bins.id, "set": {"done": true, "occurrences": on}}]);
+        let (checked, view) = preview(&c, changes(tick(json!(["2027-01-11T09:00"])))).unwrap();
+        let rows = view["changes"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["changed"], json!(["done"]));
+        assert_eq!(rows[0]["after"]["start"], "2027-01-11T09:00");
+        let record = apply(&c, 1, None, "Bins", &checked, 5).unwrap();
+        let now = || super::super::event(&c, bins.id).unwrap();
+        assert_eq!(now().done_on, ["2027-01-11T09:00"]);
+        // Ticked already; and a tick that doesn't say which is refused.
+        assert!(preview(&c, changes(tick(json!(["2027-01-11T09:00"])))).is_err());
+        let err = preview(&c, changes(tick(json!([])))).unwrap_err();
+        assert!(err.contains("occurrences"), "{err}");
+        // Two at once are shown each.
+        let two = tick(json!(["2027-01-18T09:00", "2027-01-25T09:00"]));
+        assert_eq!(preview(&c, changes(two)).unwrap().1["counts"]["update"], 2);
+        revert(&c, record, 6).unwrap();
+        assert!(now().done_on.is_empty());
     }
 
     #[test]

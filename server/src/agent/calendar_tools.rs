@@ -216,7 +216,7 @@ pub(super) fn compact(mut v: Value) -> Value {
     v
 }
 
-/// The latest starts an event skips, up to `MAX_SKIPPED`: an old series can have hundreds.
+/// The latest starts an event skips, or has ticked off, up to `MAX_SKIPPED`: an old series can have hundreds.
 fn latest_skipped(starts: impl Iterator<Item = String>) -> Vec<String> {
     let mut s: Vec<String> = starts.collect();
     s.sort_unstable();
@@ -255,6 +255,7 @@ fn event_json(e: &calendar::Event, read_only: bool) -> Value {
         "tint": e.tint, "description": e.notes, "reminders": e.reminders,
         "repeats": e.rule.as_ref().map(|r| r.describe()),
         "read_only": read_only, "skipped": latest_skipped(e.exdates.iter().cloned()),
+        "done_on": latest_skipped(e.done_on.iter().cloned()),
         "occurrence_of": e.recurrence_of, "moved_from": e.recurrence_of.and(e.recurrence_id.as_ref()),
     }))
 }
@@ -306,6 +307,8 @@ impl Tool for ProposeCalendarChanges {
             },
             "additionalProperties": false
         });
+        let mut set = event.clone();
+        set["properties"]["occurrences"] = json!({"type": "array", "items": {"type": "string"}, "description": "With done, on a repeating task: the start of each occurrence to tick off (or back on), as calendar_query gives it."});
         let note = super::notes_tools::note_schema(false);
         json!({
             "type": "object",
@@ -317,10 +320,10 @@ impl Tool for ProposeCalendarChanges {
                         "type": "object",
                         "properties": {
                             "op": {"type": "string", "enum": ["create", "update", "delete"]},
-                            "event": event.clone(),
+                            "event": event,
                             "linked_note": note,
                             "id": {"type": "integer", "description": "The event to update or delete (from calendar_query)."},
-                            "set": event
+                            "set": set
                         },
                         "required": ["op"],
                         "additionalProperties": false

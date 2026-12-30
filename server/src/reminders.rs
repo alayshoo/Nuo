@@ -309,6 +309,33 @@ mod tests {
     }
 
     #[test]
+    fn one_occurrence_ticked_off_leaves_the_others_reminding() {
+        let (cal, _) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        let id = event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Bins".into(),
+                start: T0.into(),
+                task: true,
+                reminders: vec![0],
+                rule: Some(serde_json::from_str(r#"{"freq": "weekly"}"#).unwrap()),
+                ..Default::default()
+            },
+        );
+        let tick = serde_json::from_value(
+            serde_json::json!({"done": true, "occurrences": ["2026-03-17T14:00"]}),
+        )
+        .unwrap();
+        calendar::change_event(&cal, id, tick, 1).unwrap();
+        let on = |t| due(&cal, home, at(home, t)).unwrap().len();
+        assert_eq!(on("2026-03-10T14:00"), 1);
+        assert_eq!(on("2026-03-17T14:00"), 0, "ticked off ahead");
+        assert_eq!(on("2026-03-24T14:00"), 1);
+    }
+
+    #[test]
     fn reminders_all_past_are_told_apart() {
         let home = chrono_tz::Europe::Lisbon;
         let e = |reminders: Vec<i64>| EventInput {
