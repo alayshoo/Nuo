@@ -437,7 +437,12 @@ private fun Shell(
     // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
     val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
     androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {
-        if (reviewing != null && (reviewed == null || current != Destination.Nuo)) setReview(null)
+        val id = reviewing ?: return@LaunchedEffect
+        // It closes under the person's hands, so say why.
+        if (reviewed == null && reviewOpen && session.chats.wasCorrected(id)) {
+            android.widget.Toast.makeText(context, com.alayshoo.nuo.server.Chats.Corrected, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (reviewed == null || current != Destination.Nuo) setReview(null)
     }
     PredictiveBackHandler(enabled = reviewOpen) { progress ->
         try {

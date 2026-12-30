@@ -438,39 +438,49 @@ pub(super) async fn propose(
              {{\"op\": \"update\", \"id\": 12, \"set\": {{...}}}} or {{\"op\": \"delete\", \"id\": 12}}"
         ))
     })?;
-    let corrects = !corrected.is_empty();
-    let replaces = replaces::find(ctx, "calendar", corrected).await?;
+    let named = corrected.clone();
+    let mut replaces = replaces::find(ctx, "calendar", corrected).await?;
     // The turn's only change so far, to the same event or note: this one takes its
     // place, as both can't apply to it as it is now.
     let replaced = match &list[..] {
-        [only]
-            if !corrects
-                && only.target().is_some()
-                && proposals::applies_itself(&ctx.proposals) =>
-        {
-            ctx.proposals.iter().position(
-                |p| matches!(&p.changes, Batch::Calendar(c) if c[0].target() == only.target()),
-            )
-        }
+        [only] if only.target().is_some() && proposals::changes_one_event(&ctx.proposals) => ctx
+            .proposals
+            .iter()
+            .find(|p| matches!(&p.changes, Batch::Calendar(c) if c[0].target() == only.target())),
         _ => None,
-    };
+    }
+    .map(|p| (p.id, p.summary.clone(), p.replaces.is_empty()));
+    // It can be taken back, unless a proposal the user is reviewing is part of this.
+    let can_withdraw = replaced
+        .as_ref()
+        .is_some_and(|(id, _, alone)| *alone && named.iter().all(|n| n == id));
+    let mut stand = named.clone();
+    stand.extend(replaced.as_ref().map(|(id, ..)| *id));
+    stand.sort_unstable();
+    stand.dedup();
     let checked = with_calendar(ctx.vaults.clone(), move |c, _| {
         // Back to how it is: the earlier change is taken back.
-        if replaced.is_some() && changes::changes_nothing(c, &list[0]) {
+        if can_withdraw && changes::changes_nothing(c, &list[0]) {
             return Ok(None);
         }
         changes::preview(c, list).map(Some).map_err(|e| {
-            ToolError::InvalidArguments(match replaced {
-                Some(_) => {
-                    format!("{e}. Your earlier change to this {what} in this turn still stands")
-                }
-                None => e,
+            ToolError::InvalidArguments(if stand.is_empty() {
+                e
+            } else {
+                let ids: Vec<String> = stand.iter().map(i64::to_string).collect();
+                format!(
+                    "{e}. Nothing was replaced: proposal {} still stands as it was",
+                    ids.join(" and ")
+                )
             })
         })
     })
     .await?;
-    let replaced = replaced.map(|i| ctx.proposals.remove(i).summary);
     let Some((checked, view)) = checked else {
+        let replaced = replaced.map(|(id, summary, _)| {
+            ctx.proposals.retain(|p| p.id != id);
+            summary
+        });
         return Ok(json!({
             "status": "withdrawn",
             "replaces": replaced,
@@ -480,6 +490,9 @@ pub(super) async fn propose(
     };
     let counts = view["counts"].clone();
     let id = replaces::reserve_id(ctx).await?;
+    if let Some((earlier, ..)) = &replaced {
+        replaces.also(*earlier);
+    }
     let corrected = replaces.settle(ctx);
     let corrects = !corrected.is_empty();
     ctx.proposals.push(Proposed {
@@ -529,7 +542,7 @@ pub(super) async fn propose(
         "meaning": meaning,
     });
     replaces.tell(id, &mut out);
-    if let Some(earlier) = replaced {
+    if let Some((_, earlier, _)) = replaced.filter(|_| named.is_empty()) {
         out["replaces"] = format!(
             "Your earlier change to this {what} in this turn, \"{earlier}\", is dropped: \
              if it did anything this one doesn't, send it all as one change."

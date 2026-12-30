@@ -1321,9 +1321,16 @@ class Chats(
         if (keeper != null) launch { backend.conversation(p.conversationId) }
     }
 
+    /** Proposals the server said a newer version replaced, which may not be here yet. */
+    private val corrected = mutableSetOf<Long>()
+
+    /** Proposal [id] left the chat because Nuo corrected it. */
+    fun wasCorrected(id: Long): Boolean = id in corrected || exchanges.any { e -> e.proposals.any { id in it.replaces } }
+
     /** Puts [p] in the exchange it came from, in place of what was there. */
     private fun keepProposal(p: Proposal) {
         if (p.conversationId != openId) return
+        if (p.status == Proposal.Status.Replaced) corrected += p.id
         exchanges = withoutReplaced(exchanges.map { e ->
             if (e.proposals.none { it.id == p.id }) e else e.copy(proposals = e.proposals.map { if (it.id == p.id) p else it })
         })
@@ -1602,6 +1609,9 @@ class Chats(
         /** A change sent to the server whose answer never came back. */
         class Uncertain(cause: Throwable) : Exception(cause)
 
+        /** The proposal under review gave way to a newer version. */
+        const val Corrected = "Nuo has corrected this proposal. Review the new version."
+
         const val NoWords = "Nuo didn't catch any words in that recording."
 
         const val Lost = "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
@@ -1632,7 +1642,7 @@ class Chats(
             e is ServerError && e.code in setOf("invalid_memory", "invalid_skill", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
-            e is ServerError && e.code == "proposal_decided" && e.detail == "replaced" -> "Nuo has corrected this proposal since. Review the new version."
+            e is ServerError && e.code == "proposal_decided" && e.detail == "replaced" -> Corrected
             e is ServerError && e.code == "proposal_decided" -> "This was already decided."
             e is ServerError && e.code == "record_not_found" -> "These changes aren't on the server any more."
             e is Uncertain -> "Lost touch with the server, so this may or may not have gone through. Check again in a moment."

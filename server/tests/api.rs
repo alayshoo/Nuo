@@ -5081,3 +5081,69 @@ async fn a_message_taken_back_lets_nuo_go_on() {
     assert_eq!(turn["stop"], "done", "{turn}");
     assert_eq!(turn["reply"], "All of it.");
 }
+
+/// Corrections of a single event: one made and taken back in the same turn
+/// leaves nothing, and a second one to the same event leaves one card.
+#[tokio::test]
+async fn corrections_to_one_event_leave_one_proposal_or_none() {
+    let set = |summary: &str, start: &str, replaces: Value| {
+        json!({"summary": summary, "replaces": replaces, "changes": [
+            {"op": "update", "id": 1, "set": {"start": format!("2026-12-15T{start}")}}]})
+    };
+    let two = json!({"summary": "Gym and lunch", "changes": [
+        {"op": "update", "id": 1, "set": {"start": "2026-12-15T20:00"}},
+        {"op": "create", "event": {"calendar": 1, "title": "Lunch", "start": "2026-12-15T13:00"}}]});
+    let tool = "propose_calendar_changes";
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "calendar"})),
+        tool_call("c2", tool, set("Gym at eight", "20:00", json!([]))),
+        // A mistake: back to how it was.
+        tool_call("c3", tool, set("Gym as it was", "07:30", json!([1]))),
+        answer("Left as it was."),
+        tool_call("c4", tool, two),
+        answer("Proposed."),
+        tool_call("c5", tool, set("Only gym", "19:00", json!([2]))),
+        tool_call("c6", tool, set("Only gym, at six", "18:00", json!([]))),
+        // Not to be taken back: the user is reviewing what it corrects.
+        tool_call("c7", tool, set("As it was", "07:30", json!([4]))),
+        answer("Corrected."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model, calendar_tools())));
+    h.unlock().await;
+    let (_, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Personal", "tint": "pink"})),
+        )
+        .await;
+    let (status, gym) = h
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(json!({"calendar": cal["id"], "title": "Gym",
+                        "start": "2026-12-15T07:30", "end": "2026-12-15T08:30"})),
+        )
+        .await;
+    assert_eq!((status, &gym["id"]), (StatusCode::OK, &json!(1)), "{gym}");
+
+    let (_, body) = h
+        .authed("POST", "/v1/chat", Some(say("Gym at eight")))
+        .await;
+    assert_eq!(body["proposals"], json!([]), "{body}");
+    let chat = body["conversation_id"].clone();
+    let ask = |text: &str| Some(json!({"message": text, "conversation_id": chat}));
+    let (_, body) = h.authed("POST", "/v1/chat", ask("And lunch")).await;
+    assert_eq!(body["proposals"][0]["id"], 2, "{body}");
+
+    let (_, body) = h.authed("POST", "/v1/chat", ask("Just the gym")).await;
+    let left = body["proposals"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{body}");
+    assert_eq!(left[0]["summary"], "Only gym, at six");
+    assert_eq!(
+        (&left[0]["status"], &left[0]["replaces"]),
+        (&json!("pending"), &json!([2]))
+    );
+    let told = body["messages"].to_string();
+    assert!(told.contains("proposal 4 still stands"), "{told}");
+}

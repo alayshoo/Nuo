@@ -120,6 +120,13 @@ pub async fn reserve_id(ctx: &TurnContext) -> Result<i64, ToolError> {
 }
 
 impl Replaces {
+    /// This turn's proposal `id` is replaced too, whether or not it was named.
+    pub fn also(&mut self, id: i64) {
+        if !self.ids.contains(&id) {
+            self.ids.push(id);
+        }
+    }
+
     /// Once the new proposal is known to be good: drops those made in this
     /// turn, and gives the stored ones it replaces, theirs included.
     pub fn settle(&self, ctx: &mut TurnContext) -> Vec<i64> {

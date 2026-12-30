@@ -272,6 +272,8 @@ class ChatsTest {
         val failed = chats.decide(chats.exchanges.last().proposals.single(), approve = true); settle()
         assertTrue(failed.isFailure)
         assertEquals(listOf(9L), shown())
+        assertTrue(chats.wasCorrected(8))
+        assertFalse(chats.wasCorrected(9))
         chats.reset()
         scope.coroutineContext[Job]!!.cancel()
     }

@@ -102,12 +102,14 @@ pub struct Proposed {
 /// shows them: a series deleted with its moved occurrences is more than one.
 /// One that corrects a proposal the user is reviewing waits as that did.
 pub fn applies_itself(proposed: &[Proposed]) -> bool {
-    if proposed
-        .iter()
-        .any(|p| p.changes.domain() == "calendar" && !p.replaces.is_empty())
-    {
-        return false;
-    }
+    changes_one_event(proposed)
+        && !proposed
+            .iter()
+            .any(|p| p.changes.domain() == "calendar" && !p.replaces.is_empty())
+}
+
+/// Whether a turn has one calendar proposal, for a single event or note.
+pub fn changes_one_event(proposed: &[Proposed]) -> bool {
     let mut events = proposed.iter().filter_map(|p| match &p.changes {
         Batch::Calendar(c) => Some(
             // What's made alongside another, as a note with its event, is part of it.
