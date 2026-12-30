@@ -31,7 +31,7 @@ by hand as each pull request is merged; the merge skill
 own, in `server/Cargo.toml`.
 
 With the signing secrets set, such a push to `main` also publishes a GitHub
-release (`build-<n>`) with the signed APK, ready to download and install on the
+release ("Nuo <version> (build <n>)", tagged `build-<n>`) with the signed APK, ready to download and install on the
 phone, and the Windows app's installer beside it. Without them, builds fall back to the runner's throwaway debug key and
 nothing is published.
 
