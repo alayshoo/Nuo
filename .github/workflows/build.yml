@@ -1,10 +1,17 @@
 name: Build
 
+# On pushes only: a pull request shows its branch's own runs, so running for it too did everything twice.
 on:
   push:
-    branches: [main, "claude/**"]
-  pull_request:
+    branches: ["**"]
+    # What the apps are built from.
+    paths: ["android/**", "desktop/**", ".github/workflows/build.yml"]
   workflow_dispatch:
+
+# A newer push to a branch stops the run it replaces; every push to main runs to its end.
+concurrency:
+  group: build-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 # Only the publish job may write. Actions are pinned to a commit: a tag can be
 # moved, and these run beside the signing key or with a token that can write.

@@ -155,7 +155,8 @@ impl Tool for LoadSkill {
         if self.user_skills {
             "Load a skill listed in the system prompt or in a [System: ...] note: returns its \
              instructions. A skill of Nuo's also makes its tools available from your next step, \
-             for the rest of the conversation. Load a skill before working in its area or on its task."
+             for the rest of the conversation. Load a skill before working in its area or on its task. \
+             To remind the user of something, in any chat, load the calendar skill."
                 .into()
         } else {
             "Load one of the skills listed in the system prompt: returns its instructions, \

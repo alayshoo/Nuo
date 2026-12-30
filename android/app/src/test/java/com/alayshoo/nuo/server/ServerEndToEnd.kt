@@ -200,8 +200,13 @@ class ServerEndToEnd {
         val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
         backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint, moved = true)
         assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
-        // Only the changed field goes: the patch for a tick is just done.
+        // Only the changed field goes: the patch for a tick is just done, and of a weekly task, which week.
         assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)
+        val bins = api.createEvent(CalendarJson.eventJson(standup.copy(title = "Bins", start = day.atTime(20, 0), end = day.atTime(20, 0), task = true), work.tint))
+        suspend fun binDays() = backend.occurrences(day, day.plusDays(20)) { work.tint }.filter { it.eventId == bins }.map { it.event }
+        val week = binDays()[1]
+        backend.changeEvent(bins, week, week.copy(done = true), work.tint, moved = false)
+        assertEquals(listOf(false, true, false), binDays().map { it.done })
         val ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:E2E club\r\nBEGIN:VEVENT\r\nUID:e2e-1\r\nDTSTART:20270305T180000Z\r\nDTEND:20270305T190000Z\r\nSUMMARY:Climbing\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         val club = api.importCalendar(ics, null, "", "sage")
         assertEquals("E2E club", club.name)

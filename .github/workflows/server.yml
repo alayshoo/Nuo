@@ -1,12 +1,16 @@
 name: Server
 
+# On pushes only: see build.yml.
 on:
   push:
-    branches: [main, "claude/**"]
-    paths: ["server/**", ".github/workflows/server.yml"]
-  pull_request:
+    branches: ["**"]
     paths: ["server/**", ".github/workflows/server.yml"]
   workflow_dispatch:
+
+# A newer push to a branch stops the run it replaces; every push to main runs to its end.
+concurrency:
+  group: server-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

@@ -1,10 +1,11 @@
 name: Shots
 
 # Design-review screenshots, rendered on the JVM with Robolectric (no emulator).
-# Runs on every branch push; the PNGs are uploaded as the "shots" artifact.
+# Runs on every branch push that touches the app or the server; the PNGs are uploaded as the "shots" artifact.
 on:
   push:
     branches-ignore: [main]
+    paths: ["android/**", "server/**", ".github/workflows/shots.yml"]
   workflow_dispatch:
 
 permissions:

@@ -124,7 +124,8 @@ internal fun Proposal.notesOnly() = domain == "calendar" && view.changes.filter 
 /** "Event added", "Task updated", "Note added, with a task": what a single calendar change did; null for any other proposal, or one not in place. */
 internal fun Proposal.calendarWords(): String? {
     if (domain != "calendar" || status != Proposal.Status.Applied) return null
-    val change = view.changes.filter { !it.linked }.singleOrNull() ?: return null
+    // Occurrences of one event ticked off are a row each.
+    val change = view.changes.filter { !it.linked }.let { rows -> if (rows.all { it.id != null }) rows.distinctBy { it.entity to it.id } else rows }.singleOrNull() ?: return null
     fun kind(c: ProposedChange) = when {
         c.entity == "note" -> "note"
         c.row.text("kind") == "task" -> "task"
@@ -134,7 +135,7 @@ internal fun Proposal.calendarWords(): String? {
     val with = view.changes.firstOrNull { it.linked }?.let { ", with a ${kind(it)}" }.orEmpty()
     return when (change.op) {
         ProposedChange.Op.Create -> "$what added$with"
-        ProposedChange.Op.Update -> "$what updated"
+        ProposedChange.Op.Update -> "$what updated$with"
         ProposedChange.Op.Delete -> if (change.entity == "note") "Note moved to the bin" else "$what removed"
     }
 }
