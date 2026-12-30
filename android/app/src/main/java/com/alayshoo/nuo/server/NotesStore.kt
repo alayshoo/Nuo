@@ -55,6 +55,8 @@ class NotesStore(
     private var opened = false
     private var generation = 0
     private var pending = 0
+    /** A change made here is still being written down: [reset] now would lose it. */
+    val saving: Boolean get() = pending > 0
     private val writes = Mutex()
     private var fetch: Job? = null
     private var soon: Job? = null
@@ -101,7 +103,7 @@ class NotesStore(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) unsaved = describe(e)
             } finally {
@@ -200,7 +202,7 @@ class NotesStore(
                 } else heldTries = 0
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
                     tellRefused()
@@ -209,8 +211,8 @@ class NotesStore(
                     val n = backend.waiting
                     syncProblem = describe(e) + when (n) {
                         0 -> ""
-                        1 -> " 1 change you made is kept on this phone, and is sent once it can be."
-                        else -> " $n changes you made are kept on this phone, and are sent once they can be."
+                        1 -> " 1 change you made is kept on $ThisDevice, and is sent once it can be."
+                        else -> " $n changes you made are kept on $ThisDevice, and are sent once they can be."
                     }
                     if (n > 0) retryLater()
                 }

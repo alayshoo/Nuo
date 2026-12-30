@@ -198,7 +198,7 @@ class OfflineNotes(
     /** Whether the calendar still has changes to send, among them maybe an event a note links to. */
     private val eventsWaiting: () -> Boolean = { false },
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-    private val describe: (Throwable) -> String = Session::describe,
+    private val describe: (Throwable) -> String = ::describeProblem,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private var copy: NotesCopy? = null
@@ -225,7 +225,7 @@ class OfflineNotes(
         loaded = true
     }
 
-    private fun still(e: Int) { if (e != epoch) throw Session.SignedOut() }
+    private fun still(e: Int) { if (e != epoch) throw SignedOut() }
 
     /** Forgets what it has in memory, as when the app locks. */
     fun close() {
@@ -273,7 +273,7 @@ class OfflineNotes(
             throw e
         } catch (e: Exception) {
             changes = changes.filter { it.key != change.key }
-            throw IllegalStateException("This phone couldn't keep that change. Check it has free space, then try again.")
+            throw IllegalStateException("${ThisDevice.replaceFirstChar { it.uppercase() }} couldn't keep that change. Check it has free space, then try again.")
         }
     }
 
@@ -406,7 +406,7 @@ object OfflineNotesSeal {
 
 /** The notes on the server; [call] reaches it, unlocking it first if it has to. */
 abstract class ServerNotesBackend : NotesServer {
-    protected abstract suspend fun <T> call(block: suspend (ServerApi) -> T): T
+    protected abstract suspend fun <T> call(block: suspend (DeviceApi) -> T): T
 
     override suspend fun notes() = call { it.notes() }
     override suspend fun create(key: String, body: JsonObject) = call { it.createNote(body, key) }

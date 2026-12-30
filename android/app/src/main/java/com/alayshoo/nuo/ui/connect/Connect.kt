@@ -103,7 +103,7 @@ fun ConnectFlow(session: Session, app: @Composable () -> Unit) {
 fun AddressScreen(initial: String, busy: Boolean, error: String?, onContinue: (String) -> Unit) {
     var address by rememberSaveable { mutableStateOf(initial) }
     val ready = address.isNotBlank() && !busy
-    val public = address.isNotBlank() && !com.alayshoo.nuo.server.ServerApi.isPrivate(address)
+    val public = address.isNotBlank() && !com.alayshoo.nuo.server.DeviceApi.isPrivate(address)
     ConnectPage(
         title = "Connect to your server",
         body = "Nuo keeps your money, health and chats on your own server, and this phone talks to it over your tailnet. Make sure Tailscale is on, then enter the server's address.",

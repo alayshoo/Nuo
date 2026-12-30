@@ -96,7 +96,7 @@ class IcsImport {
     companion object {
         /** A file another app opened or shared with Nuo; null when it couldn't be read. */
         fun opened(f: PickedIcs?) = IcsImport().apply {
-            if (f != null) pick(f) else problem = "Nuo couldn't read that file. Save it to your phone, then choose it here."
+            if (f != null) pick(f) else problem = "Nuo couldn't read that file. Save it to ${com.alayshoo.nuo.server.ThisDevice}, then choose it here."
         }
     }
 }

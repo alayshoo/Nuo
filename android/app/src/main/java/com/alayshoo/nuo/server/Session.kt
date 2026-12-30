@@ -66,16 +66,6 @@ sealed interface FinanceState {
     data class Failed(val message: String) : FinanceState
 }
 
-/** How what is on screen, the ledger, the calendar or a chat, stands against the server's. */
-enum class LedgerSync {
-    /** A fresh one is on its way; what is on screen may be the one kept on the phone. */
-    Syncing,
-    /** What is on screen is what the server sent last. */
-    Synced,
-    /** The server couldn't be reached: what is on screen is the one kept on the phone. */
-    Failed,
-}
-
 /**
  * The phone's side of the server: connecting, setting up or pairing, unlocking,
  * and the finance data. The screens read its state and call its actions; every
@@ -1243,7 +1233,7 @@ class Session(
     var calendar: CalendarStore = CalendarStore(
         OfflineCalendar(
             object : ServerCalendarBackend() {
-                override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
+                override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
             },
             calendarFiles,
             home = { java.time.ZoneId.of(phoneZone()) },
@@ -1259,7 +1249,7 @@ class Session(
     var notes: NotesStore = NotesStore(
         OfflineNotes(
             object : ServerNotesBackend() {
-                override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
+                override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
             },
             notesFiles,
             eventId = { calendar.settled(it) },
@@ -1285,7 +1275,6 @@ class Session(
 
     private class Cancelled : Exception()
     private class NotKept : Exception()
-    internal class SignedOut : Exception()
 
     companion object {
         const val MinPassphrase = 12
@@ -1336,7 +1325,6 @@ class Session(
 
         /** What went wrong, in words for the user. */
         fun describe(e: Throwable): String = when (e) {
-            is Unreachable -> "Couldn't reach the server. Check the address, and that Tailscale is on."
             is BadAddress -> "That doesn't look like an address. Try something like nuo-home:8740."
             is NeedsAuthentication -> "Couldn't open Nuo's key. Try again."
             is ModelsUnavailable -> "Couldn't reach OpenRouter for its list of models."
@@ -1351,17 +1339,9 @@ class Session(
                 "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
-                "invalid_calendar" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
-                "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
-                "calendar_not_found" -> "That isn't on the server any more."
-                "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
-                "note_not_found" -> "That note isn't on the server any more."
-                "locked" -> "The server is locked."
-                // No error code: the server has no such route, so it's older than the app.
-                "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
-                else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
+                else -> describeProblem(e)
             }
-            else -> e.message ?: "Something went wrong."
+            else -> describeProblem(e)
         }
     }
 

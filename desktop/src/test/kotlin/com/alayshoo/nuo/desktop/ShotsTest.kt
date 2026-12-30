@@ -1,0 +1,128 @@
+package com.alayshoo.nuo.desktop
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.DesktopComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.Density
+import com.alayshoo.nuo.server.CalendarStore
+import com.alayshoo.nuo.server.MemoryCalendarBackend
+import com.alayshoo.nuo.server.MemoryNotesFiles
+import com.alayshoo.nuo.server.MemoryNotesServer
+import com.alayshoo.nuo.server.NotesStore
+import com.alayshoo.nuo.server.OfflineNotes
+import com.alayshoo.nuo.ui.calendar.DemoCalendar
+import com.alayshoo.nuo.ui.notes.DemoNotes
+import com.alayshoo.nuo.ui.theme.NuoTheme
+import java.io.File
+import java.nio.file.Files
+import java.time.Clock
+import java.time.LocalDateTime
+import java.time.ZoneId
+import javax.imageio.ImageIO
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** Every page drawn with made-up data, as pictures in build/shots, and clicked through. */
+@OptIn(ExperimentalTestApi::class)
+class ShotsTest {
+    private val zone = ZoneId.of("Europe/Lisbon")
+    private val at = LocalDateTime.of(2026, 9, 16, 10, 20)
+    private val clock = Clock.fixed(at.atZone(zone).toInstant(), zone)
+
+    private fun demo(): DeskSession {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        return DeskSession(
+            Files.createTempDirectory("nuo").toFile(), scope, listOf(object : KeyGuard by NoGuard { override val label = "Windows Hello" }),
+            demo = CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
+                NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+        )
+    }
+
+    private fun DesktopComposeUiTest.shot(name: String) {
+        waitForIdle()
+        val dir = File(System.getProperty("nuo.shots")).apply { mkdirs() }
+        ImageIO.write(captureToImage().toAwtImage(), "png", File(dir, "$name.png"))
+    }
+
+    private fun page(dark: Boolean = false, width: Int = 1280, height: Int = 820, session: DeskSession = demo(), test: DesktopComposeUiTest.(DeskSession) -> Unit) =
+        runDesktopComposeUiTest(width * 2, height * 2) {
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(dark) { DeskApp(session, Shortcuts(), clock) } }
+            }
+            test(session)
+        }
+
+    @Test fun calendar() = page {
+        shot("calendar-week")
+        onNodeWithText("Month").performClick(); shot("calendar-month")
+        onNodeWithText("Agenda").performClick(); shot("calendar-agenda")
+        onNodeWithText("3 days").performClick(); shot("calendar-3days")
+        onNodeWithTag("new-event").performClick(); shot("new-event")
+    }
+
+    @Test fun eventOpened() = page {
+        onAllNodesWithText("Design review", substring = true).onFirst().performClick()
+        onNodeWithTag("event").assertIsDisplayed()
+        shot("event")
+    }
+
+    @Test fun notes() = page {
+        onNodeWithTag("side-Notes").performClick(); shot("notes")
+        onNodeWithTag("note-1").performClick(); shot("note-list-open")
+    }
+
+    @Test fun aNewNoteIsKept() = page { s ->
+        onNodeWithTag("side-Notes").performClick()
+        val had = s.notes.notes.size
+        onNodeWithTag("new-note").performClick()
+        onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).performTextInput("Porto")
+        onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-body")), useUnmergedTree = true).performTextInput("Book the train by Friday")
+        // Leaving for the calendar keeps it.
+        onNodeWithTag("side-Calendar").performClick()
+        waitForIdle()
+        assertEquals(had + 1, s.notes.notes.size)
+        val n = s.notes.notes.first { it.title == "Porto" }
+        assertEquals("Book the train by Friday", n.body)
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-${n.id}").performClick()
+        onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-body")), useUnmergedTree = true).performTextInput("Seats together. ")
+        // And so does stopping, with it still open.
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        assertEquals(true, s.notes.notes.single { it.id == n.id }.body.contains("Seats together."))
+        shot("note-open")
+    }
+
+    @Test fun settings() = page { onNodeWithTag("side-Settings").performClick(); shot("settings") }
+
+    @Test fun dark() = page(dark = true) {
+        shot("dark-calendar")
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-1").performClick(); shot("dark-notes")
+    }
+
+    @Test fun narrow() = page(width = 900, height = 560) {
+        shot("small-calendar")
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-1").performClick(); shot("small-notes")
+    }
+
+    @Test fun pairing() = page(session = DeskSession(Files.createTempDirectory("nuo").toFile(), CoroutineScope(Dispatchers.Unconfined), listOf(NoGuard))) { shot("pair") }
+}

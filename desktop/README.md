@@ -1,0 +1,46 @@
+# Nuo for Windows
+
+The calendar and the notes, on a computer. No chat, finances or health: a
+computer is paired for these two alone, and the server refuses it the rest.
+
+## Stack
+
+Kotlin and Compose Multiplatform. The calendar and notes are the phone's own
+code, compiled from `../android` (see `shared` in `build.gradle.kts`), so a
+change there shows up in both. Android calls that code makes are answered by
+the stand-ins in `src/main/kotlin/shims`. What's here is the window, the
+sidebar and pages laid out for a wide screen, and pairing and locking.
+
+## Install
+
+CI (`.github/workflows/desktop.yml`) builds an installer on every push and
+attaches it to the run as `nuo-windows`. It installs for your user only, with
+no administrator, and a newer one installs over it. It isn't signed, so Windows
+asks before running it.
+
+Then, on the phone: settings, Computers, and ask for a code. The computer has
+to reach the server, so it needs to be on the same tailnet.
+
+## What's kept on the computer
+
+- `%LOCALAPPDATA%\NuoDesktop` has a copy of the calendar and notes, and the
+  changes not sent yet, sealed under a random key made on this computer.
+  The passphrase and the server's master key never come to it.
+- Windows Hello guards that key, or the Windows sign-in if you choose so.
+- It locks with Windows, when the computer sleeps, after a while without the
+  mouse or a key (settings), and with Ctrl+L.
+- Removed on the phone, it deletes all this the next time it reaches the server.
+- The window is left out of screenshots and shared screens, unless you turn
+  that off.
+
+## Work on it
+
+```bash
+./gradlew run --args=--demo   # made-up data, no server; also runs on Linux and macOS
+./gradlew test                # pictures of every page land in build/shots
+./gradlew packageMsi          # on Windows
+```
+
+`NUO_HOME` puts its files in another folder. With `NUO_E2E_URL` set to a
+nuo-server that's never been set up, the tests also pair with it, lock, and get
+removed.

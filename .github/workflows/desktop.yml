@@ -1,0 +1,58 @@
+name: Desktop
+
+# The Windows app: its tests, a look at it running, and the installer, on the
+# run as "nuo-windows".
+on:
+  push:
+    branches: [main, "claude/**"]
+    # It compiles the phone's calendar and notes too.
+    paths: ["desktop/**", "android/app/src/main/**", "android/gradle/libs.versions.toml", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      # SHA-256 repository: see build.yml.
+      - name: Check out
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config core.autocrlf false
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+      - name: Test and build
+        env:
+          NUO_BUILD_NUMBER: ${{ github.run_number }}
+        run: ./gradlew test packageMsi createDistributable --console=plain
+      - name: Look at it
+        shell: pwsh
+        run: ./tools/look.ps1 -Exe "$PWD\build\compose\binaries\main\app\Nuo\Nuo.exe" -Out "$PWD\build\look"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nuo-windows
+          path: desktop/build/compose/binaries/main/msi/*.msi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: look
+          path: |
+            desktop/build/look
+            desktop/build/reports/tests

@@ -1,0 +1,155 @@
+package com.alayshoo.nuo.desktop
+
+import androidx.activity.compose.BackStack
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.theme.NuoTheme
+import com.alayshoo.nuo.server.CalendarStore
+import com.alayshoo.nuo.server.MemoryCalendarBackend
+import com.alayshoo.nuo.server.MemoryNotesFiles
+import com.alayshoo.nuo.server.MemoryNotesServer
+import com.alayshoo.nuo.server.NotesStore
+import com.alayshoo.nuo.server.OfflineNotes
+import com.alayshoo.nuo.ui.calendar.DemoCalendar
+import com.alayshoo.nuo.ui.notes.DemoNotes
+import java.awt.AWTEvent
+import java.awt.Dimension
+import java.awt.Toolkit
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
+import java.io.File
+import java.io.RandomAccessFile
+import java.time.LocalDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+
+/** The app's folder: on Windows in the local app data, which doesn't roam to other computers. */
+private fun home(): File = System.getenv("NUO_HOME")?.let(::File)
+    ?: if (onWindows) File(System.getenv("LOCALAPPDATA"), "NuoDesktop")
+    else File(System.getProperty("user.home"), ".local/share/nuo-desktop")
+
+/** Two of the app would write over each other's files: the second one brings up the first and goes. */
+private class OnlyOne(dir: File) {
+    private val ask = File(dir, "show")
+    private val lock = dir.mkdirs().let { RandomAccessFile(File(dir, "lock"), "rw").channel.tryLock() }
+    val first = lock != null
+
+    init { if (!first) ask.createNewFile() else ask.delete() }
+
+    /** Whether a second one asked since the last look. */
+    fun asked(): Boolean = ask.delete()
+}
+
+/** Made-up events and notes, to look at the app with no server: `--demo`. */
+private fun demo(scope: CoroutineScope) =
+    CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
+        NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(LocalDateTime.now())), MemoryNotesFiles()), scope)
+
+fun main(args: Array<String>) {
+    val dir = home()
+    val one = OnlyOne(dir)
+    if (!one.first) return
+    application {
+        val scope = rememberCoroutineScope()
+        val session = remember { DeskSession(dir, scope, demo = if ("--demo" in args) demo(scope) else null) }
+        val window = rememberWindowState(size = DpSize(1240.dp, 820.dp))
+        val keys = remember { Shortcuts() }
+        var shown by remember { mutableStateOf(true) }
+        // What was just written is on the disk before the app is gone.
+        val quit = { if (shown) { keys.keep(); shown = false; scope.launch { session.written(); exitApplication() } } }
+        // When the user last did anything, for the idle lock.
+        var active by remember { mutableStateOf(System.currentTimeMillis()) }
+        remember {
+            Toolkit.getDefaultToolkit().addAWTEventListener({ active = System.currentTimeMillis() }, AWTEvent.KEY_EVENT_MASK or AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.MOUSE_WHEEL_EVENT_MASK)
+            // It comes on AWT's own thread, which is where the interface runs.
+            WindowsWindow.onAway { java.awt.EventQueue.invokeLater { leave(session, keys) } }
+        }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(5_000)
+                val after = session.settings.lockAfter * 60_000L
+                if (after > 0 && System.currentTimeMillis() - active > after) leave(session, keys)
+            }
+        }
+        Window(
+            onCloseRequest = quit,
+            visible = shown,
+            state = window,
+            title = "Nuo",
+            icon = painterResource(R.drawable.nuo_mark),
+            // The app draws its own frame (see WindowBar).
+            undecorated = true,
+            onPreviewKeyEvent = { e -> e.type == KeyEventType.KeyDown && keys.control(e) },
+            onKeyEvent = { e ->
+                e.type == KeyEventType.KeyDown && (if (e.key == Key.Escape) BackStack.back() else !BackStack.busy && keys.plain(e))
+            },
+        ) {
+            val dark = isSystemInDarkTheme()
+            session.window = { this.window.windowHandle }
+            LaunchedEffect(Unit) {
+                this@Window.window.minimumSize = Dimension(900, 560)
+                while (true) {
+                    delay(700)
+                    if (one.asked()) { window.isMinimized = false; this@Window.window.toFront(); this@Window.window.requestFocus() }
+                }
+            }
+            var frame by remember { mutableStateOf<WindowsWindow.Frame?>(null) }
+            LaunchedEffect(Unit) {
+                // Windows has nothing to work on until the window is made.
+                while (!this@Window.window.isDisplayable) delay(10)
+                frame = WindowsWindow.Frame(this@Window.window)
+            }
+            LaunchedEffect(session.settings.hideFromCapture, frame) { if (frame != null) WindowsWindow.hideFromCapture(this@Window.window.windowHandle, session.settings.hideFromCapture) }
+            // Back from another window: what changed elsewhere meanwhile is fetched.
+            remember {
+                this.window.addWindowFocusListener(object : WindowFocusListener {
+                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale() } }
+                    override fun windowLostFocus(e: WindowEvent) = keys.keep()
+                })
+            }
+            NuoTheme(dark) {
+                val bar = MaterialTheme.colorScheme.surfaceDim
+                LaunchedEffect(bar, dark, frame) { if (frame != null) WindowsWindow.edge(this@Window.window.windowHandle, bar, dark) }
+                val controls = remember(window.placement, frame) {
+                    WindowControls(
+                        maximized = window.placement == WindowPlacement.Maximized,
+                        minimize = { window.isMinimized = true },
+                        maximize = {
+                            frame?.fitScreen()
+                            window.placement = if (window.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                        },
+                        close = quit,
+                        drag = { frame?.drag() },
+                    )
+                }
+                CompositionLocalProvider(LocalWindow provides controls) { DeskApp(session, keys) }
+            }
+        }
+    }
+}
+
+/** Locks, once the note being written is kept. */
+private fun leave(session: DeskSession, keys: Shortcuts) {
+    keys.keep()
+    session.lock()
+}

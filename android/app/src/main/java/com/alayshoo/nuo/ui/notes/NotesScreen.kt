@@ -304,7 +304,7 @@ internal const val DraftId = Long.MIN_VALUE + 1
 
 /** Search across titles, text and list lines. */
 @Composable
-private fun SearchPill(query: String, onQuery: (String) -> Unit) {
+internal fun SearchPill(query: String, onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -318,7 +318,7 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit) {
         Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Search your notes", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+            if (query.isEmpty()) Text("Search your notes", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,
@@ -332,7 +332,7 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit) {
 }
 
 @Composable
-private fun SectionHead(text: String) {
+internal fun SectionHead(text: String) {
     Text(
         text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
@@ -340,7 +340,7 @@ private fun SectionHead(text: String) {
 }
 
 @Composable
-private fun BinLine(onEmpty: () -> Unit) {
+internal fun BinLine(onEmpty: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Notes in the bin go for good after 7 days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -352,7 +352,7 @@ private fun BinLine(onEmpty: () -> Unit) {
 }
 
 @Composable
-private fun Empty(view: NotesView, query: String) {
+internal fun Empty(view: NotesView, query: String) {
     val colors = MaterialTheme.colorScheme
     val (icon, line) = when {
         query.isNotBlank() -> R.drawable.ic_search to "Nothing matches \u201c${query.trim()}\u201d."
@@ -371,7 +371,7 @@ private fun Empty(view: NotesView, query: String) {
 
 /** One note on the wall: its title, a taste of its text or its first lines, and what's attached. */
 @Composable
-private fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
+internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier

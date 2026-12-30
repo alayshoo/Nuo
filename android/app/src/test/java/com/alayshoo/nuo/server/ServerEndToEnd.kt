@@ -204,7 +204,7 @@ class ServerEndToEnd {
             repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
         )
         val id = api.createEvent(CalendarJson.eventJson(standup, work.tint))
-        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = block(api) }
+        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
         val weeks = backend.occurrences(day, day.plusDays(20)) { if (it == work.id) work.tint else null }
         assertEquals(3, weeks.size)
         assertTrue(weeks.all { it.eventId == id && it.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Weekly && it.event.reminders == listOf(10) })
@@ -463,7 +463,7 @@ class ServerEndToEnd {
 
     /** A note edited on two devices, neither having seen the other's: both texts are kept, and a list's lines join. */
     private suspend fun notesOnTwoDevices(api: ServerApi) {
-        val server = object : ServerNotesBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = block(api) }
+        val server = object : ServerNotesBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
         val phone = OfflineNotes(server, MemoryNotesFiles())
         val laptop = OfflineNotes(server, MemoryNotesFiles())
         val at = java.time.LocalDateTime.now()
@@ -487,7 +487,7 @@ class ServerEndToEnd {
     /** The same calendar kept on the phone: made and changed with the server away, sent once it's back. */
     private suspend fun calendarKeptOnThePhone(api: ServerApi, day: java.time.LocalDate) {
         var away = false
-        val far = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = if (away) throw Unreachable(java.io.IOException()) else block(api) }
+        val far = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = if (away) throw Unreachable(java.io.IOException()) else block(api) }
         val offline = OfflineCalendar(far, object : CalendarFiles {
             override suspend fun copy(): CalendarCopy? = null
             override suspend fun changes(): CalendarChanges? = null
