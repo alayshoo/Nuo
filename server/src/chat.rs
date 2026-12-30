@@ -93,6 +93,8 @@ pub const MIGRATIONS: &[&str] = &[
     // A turn that ended early for the user's next message. Its `stop` is
     // stored as `done`: that column's CHECK is from before there were any.
     "ALTER TABLE turns ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0",
+    // A proposal corrected before the user decided on it.
+    crate::proposals::REPLACED_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -883,9 +885,13 @@ pub fn save_turn(
     for p in &proposals {
         let told = match p.domain.as_str() {
             "calendar" if applies => "applied".into(),
-            _ => p.status.clone(),
+            // What its call's result said, even if it was settled as it was stored.
+            _ => "pending".into(),
         };
         known.proposals.insert(p.id, told);
+        for old in &p.replaces {
+            known.proposals.insert(*old, "replaced".into());
+        }
     }
     tx.execute(
         "UPDATE conversations SET known = ?2 WHERE id = ?1",
@@ -1181,7 +1187,11 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         messages,
         turns,
         files,
-        proposals: crate::proposals::of_conversation(conn, id)?,
+        // The one that took a replaced one's place is shown instead.
+        proposals: crate::proposals::of_conversation(conn, id)?
+            .into_iter()
+            .filter(|p| p.status != "replaced")
+            .collect(),
         memory_changes: crate::memory::changes_in_conversation(conn, id)?,
         skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
         checks: crate::checks::ran_in(conn, id)?,
@@ -1489,6 +1499,41 @@ mod tests {
         assert!(loaded_skills(&c, id).unwrap().is_empty());
     }
 
+    /// Approving the old version while the new one is being made must not
+    /// leave the new one waiting: approving it too would apply both.
+    #[test]
+    fn a_correction_of_what_was_approved_meanwhile_is_dropped() {
+        for (meanwhile, status) in [("applied", "failed"), ("rejected", "pending")] {
+            let c = db();
+            let mut t = turn("ok", vec![]);
+            let save = |id, t: &Turn| {
+                save_turn(&c, id, "hi", false, &[], None, "m", 0, t, &plain(), None).unwrap()
+            };
+            let proposed = |replaces| crate::proposals::Proposed {
+                call_id: "c1".into(),
+                summary: "Add rent".into(),
+                changes: crate::proposals::Batch::Finance(vec![]),
+                view: serde_json::json!({}),
+                replaces,
+            };
+            t.proposals = vec![proposed(vec![])];
+            let first = save(None, &t);
+            let old = first.proposals[0].id;
+            c.execute("UPDATE proposals SET status = ?1", [meanwhile])
+                .unwrap();
+            t.proposals = vec![proposed(vec![old])];
+            let id = first.conversation_id;
+            let new = save(Some(id), &t).proposals.remove(0);
+            assert_eq!((new.status.as_str(), &new.replaces[..]), (status, &[][..]));
+            assert_eq!(new, crate::proposals::get(&c, new.id).unwrap().unwrap());
+            let was = crate::proposals::get(&c, old).unwrap().unwrap();
+            assert_eq!(was.status, meanwhile);
+            // Its call said it waits: that it doesn't is still to be told.
+            let (_, known) = frozen(&c, id).unwrap().unwrap();
+            assert_eq!(known.proposals[&new.id], "pending");
+        }
+    }
+
     #[test]
     fn a_proposals_status_replaces_only_its_own_call_result() {
         let c = db();
@@ -1498,6 +1543,7 @@ mod tests {
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()
@@ -1550,6 +1596,7 @@ mod tests {
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         t.seen = vec![crate::notes::Seen::Wrote {
             id: 3,
@@ -1625,6 +1672,7 @@ mod tests {
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()

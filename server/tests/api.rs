@@ -1998,6 +1998,122 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A correction takes the waiting proposal's place: one card, and the old
+/// version can't be approved any more.
+#[tokio::test]
+async fn a_corrected_proposal_takes_the_old_ones_place() {
+    let account = |summary: &str, name: &str, replaces: Option<&str>| {
+        let mut args = new_account();
+        args["summary"] = summary.into();
+        args["changes"][0]["fields"]["name"] = name.into();
+        if let Some(r) = replaces {
+            args["replaces"] = json!([r]);
+        }
+        args
+    };
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call(
+            "c2",
+            "propose_changes",
+            account("Add my bank", "Bnak", None),
+        ),
+        answer("Proposed."),
+        // Not a name that is waiting: the error says which are.
+        tool_call(
+            "c3",
+            "propose_changes",
+            account("Add it", "Bank", Some("My bank")),
+        ),
+        // Without replaces it is told of the other one, then puts both right.
+        tool_call("c4", "propose_changes", account("Add it", "Bank", None)),
+        tool_call(
+            "c5",
+            "propose_changes",
+            json!({"summary": "Add the bank", "replaces": ["add my bank", "Add it"],
+                   "changes": account("", "Bank", None)["changes"]}),
+        ),
+        answer("Corrected."),
+        answer("Done."),
+        // Too late to correct it: it is applied.
+        tool_call(
+            "c6",
+            "propose_changes",
+            account("Again", "Bank", Some("Add the bank")),
+        ),
+        answer("It's applied already."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+    let (_, body) = h
+        .authed("POST", "/v1/chat", Some(say("Add my account")))
+        .await;
+    let old = body["proposals"][0]["id"].as_i64().unwrap();
+    let chat = body["conversation_id"].as_i64().unwrap();
+    let ask = |text: &str| Some(json!({"message": text, "conversation_id": chat}));
+
+    let (status, body) = h.authed("POST", "/v1/chat", ask("It's Bank")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let made = body["proposals"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{body}");
+    assert_eq!(
+        (&made[0]["status"], &made[0]["replaces"]),
+        (&json!("pending"), &json!([old]))
+    );
+    let new = made[0]["id"].as_i64().unwrap();
+    let results: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert!(results[0].contains("Waiting:"), "{}", results[0]);
+    assert!(results[1].contains("also_waiting"), "{}", results[1]);
+    assert!(results[2].contains("replaces"), "{}", results[2]);
+
+    // Only the new one is there to decide on.
+    let (_, waiting) = h.authed("GET", "/v1/proposals", None).await;
+    let ids = |v: &serde_json::Value| -> Vec<i64> {
+        let all = v.as_array().unwrap().iter();
+        all.map(|p| p["id"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(ids(&waiting), [new]);
+    let (_, conv) = h
+        .authed("GET", &format!("/v1/conversations/{chat}"), None)
+        .await;
+    assert_eq!(ids(&conv["proposals"]), [new]);
+    for what in ["approve", "reject"] {
+        let (status, body) = h
+            .authed("POST", &format!("/v1/proposals/{old}/{what}"), None)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["detail"], "replaced", "{body}");
+    }
+
+    // The model did the replacing itself, so no note tells it.
+    h.authed("POST", "/v1/chat", ask("Thanks")).await;
+    let last = model.seen.lock().unwrap().last().unwrap().clone();
+    let last = last.messages.last().unwrap().content.clone().unwrap();
+    assert!(!last.contains("Your proposal"), "{last}");
+
+    let (status, body) = h
+        .authed("POST", &format!("/v1/proposals/{new}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, ledger) = h.authed("GET", "/v1/finance/ledger", None).await;
+    assert_eq!(ledger["institutions"].as_array().unwrap().len(), 1);
+    assert_eq!(ledger["institutions"][0]["name"], "Bank");
+
+    let (_, body) = h.authed("POST", "/v1/chat", ask("Fix it")).await;
+    assert_eq!(body["proposals"], json!([]), "{body}");
+    let told = body["messages"].to_string();
+    assert!(
+        told.contains("The user approved it and it is applied"),
+        "{told}"
+    );
+}
+
 #[tokio::test]
 async fn a_rejection_and_its_note_reach_the_model() {
     let model = scripted(vec![

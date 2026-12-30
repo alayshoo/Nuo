@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
+use super::{lenient, replaces};
 use crate::calendar::{self, CalendarError, changes};
 use crate::proposals::{self, Batch, Proposed};
 use crate::vault::{Domain, VaultError, Vaults};
@@ -265,6 +265,8 @@ struct ProposeArgs {
     #[serde(deserialize_with = "lenient::text")]
     summary: String,
     changes: Value,
+    #[serde(default, deserialize_with = "lenient::texts")]
+    replaces: Vec<String>,
 }
 
 impl Tool for ProposeCalendarChanges {
@@ -336,7 +338,8 @@ impl Tool for ProposeCalendarChanges {
                         "additionalProperties": false
                     },
                     "description": "create: {op, event}, and linked_note to make a new note in the user's Notes, linked to the event; update: {op, id, set} with only what changes; delete: {op, id}. Changing a repeating event changes every occurrence but those moved on their own (occurrence_of); deleting it deletes them too."
-                }
+                },
+                "replaces": replaces::schema()
             },
             "required": ["summary", "changes"],
             "additionalProperties": false
@@ -408,6 +411,7 @@ pub(super) async fn propose(
     let ProposeArgs {
         summary,
         changes: raw,
+        replaces: names,
     } = parse_args(args)?;
     let summary = summary
         .split(|c: char| c.is_control())
@@ -433,10 +437,15 @@ pub(super) async fn propose(
              {{\"op\": \"update\", \"id\": 12, \"set\": {{...}}}} or {{\"op\": \"delete\", \"id\": 12}}"
         ))
     })?;
+    let mut replaces = replaces::find(ctx, "calendar", &names).await?;
     // The turn's only change so far, to the same event or note: this one takes its
     // place, as both can't apply to it as it is now.
     let replaced = match &list[..] {
-        [only] if only.target().is_some() && proposals::applies_itself(&ctx.proposals) => {
+        [only]
+            if names.is_empty()
+                && only.target().is_some()
+                && proposals::applies_itself(&ctx.proposals) =>
+        {
             ctx.proposals.iter().position(
                 |p| matches!(&p.changes, Batch::Calendar(c) if c[0].target() == only.target()),
             )
@@ -468,11 +477,14 @@ pub(super) async fn propose(
         }));
     };
     let counts = view["counts"].clone();
+    let corrected = replaces.settle(ctx);
+    let corrects = !corrected.is_empty();
     ctx.proposals.push(Proposed {
         call_id: ctx.call_id.clone(),
         summary: summary.clone(),
         changes: Batch::Calendar(checked),
         view,
+        replaces: corrected,
     });
     let query = if kind == Kind::Notes {
         super::notes_tools::NotesQuery::NAME
@@ -489,6 +501,13 @@ pub(super) async fn propose(
                      both wait for the user's approval instead."
             ),
         )
+    } else if corrects {
+        (
+            "pending",
+            "Checked and waiting for the user's review in place of the one it replaces: nothing \
+             is applied yet. Tell the user what you changed in it; don't assume it was applied."
+                .to_string(),
+        )
     } else {
         (
             "pending",
@@ -504,6 +523,7 @@ pub(super) async fn propose(
         "counts": counts,
         "meaning": meaning,
     });
+    replaces.tell(&mut out);
     if let Some(earlier) = replaced {
         out["replaces"] = format!(
             "Your earlier change to this {what} in this turn, \"{earlier}\", is dropped: \

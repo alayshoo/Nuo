@@ -149,8 +149,46 @@ pub fn opt_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
     }
 }
 
+/// A list of texts; a single one, or a list written as text, is read too.
+pub fn texts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let v = match Value::deserialize(d)? {
+        Value::String(s) => match serde_json::from_str::<Value>(&s) {
+            Ok(list @ Value::Array(_)) => list,
+            _ => Value::String(s),
+        },
+        v => v,
+    };
+    let list = match v {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list,
+        one => vec![one],
+    };
+    let read = |v: Value| {
+        text_of(&v).ok_or_else(|| serde::de::Error::custom(format!("expected text, not {v}")))
+    };
+    let mut out = list.into_iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    out.retain(|s| !s.trim().is_empty());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_of_texts_is_read_however_it_is_written() {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            #[serde(default, deserialize_with = "super::texts")]
+            names: Vec<String>,
+        }
+        let read = |v| serde_json::from_value::<Args>(v).map(|a| a.names);
+        assert!(read(json!({})).unwrap().is_empty());
+        assert!(read(json!({"names": ""})).unwrap().is_empty());
+        for v in [json!(["Rent"]), json!("Rent"), json!("[\"Rent\"]")] {
+            assert_eq!(read(json!({"names": v})).unwrap(), ["Rent"]);
+        }
+        assert!(read(json!({"names": [{}]})).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

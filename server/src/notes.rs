@@ -414,6 +414,7 @@ mod tests {
             record_id: None,
             created_at: 0,
             decided_at: None,
+            replaces: vec![],
             view: serde_json::Value::Null,
         }
     }

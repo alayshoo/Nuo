@@ -1447,6 +1447,7 @@ mod tests {
             call_id: "c".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Calendar(checked.clone()),
+            replaces: vec![],
             view: view.clone(),
         };
         assert!(crate::proposals::applies_itself(&[proposed]));

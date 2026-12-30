@@ -103,7 +103,8 @@ impl Tool for ProposeNoteChanges {
                         "additionalProperties": false
                     },
                     "description": "create: {op, note}, and task to make a new task linked to it; update: {op, id, set, link, unlink}, each only if needed; delete: {op, id} puts it in the bin, where the user can take it back for a week."
-                }
+                },
+                "replaces": super::replaces::schema()
             },
             "required": ["summary", "changes"],
             "additionalProperties": false
