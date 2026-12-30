@@ -754,6 +754,22 @@ class Session(
         onDone()
     }
 
+    /** Undoes one of Nuo's changes on the server, then fetches the ledger without it. A demo only marks it. */
+    fun revertRecord(id: Long) = run {
+        if (!demoMode) try {
+            server { it.revertRecord(id) }
+        } catch (e: Unreachable) {
+            // It may have gone through all the same.
+            refresh()
+            throw e
+        } catch (e: ServerError) {
+            // Undone already, from the chat or another phone: as asked.
+            if (e.code != "already_reverted") throw e
+        }
+        updateLedger { l -> l.copy(records = l.records.map { if (it.id == id) it.copy(reverted = true) else it }) }
+        refresh()
+    }
+
     private val ledgerNow: Ledger get() = (finance as FinanceState.Loaded).ledger
 
     /**
@@ -1275,9 +1291,11 @@ class Session(
                 // An older server refuses settings it doesn't know.
                 "invalid_settings" if e.detail == "not a settings object" ->
                     "Your server doesn't have this yet. Update it to the latest version, then try again."
-                "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict" ->
+                "invalid_goal", "invalid_settings", "invalid_holding", "holding_conflict", "revert_conflict" ->
                     e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "holding_not_found" -> "That isn't on the server any more. Showing what it has now."
+                "record_not_found" -> "These changes aren't on the server any more."
+                "not_revertable" -> "These changes can't be undone from here."
                 "invalid_calendar" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
                 "calendar_not_found" -> "That isn't on the server any more."

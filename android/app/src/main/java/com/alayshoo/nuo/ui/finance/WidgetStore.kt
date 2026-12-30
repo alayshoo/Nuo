@@ -32,7 +32,10 @@ class WidgetStore(context: Context, private val defaults: List<Widget> = Default
     private val prefs = context.getSharedPreferences("finance", Context.MODE_PRIVATE)
 
     fun load(): List<Widget> =
-        prefs.getString(KEY, null)?.lines()?.mapNotNull(::decode)?.takeIf { it.isNotEmpty() } ?: defaults
+        prefs.getString(KEY, null)?.let { saved ->
+            // Every widget taken off is an arrangement too; one with nothing readable in it isn't.
+            if (saved.isEmpty()) emptyList() else saved.lines().mapNotNull(::decode).takeIf { it.isNotEmpty() }
+        } ?: defaults
 
     fun save(widgets: List<Widget>) {
         prefs.edit().putString(KEY, widgets.joinToString("\n", transform = ::encode)).apply()
