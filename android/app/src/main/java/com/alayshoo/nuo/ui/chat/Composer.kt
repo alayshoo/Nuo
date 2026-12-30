@@ -159,6 +159,7 @@ fun Composer(
     // Text put in the box rather than typed (a command picked, a message back to be edited) leaves the cursor after it.
     var typed by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     val value = if (typed.text == text) typed else TextFieldValue(text, TextRange(text.length))
+    androidx.compose.runtime.SideEffect { if (typed.text != text) typed = value }
     val returnedBefore = remember { intArrayOf(returned) }
     LaunchedEffect(returned) {
         if (returned == returnedBefore[0]) return@LaunchedEffect

@@ -907,6 +907,9 @@ class Chats(
     /** Why the last [compact] came to nothing, for the screen to say; cleared by the next, or by leaving the chat. */
     var compactProblem: String? by mutableStateOf(null)
 
+    /** Chats the user asked to summarize, each with the summary it had then: one that ends without a new one is said. */
+    private var summaryAsked: Map<Long, Long?> = emptyMap()
+
     /**
      * The user asked to summarize the start of the chat on screen now. False,
      * with [compactProblem] saying why, if it can't be asked for as things are.
@@ -920,13 +923,21 @@ class Chats(
             else -> null
         }
         if (compactProblem != null || id == null) return false
+        summaryAsked = summaryAsked + (id to compactions.lastOrNull()?.id)
         if (id in compacting) return true
-        val before = compactions.lastOrNull()?.id
-        fun problem(text: String) { if (openId == id) compactProblem = text }
-        launch({ e -> problem(if (e is ServerError && e.code == "conversation_busy") "Nuo is busy in this chat. Summarize once it's done." else describe(e)) }) {
-            if (backend.compact(id)) summarizing(id) { c ->
-                if (c.compactions.lastOrNull()?.id == before) problem("Couldn't write the summary, so this chat stays as it was. Try again in a moment.")
-            } else problem(NothingToSummarize)
+        fun refused(text: String) {
+            summaryAsked = summaryAsked - id
+            if (openId == id) compactProblem = text
+        }
+        launch({ e ->
+            when {
+                // It may be under way all the same: the chat says so, or that no summary came.
+                e is Unreachable && e.maybeSent -> summarizing(id)
+                e is ServerError && e.code == "conversation_busy" -> refused("Nuo is busy in this chat. Summarize once it's done.")
+                else -> refused(describe(e))
+            }
+        }) {
+            if (backend.compact(id)) summarizing(id) else refused(NothingToSummarize)
         }
         return true
     }
@@ -943,6 +954,7 @@ class Chats(
         val files = attachments
         if ((message.isEmpty() && files.isEmpty()) || readingFiles > 0) return false
         attachments = emptyList()
+        compactProblem = null
         if (!canSend || queue.isNotEmpty() || pendingHere != null) {
             enqueue(message, files)
             return true
@@ -961,6 +973,7 @@ class Chats(
         if (message.isEmpty() || !canSend || queuedHere.isNotEmpty()) return false
         // A recording that wasn't written out is dealt with first; a typed one goes back to the box.
         if (pendingHere?.audio != null) return false
+        compactProblem = null
         discard()
         // Behind another chat's, which may be going or stuck.
         if (!canSend || queue.isNotEmpty()) {
@@ -978,6 +991,7 @@ class Chats(
      */
     fun sendVoice(audio: ByteArray): Boolean {
         if (audio.isEmpty()) return false
+        compactProblem = null
         if (!canSend || queue.isNotEmpty() || pendingHere != null) {
             enqueue("", audio = audio)
             return true
@@ -1454,6 +1468,7 @@ class Chats(
         compactions = emptyList()
         compacting = emptySet()
         compactProblem = null
+        summaryAsked = emptyMap()
         earlierCostUsd = 0.0
         sync = LedgerSync.Synced
         syncProblem = null
@@ -1553,9 +1568,9 @@ class Chats(
      * one can take, and shows the summary it stored, if any (one that fails
      * leaves the conversation as it was). A check that doesn't get through is
      * tried again at the next. One already being watched goes on being watched.
-     * [done] is told what the conversation is after it.
+     * If the user asked for it ([compact]) and none came, the screen says so.
      */
-    private fun summarizing(id: Long, done: (Conversation) -> Unit = {}) {
+    private fun summarizing(id: Long) {
         if (id in compacting) return
         compacting = compacting + id
         launch {
@@ -1577,12 +1592,15 @@ class Chats(
                     } ?: return@repeat
                     if (!c.compacting) {
                         if (openId == id && !opening) compactions = c.compactions
-                        done(c)
+                        if (id in summaryAsked && c.compactions.lastOrNull()?.id == summaryAsked[id] && openId == id) {
+                            compactProblem = "Couldn't write the summary, so this chat stays as it was. Try again in a moment."
+                        }
                         return@launch
                     }
                 }
             } finally {
                 compacting = compacting - id
+                summaryAsked = summaryAsked - id
             }
         }
     }
@@ -1617,6 +1635,8 @@ class Chats(
             exchanges = withoutReplaced(exchanges + reply.exchange)
             if (sync == LedgerSync.Synced) asOf = System.currentTimeMillis()
         }
+        // Nuo is done here, and there is more to summarize: whatever was in the way may not be any more.
+        if (openId == reply.conversationId) compactProblem = null
         if (reply.compacting) summarizing(reply.conversationId)
         settled(to, reply.conversationId, reply.exchange.turnId)
         // The reply doesn't say which model answered; the stored turn does.

@@ -172,6 +172,20 @@ class ChatsTest {
         assertFalse(chats.compactingHere)
         assertEquals(Chats.NothingToSummarize, chats.compactProblem)
 
+        // Said until the next message, however it is sent.
+        chats.sendVoice(ByteArray(1)); settle()
+        assertNull(chats.compactProblem)
+
+        // The answer lost on the way: it is watched all the same.
+        val now = fake.convos.getValue(1).copy(compactions = chats.compactions)
+        fake.onCompact = { fake.convos[1] = now.copy(compacting = true); throw Unreachable(java.io.IOException("reset")) }
+        assertTrue(chats.compact()); settle()
+        assertTrue(chats.compactingHere)
+        assertNull(chats.compactProblem)
+        fake.convos[1] = now
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertTrue(chats.compactProblem!!.startsWith("Couldn't write the summary"))
+
         // A server from before it.
         fake.onCompact = { throw ServerError(404, "http_404", null) }
         assertTrue(chats.compact()); settle()
@@ -185,7 +199,7 @@ class ChatsTest {
         fake.gate = CompletableDeferred()
         chats.send("Four"); settle()
         assertFalse(chats.compact())
-        assertEquals(4, fake.compacted.size)
+        assertEquals(5, fake.compacted.size)
         fake.gate!!.complete(Unit); settle()
     }
 
