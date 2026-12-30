@@ -3500,6 +3500,73 @@ async fn one_long_turn_starts_no_compaction() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// An update of Nuo reaches the main chat on its next turn, without a
+/// compaction: the prompt is rendered again, once, and a note says so and
+/// which loaded skills changed. After it, the prompt is kept again.
+#[tokio::test]
+async fn an_update_of_nuo_reaches_the_main_chat_on_its_next_turn() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        answer("one"),
+        answer("two"),
+        answer("three"),
+        answer("four"),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
+    h.unlock().await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].as_i64().unwrap();
+    let send = async |message: &str| {
+        let body = json!({"conversation_id": id, "message": message});
+        let (status, body) = h.authed("POST", "/v1/chat", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    // As a server with other instructions and another finance skill left it.
+    let age = |known: &str| {
+        let sql = format!(
+            "UPDATE conversations SET system_prompt = 'Old instructions.', known = {known}"
+        );
+        h.vaults
+            .with_conn(Domain::Chat, |c| c.execute(&sql, []).map(|_| ()))
+            .unwrap();
+    };
+    send("a").await;
+    age("json_set(known, '$.instructions', 'old', '$.own_skills.finance', 'old')");
+    send("b").await;
+    let memory = json!({"text": "Vegetarian.", "summary": "Diet"});
+    let (status, _) = h.authed("POST", "/v1/memories", Some(memory)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    send("c").await;
+    // One from before digests were kept.
+    age("json_remove(known, '$.instructions', '$.own_skills')");
+    send("d").await;
+
+    let seen = model.seen.lock().unwrap();
+    let text = |i: usize, last: bool| {
+        let m = &seen[i].messages;
+        let m = if last { m.last() } else { m.first() };
+        m.unwrap().content.clone().unwrap()
+    };
+    let current = text(0, false);
+    assert!(current.contains("This is your main chat"), "{current}");
+    assert_eq!(text(0, true), "a");
+    assert_eq!(text(2, false), current);
+    for i in [2, 4] {
+        let note = text(i, true);
+        assert!(note.starts_with("[System: Your instructions"), "{note}");
+        assert!(note.contains("Skill finance was updated"), "{note}");
+    }
+    // Kept again after it: a new memory comes as a note, not in the prompt.
+    assert_eq!(text(3, false), current);
+    assert_eq!(
+        text(3, true),
+        "[System: Changed since you last saw it:\n- New memory 1: Diet]\n\nc"
+    );
+    let last = text(4, false);
+    assert!(last.contains("This is your main chat"), "{last}");
+    assert_ne!(last, current, "rendered again, with the memory");
+}
+
 /// The main chat is opened once and kept: the app finds it at `/v1/main`,
 /// chats in it like any conversation, and can't delete it. Its system
 /// prompt says it is the main chat; a side chat's doesn't.

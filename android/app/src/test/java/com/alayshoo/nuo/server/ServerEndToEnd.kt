@@ -197,8 +197,10 @@ class ServerEndToEnd {
         val gone = try { api.deleteHolding("snapshots", snap.id); null } catch (e: ServerError) { e.code }
         assertEquals("holding_not_found", gone)
 
-        calendarAsTheAppUsesIt(api)
+        val day = java.time.LocalDate.of(2027, 3, 1)
+        calendar(api, day)
         notesOnTwoDevices(api)
+        calendarKeptOnThePhone(api, day)
 
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
         kotlinx.coroutines.delay(1_500)
@@ -210,6 +212,52 @@ class ServerEndToEnd {
         api.token = again
         api.lock()
         assertEquals("locked", api.status().vaults["finance"])
+    }
+
+    /** The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import. Apart from the test above, which is as long as one method can be. */
+    private suspend fun calendar(api: ServerApi, day: java.time.LocalDate) {
+        assertEquals("Europe/Lisbon", api.updateSettings(mapOf("time_zone" to "Europe/Lisbon")).timeZone)
+        val work = api.createCalendar("E2E work", "teal")
+        val standup = com.alayshoo.nuo.ui.calendar.CalEvent(
+            0, "Stand-up", day.atTime(9, 30), day.atTime(9, 45), calendar = work.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
+            repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
+        )
+        val id = api.createEvent(CalendarJson.eventJson(standup, work.tint))
+        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
+        val weeks = backend.occurrences(day, day.plusDays(20)) { if (it == work.id) work.tint else null }
+        assertEquals(3, weeks.size)
+        assertTrue(weeks.all { it.eventId == id && it.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Weekly && it.event.reminders == listOf(10) })
+        assertEquals(day.atTime(9, 30), weeks[1].firstStart)
+        // The second week moved half an hour later moves the series from its first start.
+        val second = weeks[1].event
+        val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
+        backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint, moved = true)
+        assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
+        // Only the changed field goes: the patch for a tick is just done, and of a weekly task, which week.
+        assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)
+        val bins = api.createEvent(CalendarJson.eventJson(standup.copy(title = "Bins", start = day.atTime(20, 0), end = day.atTime(20, 0), task = true), work.tint))
+        suspend fun binDays() = backend.occurrences(day, day.plusDays(20)) { work.tint }.filter { it.eventId == bins }.map { it.event }
+        val week = binDays()[1]
+        backend.changeEvent(bins, week, week.copy(done = true), work.tint, moved = false)
+        assertEquals(listOf(false, true, false), binDays().map { it.done })
+        val ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:E2E club\r\nBEGIN:VEVENT\r\nUID:e2e-1\r\nDTSTART:20270305T180000Z\r\nDTEND:20270305T190000Z\r\nSUMMARY:Climbing\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        val club = api.importCalendar(ics, null, "", "sage")
+        assertEquals("E2E club", club.name)
+        assertEquals(1, club.count)
+        assertEquals("Climbing", backend.occurrences(day.plusDays(4), day.plusDays(4)) { null }.single().event.title)
+        assertTrue(api.changeCalendar(club.id, hidden = true).hidden)
+        api.deleteCalendar(club.id)
+        // A country's holidays come at once, in their own colour, from the server's own table.
+        val portugal = api.holidayCountries().first { it.code == "PT" }
+        val holidays = api.subscribeCalendar(com.alayshoo.nuo.ui.calendar.HolidayScheme + portugal.code, portugal.calendar, "holiday")
+        assertEquals("PT", holidays.holidaysOf)
+        val freedom = java.time.LocalDate.of(2027, 4, 25)
+        val on = backend.occurrences(freedom, freedom) { if (it == holidays.id) holidays.tint else null }.single { it.event.calendar == holidays.id }.event
+        assertTrue(on.holiday && on.allDay && on.title == "Freedom Day")
+        api.deleteCalendar(holidays.id)
+        api.deleteEvent(id)
+        api.deleteCalendar(work.id)
+        assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
     }
 
     /**
@@ -452,55 +500,6 @@ class ServerEndToEnd {
         laptop.sync(); phone.sync()
         assertEquals(null to false, phone.of("E2E shop").single().let { it.parcel to it.pinned })
         (laptop.of("E2E trip") + laptop.of("E2E shop")).forEach { api.deleteNote(it.id) }
-    }
-
-    /** Apart from the rest of the walk: together they're too long for one method. */
-    private suspend fun calendarAsTheAppUsesIt(api: ServerApi) {
-        // The calendar, as the app uses it: the phone's time zone, a calendar, a weekly event moved and ticked, an import.
-        assertEquals("Europe/Lisbon", api.updateSettings(mapOf("time_zone" to "Europe/Lisbon")).timeZone)
-        val work = api.createCalendar("E2E work", "teal")
-        val day = java.time.LocalDate.of(2027, 3, 1)
-        val standup = com.alayshoo.nuo.ui.calendar.CalEvent(
-            0, "Stand-up", day.atTime(9, 30), day.atTime(9, 45), calendar = work.id, tint = com.alayshoo.nuo.ui.calendar.EventTint.Teal,
-            repeat = com.alayshoo.nuo.ui.calendar.Repeat.Weekly, reminders = listOf(10),
-        )
-        val id = api.createEvent(CalendarJson.eventJson(standup, work.tint))
-        val backend = object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = block(api) }
-        val weeks = backend.occurrences(day, day.plusDays(20)) { if (it == work.id) work.tint else null }
-        assertEquals(3, weeks.size)
-        assertTrue(weeks.all { it.eventId == id && it.event.repeat == com.alayshoo.nuo.ui.calendar.Repeat.Weekly && it.event.reminders == listOf(10) })
-        assertEquals(day.atTime(9, 30), weeks[1].firstStart)
-        // The second week moved half an hour later moves the series from its first start.
-        val second = weeks[1].event
-        val later = second.copy(start = second.start.plusMinutes(30), end = second.end.plusMinutes(30))
-        backend.changeEvent(id, second.copy(start = day.atTime(9, 30), end = day.atTime(9, 45)), later.copy(start = day.atTime(10, 0), end = day.atTime(10, 15)), work.tint, moved = true)
-        assertEquals(day.atTime(10, 0), backend.occurrences(day, day) { work.tint }.single().event.start)
-        // Only the changed field goes: the patch for a tick is just done, and of a weekly task, which week.
-        assertEquals(setOf("done"), CalendarJson.patch(later, later.copy(done = true), work.tint).keys)
-        val bins = api.createEvent(CalendarJson.eventJson(standup.copy(title = "Bins", start = day.atTime(20, 0), end = day.atTime(20, 0), task = true), work.tint))
-        suspend fun binDays() = backend.occurrences(day, day.plusDays(20)) { work.tint }.filter { it.eventId == bins }.map { it.event }
-        val week = binDays()[1]
-        backend.changeEvent(bins, week, week.copy(done = true), work.tint, moved = false)
-        assertEquals(listOf(false, true, false), binDays().map { it.done })
-        val ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:E2E club\r\nBEGIN:VEVENT\r\nUID:e2e-1\r\nDTSTART:20270305T180000Z\r\nDTEND:20270305T190000Z\r\nSUMMARY:Climbing\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-        val club = api.importCalendar(ics, null, "", "sage")
-        assertEquals("E2E club", club.name)
-        assertEquals(1, club.count)
-        assertEquals("Climbing", backend.occurrences(day.plusDays(4), day.plusDays(4)) { null }.single().event.title)
-        assertTrue(api.changeCalendar(club.id, hidden = true).hidden)
-        api.deleteCalendar(club.id)
-        // A country's holidays come at once, in their own colour, from the server's own table.
-        val portugal = api.holidayCountries().first { it.code == "PT" }
-        val holidays = api.subscribeCalendar(com.alayshoo.nuo.ui.calendar.HolidayScheme + portugal.code, portugal.calendar, "holiday")
-        assertEquals("PT", holidays.holidaysOf)
-        val freedom = java.time.LocalDate.of(2027, 4, 25)
-        val on = backend.occurrences(freedom, freedom) { if (it == holidays.id) holidays.tint else null }.single { it.event.calendar == holidays.id }.event
-        assertTrue(on.holiday && on.allDay && on.title == "Freedom Day")
-        api.deleteCalendar(holidays.id)
-        api.deleteEvent(id)
-        api.deleteCalendar(work.id)
-        assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
-        calendarKeptOnThePhone(api, day)
     }
 
     /** The same calendar kept on the phone: made and changed with the server away, sent once it's back. */

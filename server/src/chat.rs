@@ -579,7 +579,7 @@ pub fn file_texts(
         .collect()
 }
 
-/// A conversation's system prompt, as rendered on its first turn, and what
+/// A conversation's system prompt, as its last turn was sent it, and what
 /// the model knows (see `notes`). None for a conversation from before
 /// prompts were kept: its next turn freezes it.
 pub fn frozen(conn: &Connection, id: i64) -> rusqlite::Result<Option<(String, Known)>> {
@@ -733,7 +733,7 @@ impl Woken {
 /// Save a finished turn and the user message that started it, creating the
 /// conversation when `conversation_id` is None, named `title` or, without
 /// one, the message's first line. With it, the conversation's system prompt
-/// (kept from its first turn) and what the model knows now: what it knew
+/// (as the turn was sent it) and what the model knows now: what it knew
 /// as the turn started, its own reads and writes, the proposals it made.
 /// With `wake`, the turn was started by that rather than the user.
 /// One transaction.
@@ -778,9 +778,9 @@ pub fn save_turn(
             tx.last_insert_rowid()
         }
     };
-    // Kept from the first turn; one from before prompts were kept is frozen now.
+    // The one it ran with: kept from the first turn, or rendered again after an update.
     tx.execute(
-        "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NULL",
+        "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NOT ?2",
         params![conversation_id, frozen.system_prompt],
     )?;
     let interrupted = turn.stop == StopReason::Interrupted;
@@ -1624,7 +1624,7 @@ mod tests {
         c.execute("UPDATE proposals SET status = 'applied'", [])
             .unwrap();
         let second = Frozen {
-            system_prompt: "Another prompt, never stored.".into(),
+            system_prompt: "The prompt, updated.".into(),
             note: Some("[System: Today is now Tuesday 2026-12-15.]".into()),
             ..first
         };
@@ -1642,7 +1642,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(frozen(&c, id).unwrap().unwrap().0, "The prompt.");
+        // The prompt kept is the one the last turn ran with.
+        assert_eq!(frozen(&c, id).unwrap().unwrap().0, "The prompt, updated.");
 
         let h = history(&c, id).unwrap();
         let users: Vec<_> = h
