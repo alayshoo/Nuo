@@ -58,7 +58,8 @@ import com.alayshoo.nuo.ui.theme.NuoVoice
 sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
-    data class ListBlock(val ordered: Boolean, val items: List<String>) : MdBlock
+    /** [start]: the number an ordered list counts from; one cut short by a blank line or bullets goes on in the next. */
+    data class ListBlock(val ordered: Boolean, val items: List<String>, val start: Int = 1) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Code(val text: String) : MdBlock
     data object Rule : MdBlock
@@ -172,7 +173,7 @@ private fun parseLines(lines: List<String>): List<Pair<MdBlock, Int>> {
                     }
                     items += item
                 }
-                MdBlock.ListBlock(ordered, items)
+                MdBlock.ListBlock(ordered, items, if (ordered) line.trim().takeWhile { it.isDigit() }.toIntOrNull() ?: 1 else 1)
             }
             else -> {
                 val para = mutableListOf<String>()
@@ -192,7 +193,13 @@ private fun startsBlock(lines: List<String>, i: Int): Boolean {
         (line.contains('|') && i + 1 < lines.size && TableDivider.matches(lines[i + 1]))
 }
 
-private val Inline = Regex("""\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|_(.+?)_|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
+/** Underscores mark only whole words: inside one (a file's name, a web address) they are part of it. */
+private const val WordBefore = """(?<![\p{L}\p{N}_])"""
+private const val WordAfter = """(?![\p{L}\p{N}_])"""
+
+// Asterisks sit against what they mark: with spaces inside them they are a sum's, as in 3 * 4 * 5.
+// Models do leave one before a closing **, as in "**Rent: **900".
+private val Inline = Regex("""\*\*(?!\s)(.+?)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(?![\s*])(.+?)(?<!\s)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
 
 /** Inline Markdown to styled text. [code] styles `code` spans. */
 fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {
@@ -281,7 +288,7 @@ private fun MdBlockView(block: MdBlock, bleed: Dp) {
             modifier = Modifier.padding(top = 4.dp),
         )
         is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEachIndexed { n, item -> MdItem(if (block.ordered) "${n + 1}." else "•", item) }
+            block.items.forEachIndexed { n, item -> MdItem(if (block.ordered) "${block.start + n}." else "•", item) }
         }
         is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(
@@ -321,7 +328,8 @@ private fun MdItem(mark: String, text: String) {
             mark,
             style = NuoVoice,
             color = colors.onSurfaceVariant,
-            modifier = Modifier.width(24.dp),
+            // Room for "10."; a longer number, as a year, takes what it needs.
+            modifier = if (mark.length <= 3) Modifier.width(24.dp) else Modifier.padding(end = 6.dp),
         )
         Text(inline(text), style = NuoVoice, color = colors.onSurface)
     }

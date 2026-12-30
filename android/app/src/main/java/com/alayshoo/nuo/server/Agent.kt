@@ -118,8 +118,10 @@ data class Proposal(
     val domain: String = "finance",
     /** Applied without asking: the only calendar event its answer changed. */
     val auto: Boolean = false,
+    /** The waiting proposals whose place it took, corrected. */
+    val replaces: List<Long> = emptyList(),
 ) {
-    enum class Status { Pending, Applying, Applied, Rejected, Failed, Reverted;
+    enum class Status { Pending, Applying, Applied, Rejected, Failed, Reverted, /** A newer version took its place. */ Replaced;
         companion object {
             fun of(s: String?) = when (s) {
                 "applying" -> Applying
@@ -127,6 +129,7 @@ data class Proposal(
                 "rejected" -> Rejected
                 "failed" -> Failed
                 "reverted" -> Reverted
+                "replaced" -> Replaced
                 else -> Pending
             }
         }
@@ -159,6 +162,8 @@ data class ProposedChange(
     val after: Map<String, JsonElement>?,
     /** For edits: the fields that differ. */
     val changed: List<String>,
+    /** Made alongside the change before it, as a note's linked task: part of that one. */
+    val linked: Boolean = false,
 ) {
     enum class Op { Create, Update, Delete }
 
@@ -246,6 +251,7 @@ object AgentJson {
             view(o["view"] as? JsonObject ?: JsonObject(emptyMap())),
             o.strOrNull("domain") ?: "finance",
             (o["auto"] as? JsonPrimitive)?.content == "true",
+            (o["replaces"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.toLongOrNull() },
         )
     }
 
@@ -279,5 +285,6 @@ object AgentJson {
         before = (o["before"] as? JsonObject)?.toMap(),
         after = (o["after"] as? JsonObject)?.toMap(),
         changed = (o["changed"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+        linked = o.strOrNull("linked") == "true",
     )
 }

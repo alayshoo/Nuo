@@ -71,11 +71,19 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
         CalendarChange.Op.DeleteCalendar -> CalendarContents(calendars.filter { it.id != c.id }, events.filter { it.calendar != c.id })
     }
 
-    /** A repeating event whose start moves takes its skipped days and moved occurrences with it; those follow it to another calendar too. */
+    /** A repeating event whose start moves, or turns from a time to a whole day or back, takes its skipped days and moved occurrences with it; those follow it to another calendar too. */
     private fun changed(was: KeptEvent, now: KeptEvent): CalendarContents {
-        val moves = was.rule != null && was.allDay == now.allDay && was.start != now.start
-        val by = if (moves) Duration.between(moment(was.start), moment(now.start)) else Duration.ZERO
-        fun shifted(s: String) = written(moment(s).plus(by), was.allDay)
+        val moves = was.rule != null && was.start != now.start
+        val from = moment(was.start)
+        val to = moment(now.start)
+        fun shifted(s: String): String {
+            // One written the other way (a day in a timed series) isn't an occurrence.
+            if ((s.length == 10) != was.allDay) return s
+            val t = moment(s)
+            // Made all-day, one at another time than the start's isn't an occurrence.
+            if (now.allDay && !was.allDay && t.toLocalTime() != from.toLocalTime()) return s
+            return written(t.plus(Duration.between(from, to)), now.allDay)
+        }
         val after = if (moves) now.with("exdates" to JsonArray(was.exdates.map { JsonPrimitive(shifted(it)) })) else now
         val all = events.map { e ->
             when {
@@ -235,11 +243,14 @@ class Recurrence(
         return out
     }
 
-    /** The days a monthly rule picks: the start's when it names none, in the months that have it. */
+    /**
+     * The days a monthly rule picks: the start's when it names none, in the months that have it. With days of the
+     * month and weekdays both, those that are both: Friday the 13th.
+     */
     private fun daysOf(month: YearMonth, startDay: Int): List<LocalDate> {
         val len = month.lengthOfMonth()
+        val dates = byMonthDay.map { if (it > 0) it else len + 1 + it }
         val days = ArrayList<Int>()
-        byMonthDay.mapTo(days) { if (it > 0) it else len + 1 + it }
         for ((n, w) in byDay) {
             val all = (1..len).filter { month.atDay(it).dayOfWeek == w }
             when {
@@ -248,8 +259,13 @@ class Recurrence(
                 else -> all.getOrNull(all.size + n)?.let(days::add)
             }
         }
-        if (byMonthDay.isEmpty() && byDay.isEmpty()) days += startDay
-        return days.filter { it in 1..len }.distinct().sorted().map(month::atDay)
+        val picked = when {
+            byMonthDay.isEmpty() && byDay.isEmpty() -> listOf(startDay)
+            byMonthDay.isEmpty() -> days
+            byDay.isEmpty() -> dates
+            else -> dates.filter { it in days }
+        }
+        return picked.filter { it in 1..len }.distinct().sorted().map(month::atDay)
     }
 
     companion object {

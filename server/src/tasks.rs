@@ -271,6 +271,20 @@ pub fn update(
     {
         log.push(format!("Marked {s}."));
     }
+    // Nuo knows its own next steps; a closed task has none to clear.
+    if by == Author::User
+        && let Some(n) = &next_step
+        && *n != task.next_step.as_deref().unwrap_or_default()
+    {
+        if !n.is_empty() {
+            log.push(format!("Set the next step to \"{n}\"."));
+        } else if !matches!(
+            new_status.as_deref().unwrap_or(&task.status),
+            "done" | "dropped"
+        ) {
+            log.push("Cleared the next step.".into());
+        }
+    }
     if let Some(n) = note {
         log.push(n);
     }
@@ -1027,6 +1041,29 @@ mod tests {
         assert!(list(&c, false, true).unwrap().is_empty());
         assert_eq!(list(&c, true, true).unwrap().len(), 1);
         assert_eq!(checkpoint_section(&c).unwrap(), None);
+    }
+
+    #[test]
+    fn a_next_step_the_user_changed_is_told_to_the_main_chat() {
+        let c = db();
+        let t = add(&c, "Renew the passport", Some("Book it"), None, 1).unwrap();
+        let step = |s: &str, by| {
+            let change = Change {
+                next_step: Some(s.into()),
+                ..Change::default()
+            };
+            update(&c, t.id, change, by, 2).unwrap();
+            let changes = user_notes_after(&c, 0).unwrap();
+            changes.into_iter().map(|(n, _)| n.text).collect::<Vec<_>>()
+        };
+        // Nuo's own change needs no telling, nor does saving what was there.
+        assert!(step("Wait for the date", Author::Nuo).is_empty());
+        assert!(step("Wait for the date", Author::User).is_empty());
+        assert_eq!(
+            step("Ask Ana first", Author::User),
+            ["Set the next step to \"Ask Ana first\"."]
+        );
+        assert_eq!(step("", Author::User)[1..], ["Cleared the next step."]);
     }
 
     #[test]

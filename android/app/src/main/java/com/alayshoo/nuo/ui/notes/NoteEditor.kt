@@ -39,6 +39,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.verticalScroll
@@ -140,7 +145,7 @@ internal fun NoteEditor(
     var writeItem by remember(note.id) { mutableStateOf<Long?>(null) }
     val landed = band > 0.95f
     androidx.compose.runtime.LaunchedEffect(landed) {
-        if (landed && note.id < 0 && n.isBlank) { if (n.isList) writeItem = n.items.first().id else write.requestFocus() }
+        if (landed && note.id == DraftId && n.isBlank) { if (n.isList) writeItem = n.items.first().id else write.requestFocus() }
     }
 
     Box(modifier.fillMaxSize()) {
@@ -195,10 +200,18 @@ internal fun NoteEditor(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp),
             ) {
+                // One line, though it may wrap: Enter goes on to the note instead of breaking it.
+                val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                val input = androidx.compose.ui.platform.LocalInputModeManager.current
                 Field(
-                    n.title, { edit(n.copy(title = it), "title") }, "Title",
+                    n.title, { edit(n.copy(title = oneLine(it)), "title") }, "Title",
                     MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     Modifier.padding(top = 8.dp, bottom = 12.dp).testTag("note-title"),
+                    onEnter = {
+                        focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                        // On a keyboard, a line's tick box takes focus before its words do.
+                        if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard && n.items.any { !it.done }) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                    },
                 )
                 if (n.isList) ListEditor(n.items, writeItem, { writeItem = it }) { items, field -> edit(n.copy(items = items), field) }
                 else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"), write)
@@ -237,7 +250,7 @@ internal fun NoteEditor(
                 } else Spacer(Modifier.width(48.dp))
                 Spacer(Modifier.weight(1f))
                 Text(
-                    if (note.id < 0) "New" else editedLabel(note.edited, now),
+                    if (note.id == DraftId) "New" else editedLabel(note.edited, now),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
@@ -389,8 +402,12 @@ private fun Note.toText(keepTicked: Boolean) = copy(
 /** Each line of the text becomes a line of the list. */
 private fun Note.toList() = copy(items = body.lines().filter { it.isNotBlank() }.map { NoteItem(it.trim()) }.ifEmpty { listOf(NoteItem("")) }, body = "")
 
+/** Text on the page. With [onEnter], Enter does that instead of breaking the line, on screen or on a keyboard. */
 @Composable
-private fun Field(value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier, focus: FocusRequester? = null) {
+private fun Field(
+    value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier, focus: FocusRequester? = null,
+    onEnter: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Box(modifier) {
         if (value.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
@@ -398,8 +415,15 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
             value, onValue,
             textStyle = style.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = if (onEnter == null) ImeAction.Default else ImeAction.Next),
+            keyboardActions = if (onEnter == null) KeyboardActions.Default else KeyboardActions(onNext = { onEnter() }),
+            modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(
+                if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent {
+                    if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    if (it.type == KeyEventType.KeyDown) onEnter()
+                    true
+                },
+            ),
         )
     }
 }

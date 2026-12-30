@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.finance
 
+import com.alayshoo.nuo.ui.theme.Series
 import java.math.BigDecimal
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -53,5 +55,30 @@ class AnalyticsTest {
         val changed = ledger.copy(transactions = ledger.transactions.map { if (it === t) it.copy(amount = it.amount - BigDecimal(100)) else it })
         assertNotSame(before, changed.analytics(Period.All))
         assertEquals(spent + 100, changed.analytics(Period.All).total(Metric.Spending), 1e-6)
+    }
+
+    /** A return in a range without the purchase: the category got money back, so it is no part of what was spent. */
+    @Test
+    fun moneyBackIsNotShownAsSpending() {
+        val food = Category(1, "Food", FlowKind.Expense, Series.Teal)
+        val tech = Category(2, "Tech", FlowKind.Expense, Series.Magenta)
+        fun spent(id: Long, date: String, amount: String, category: Long) =
+            Transaction(id, 1, LocalDate.parse(date), BigDecimal(amount), "Row $id", TxKind.Expense, categoryId = category)
+        val a = Analytics(
+            Ledger(
+                institutions = listOf(Institution(1, "Bank", InstitutionType.Bank)),
+                assetClasses = listOf(AssetClass(1, "Cash", Series.Teal)),
+                categories = listOf(food, tech),
+                products = listOf(Product(1, 1, 1, "Account")),
+                snapshots = emptyList(),
+                transactions = listOf(spent(1, "2026-10-20", "-900", 2), spent(2, "2026-11-03", "900", 2), spent(3, "2026-11-10", "-100", 1)),
+                records = emptyList(),
+                today = LocalDate.parse("2026-12-09"),
+            ),
+            Period.LastMonth,
+        )
+        assertEquals(listOf("Food" to 100.0), a.slices(Breakdown.SpendingCategory).map { it.label to it.value })
+        // The bars still have both, each week with its own.
+        assertEquals(listOf(100.0, -900.0), a.stack(Breakdown.SpendingCategory).layers.map { it.values.sum() })
     }
 }

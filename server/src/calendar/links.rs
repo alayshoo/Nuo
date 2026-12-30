@@ -120,6 +120,12 @@ pub fn store(
         parsed.items.iter().partition(|i| i.recurrence_id.is_some());
     // By UID, not looked for in every one of `moves` for each event: a file can hold thousands of both.
     let mut cancelled: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut slots: HashSet<(&str, &str)> = HashSet::new();
+    for m in &moves {
+        if let Some(rid) = &m.recurrence_id {
+            slots.insert((&m.uid, rid));
+        }
+    }
     for m in moves.iter().filter(|m| m.cancelled) {
         if let Some(rid) = &m.recurrence_id {
             cancelled.entry(&m.uid).or_default().push(rid);
@@ -127,6 +133,14 @@ pub fn store(
     }
     for item in firsts {
         if item.cancelled || masters.contains_key(&item.uid) {
+            continue;
+        }
+        // One that shows only its first occurrence (a rule that isn't followed), and that
+        // one was moved, cancelled or skipped: nothing of its own is left.
+        if item.rule.is_none()
+            && (item.exdates.contains(&item.start)
+                || slots.contains(&(item.uid.as_str(), item.start.as_str())))
+        {
             continue;
         }
         let mut e = to_event(item, calendar, now);
@@ -549,7 +563,7 @@ impl Links {
                 return Err("the calendar is over 10 MB".into());
             }
         }
-        Ok(Some((String::from_utf8_lossy(&body).into_owned(), etag)))
+        Ok(Some((ics::decode(&body), etag)))
     }
 }
 
@@ -651,6 +665,69 @@ mod tests {
         // Imported twice: two copies.
         import(&c, cal, ics::parse(&text, LISBON).unwrap(), 2).unwrap();
         assert_eq!(super::super::calendar(&c, cal).unwrap().count, 2);
+    }
+
+    /// Every start there is in December 2026 of what `events` import as.
+    fn december(events: &str) -> Vec<String> {
+        const BERLIN: chrono_tz::Tz = chrono_tz::Europe::Berlin;
+        let c = db();
+        let cal = own(&c, "Imported");
+        import(&c, cal, ics::parse(&file(events), BERLIN).unwrap(), 1).unwrap();
+        super::super::occurrences(
+            &c,
+            super::super::parse_day("2026-12-01").unwrap(),
+            super::super::parse_day("2026-12-31").unwrap(),
+            BERLIN,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.start)
+        .collect()
+    }
+
+    #[test]
+    fn an_occurrence_moved_to_another_zone_or_all_day_replaces_its_own() {
+        let series = "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=America/New_York:20261215T090000\r\n\
+                      RRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n";
+        for (moved, to) in [
+            (
+                "DTSTART;TZID=Europe/Berlin:20261223T100000",
+                "2026-12-23T10:00",
+            ),
+            ("DTSTART:20261223T100000Z", "2026-12-23T11:00"),
+            ("DTSTART;VALUE=DATE:20261223", "2026-12-23"),
+        ] {
+            for slot in [
+                "RECURRENCE-ID;TZID=America/New_York:20261222T090000",
+                "RECURRENCE-ID:20261222T140000Z",
+            ] {
+                let one = format!("BEGIN:VEVENT\r\nUID:a\r\n{slot}\r\n{moved}\r\nEND:VEVENT\r\n");
+                // In either order: some files have the moved one first.
+                for events in [format!("{series}{one}"), format!("{one}{series}")] {
+                    assert_eq!(
+                        december(&events),
+                        ["2026-12-15T09:00", to],
+                        "{slot} {moved}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_occurrence_moved_or_skipped_stays_so_when_the_rule_isnt_followed() {
+        let series = |more: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T090000Z\r\n\
+                 RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1\r\n{more}END:VEVENT\r\n"
+            )
+        };
+        assert_eq!(december(&series("")), ["2026-12-01T10:00"]);
+        assert!(december(&series("EXDATE:20261201T090000Z\r\n")).is_empty());
+        let moved = "BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID:20261201T090000Z\r\n\
+                     DTSTART:20261203T090000Z\r\nEND:VEVENT\r\n";
+        assert_eq!(december(&(series("") + moved)), ["2026-12-03T10:00"]);
     }
 
     #[test]

@@ -37,6 +37,27 @@ private object NoteItemIds {
 /** Where a note lives: on the main wall, put away, or on its way out. */
 enum class NoteShelf { Notes, Archive, Trash }
 
+/**
+ * What was changed from [base] to this, laid over [onto]: fields left alone
+ * take [onto]'s, as when the note changed elsewhere while it was open. Links
+ * are [onto]'s, made on the link page against the note as saved.
+ */
+fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
+    title = if (title != base.title) title else onto.title,
+    body = if (body != base.body) body else onto.body,
+    // Lines by what they say and whether they're ticked: which is which is only the phone's.
+    items = if (items.map { it.text to it.done } != base.items.map { it.text to it.done }) items else onto.items,
+    tint = if (tint != base.tint) tint else onto.tint,
+    pinned = if (pinned != base.pinned) pinned else onto.pinned,
+    shelf = if (shelf != base.shelf) shelf else onto.shelf,
+)
+
+private val LineBreaks = Regex("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]+")
+
+/** A title is one line, though it may wrap: any line breaks, as from a paste, become spaces. */
+fun oneLine(title: String): String =
+    if (LineBreaks.containsMatchIn(title)) title.split(LineBreaks).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ") else title
+
 data class Note(
     val id: Long,
     val title: String = "",
