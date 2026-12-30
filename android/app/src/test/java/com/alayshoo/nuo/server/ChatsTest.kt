@@ -111,6 +111,10 @@ class ChatsTest {
         /** The conversations told to go on after all. */
         val wentOn = mutableListOf<Long>()
         override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
+        /** The conversations asked to be summarized, and what the server says to it. */
+        val compacted = mutableListOf<Long>()
+        var onCompact: (Long) -> Boolean = { true }
+        override suspend fun compact(id: Long): Boolean { compacted += id; return onCompact(id) }
     }
 
     companion object {
@@ -127,6 +131,76 @@ class ChatsTest {
             chats.reset()
             scope.coroutineContext[Job]!!.cancel()
         }
+    }
+
+    /** Asked for, the summary is watched until the server has it; one that never came is said, and so is nothing to summarize. */
+    @Test
+    fun aChatIsSummarizedWhenAsked() = test { fake, chats ->
+        fake.add(1, 100, "One", "Two", "Three")
+        val whole = fake.convos.getValue(1)
+        // Nothing on screen to summarize: the server isn't asked.
+        chats.newChat()
+        assertFalse(chats.compact())
+        assertEquals(Chats.NothingToSummarize, chats.compactProblem)
+        chats.open(1)
+        assertFalse(chats.compact())
+        settle()
+        assertTrue(fake.compacted.isEmpty())
+
+        fake.onCompact = { fake.convos[1] = whole.copy(compacting = true); true }
+        assertTrue(chats.compact()); settle()
+        assertNull(chats.compactProblem)
+        assertTrue(chats.compactingHere)
+        // Under way already: not asked for twice.
+        assertTrue(chats.compact()); settle()
+        assertEquals(listOf(1L), fake.compacted)
+        val summary = Compaction(7, 2, whole.exchanges[1].turnId, "## Summary", "m", 0.0, 0)
+        fake.convos[1] = whole.copy(compactions = listOf(summary))
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertFalse(chats.compactingHere)
+        assertEquals(listOf(summary), chats.compactions)
+        assertNull(chats.compactProblem)
+
+        // Again, but no new summary came of it.
+        fake.onCompact = { true }
+        assertTrue(chats.compact())
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertTrue(chats.compactProblem!!.startsWith("Couldn't write the summary"))
+
+        fake.onCompact = { false }
+        assertTrue(chats.compact()); settle()
+        assertFalse(chats.compactingHere)
+        assertEquals(Chats.NothingToSummarize, chats.compactProblem)
+
+        // Said until the next message, however it is sent.
+        chats.sendVoice(ByteArray(1)); settle()
+        assertNull(chats.compactProblem)
+
+        // The answer lost on the way: it is watched all the same.
+        val now = fake.convos.getValue(1).copy(compactions = chats.compactions)
+        fake.onCompact = { fake.convos[1] = now.copy(compacting = true); throw Unreachable(java.io.IOException("reset")) }
+        assertTrue(chats.compact()); settle()
+        assertTrue(chats.compactingHere)
+        assertNull(chats.compactProblem)
+        fake.convos[1] = now
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertTrue(chats.compactProblem!!.startsWith("Couldn't write the summary"))
+
+        // A server from before it.
+        fake.onCompact = { throw ServerError(404, "http_404", null) }
+        assertTrue(chats.compact()); settle()
+        assertTrue(chats.compactProblem!!.contains("Update it"))
+        // What was said of one chat isn't said of another.
+        chats.newChat()
+        assertNull(chats.compactProblem)
+
+        // Not while Nuo answers there.
+        chats.open(1); settle()
+        fake.gate = CompletableDeferred()
+        chats.send("Four"); settle()
+        assertFalse(chats.compact())
+        assertEquals(5, fake.compacted.size)
+        fake.gate!!.complete(Unit); settle()
     }
 
     /** The chats on the phone: [kept] by id. */

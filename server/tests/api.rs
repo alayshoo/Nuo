@@ -3461,6 +3461,96 @@ async fn a_streamed_message_says_it_waits_for_the_compaction() {
     assert!(sent.contains("- A Lisbon trip."), "{sent}");
 }
 
+/// `/compact` summarizes a conversation of any length, all but its last
+/// turn, even with compaction by itself turned off; again, with nothing new
+/// but that turn, there is nothing to do.
+#[tokio::test]
+async fn a_conversation_is_compacted_when_the_user_asks() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Trains or flights?"),
+            answer("Flights it is."),
+            json!({"model": "test/model", "choices": [{"message": {"role": "assistant",
+                "content": "## What the user wants\n- A Lisbon trip."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 20, "cost": 0.0004}}),
+            answer("Near the river."),
+        ]),
+        title: Some(answer("\"Lisbon trip.\"")),
+        // Long enough to ask again while the summary is written.
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 0,
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    let (status, _) = h.authed("POST", "/v1/conversations/1/compact", None).await;
+    assert_ne!(status, StatusCode::OK, "locked");
+    h.unlock().await;
+    let (status, e) = h
+        .authed("POST", "/v1/conversations/999/compact", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(e["error"], "conversation_not_found");
+
+    let (_, first) = h
+        .authed("POST", "/v1/chat", Some(say("Let's plan the Lisbon trip")))
+        .await;
+    let id = first["conversation_id"].clone();
+    let compact = format!("/v1/conversations/{id}/compact");
+    // Only one turn: nothing to fold in, and the conversation is free again.
+    let (status, r) = h.authed("POST", &compact, None).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["compacting"], false);
+
+    // Not while Nuo is answering there.
+    let body = json!({"conversation_id": id, "message": "Flights"});
+    let (turn, refused) = tokio::join!(h.authed("POST", "/v1/chat", Some(body)), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        h.authed("POST", &compact, None).await
+    });
+    assert_eq!(turn.1["compacting"], false, "{}", turn.1);
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.1["error"], "conversation_busy");
+
+    for _ in 0..2 {
+        // The second time it is already under way.
+        let (status, r) = h.authed("POST", &compact, None).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert_eq!(r["compacting"], true);
+    }
+    let path = format!("/v1/conversations/{id}");
+    let (_, during) = h.authed("GET", &path, None).await;
+    assert_eq!(during["compacting"], true);
+
+    // A message waits for it, and the model gets the summary.
+    let body = json!({"conversation_id": id, "message": "Which hotel?"});
+    let (status, turn) = h.authed("POST", "/v1/chat", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    {
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        let sent = seen[3].messages[1].content.clone().unwrap();
+        assert!(sent.contains("- A Lisbon trip."), "{sent}");
+        assert!(sent.ends_with("Flights"), "the last turn is kept: {sent}");
+    }
+    let (_, after) = h.authed("GET", &path, None).await;
+    assert_eq!(after["compacting"], false);
+    assert_eq!(after["messages"].as_array().unwrap().len(), 6);
+    let compactions = after["compactions"].as_array().unwrap();
+    assert_eq!(compactions.len(), 1, "{after}");
+    assert_eq!(
+        compactions[0]["through_message_id"],
+        after["messages"][1]["id"]
+    );
+}
+
 /// A first turn past the threshold has nothing earlier to fold in: no
 /// compaction is said to start, and the conversation isn't held busy.
 #[tokio::test]
