@@ -306,7 +306,7 @@ private fun RecordsPage(ledger: Ledger) {
     }
 }
 
-private val TimeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
+private val TimeFormat = DateTimeFormatter.ofPattern("H:mm", Locale.UK)
 
 @Composable
 private fun RecordCard(r: Record, expanded: Boolean, enabled: Boolean, error: String?, onToggle: () -> Unit, onRevert: () -> Unit) {

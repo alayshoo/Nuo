@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.Cal
 import com.alayshoo.nuo.ui.calendar.CalendarView
+import com.alayshoo.nuo.ui.calendar.icon
 import com.alayshoo.nuo.ui.theme.Poppins
 
 private val Inset = 12.dp
@@ -43,15 +44,6 @@ private val RowHeight = 52.dp
 private val DrawerShape = RoundedCornerShape(topEnd = Inset + RowHeight / 2, bottomEnd = Inset + RowHeight / 2)
 private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 private val LabelStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
-
-private val CalendarView.icon: Int
-    get() = when (this) {
-        CalendarView.Agenda -> R.drawable.ic_cal_agenda
-        CalendarView.Day -> R.drawable.ic_cal_day
-        CalendarView.ThreeDays -> R.drawable.ic_cal_3day
-        CalendarView.Week -> R.drawable.ic_cal_week
-        CalendarView.Month -> R.drawable.ic_cal_month
-    }
 
 /**
  * The menu behind the burger on the Calendar tab: the views, as in the other

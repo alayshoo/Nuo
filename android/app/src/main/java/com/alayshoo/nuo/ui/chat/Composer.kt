@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.ui.chat
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,6 +10,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -56,6 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -65,6 +72,7 @@ import androidx.compose.ui.util.lerp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Collapsed, the box is a 56 dp capsule; its 28 dp radius stays as it grows, so it never changes shape. */
@@ -96,8 +104,9 @@ private const val MaxLines = 6
  * the recording away, the waveform moves with the voice in the middle, and
  * the send arrow on the right sends it to be written out.
  *
- * While Nuo answers, a stop button joins on the right, beside the microphone
- * or the send arrow: either still works, for a message that goes in next.
+ * While Nuo answers, a stop button comes in at the right end, pushing the
+ * microphone to its left. With something typed, or under a recording, it is
+ * the send arrow instead, for a message that goes in next.
  */
 @Composable
 fun Composer(
@@ -133,9 +142,11 @@ fun Composer(
         MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "expand",
     )
-    // Nor under a recording, whose waveform has that room.
-    val stoppable = onStop != null && !recording
-    val stop by animateFloatAsState(if (stoppable) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "stop")
+    // How far the microphone has moved over for the stop button: 0 = at the end, 1 = beside it.
+    val asideTo = if (onStop != null) 1f else 0f
+    val aside by animateFloatAsState(asideTo, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "aside")
+    // The room they take from the field. A recording's waveform has the microphone's.
+    val beside by animateFloatAsState(if (onStop != null && !recording) 1f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "beside")
     val textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     val shape = RoundedCornerShape(Corner)
     val fadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -200,62 +211,47 @@ fun Composer(
                 )
             },
             {
-                // The send arrow stays put from recording to sending typed text: only the mic swaps in and out.
-                AnimatedContent(
-                    targetState = recording || hasText,
-                    transitionSpec = {
-                        (fadeIn(fadeSpec) + scaleIn(popSpec, initialScale = 0.6f))
-                            .togetherWith(fadeOut(fadeSpec) + scaleOut(popSpec, targetScale = 0.6f))
-                    },
-                    contentAlignment = Alignment.Center,
-                    label = "action",
-                ) { send ->
-                    if (send) {
-                        Box(Modifier.size(ButtonSize), contentAlignment = Alignment.Center) {
-                            NuoIconButton(
-                                R.drawable.ic_arrow_up, if (recording) "Send recording" else "Send",
-                                { if (recording) onSendVoice() else onSend() },
-                                tint = colors.onPrimary,
-                                modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.primary).testTag("send"),
-                            )
-                        }
-                    } else {
-                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.testTag("mic"))
-                    }
+                // Gone once there is something to send; it can't be tapped while it slides, when a tap was meant for the stop button.
+                AnimatedVisibility(
+                    !recording && !hasText,
+                    enter = fadeIn(fadeSpec) + scaleIn(popSpec, initialScale = 0.6f),
+                    exit = fadeOut(fadeSpec) + scaleOut(popSpec, targetScale = 0.6f),
+                ) {
+                    NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = { if (abs(aside - asideTo) < 0.05f) onMic() }, tint = colors.onSurfaceVariant, modifier = Modifier.testTag("mic"))
                 }
+            },
+            {
+                RoundAction(
+                    when {
+                        recording || hasText -> Round.Send
+                        onStop != null -> Round.Stop
+                        else -> null
+                    },
+                    sendLabel = if (recording) "Send recording" else "Send",
+                    stopping = stopping,
+                    onSend = { if (recording) onSendVoice() else onSend() },
+                    onStop = { onStop?.invoke() },
+                )
             },
             {
                 if (files.isNotEmpty()) WaitingFiles(files, onRemove)
             },
-            {
-                if (stop > 0.01f) Box(
-                    Modifier.size(ButtonSize).graphicsLayer { alpha = stop.coerceIn(0f, 1f); scaleX = 0.6f + 0.4f * stop; scaleY = scaleX },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    NuoIconButton(
-                        R.drawable.ic_stop, if (stopping) "Stopping" else "Stop Nuo",
-                        { if (!stopping) onStop?.invoke() },
-                        tint = colors.onSecondaryContainer.copy(alpha = if (stopping) 0.4f else 1f),
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.secondaryContainer).testTag("stop"),
-                    )
-                }
-            },
         ),
-    ) { (plusM, fieldM, actionM, filesM, stopM), constraints ->
+    ) { (plusM, fieldM, micM, actionM, filesM), constraints ->
         val w = constraints.maxWidth
         val inset = ButtonInset.roundToPx()
         val button = ButtonSize.roundToPx()
         val p = expanded
 
         // The field narrows between the buttons when collapsed and runs edge to edge when expanded.
-        val stopW = (button * stop.coerceIn(0f, 1f)).roundToInt()
-        val collapsedFieldW = w - 2 * (inset + button) - stopW
+        val micW = (button * beside.coerceIn(0f, 1f)).roundToInt()
+        val collapsedFieldW = w - 2 * (inset + button) - micW
         val expandedFieldW = w - 2 * TextInsetH.roundToPx()
         val fieldW = lerp(collapsedFieldW, expandedFieldW, p.coerceIn(0f, 1f)).coerceAtLeast(0)
         val field = fieldM.first().measure(Constraints(minWidth = fieldW, maxWidth = fieldW))
         val plus = plusM.first().measure(Constraints.fixed(button, button))
-        val action = actionM.first().measure(Constraints.fixed(button, button))
-        val stopButton = stopM.firstOrNull()?.measure(Constraints.fixed(button, button))
+        val action = actionM.firstOrNull()?.measure(Constraints(maxWidth = button, maxHeight = button))
+        val mic = micM.firstOrNull()?.measure(Constraints(maxWidth = button, maxHeight = button))
 
         // Files run the full width of the box, above the text.
         val strip = filesM.firstOrNull()?.measure(Constraints(maxWidth = w))
@@ -270,13 +266,68 @@ fun Composer(
             // Buttons: centred in the capsule, or along the bottom row once expanded.
             val buttonY = h - inset - button
             plus.place(inset, buttonY)
-            stopButton?.place(w - inset - 2 * button, buttonY)
-            action.place(w - inset - button, buttonY)
+            mic?.place(w - inset - button - (button * aside).roundToInt(), buttonY)
+            action?.place(w - inset - button, buttonY)
             // Field: between the buttons and vertically centred, or across the top.
             val fieldX = lerp((inset + button).toFloat(), TextInsetH.toPx(), p).roundToInt()
             val fieldY = lerp((collapsedH - field.height) / 2f, (top + stripH).toFloat(), p.coerceIn(0f, 1f)).roundToInt()
             field.place(fieldX, fieldY)
             strip?.place(0, top)
+        }
+    }
+}
+
+private enum class Round { Send, Stop }
+
+/**
+ * The round button at the right end of the box, when [kind] says there is
+ * one. Between the send arrow and the stop button it stays the same circle:
+ * its colour turns and one icon gives way to the other.
+ */
+@Composable
+private fun RoundAction(kind: Round?, sendLabel: String, stopping: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    // What it last was, to leave as.
+    val last = remember { arrayOf(kind) }
+    if (kind != null) last[0] = kind
+    AnimatedVisibility(
+        kind != null,
+        enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+    ) {
+        val shown = last[0] ?: return@AnimatedVisibility
+        val send = shown == Round.Send
+        val fill by animateColorAsState(if (send) colors.primary else colors.secondaryContainer, motion.defaultEffectsSpec(), label = "fill")
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val press by animateFloatAsState(if (pressed) 0.9f else 1f, motion.fastSpatialSpec(), label = "press")
+        Box(
+            Modifier
+                .size(ButtonSize)
+                .graphicsLayer { scaleX = press; scaleY = press }
+                // On its way out, a tap does nothing.
+                .clickable(interaction, indication = null, enabled = kind != null, role = Role.Button) {
+                    if (send) onSend() else if (!stopping) onStop()
+                }
+                .semantics { contentDescription = if (send) sendLabel else if (stopping) "Stopping" else "Stop Nuo" }
+                .testTag(if (send) "send" else "stop"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(fill), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    shown,
+                    transitionSpec = {
+                        (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.4f))
+                            .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.4f))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "round",
+                ) { k ->
+                    if (k == Round.Send) Icon(painterResource(R.drawable.ic_arrow_up), null, tint = colors.onPrimary)
+                    else Icon(painterResource(R.drawable.ic_stop), null, tint = colors.onSecondaryContainer.copy(alpha = if (stopping) 0.4f else 1f))
+                }
+            }
         }
     }
 }

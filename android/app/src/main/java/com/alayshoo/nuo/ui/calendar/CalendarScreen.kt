@@ -166,9 +166,10 @@ internal fun Modifier.eventBox(fill: Color, corner: androidx.compose.ui.unit.Dp)
     clip(RoundedCornerShape(corner)).background(fill)
 
 /**
- * The Calendar tab. The menu picks the view; the title follows the month in
- * view, with how the calendar stands against the server's opposite it; the
- * round button adds an event.
+ * The Calendar tab. The title follows the month in view, and a tap on it
+ * changes the view, as the menu and holding the tab in the dock also do. How
+ * the calendar stands against the server's is opposite it; the round button
+ * adds an event.
  */
 @Composable
 fun CalendarTab(
@@ -260,6 +261,8 @@ fun CalendarTab(
     var follow by remember { mutableStateOf<Follow?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
+    // The menu of views, open under the title.
+    var choosing by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
 
     fun switchTo(v: CalendarView, at: LocalDate) {
@@ -272,6 +275,10 @@ fun CalendarTab(
             NuoTopBar(
                 title = monthName(focused) + if (focused.year != today.year) " ${focused.year}" else "",
                 onOpenMenu = onOpenMenu,
+                onTitle = { choosing = true },
+                titleAction = "Change view",
+                titleOpen = choosing,
+                titleMenu = { ViewMenu(choosing, view, onView = { choosing = false; onView(it) }, onDismiss = { choosing = false }) },
                 actions = {
                     SyncBadge(sync, { if (sync == LedgerSync.Failed && syncProblem != null) explaining = true else onSync() })
                     Spacer(Modifier.width(4.dp))
@@ -593,7 +600,7 @@ private fun EventSheet(
                 }
             }
             Spacer(Modifier.height(18.dp))
-            if (!e.holiday) e.place?.let { DetailRow(R.drawable.ic_pin, it, ink, quiet) }
+            if (!e.holiday) e.place?.let { DetailRow(R.drawable.ic_place, it, ink, quiet) }
             e.zone?.let { z ->
                 // The times above are the phone's; here they are as the event's own zone reads them.
                 val s = e.inOwnZone(e.start, home)

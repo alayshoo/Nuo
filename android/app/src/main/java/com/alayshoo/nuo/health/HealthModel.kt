@@ -277,7 +277,7 @@ class HealthModel(
     }
 
     private fun describe(stopped: Stopped?): String? {
-        val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        val clock = java.time.format.DateTimeFormatter.ofPattern("H:mm")
         fun at(i: Instant) = clock.format(i.atZone(java.time.ZoneId.systemDefault()))
         val share = engine.coverage(granted)
         val history = HealthSource.HistoryPermission in granted || HealthSource.HistoryPermission !in wanted

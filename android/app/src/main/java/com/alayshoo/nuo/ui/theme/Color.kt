@@ -36,8 +36,8 @@ object NuoPalette {
     /** Hairlines, and the edge of a quiet button. */
     val Hairline = Color(0xFFCDCAC5)
 
-    /** Dock icons at rest. */
-    val IconRest = Color(0xFF8A8684)
+    /** Dock icons at rest, and the quietest text: dark enough to read small, on a coloured note too. */
+    val IconRest = Color(0xFF6F6B69)
 
     /** Dock icon when selected; also secondary text. */
     val IconActive = Color(0xFF434343)

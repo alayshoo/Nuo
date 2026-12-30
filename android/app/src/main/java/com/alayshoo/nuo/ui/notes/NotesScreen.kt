@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
@@ -491,14 +492,15 @@ private fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, gri
 @Composable
 private fun ListLine(item: NoteItem) {
     val colors = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Tick(item.done, size = 16)
+    // The box stays by the first row of a line that runs to two.
+    Row(verticalAlignment = Alignment.Top) {
+        Tick(item.done, size = 16, modifier = Modifier.padding(top = 2.dp))
         Spacer(Modifier.width(10.dp))
         Text(
             item.text, style = MaterialTheme.typography.bodyMedium,
             color = if (item.done) colors.onSurfaceVariant else colors.onSurface,
             textDecoration = if (item.done) TextDecoration.LineThrough else null,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -578,7 +580,6 @@ private fun NewButtons(onNote: () -> Unit, onList: () -> Unit, modifier: Modifie
 
 private val DayMonth = DateTimeFormatter.ofPattern("d MMM")
 private val Weekday = DateTimeFormatter.ofPattern("EEE")
-private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
  * The events and tasks [note] is linked to that the calendar has, soonest
@@ -604,18 +605,18 @@ internal fun dayLabel(day: java.time.LocalDate, now: LocalDateTime): String {
     }
 }
 
-/** When an event or task is, in a few words: "Tomorrow, 08:30", "Thu", or "Thu – Sat" for days on end. */
+/** When an event or task is, in a few words: "Tomorrow, 8:30", "Thu", or "Thu – Sat" for days on end. */
 internal fun whenLabel(e: CalEvent, now: LocalDateTime): String = when {
     e.allDay && e.lastDay != e.firstDay -> "${dayLabel(e.firstDay, now)} – ${dayLabel(e.lastDay, now)}"
     e.allDay -> dayLabel(e.firstDay, now)
-    else -> "${dayLabel(e.firstDay, now)}, ${e.start.format(Clock)}"
+    else -> "${dayLabel(e.firstDay, now)}, ${hm(e.start.toLocalTime())}"
 }
 
 /** "Edited 14:20", "Edited yesterday", "Edited 12 Dec". */
 internal fun editedLabel(at: LocalDateTime, now: LocalDateTime): String {
     val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate())
     return "Edited " + when (days) {
-        0L -> at.format(Clock)
+        0L -> hm(at.toLocalTime())
         1L -> "yesterday"
         else -> at.format(DayMonth)
     }

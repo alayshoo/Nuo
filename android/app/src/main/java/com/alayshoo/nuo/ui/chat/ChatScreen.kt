@@ -296,10 +296,12 @@ fun ChatScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    // Read as the microphone is tapped: a button may hold on to the first `mic` it was given.
+    val canDictate by androidx.compose.runtime.rememberUpdatedState(dictation)
     fun listen() {
         // Always at once: a message that can't go yet waits in the queue, once it is said.
         attachProblem = when {
-            dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+            canDictate == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
             voice.start() -> null
             else -> "Couldn't use the microphone. Another app may have it."
         }
@@ -310,7 +312,7 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
-        if (dictation == false) return listen()
+        if (canDictate == false) return listen()
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (allowed) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)

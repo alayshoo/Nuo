@@ -527,6 +527,17 @@ private fun Shell(
     // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
+    // The calendar's views over the dock, from holding its tab; picked from another tab, they open the calendar.
+    val viewStrip = remember { com.alayshoo.nuo.ui.calendar.ViewStripState() }
+    val stripHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    fun pickView(v: CalendarView) {
+        uncover()
+        calendarView = v
+        current = Destination.Calendar; editingWidgets = false; editingHealth = false
+        if (menuOpen) setMenu(false)
+        if (sideOpen) setSide(false)
+    }
+
     Column(
         modifier
             .fillMaxSize()
@@ -1020,6 +1031,7 @@ private fun Shell(
                     )
                 }
             }
+            com.alayshoo.nuo.ui.calendar.ViewStrip(viewStrip, calendarView.takeIf { current == Destination.Calendar }) { pickView(it) }
         }
         // The dock stays put; picking a tab also closes the menu.
         if (!keyboardUp) {
@@ -1027,13 +1039,21 @@ private fun Shell(
                 selected = current,
                 onSelect = {
                     uncover()
+                    viewStrip.close()
                     // The open tab, tapped again: back to its first page.
                     if (it == current && it == Destination.Finance) { financePage = null; openWidget = null }
                     current = it; editingWidgets = false; editingHealth = false
                     if (menuOpen) setMenu(false)
                     if (sideOpen) setSide(false)
                 },
-                onLongPress = {
+                onHeldMove = { tab, at ->
+                    if (tab == Destination.Calendar) {
+                        if (at == null) viewStrip.release()?.let { pickView(it) }
+                        else if (viewStrip.drag(at)) stripHaptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                    }
+                },
+                onLongPress = { it, x ->
+                    if (it == Destination.Calendar) viewStrip.show(x) else viewStrip.close()
                     if (it == Destination.Finance || it == Destination.Health) uncover()
                     // Holding Finance opens it, ready to arrange.
                     if (it == Destination.Finance) {

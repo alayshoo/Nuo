@@ -419,7 +419,7 @@ class DemoChats(
             """.trimIndent(),
             "Ok, let's try that." to "Good. I'll ask you on Friday how the nights went.",
             "What's on today?" to """
-                - **07:30** Gym
+                - **7:30** Gym
                 - **13:00** Lunch with Marta
                 - **20:00** Dinner at Inês's parents'
 
@@ -444,7 +444,7 @@ class DemoChats(
                     "{\"scheduled\":{\"id\":1}}", true, null, 12,
                 ),
             ),
-            "I'll look at 09:00 and tell you here.", Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            "I'll look at 9:00 and tell you here.", Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
         )
         val ran = Exchange(
             MAIN_TURN + 11, "", emptyList(),

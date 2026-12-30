@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.finance.DemoLedger
@@ -51,6 +52,9 @@ class StopAndSearchTest {
         shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
     }
 
+    /** The middle of a button, across the screen. */
+    private fun x(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center.x
+
     private fun start(demo: DemoChats, dark: Boolean = false): Session {
         val session = Session.demo(DemoLedger.ledger, chats = demo)
         compose.mainClock.autoAdvance = false
@@ -64,23 +68,31 @@ class StopAndSearchTest {
         val demo = DemoChats()
         val session = start(demo, dark)
         compose.onNodeWithTag("stop").assertDoesNotExist()
+        val end = x("mic")
         demo.hold = CompletableDeferred()
         compose.onNodeWithTag("composer").performTextInput("How much did I save this year?"); advance(300)
         compose.onNodeWithTag("send").performClick(); advance(1_500)
         compose.onNodeWithTag("stop").assertIsDisplayed()
-        // The microphone keeps its place, for a message to go in next.
+        // The microphone has moved over for it, to its left.
         compose.onNodeWithTag("mic").assertIsDisplayed()
+        assertTrue(x("mic") < x("stop"))
+        assertEquals(end, x("stop"), 2f)
         save("stop_1_answering_$theme")
         compose.onNodeWithTag("composer").performTextInput("Only since March"); advance(700)
+        // Something to send: the same button is the arrow, until it's gone again.
         compose.onNodeWithTag("send").assertIsDisplayed()
+        assertEquals(end, x("send"), 2f)
+        compose.onNodeWithTag("stop").assertDoesNotExist()
+        compose.onNodeWithTag("mic").assertDoesNotExist()
         save("stop_2_typing_$theme")
+        compose.onNodeWithTag("composer").performTextClearance(); advance(700)
         compose.onNodeWithTag("stop").performClick(); advance(2_000)
         save("stop_3_stopped_$theme")
         compose.onNodeWithTag("stop").assertDoesNotExist()
         // What it had written stays, and so does what is typed.
         val last = session.chats.exchanges.last()
         assertEquals("In the demo there is no model behind me,", last.reply)
-        assertEquals("Only since March", session.chats.draft)
+        assertEquals(end, x("mic"), 2f)
         compose.onNodeWithText("You stopped Nuo here.").assertIsDisplayed()
     }
 
