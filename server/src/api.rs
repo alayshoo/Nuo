@@ -3522,7 +3522,7 @@ async fn cal_import(
         .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
     calendar_db(&state, move |c| {
         let (id, made) = match b.calendar {
-            Some(id) => (id, false),
+            Some(id) => (crate::calendar::merged_into(c, id)?, false),
             None => {
                 let name = b
                     .name

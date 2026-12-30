@@ -114,6 +114,20 @@ class CalendarsPageTest {
         compose.onNodeWithText("Calendars").assertExists()
     }
 
+    /** Its answer lost, a merge may still have been made: with the calendar gone, so is its page. */
+    @Test
+    fun thePageOfACalendarThatsGoneGivesWayToTheList() {
+        val all = mutableStateListOf(*cals.toTypedArray(), Cal(3, "Imported", EventTint.Sky, hidden = true))
+        compose.setContent { NuoTheme { CalendarsScreen(all, slow(), 0L, onBack = {}) } }
+        compose.onNodeWithText("Imported").performScrollTo().performClick()
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        compose.onNodeWithText("Work").performClick()
+        compose.onNodeWithText("Work isn't hidden", substring = true).assertExists()
+        compose.runOnIdle { all.removeAll { it.id == 3L } }
+        compose.onNodeWithText("Calendars").assertExists()
+        compose.onNodeWithText("Merge calendar").assertDoesNotExist()
+    }
+
     @Test
     fun aWholeDayWithNoTimesIsOneDayLateInTheEvening() {
         val at = LocalDate.of(2026, 12, 30).atTime(23, 0)

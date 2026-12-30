@@ -143,6 +143,9 @@ fun CalendarsScreen(calendars: List<Cal>, actions: CalendarActions, now: Long, o
     BackHandler { back() }
     // Something finished: back to the list, if that isn't where the user already went.
     val done = { at = "" }
+    // The calendar whose page is up is gone, merged or removed: nothing is left to show there.
+    val gone = calendars.isNotEmpty() && Regex("[cm]-?\\d+").matches(at) && calendars.none { "${it.id}" == at.drop(1) }
+    LaunchedEffect(gone) { if (gone) at = "" }
     AnimatedContent(
         targetState = at,
         transitionSpec = {
@@ -595,7 +598,7 @@ private fun MergeCalendar(c: Cal, calendars: List<Cal>, actions: CalendarActions
         Card { targets.forEach { t -> Choice(t.name, t.id, t.id == into?.id, t.tint) { if (!busy) picked = t.id } } }
         Intro(
             "They take its colour, except those with one of their own. " +
-                (if (into?.hidden == true) "${into.name} is hidden, so they will be too. " else "") + "This can't be undone.",
+                (if (into?.hidden == true) "${into.name} is hidden, so they will be too. " else if (c.hidden && into != null) "They show again, and remind you: ${into.name} isn't hidden. " else "") + "This can't be undone.",
         )
         Problem(problem)
         ActionPill(if (busy) "Merging…" else if (into == null) "Merge" else "Merge into ${into.name}", primary = true, enabled = into != null && !busy) {

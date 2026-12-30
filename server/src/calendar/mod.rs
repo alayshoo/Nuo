@@ -101,6 +101,13 @@ pub const MIGRATIONS: &[&str] = &[
     // done for good, silencing every later one: only its first occurrence stays ticked.
     "ALTER TABLE events ADD COLUMN done_on TEXT NOT NULL DEFAULT '[]';   -- JSON: starts of the ticked occurrences
     UPDATE events SET done = 0, done_on = json_array(start) WHERE done = 1 AND rule IS NOT NULL",
+    // Where a merged calendar's events went: what still names it (a change made on a phone
+    // that was away, Nuo's proposals and their undoing) goes there too.
+    "CREATE TABLE merged (
+        id INTEGER PRIMARY KEY,     -- the calendar that's gone; ids are never reused
+        into_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE
+    );
+    CREATE INDEX merged_into ON merged (into_id)",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -919,7 +926,8 @@ pub fn delete_calendar(c: &Connection, id: i64) -> Result<(), CalendarError> {
 
 /// Moves every event of `from` into `into`, one of Nuo's own, and removes
 /// `from`. The events keep their ids, so notes stay linked to them, and when
-/// they last changed, so what Nuo proposed or did to them still stands. A
+/// they last changed, so what Nuo proposed or did to them still stands; what
+/// names `from` later means `into` (see [`merged_into`]). A
 /// link's calendar can be merged too: its events are Nuo's own from then on,
 /// and its address is fetched no more. Returns `into`.
 pub fn merge_calendar(
@@ -943,6 +951,15 @@ pub fn merge_calendar(
         "UPDATE events SET calendar_id = ?2 WHERE calendar_id = ?1",
         [from, into],
     )?;
+    // Those merged into it before went here too.
+    tx.execute(
+        "UPDATE merged SET into_id = ?2 WHERE into_id = ?1",
+        [from, into],
+    )?;
+    tx.execute(
+        "INSERT INTO merged (id, into_id) VALUES (?1, ?2)",
+        [from, into],
+    )?;
     tx.execute("DELETE FROM calendars WHERE id = ?1", [from])?;
     tx.execute(
         "UPDATE calendars SET updated_at = ?2 WHERE id = ?1",
@@ -952,8 +969,19 @@ pub fn merge_calendar(
     calendar(c, into)
 }
 
-/// The calendar `id`, which must be Nuo's own for its events to change.
+/// The calendar `id` was merged into, or `id` itself.
+pub fn merged_into(c: &Connection, id: i64) -> rusqlite::Result<i64> {
+    let into = c
+        .prepare_cached("SELECT into_id FROM merged WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    Ok(into.unwrap_or(id))
+}
+
+/// The calendar `id`, or the one it was merged into, which must be Nuo's own
+/// for its events to change. Callers write to the id of the one returned.
 pub fn own_calendar(c: &Connection, id: i64) -> Result<Calendar, CalendarError> {
+    let id = merged_into(c, id)?;
     let cal = calendar(c, id).map_err(|e| match e {
         CalendarError::NotFound => invalid(format!("calendar {id}: no such calendar")),
         e => e,
@@ -1249,8 +1277,8 @@ pub fn create_event_once(
             return Ok(e);
         }
     }
-    let e = check(i)?;
-    own_calendar(c, e.calendar)?;
+    let mut e = check(i)?;
+    e.calendar = own_calendar(c, e.calendar)?.id;
     let id = insert(c, &e, &uid, None, now)?;
     event(c, id)
 }
@@ -1270,9 +1298,9 @@ pub fn change_event(
 ) -> Result<Event, CalendarError> {
     let before = own_event(c, id)?;
     p.check_ticks(c, &before)?;
-    let after = check(p.onto(&before))?;
+    let mut after = check(p.onto(&before))?;
     if after.calendar != before.calendar {
-        own_calendar(c, after.calendar)?;
+        after.calendar = own_calendar(c, after.calendar)?.id;
     }
     update(c, id, &after, now)?;
     event(c, id)
@@ -2093,6 +2121,27 @@ pub(crate) mod tests {
         assert_eq!(event(&c, moved).unwrap().recurrence_of, Some(series));
     }
 
+    /// A phone that was away still names the calendar that's gone: what it made goes where the rest did.
+    #[test]
+    fn what_names_a_merged_calendar_goes_where_its_events_went() {
+        let c = db();
+        let (a, b, last) = (own(&c, "A"), own(&c, "B"), own(&c, "Last"));
+        let e = create_event(&c, input(last, "Lunch", "2026-12-15T13:00"), 1)
+            .unwrap()
+            .id;
+        merge_calendar(&c, a, b, 2).unwrap();
+        merge_calendar(&c, b, last, 3).unwrap();
+        for gone in [a, b] {
+            let made = create_event(&c, input(gone, "Dentist", "2026-12-15T09:30"), 4).unwrap();
+            assert_eq!(made.calendar, last);
+            let p = serde_json::from_value(serde_json::json!({"calendar": gone})).unwrap();
+            assert_eq!(change_event(&c, e, p, 4).unwrap().calendar, last);
+        }
+        // That one removed too, there's nowhere left for them.
+        delete_calendar(&c, last).unwrap();
+        assert!(create_event(&c, input(a, "Dentist", "2026-12-15T09:30"), 5).is_err());
+    }
+
     #[test]
     fn a_link_merges_into_nuos_own_and_nothing_into_a_link() {
         let c = db();
@@ -2290,7 +2339,11 @@ pub(crate) mod tests {
     #[test]
     fn a_repeating_task_ticked_off_whole_before_comes_back() {
         let c = Connection::open_in_memory().unwrap();
-        for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+        let ticks = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN done_on"))
+            .unwrap();
+        for m in &MIGRATIONS[..ticks] {
             c.execute_batch(m).unwrap();
         }
         for (id, rule) in [(1, "'{\"freq\":\"weekly\"}'"), (2, "NULL")] {
@@ -2300,7 +2353,9 @@ pub(crate) mod tests {
             ))
             .unwrap();
         }
-        c.execute_batch(MIGRATIONS[MIGRATIONS.len() - 1]).unwrap();
+        for m in &MIGRATIONS[ticks..] {
+            c.execute_batch(m).unwrap();
+        }
         let (weekly, once) = (event(&c, 1).unwrap(), event(&c, 2).unwrap());
         assert!(!weekly.done && weekly.done_on == ["2027-01-04T09:00"]);
         assert!(once.done && once.done_on.is_empty());
