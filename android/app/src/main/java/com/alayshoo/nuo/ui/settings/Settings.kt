@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -83,7 +87,11 @@ private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
  * with its lock and pairing. Each opens a page of its own; back walks out.
  */
 @Composable
-fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Modifier, initial: SettingsRoute = SettingsRoute.Root) {
+fun SettingsScreen(
+    session: Session, onBack: () -> Unit, modifier: Modifier = Modifier, initial: SettingsRoute = SettingsRoute.Root,
+    /** Reporting an issue with the app, if it's offered here. */
+    reports: com.alayshoo.nuo.report.IssueReports? = null,
+) {
     var route by rememberSaveable { mutableStateOf(initial) }
     LaunchedEffect(Unit) {
         session.clearError()
@@ -108,7 +116,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
     ) { r ->
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             when (r) {
-                SettingsRoute.Root -> SettingsRoot(session, onOpen = { session.clearError(); route = it })
+                SettingsRoute.Root -> SettingsRoot(session, reports, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
                 SettingsRoute.Computers -> ComputersPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
@@ -154,7 +162,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
 }
 
 @Composable
-private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
+private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.IssueReports?, onOpen: (SettingsRoute) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val settings = session.settings
     val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
@@ -330,6 +338,37 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 )
             }
         }
+
+        if (reports != null) {
+            item { Section("Help") }
+            item {
+                Card {
+                    Line("Report an issue", "Opens GitHub, filled in", leading = { IconBadge(R.drawable.ic_warning) }, onClick = { reports.start(screen = null) })
+                    if (reports.canShake) ShakeRow(reports.shakeOpens) { reports.shakeOpens = it }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShakeRow(on: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBadge(R.drawable.ic_repeat)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Shake to report", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = colors.onSurface)
+            Text("Shake the phone hard, anywhere in Nuo", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = on, onCheckedChange = null,
+            colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary, uncheckedTrackColor = colors.surfaceContainer, uncheckedBorderColor = colors.onSurfaceVariant.copy(alpha = 0.5f)),
+        )
     }
 }
 

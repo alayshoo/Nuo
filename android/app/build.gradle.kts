@@ -31,7 +31,8 @@ android {
         // CI passes its run number so each build counts up; local builds stay at 1.
         val buildNumber = System.getenv("NUO_BUILD_NUMBER")?.toIntOrNull() ?: 1
         versionCode = buildNumber
-        versionName = "0.1.$buildNumber"
+        // MAJOR.MINOR.PATCH, raised as a pull request is merged (see .claude/skills/independent-review-merge).
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
