@@ -150,7 +150,7 @@ fn note_changes(b: &Note, a: &Note) -> Vec<&'static str> {
     let parcel = |n: &Note| {
         n.parcel
             .as_ref()
-            .map(|p| (p.number.clone(), p.details.clone()))
+            .map(|p| (p.number.clone(), p.details.clone(), p.url.clone()))
     };
     let mut out = Vec::new();
     for (field, differs) in [
@@ -206,9 +206,15 @@ fn note_readable(n: &Note, title_of: &dyn Fn(i64) -> Option<String>) -> Map<Stri
     m.insert("pinned".into(), n.pinned.into());
     m.insert(
         "parcel".into(),
-        n.parcel
-            .as_ref()
-            .map_or(Value::Null, |p| p.number.clone().into()),
+        n.parcel.as_ref().map_or(Value::Null, |p| {
+            let more = p.details.values().map(String::as_str);
+            let more = more.chain(p.url.as_ref().map(|_| "with its link"));
+            std::iter::once(p.number.as_str())
+                .chain(more)
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into()
+        }),
     );
     m.insert(
         "where".into(),
@@ -326,6 +332,10 @@ fn note_update(
         ));
     }
     let mut set = set.clone();
+    // Said as it is already, that's not the user taking the pin over from a parcel.
+    if set.pinned == Some(before.pinned) && set.parcel.is_none() && set.shelf.is_none() {
+        set.pinned = None;
+    }
     if (!link.is_empty() || !unlink.is_empty()) && set.events.is_some() {
         return Err(format!(
             "change {}: links change with link and unlink, not set.events",
@@ -1824,6 +1834,20 @@ mod tests {
         let made = apply(&c, 1, None, "Shoes", &checked, 5).unwrap();
         let n = notes_now(&c).pop().unwrap();
         assert!(n.pinned && n.parcel.is_some());
+
+        // The same one with its link is a change; without, it's none.
+        let link = |set: Value| changes(json!([{"op": "update_note", "id": n.id, "set": set}]));
+        let (_, view) = preview(
+            &c,
+            link(json!({"parcel": {"number": "RR123456785PT", "url": "https://x.example/1"}})),
+        )
+        .unwrap();
+        assert_eq!(view["changes"][0]["changed"], json!(["parcel"]));
+        assert_eq!(
+            view["changes"][0]["after"]["parcel"],
+            "RR123456785PT, with its link"
+        );
+        assert!(preview(&c, link(json!({"parcel": {"number": "RR123456785PT"}}))).is_err());
 
         let stop = json!([{"op": "update_note", "id": n.id, "set": {"parcel": null}}]);
         let (checked, view) = preview(&c, changes(stop.clone())).unwrap();

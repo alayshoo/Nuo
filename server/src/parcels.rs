@@ -252,7 +252,6 @@ impl ParcelInput {
                 .url
                 .clone()
                 .or_else(|| same.and_then(|p| p.url.clone())),
-            details,
             // Another parcel on a note already pinned for one: how it was before the first.
             was_pinned: match same {
                 Some(p) => p.was_pinned,
@@ -262,7 +261,19 @@ impl ParcelInput {
                     .or(Some(pinned)),
             },
             delivered_at: keeps_carrier.and_then(|p| p.delivered_at),
-            state: keeps_carrier.map(|p| p.state.clone()).unwrap_or_default(),
+            state: keeps_carrier
+                .map(|p| {
+                    let mut s = p.state.clone();
+                    // Given something more to go by, it's asked again: what it said was missing no longer stands.
+                    if details != p.details
+                        || self.url.as_ref().is_some_and(|u| Some(u) != p.url.as_ref())
+                    {
+                        (s.needs, s.problem) = (None, None);
+                    }
+                    s
+                })
+                .unwrap_or_default(),
+            details,
         }
     }
 }
@@ -376,15 +387,17 @@ struct Due {
     created_at: i64,
 }
 
-/// The parcels to ask about, longest waiting first; the bin's rest.
+/// The next parcels to ask about, at most [`AT_ONCE`]: just added ones, then the
+/// longest waiting; the bin's rest.
 fn due(c: &Connection, now: i64) -> rusqlite::Result<Vec<Due>> {
     let mut s = c.prepare_cached(
         "SELECT p.note_id, p.number, p.carrier, p.carrier_name, p.url, p.details, p.was_pinned, p.state,
             p.delivered_at, p.failures, p.created_at
          FROM parcels p JOIN notes n ON n.id = p.note_id
-         WHERE p.next_at <= ?1 AND n.shelf != 'trash' ORDER BY p.next_at",
+         WHERE p.next_at <= ?1 AND n.shelf != 'trash'
+         ORDER BY p.failures = 0 AND json_extract(p.state, '$.checked_at') IS NULL DESC, p.next_at LIMIT ?2",
     )?;
-    s.query_map([now], |r| {
+    s.query_map(params![now, AT_ONCE as i64], |r| {
         let (note, parcel) = row(r)?;
         Ok(Due {
             note,
@@ -548,7 +561,7 @@ fn keep(
     }
     let n = c.execute(
         "UPDATE parcels SET carrier = ?3, carrier_name = ?4, state = ?5, next_at = ?6, failures = ?7, delivered_at = ?8
-         WHERE note_id = ?1 AND number = ?2 AND details = ?9 AND carrier IS ?10",
+         WHERE note_id = ?1 AND number = ?2 AND details = ?9 AND carrier IS ?10 AND url IS ?11",
         params![
             d.note,
             was.number,
@@ -560,6 +573,7 @@ fn keep(
             p.delivered_at,
             serde_json::to_string(&was.details).expect("details serialize"),
             was.carrier,
+            was.url,
         ],
     )?;
     // The first answer is what the user just asked for, not news.
@@ -646,11 +660,22 @@ pub enum TrackError {
     NoNumber,
 }
 
+/// Whose a number is, as far as can be told.
+enum Whose {
+    Carrier(String),
+    Several,
+    /// Some that might know it didn't answer.
+    Unsaid,
+    Nobody,
+}
+
 #[derive(Debug, Clone)]
 struct Known {
     name: String,
     /// How often it may be asked, at most (ms).
     min_wait: i64,
+    /// The same, once it hasn't answered.
+    after_failure: i64,
 }
 
 type Carriers = Arc<HashMap<String, Known>>;
@@ -666,6 +691,8 @@ pub struct Tracker {
     away: Mutex<bool>,
 }
 
+/// How many parcels are asked about at once: a slow carrier takes a minute or more.
+const AT_ONCE: usize = 4;
 /// How often the loop looks for parcels that are due.
 const TICK: Duration = Duration::from_secs(60);
 /// How long the carriers' names and pace are kept: an updated service has new ones.
@@ -744,7 +771,18 @@ impl Tracker {
                 let name = words(v["displayName"].as_str()?, 60)?;
                 let min_wait =
                     v["tracking"]["refresh"]["minMinutes"].as_i64().unwrap_or(0) * MINUTE;
-                Some((id, Known { name, min_wait }))
+                let after_failure = v["tracking"]["refresh"]["afterFailureMinutes"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    * MINUTE;
+                Some((
+                    id,
+                    Known {
+                        name,
+                        min_wait,
+                        after_failure,
+                    },
+                ))
             })
             .collect();
         let known = Arc::new(known);
@@ -825,7 +863,15 @@ impl Tracker {
     }
 
     /// Whose number it is: what the number says, or which of the possible carriers knows it.
-    async fn whose(&self, number: &str) -> Result<Option<String>, TrackError> {
+    async fn whose(&self, number: &str, url: Option<&str>) -> Result<Whose, TrackError> {
+        // Its link says it best, if it's a link to this one.
+        if let Some(u) = url
+            && let Ok(f) = self.find(u).await
+            && f.number == number
+            && let Some(c) = f.carrier
+        {
+            return Ok(Whose::Carrier(c.id));
+        }
         let v = self
             .recognized("/v1/detect", &json!({ "text": number }))
             .await?;
@@ -838,10 +884,10 @@ impl Tracker {
         if v["confidence"] == "high"
             && let Some(c) = named(&v)
         {
-            return Ok(Some(c));
+            return Ok(Whose::Carrier(c));
         }
         if v["candidates"].as_array().is_none_or(|c| c.is_empty()) {
-            return Ok(None);
+            return Ok(Whose::Nobody);
         }
         let v = self
             .recognized(
@@ -849,29 +895,58 @@ impl Tracker {
                 &json!({ "number": number, "budgetMs": 30_000 }),
             )
             .await?;
-        Ok(named(&v))
+        let some = |k: &str| v[k].as_array().is_some_and(|a| !a.is_empty());
+        Ok(match named(&v) {
+            Some(c) => Whose::Carrier(c),
+            None if some("choices") => Whose::Several,
+            None if some("unanswered") => Whose::Unsaid,
+            None => Whose::Nobody,
+        })
     }
 
     /// Asks the carrier about a parcel; `before` is what it said last time.
     pub async fn look(&self, p: &ParcelInput, before: &State, now: i64) -> Answer {
         let carrier = match &p.carrier {
             Some(c) => c.clone(),
-            None => match self.whose(&p.number).await {
-                Ok(Some(c)) => c,
-                Ok(None) => {
-                    return Answer::Nothing {
-                        why: "No carrier knows this number yet. It can take a day after it's sent."
+            None => {
+                let (why, lasting) = match self.whose(&p.number, p.url.as_deref()).await {
+                    Ok(Whose::Carrier(c)) => (c, None),
+                    Ok(Whose::Several) => (
+                        "More than one carrier has a parcel with this number. Track it with the carrier's link instead."
                             .into(),
-                        needs: None,
-                        after: 0,
-                        lasting: true,
-                        carrier: None,
-                        carrier_name: None,
-                    };
-                }
-                Err(TrackError::Busy) => return Answer::Busy,
-                Err(_) => return Answer::Away,
-            },
+                        Some(true),
+                    ),
+                    Ok(Whose::Unsaid) => (
+                        "Nuo couldn't find out whose number this is yet. It keeps trying.".into(),
+                        Some(false),
+                    ),
+                    Ok(Whose::Nobody) => (
+                        "No carrier knows this number yet. It can take a day after it's sent.".into(),
+                        Some(true),
+                    ),
+                    Err(TrackError::Busy) => return Answer::Busy,
+                    Err(_) => return Answer::Away,
+                };
+                let Some(lasting) = lasting else {
+                    return Box::pin(self.look(
+                        &ParcelInput {
+                            carrier: Some(why),
+                            ..p.clone()
+                        },
+                        before,
+                        now,
+                    ))
+                    .await;
+                };
+                return Answer::Nothing {
+                    why,
+                    needs: None,
+                    after: 0,
+                    lasting,
+                    carrier: None,
+                    carrier_name: None,
+                };
+            }
         };
         let name = self.named(&carrier).await.name;
         let mut body = json!({"number": p.number, "carrier": carrier, "budgetMs": LOOK_MS});
@@ -974,13 +1049,18 @@ impl Tracker {
                 _ = tokio::time::sleep(TICK) => {}
                 _ = self.wake.notified() => {}
             }
-            self.round(&vaults, chrono::Utc::now().timestamp_millis())
-                .await;
+            // As long as there's more due, up to a point: what can't be kept would come back for ever.
+            for _ in 0..50 {
+                let now = chrono::Utc::now().timestamp_millis();
+                if self.round(&vaults, now).await < AT_ONCE {
+                    break;
+                }
+            }
         }
     }
 
-    /// One look at what is due; how many were asked about.
-    pub async fn round(&self, vaults: &Arc<Vaults>, now: i64) -> usize {
+    /// One look at the next few due; how many were asked about, and answered for.
+    pub async fn round(self: &Arc<Self>, vaults: &Arc<Vaults>, now: i64) -> usize {
         let v = vaults.clone();
         let found = tokio::task::spawn_blocking(move || {
             v.with_conn(Domain::Calendar, |c| {
@@ -999,6 +1079,7 @@ impl Tracker {
             }
         };
         let mut asked = 0;
+        let mut looks = tokio::task::JoinSet::new();
         for d in list {
             let p = ParcelInput {
                 number: d.parcel.number.clone(),
@@ -1008,7 +1089,14 @@ impl Tracker {
                 details: d.parcel.details.clone(),
                 was_pinned: None,
             };
-            let answer = self.look(&p, &d.parcel.state, now).await;
+            let me = self.clone();
+            looks.spawn(async move {
+                let answer = me.look(&p, &d.parcel.state, now).await;
+                (d, answer)
+            });
+        }
+        while let Some(done) = looks.join_next().await {
+            let Ok((d, answer)) = done else { continue };
             let away = answer == Answer::Away;
             let busy = answer == Answer::Busy;
             if std::mem::replace(&mut *self.away.lock().unwrap(), away) != away {
@@ -1019,7 +1107,13 @@ impl Tracker {
                 }
             }
             let min_wait = match (&d.parcel.carrier, self.known().await) {
-                (Some(c), Some(k)) if !away && !busy => k.get(c).map_or(0, |c| c.min_wait),
+                (Some(c), Some(k)) if !away && !busy => k.get(c).map_or(0, |c| {
+                    if matches!(answer, Answer::Nothing { needs: None, .. }) {
+                        c.min_wait.max(c.after_failure)
+                    } else {
+                        c.min_wait
+                    }
+                }),
                 _ => 0,
             };
             let v = vaults.clone();
@@ -1046,10 +1140,8 @@ impl Tracker {
                 Ok(Err(e)) => tracing::warn!(error = %e, "a parcel's news wasn't kept"),
                 Err(_) => {}
             }
-            asked += 1;
-            // The others stay due, for the next round.
-            if busy {
-                break;
+            if !busy {
+                asked += 1;
             }
         }
         asked
@@ -1211,6 +1303,82 @@ mod tests {
         change(&c, n.id, r#"{"pinned":false}"#);
         assert!(change(&c, n.id, TRACK).pinned);
         assert!(!change(&c, n.id, r#"{"parcel":null}"#).pinned);
+    }
+
+    #[test]
+    fn pins_that_cross_with_tracking_on_another_device_are_kept() {
+        let c = vault();
+        // Pinned by hand on one that hadn't heard of the parcel.
+        let n = note(&c, r#"{"title":"Shoes"}"#);
+        change(&c, n.id, TRACK);
+        change(&c, n.id, r#"{"pinned":true}"#);
+        assert!(change(&c, n.id, r#"{"parcel":null}"#).pinned);
+        // Tracked on one that hadn't heard of the pin.
+        let n = note(&c, r#"{"title":"Hat"}"#);
+        change(&c, n.id, r#"{"pinned":true}"#);
+        let late = r#"{"pinned":true,"parcel":{"number":"RR123456785PT","was_pinned":false}}"#;
+        change(&c, n.id, late);
+        assert!(change(&c, n.id, r#"{"parcel":null}"#).pinned);
+    }
+
+    #[test]
+    fn archived_without_a_word_on_the_pin_it_isnt_left_pinned() {
+        let c = vault();
+        let n = note(&c, r#"{"title":"Shoes"}"#);
+        change(&c, n.id, TRACK);
+        assert!(!change(&c, n.id, r#"{"shelf":"archive"}"#).pinned);
+        change(&c, n.id, r#"{"parcel":null}"#);
+        assert!(!change(&c, n.id, r#"{"shelf":"notes"}"#).pinned);
+    }
+
+    #[test]
+    fn given_what_was_missing_it_no_longer_asks_for_it() {
+        let c = vault();
+        let n = note(&c, r#"{"title":"Shoes"}"#);
+        change(&c, n.id, TRACK);
+        let needs = || Answer::Nothing {
+            why: "GLS needs the delivery postcode.".into(),
+            needs: Some("postcode".into()),
+            after: 0,
+            lasting: true,
+            carrier: None,
+            carrier_name: None,
+        };
+        answer(&c, needs(), NOW + 1);
+        let same = change(&c, n.id, TRACK).parcel.unwrap();
+        assert!(same.state.needs.is_some());
+        let more = r#"{"parcel":{"number":"RR123456785PT","details":{"postcode":"1000-001"}}}"#;
+        let p = change(&c, n.id, more).parcel.unwrap();
+        assert_eq!((p.state.needs, p.state.problem), (None, None));
+        // Its link given while it was being asked: that answer is late.
+        let d = due(&c, NOW + 1).unwrap().remove(0);
+        let link = r#"{"parcel":{"number":"RR123456785PT","url":"https://x.example/1"}}"#;
+        change(&c, n.id, link);
+        keep(&c, &d, needs(), 0, NOW + 2).unwrap();
+        assert_eq!(due(&c, NOW + 2).unwrap().len(), 1);
+        assert_eq!(of_note(&c, n.id).unwrap().unwrap().state.problem, None);
+    }
+
+    #[test]
+    fn a_parcel_just_added_is_asked_about_first() {
+        let c = vault();
+        let old: Vec<i64> = (0..AT_ONCE + 1)
+            .map(|_| {
+                let n = note(&c, r#"{"title":"Old"}"#);
+                change(&c, n.id, TRACK);
+                n.id
+            })
+            .collect();
+        c.execute(
+            "UPDATE parcels SET state = json_set(state, '$.checked_at', 1), next_at = 1",
+            [],
+        )
+        .unwrap();
+        let n = note(&c, r#"{"title":"New"}"#);
+        change(&c, n.id, TRACK);
+        let next = due(&c, NOW + 1).unwrap();
+        assert_eq!((next.len(), next[0].note), (AT_ONCE, n.id));
+        assert!(old.contains(&next[1].note));
     }
 
     #[test]

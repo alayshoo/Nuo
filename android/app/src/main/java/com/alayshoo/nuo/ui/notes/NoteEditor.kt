@@ -138,6 +138,8 @@ internal fun NoteEditor(
     androidx.compose.runtime.LaunchedEffect(note.pinned) {
         // The page's own change, now saved, isn't one to follow.
         if (n.pinned == note.pinned) return@LaunchedEffect
+        // First what else changed with it, while the page still is as it was kept.
+        newer(n)?.let { edit(it) }
         n = n.copy(pinned = note.pinned)
         past.replaceAll { it.copy(pinned = note.pinned) }
         future.replaceAll { it.copy(pinned = note.pinned) }

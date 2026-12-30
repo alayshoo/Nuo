@@ -5654,6 +5654,8 @@ async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
                 }
                 (StatusCode::OK, Json(if t.contains("RR123456785PT") {
                     json!({"trackingNumber": "RR123456785PT", "carrier": "ctt", "confidence": "high", "candidates": ["ctt"]})
+                } else if t.contains("gls.example/5550004") {
+                    json!({"trackingNumber": "5550004", "carrier": "gls", "confidence": "high", "candidates": ["gls"]})
                 } else if t.contains("5550001") {
                     json!({"trackingNumber": "5550001", "carrier": "unknown", "confidence": "low", "candidates": ["gls", "ctt"]})
                 } else {
@@ -5723,6 +5725,14 @@ async fn a_carrier_that_refuses_what_it_was_given_is_asked_with_less() {
     // It finds the parcel by its number, and takes no link.
     let a = look(json!({"number": "1Z999AA10123456784", "carrier": "ups", "url": "https://www.ups.com/track?tracknum=1Z999AA10123456784"})).await;
     assert!(matches!(a, Answer::Said { .. }), "{a:?}");
+    // Its number says nothing, but its link does whose it is.
+    let a = look(json!({"number": "5550004", "url": "https://gls.example/5550004", "details": {"postcode": "1000-001"}})).await;
+    assert!(
+        matches!(&a, Answer::Said { carrier: Some(c), .. } if c == "gls"),
+        "{a:?}"
+    );
+    let (why, _, lasting) = nothing(look(json!({"number": "5550004"})).await);
+    assert!(why.starts_with("No carrier knows") && lasting, "{why}");
     // A mistyped postcode is still asked for.
     let a = look(json!({"number": "5550001", "carrier": "gls", "details": {"postcode": "100"}}));
     assert_eq!(

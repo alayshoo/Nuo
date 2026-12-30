@@ -203,7 +203,7 @@ object NotesJson {
             // Pinned or not by hand while it tracks a parcel: from then on the pin is the user's.
             val tracked = n["parcel"] as? JsonObject
             if (tracked?.strOrNull("was_pinned") != null && "parcel" !in c.body && "shelf" !in c.body) {
-                c.body["pinned"]?.takeIf { it != n["pinned"] }?.let { m = m + ("parcel" to JsonObject(tracked + ("was_pinned" to JsonNull))) }
+                c.body["pinned"]?.let { m = m + ("parcel" to JsonObject(tracked + ("was_pinned" to JsonNull))) }
             }
             // Let go, it's pinned or not as before.
             if (c.body["parcel"] == JsonNull && "pinned" !in c.body && JsonObject(m).strOrNull("shelf") == "notes") {

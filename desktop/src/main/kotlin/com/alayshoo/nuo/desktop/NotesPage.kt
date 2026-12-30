@@ -159,7 +159,12 @@ internal class OpenNote(
     /** What the editor, showing [on], should show now that the note changed: nothing new if there's something on it not kept yet. */
     fun newer(on: Note): Note? {
         val at = stored()
-        if (at == null || isNew || saving || leaving != null || !sameWords(on, base) || sameWords(on, at)) return null
+        if (at == null || isNew || saving || leaving != null) return null
+        if (!sameWords(on, base) || sameWords(on, at.copy(pinned = on.pinned))) {
+            // Pinned or not by its parcel: the editor follows, whatever is on it, so that's not a change made there.
+            if (at.pinned != base.pinned) { base = base.copy(pinned = at.pinned); shown = shown.copy(pinned = at.pinned) }
+            return null
+        }
         base = at
         shown = at
         return at

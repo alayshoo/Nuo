@@ -258,10 +258,10 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
     let live = was.parcel.as_ref().and_then(|x| x.was_pinned);
     let (pinned, parcel) = match &p.parcel {
         Some(Some(i)) => {
-            let x = i
-                .check()
-                .map_err(invalid)?
-                .onto(was.parcel.as_ref(), was.pinned);
+            let mut i = i.check().map_err(invalid)?;
+            // The note as it is here says how it was, not a device that may not have heard.
+            i.was_pinned = None;
+            let x = i.onto(was.parcel.as_ref(), was.pinned);
             // The same one again, as with its postcode added, leaves the pin as it is.
             let new = was.parcel.as_ref().is_none_or(|w| w.number != x.number);
             let pin = new && shelf == "notes";
@@ -273,15 +273,15 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
         }
         None => {
             let mut x = was.parcel.clone();
-            // With a move (into the bin and back) it's not the user's own pinning.
-            if let (Some(now), Some(x), true) = (p.pinned, &mut x, shelf == was.shelf)
-                && x.was_pinned.is_some()
-                && now != was.pinned
-            {
+            // With a move (into the bin and back) it's not the user's own pinning. Pinned
+            // already, for the parcel, it's still theirs: a device that hadn't heard sent it.
+            if let (Some(_), Some(x), true) = (p.pinned, &mut x, shelf == was.shelf) {
                 x.was_pinned = None;
             }
             let back = was.shelf != "notes" && shelf == "notes" && live.is_some();
-            (p.pinned.unwrap_or(was.pinned || back), x)
+            // Off the wall, it isn't pinned for its parcel.
+            let left = was.shelf == "notes" && shelf != "notes" && live.is_some();
+            (p.pinned.unwrap_or((was.pinned && !left) || back), x)
         }
     };
     Ok((pinned && shelf != "trash", parcel))

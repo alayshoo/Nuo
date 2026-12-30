@@ -40,7 +40,7 @@ enum class NoteShelf { Notes, Archive, Trash }
 /**
  * What was changed from [base] to this, laid over [onto]: fields left alone
  * take [onto]'s, as when the note changed elsewhere while it was open. Links
- * are [onto]'s, made on the link page against the note as saved.
+ * and the parcel are [onto]'s, made on the link page against the note as saved.
  */
 fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     title = if (title != base.title) title else onto.title,
@@ -50,7 +50,6 @@ fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     tint = if (tint != base.tint) tint else onto.tint,
     pinned = if (pinned != base.pinned) pinned else onto.pinned,
     shelf = if (shelf != base.shelf) shelf else onto.shelf,
-    parcel = if (parcel?.asked != base.parcel?.asked) parcel else onto.parcel,
 )
 
 /** Without the lines started and never written, which would stay on the wall as empty boxes. A list of nothing else keeps one. */

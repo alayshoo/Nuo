@@ -8,6 +8,7 @@ import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -134,6 +135,8 @@ class ShotsTest {
         assertEquals("RR123456785PT", note().parcel?.number)
         assertEquals(true, note().pinned)
         onNodeWithTag("linked-parcel").performClick(); shot("note-parcel")
+        // The parcel, and its pin, aren't the page's to undo.
+        onNodeWithContentDescription("Undo").assertIsNotEnabled()
         // What's typed after is kept beside it, the pin too.
         onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).performTextInput("Shoes")
         mainClock.advanceTimeBy(2_000)
@@ -161,6 +164,22 @@ class ShotsTest {
         mainClock.advanceTimeBy(2_000)
         waitForIdle()
         assertEquals(false, note().pinned)
+    }
+
+    /** Reworded and pinned elsewhere at once, an open note shows both. */
+    @Test fun anOpenNoteFollowsWordsAndPin() = page { s ->
+        fun note() = s.notes.notes.single { it.id == 8L }
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-8").performClick()
+        waitForIdle()
+        s.notes.save(note().copy(title = "From the phone", pinned = true))
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).assertTextContains("From the phone")
+        onNodeWithContentDescription("Unpin").performClick()
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        assertEquals("From the phone" to false, note().title to note().pinned)
     }
 
     /** Binned at once, without a question, so there's a way back beside it. */

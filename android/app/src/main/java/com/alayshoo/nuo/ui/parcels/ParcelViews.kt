@@ -312,8 +312,11 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
     var refused by remember { mutableStateOf(false) }
     fun with(p: Parcel, need: String?) = if (need != null && extra.isNotBlank()) p.copy(details = p.details + (need to extra.trim())) else p
 
+    // Another number, and what was given for the last one goes.
+    fun type(t: String) { if (t != text) extra = ""; text = t }
+
     LaunchedEffect(text) {
-        found = null; why = null; refused = false; looking = false; extra = ""
+        found = null; why = null; refused = false; looking = false
         if (text.isBlank()) return@LaunchedEffect
         // Typed a letter at a time, it's looked up once it rests.
         delay(500)
@@ -358,8 +361,8 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
                 ParcelPreview(tracked, now, zone, looking = false)
                 if (tracked.needs != null) NumberField(extra, { extra = it }, needHint(tracked.needs), "parcel-extra")
             } else {
-                val paste = rememberPaste { text = it.trim().take(8_000) }
-                NumberField(text, { text = it }, "Tracking number or link", "parcel-number", onDone = { ready?.let(onTrack) }) {
+                val paste = rememberPaste { type(it.trim().take(8_000)) }
+                NumberField(text, ::type, "Tracking number or link", "parcel-number", onDone = { ready?.let(onTrack) }) {
                     if (text.isEmpty()) Box(
                         Modifier
                             .height(44.dp)
@@ -369,7 +372,7 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) { Text("Paste", style = MaterialTheme.typography.labelLarge, color = colors.primary) }
-                    else NuoIconButton(R.drawable.ic_close, "Clear", { text = "" }, tint = colors.onSurfaceVariant, iconSize = 18.dp)
+                    else NuoIconButton(R.drawable.ic_close, "Clear", { type("") }, tint = colors.onSurfaceVariant, iconSize = 18.dp)
                 }
                 val p = found
                 when {
