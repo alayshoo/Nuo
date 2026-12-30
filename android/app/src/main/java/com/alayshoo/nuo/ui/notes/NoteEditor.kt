@@ -35,6 +35,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -182,10 +190,13 @@ internal fun NoteEditor(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp),
             ) {
+                // One line, though it may wrap: Enter goes on to the note instead of breaking it.
+                val focus = androidx.compose.ui.platform.LocalFocusManager.current
                 Field(
-                    n.title, { edit(n.copy(title = it), "title") }, "Title",
+                    n.title, { edit(n.copy(title = oneLine(it)), "title") }, "Title",
                     MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     Modifier.padding(top = 8.dp, bottom = 12.dp).testTag("note-title"),
+                    onEnter = { focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) },
                 )
                 if (n.isList) ListEditor(n.items) { items, field -> edit(n.copy(items = items), field) }
                 else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
@@ -376,8 +387,12 @@ private fun Note.toText(keepTicked: Boolean) = copy(
 /** Each line of the text becomes a line of the list. */
 private fun Note.toList() = copy(items = body.lines().filter { it.isNotBlank() }.map { NoteItem(it.trim()) }.ifEmpty { listOf(NoteItem("")) }, body = "")
 
+/** Text on the page. With [onEnter], Enter does that instead of breaking the line, on screen or on a keyboard. */
 @Composable
-private fun Field(value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier) {
+private fun Field(
+    value: String, onValue: (String) -> Unit, hint: String, style: TextStyle, modifier: Modifier = Modifier,
+    onEnter: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Box(modifier) {
         if (value.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
@@ -385,7 +400,15 @@ private fun Field(value: String, onValue: (String) -> Unit, hint: String, style:
             value, onValue,
             textStyle = style.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = if (onEnter == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = if (onEnter == null) KeyboardActions.Default else KeyboardActions(onNext = { onEnter() }),
+            modifier = Modifier.fillMaxWidth().then(
+                if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent {
+                    if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    if (it.type == KeyEventType.KeyDown) onEnter()
+                    true
+                },
+            ),
         )
     }
 }

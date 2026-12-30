@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -14,9 +15,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
@@ -169,6 +174,62 @@ class NotesShots {
         compose.onAllNodesWithText("Notes")[0].performClick(); advance(1_000)
         compose.onNodeWithTag("notes-search").performTextInput("porto"); advance(1_000)
         save("light_19_search")
+    }
+
+    /** A title is one line: Enter goes on to the note, and pasted line breaks become spaces. */
+    @Test
+    fun aTitleHasNoLineBreaks() {
+        val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        var shown = com.alayshoo.nuo.ui.notes.Note(1, "Porto", body = "Bridge", edited = at)
+        compose.setContent {
+            NuoTheme {
+                com.alayshoo.nuo.ui.notes.NoteEditor(
+                    note = shown, now = at, events = emptyList(), onOpenEvent = {}, onLink = {}, onUnlink = {},
+                    onClose = {}, onDelete = {}, onChange = { shown = it },
+                )
+            }
+        }
+        fun field(tag: String) = compose.onNode(
+            androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag(tag)),
+            useUnmergedTree = true,
+        )
+        field("note-title").performTextReplacement("Porto\nin spring\r\n\r\nwith Ana")
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals("Porto in spring with Ana", shown.title)
+        // The on-screen keyboard's action key.
+        field("note-title").requestFocus()
+        field("note-title").performImeAction()
+        field("note-body").assertIsFocused()
+        // A keyboard's own Enter.
+        field("note-title").requestFocus()
+        field("note-title").performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+        field("note-body").assertIsFocused()
+        org.junit.Assert.assertEquals("Porto in spring with Ana", shown.title)
+        // The text itself still takes them.
+        field("note-body").performTextReplacement("Bridge\nSunset")
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals("Bridge\nSunset", shown.body)
+    }
+
+    /** In a list, Enter in the title goes on to the first line. */
+    @Test
+    fun enterInAListsTitleGoesToItsFirstLine() {
+        val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        compose.setContent {
+            NuoTheme {
+                com.alayshoo.nuo.ui.notes.NoteEditor(
+                    note = com.alayshoo.nuo.ui.notes.Note(1, "Groceries", items = listOf(com.alayshoo.nuo.ui.notes.NoteItem("Eggs")), edited = at),
+                    now = at, events = emptyList(), onOpenEvent = {}, onLink = {}, onUnlink = {}, onClose = {}, onDelete = {},
+                )
+            }
+        }
+        val title = compose.onNode(
+            androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("note-title")),
+            useUnmergedTree = true,
+        )
+        title.requestFocus()
+        title.performImeAction()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Eggs"), useUnmergedTree = true).assertIsFocused()
     }
 
     /** A note open here when the widget asks for another: what was typed is kept, and so is what synced in meanwhile. */
