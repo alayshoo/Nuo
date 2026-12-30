@@ -32,14 +32,12 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -524,9 +522,6 @@ private fun Shell(
     val reviewSeen by remember { androidx.compose.runtime.derivedStateOf { review.value > 0f } }
     val sideSeen by remember { androidx.compose.runtime.derivedStateOf { side.value > 0f } }
 
-    // With the keyboard up the dock steps aside and the sheet runs down to the keyboard.
-    val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-
     // The calendar's views over the dock, from holding its tab; picked from another tab, they open the calendar.
     val viewStrip = remember { com.alayshoo.nuo.ui.calendar.ViewStripState() }
     val stripHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -538,14 +533,13 @@ private fun Shell(
         if (sideOpen) setSide(false)
     }
 
-    Column(
+    AboveDock(
         modifier
             .fillMaxSize()
-            .drawBehind { drawRect(lerp(base, dimmed, progress())) }
-            .imePadding(),
-    ) {
+            .drawBehind { drawRect(lerp(base, dimmed, progress())) },
+        page = {
         // The area above the dock: the sheet, and the menu beside it when open.
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val menuWidth = min(maxWidth * 0.8f, 340.dp)
             val travelPx = with(density) { (menuWidth + MenuGap).toPx() }
@@ -1033,8 +1027,9 @@ private fun Shell(
             }
             com.alayshoo.nuo.ui.calendar.ViewStrip(viewStrip, calendarView.takeIf { current == Destination.Calendar }) { pickView(it) }
         }
+        },
         // The dock stays put; picking a tab also closes the menu.
-        if (!keyboardUp) {
+        dock = {
             Dock(
                 selected = current,
                 onSelect = {
@@ -1072,6 +1067,35 @@ private fun Shell(
                 },
                 modifier = Modifier.navigationBarsPadding(),
             )
+        },
+    )
+}
+
+/**
+ * The [page] with the [dock] under it. The keyboard comes up over the dock,
+ * which stays where it is, and the page ends at whichever is higher. So the
+ * dock is already there as the keyboard goes down, however its height is
+ * reported on the way: it can read as gone for a moment before it starts to close.
+ */
+@Composable
+private fun AboveDock(modifier: Modifier, page: @Composable () -> Unit, dock: @Composable () -> Unit) {
+    val keyboard = WindowInsets.ime
+    androidx.compose.ui.layout.Layout(
+        contents = listOf(
+            // The page makes room for the keyboard here, so nothing in it does so again.
+            { Box(Modifier.consumeWindowInsets(keyboard), propagateMinConstraints = true) { page() } },
+            dock,
+        ),
+        modifier = modifier,
+    ) { (pageM, dockM), constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val bar = dockM.first().measure(androidx.compose.ui.unit.Constraints(minWidth = w, maxWidth = w, maxHeight = h))
+        val room = (h - maxOf(bar.height, keyboard.getBottom(this))).coerceAtLeast(0)
+        val sheet = pageM.first().measure(androidx.compose.ui.unit.Constraints.fixed(w, room))
+        layout(w, h) {
+            sheet.place(0, 0)
+            bar.place(0, h - bar.height)
         }
     }
 }
