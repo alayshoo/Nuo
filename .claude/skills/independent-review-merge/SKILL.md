@@ -9,10 +9,11 @@ If the reviewer found no major bugs you can set the version (below) and merge, o
 
 ## Set the version before merging
 
-Versions are MAJOR.MINOR.PATCH. The app and the server each have their own; raise the one whose shipped code the PR changes, or both:
+Versions are MAJOR.MINOR.PATCH. The Android app and the server each have their own; raise the one whose shipped code the PR changes, or both:
 
 - **App:** `versionName` in `android/app/build.gradle.kts`. Leave `versionCode` alone: CI sets it from the run number.
 - **Server:** `version` in `server/Cargo.toml`, and the same number for `nuo-server` in `server/Cargo.lock` (CI builds with `--locked`, so it fails if they differ).
+- **Windows app:** nothing to do. CI numbers it (`packageVersion` in `desktop/build.gradle.kts`), as its installer only replaces a lower version. A PR that changes only `desktop/` raises nothing.
 
 Raise one number, once per PR, by the biggest change in it, and set the numbers after it to 0:
 
