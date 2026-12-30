@@ -250,7 +250,8 @@ fun CalendarTab(
         if (leftToday != today.toEpochDay()) { anchor = today.toEpochDay(); focus = anchor; openings++ }
         true
     }
-    androidx.compose.runtime.SideEffect { leftToday = today.toEpochDay() }
+    // Only as the views move: left on yesterday's today past midnight, they're on the new one next time.
+    androidx.compose.runtime.LaunchedEffect(focus) { leftToday = today.toEpochDay() }
     // An event asked for from a note: the views go to its day and it opens there.
     androidx.compose.runtime.LaunchedEffect(openEvent) {
         val e = openEvent ?: return@LaunchedEffect
@@ -294,6 +295,8 @@ fun CalendarTab(
                 (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.97f)) togetherWith fadeOut(motion.fastEffectsSpec())
             },
             label = "view",
+            // The view's name, as an enum in a Triple hashes differently each time the app starts: what a view saved wouldn't be found.
+            contentKey = { (v, a, n) -> "${v.name} $a $n" },
         ) { (v, a, _) ->
             val at = LocalDate.ofEpochDay(a)
             when (v) {

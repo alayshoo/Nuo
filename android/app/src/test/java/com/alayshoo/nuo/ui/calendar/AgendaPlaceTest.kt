@@ -133,6 +133,22 @@ class AgendaPlaceTest {
         assertEquals(monday.plusDays(3), focus)
     }
 
+    /** Never scrolled, and up as the day turned: the next time it opens on the new day. */
+    @Test
+    fun midnightWithTheCalendarUp() {
+        compose.mainClock.autoAdvance = false
+        val tester = StateRestorationTester(compose)
+        tester.setContent { Tab() }
+        advance(1_500)
+        today = monday.plusDays(1)
+        advance(1_500)
+        compose.mainClock.autoAdvance = true
+        tester.emulateSavedInstanceStateRestore()
+        compose.mainClock.autoAdvance = false
+        advance(1_500)
+        assertEquals(monday.plusDays(1), focus)
+    }
+
     @Test
     fun anotherTabAndBack() {
         val clock = Clock.fixed(monday.atTime(9, 41).toInstant(ZoneOffset.UTC), ZoneOffset.UTC)
