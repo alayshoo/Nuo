@@ -94,12 +94,17 @@ class Session(
     /** The calendar itself, years of it, and the changes made here that the server doesn't have yet (see [OfflineCalendar]). */
     private val calendarCopyFile: SealedFile = MemorySealedFile(),
     private val calendarChangesFile: SealedFile = MemorySealedFile(),
+    /** The notes, and the changes made to them here that the server doesn't have yet (see [OfflineNotes]). */
+    private val notesCopyFile: SealedFile = MemorySealedFile(),
+    private val notesChangesFile: SealedFile = MemorySealedFile(),
     /** And for the last messages of the main chat and the latest side chats. */
     chatFile: SealedFile = MemorySealedFile(),
     /** What was read from Health Connect, kept on the phone under the master key it's given; in memory only where there's none. */
     private val healthKept: ((ByteArray) -> com.alayshoo.nuo.health.HealthStore)? = null,
     /** What the Home Screen widget may show, readable without unlocking the app; null where there is none. */
     val shared: SharedCalendar? = null,
+    /** The same for the notes widget. */
+    val sharedNotes: SharedNotes? = null,
     /** Deletes the copies of files handed to other apps, which aren't sealed. */
     private val clearHandedOver: () -> Unit = {},
     /** The phone's time zone, as an IANA name. */
@@ -261,8 +266,10 @@ class Session(
         if (System.currentTimeMillis() - loadedAt > 5 * 60_000 && !fetching.isLocked) refresh()
         if (phase == Phase.Ready && !demoMode) {
             calendar.refreshIfStale()
+            notes.refreshIfStale()
             chats.refreshIfStale()
             if (shared?.owed == true) republish()
+            if (sharedNotes?.owed == true) notes.republish()
         }
     }
 
@@ -270,7 +277,11 @@ class Session(
 
     /** The phone is on a network again, or on Tailscale. */
     fun reconnected() {
-        if (phase == Phase.Ready && !demoMode) calendar.reconnected()
+        if (phase != Phase.Ready || demoMode) return
+        calendar.reconnected()
+        notes.reconnected()
+        // The list getting through also brings the chat up to date, and with it what waits to be sent.
+        chats.refreshList()
     }
 
     /** Fetches the ledger again. */
@@ -349,7 +360,7 @@ class Session(
         // Deleting the Keystore entry can take a while on StrongBox: off the main thread.
         // The ledger, calendar and chats kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
-        for (file in listOf(calendarFile, calendarCopyFile, calendarChangesFile)) scope.launch(cacheWriter) { runCatching { file.clear() } }
+        for (file in listOf(calendarFile, calendarCopyFile, calendarChangesFile, notesCopyFile, notesChangesFile)) scope.launch(cacheWriter) { runCatching { file.clear() } }
         chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
@@ -380,6 +391,7 @@ class Session(
         chats.reset()
         chatCache.close()
         calendar.reset()
+        notes.reset()
     }
 
     /** Reads the settings. Not behind [busy], so it isn't dropped while another action runs. */
@@ -894,6 +906,14 @@ class Session(
         override suspend fun changes() = read(calendarChangesFile, OfflineCalendarSeal.changes, CalendarChanges::parse)
         override suspend fun keepCopy(copy: CalendarCopy) = write(calendarCopyFile, OfflineCalendarSeal.copy) { copy.json() }
         override suspend fun keepChanges(changes: CalendarChanges) = write(calendarChangesFile, OfflineCalendarSeal.changes) { changes.json() }
+    }
+
+    private val notesFiles = object : NotesFiles {
+        override suspend fun copy() = read(notesCopyFile, OfflineNotesSeal.copy, NotesCopy::parse)
+        override suspend fun changes() = read(notesChangesFile, OfflineNotesSeal.changes, NoteChanges::parse)
+        override suspend fun keepCopy(copy: NotesCopy) = write(notesCopyFile, OfflineNotesSeal.copy) { copy.json() }
+        override suspend fun keepChanges(changes: NoteChanges) = write(notesChangesFile, OfflineNotesSeal.changes) { changes.json() }
+    }
 
         private suspend fun <T> read(file: SealedFile, seal: Seal, parse: (JsonObject) -> T): T? {
             val key = masterKey?.copyOf() ?: throw SignedOut()
@@ -918,7 +938,6 @@ class Session(
                 }
             }
         }
-    }
 
     /** Changes the calendar kept on the phone, and with it what the widget shows. */
     private fun rewriteCalendar(change: (CalendarSnapshot) -> CalendarSnapshot) {
@@ -945,6 +964,7 @@ class Session(
     /** Empties what the widget shows, after any write already on its way, and what other apps were handed. */
     private fun clearShared() {
         scope.launch(cacheWriter) { runCatching(clearHandedOver) }
+        sharedNotes?.let { notesShared -> scope.launch(cacheWriter) { runCatching { notesShared.clear() } } }
         val shared = shared ?: return
         scope.launch(cacheWriter) { runCatching { shared.clear() } }
     }
@@ -956,6 +976,7 @@ class Session(
      */
     fun republish() {
         if (demoMode) return
+        notes.republish()
         val key = masterKey?.copyOf() ?: return
         val gen = generation
         // Read in turn with the writes, so an older calendar can't replace a newer one.
@@ -1110,6 +1131,8 @@ class Session(
             override suspend fun updateTask(id: Long, status: String?, note: String?, nextStep: String?, title: String?) =
                 server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
+            override suspend fun makeWay(id: Long, turn: Long) = server { it.makeWay(id, turn) }
+            override suspend fun keepGoing(id: Long, turn: Long) = server { it.keepGoing(id, turn) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
@@ -1138,7 +1161,7 @@ class Session(
         },
         scope,
         onLedgerChanged = { refresh() },
-        onCalendarChanged = { calendar.reload() },
+        onCalendarChanged = { calendar.reload(); notes.reload() },
         keeper = chatCache,
     )
         private set
@@ -1158,6 +1181,31 @@ class Session(
         unlocked = { masterKey != null },
     )
         private set
+
+    /** The Notes tab's notes, from the calendar vault, where they can be linked to events. */
+    var notes: NotesStore = NotesStore(
+        OfflineNotes(
+            object : ServerNotesBackend() {
+                override suspend fun <T> call(block: suspend (ServerApi) -> T): T = server(block)
+            },
+            notesFiles,
+            eventId = { calendar.settled(it) },
+            eventsWaiting = { calendar.waiting > 0 },
+        ),
+        scope,
+        { describe(it) },
+        unlocked = { masterKey != null },
+        onShown = ::publishNotes,
+    )
+        private set
+
+    /** Hands the notes to the widget, in turn with the other writes and only while unlocked as now. */
+    private fun publishNotes(list: List<com.alayshoo.nuo.ui.notes.Note>) {
+        val shared = sharedNotes ?: return
+        if (demoMode) return
+        val gen = generation
+        scope.launch(cacheWriter) { if (gen == generation) runCatching { shared.publish(list) } }
+    }
 
     /** The action [run] is running, so a lock or sign-out can cancel it. */
     private var current: kotlinx.coroutines.Job? = null
@@ -1182,7 +1230,11 @@ class Session(
             followCurrency()
             this.models = ModelsState.Loaded(models)
             demoMode = true
-            notesShell = null
+            notes = NotesStore(
+                OfflineNotes(MemoryNotesServer(com.alayshoo.nuo.ui.notes.DemoNotes.notes(java.time.LocalDateTime.now())), MemoryNotesFiles()),
+                scope,
+                ::describe,
+            )
             sync = LedgerSync.Synced
             calendar = CalendarStore(
                 MemoryCalendarBackend { today, now -> com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now) to com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today) },
@@ -1229,6 +1281,8 @@ class Session(
                 "invalid_calendar" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
                 "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
                 "calendar_not_found" -> "That isn't on the server any more."
+                "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+                "note_not_found" -> "That note isn't on the server any more."
                 "locked" -> "The server is locked."
                 // No error code: the server has no such route, so it's older than the app.
                 "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
@@ -1266,7 +1320,4 @@ class Session(
     /** A demo session has no server: goal changes apply to the ledger in memory. */
     private var demoMode = false
     val isDemo: Boolean get() = demoMode
-
-    /** The Notes tab's notes, a shell in memory for now: kept here so locking and unlocking doesn't reset them. */
-    var notesShell: List<com.alayshoo.nuo.ui.notes.Note>? = null
 }

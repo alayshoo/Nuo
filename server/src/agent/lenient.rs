@@ -149,8 +149,51 @@ pub fn opt_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
     }
 }
 
+/// A list of whole numbers; a single one, or a list written as text, is read too.
+pub fn ints<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    let v = match Value::deserialize(d)? {
+        Value::String(s) if s.trim().is_empty() => Value::Null,
+        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        v => v,
+    };
+    let list = match v {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list,
+        one => vec![one],
+    };
+    list.iter()
+        .map(|v| {
+            int_of(v).ok_or_else(|| {
+                serde::de::Error::custom(format!("expected a whole number, not {v}"))
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_of_numbers_is_read_however_it_is_written() {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            #[serde(default, deserialize_with = "super::ints")]
+            ids: Vec<i64>,
+        }
+        let read = |v| serde_json::from_value::<Args>(v).map(|a| a.ids);
+        assert!(read(json!({})).unwrap().is_empty());
+        assert!(read(json!({"ids": ""})).unwrap().is_empty());
+        for v in [
+            json!([12]),
+            json!(12),
+            json!("12"),
+            json!("[12]"),
+            json!(["12"]),
+        ] {
+            assert_eq!(read(json!({"ids": v})).unwrap(), [12]);
+        }
+        assert!(read(json!({"ids": ["Rent"]})).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

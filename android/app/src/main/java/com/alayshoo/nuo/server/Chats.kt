@@ -28,6 +28,10 @@ interface ChatBackend {
         throw ServerError(404, "task_not_found", null)
     /** What checks wrote in conversation [id] is read now. */
     suspend fun markRead(id: Long, through: Long?) {}
+    /** Another message waits for conversation [id]: Nuo stops after the step it is on. A server from before it has no such thing. */
+    suspend fun makeWay(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
+    /** The message [makeWay] was for was taken back: Nuo goes on, unless it has stopped already. */
+    suspend fun keepGoing(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -125,6 +129,31 @@ data class Pending(
     val transcribing: Boolean get() = audio != null && error == null
 }
 
+/**
+ * A message sent while it couldn't go yet (the chat still syncing, the
+ * server away, Nuo at work): it goes by itself, in turn, once it can.
+ */
+data class Queued(
+    val id: Long,
+    /** Where it goes; null for the main chat while its id isn't known ([toMain]), or for a new chat. */
+    val conversationId: Long?,
+    val toMain: Boolean,
+    val message: String,
+    val attachments: List<Attachment> = emptyList(),
+    val dictated: Boolean = false,
+    /** The recording, until its words are back; in memory only. */
+    val audio: ByteArray? = null,
+    /** The newest turn known in its conversation: its answer is one after it. */
+    val after: Long = -1,
+    /** Why the recording couldn't be written out: said when its turn comes, to be tried again there. */
+    val problem: String? = null,
+    val needsSetup: Boolean = false,
+    /** Nuo was asked to stop for it. */
+    val going: Boolean = false,
+    /** Times the connection dropped while its recording was being written out. */
+    val tries: Int = 0,
+)
+
 /** What Nuo has done so far on the message being answered, as the server streams it. */
 data class Live(
     val pendingId: Long,
@@ -133,12 +162,14 @@ data class Live(
     val compacting: Boolean = false,
     /** The message waits while a check Nuo scheduled runs in its conversation. */
     val checkRunning: Boolean = false,
+    /** The server's name for the turn, to ask it to make way; null when it can't be asked. */
+    val turn: Long? = null,
 ) {
     /** This, with [e] taken in. */
     fun with(e: TurnEvent): Live = when (e) {
         TurnEvent.Compacting -> copy(compacting = true)
         TurnEvent.CheckRunning -> copy(checkRunning = true)
-        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false)
+        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false, turn = e.turn)
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
         is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
@@ -322,8 +353,37 @@ class Chats(
     /** Nuo is answering a message, here or in another conversation, or the app is still finding out whether it did. */
     val answering: Boolean get() = pending?.let { it.error == null || it.lost } == true
 
-    /** The pending message if it belongs to what is on screen. */
-    val pendingHere: Pending? get() = pending?.takeIf { it.conversationId == openId && !(openId == null && opening) }
+    /**
+     * Messages that didn't go, for a chat that isn't on screen, or while
+     * another chat's go: each waits in its own chat to be tried again.
+     */
+    private var held: List<Pending> by mutableStateOf(emptyList())
+
+    private fun here(p: Pending) = p.conversationId == openId && !(openId == null && (opening || blankMain))
+
+    /** The pending message if it belongs to what is on screen, or the one that didn't go there. */
+    val pendingHere: Pending? get() = pending?.takeIf(::here) ?: held.firstOrNull(::here)
+
+    /** A message that didn't go in a chat that isn't on screen. */
+    val failedElsewhere: Pending? get() = held.firstOrNull { !here(it) }
+
+    /** Opens the chat of [failedElsewhere]. */
+    fun openFailed() {
+        val p = failedElsewhere ?: return
+        p.conversationId?.let(::open) ?: newChat()
+    }
+
+    /** [p] didn't go: it shows in its chat, and holds up only what waits for that one. */
+    private fun didntGo(p: Pending) {
+        live = null
+        if (p.lost || here(p)) {
+            pending = p
+        } else {
+            pending = null
+            held = held + p
+        }
+        pump()
+    }
 
     /** [live], if it belongs to the message being answered on screen. */
     val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
@@ -336,6 +396,203 @@ class Chats(
 
     /** Why a message can't go now, when the reason is somewhere else: Nuo is busy in another chat. */
     val busyElsewhere: Boolean get() = answering && pendingHere == null
+
+    /** Messages waiting to go, first in line first. Gone with everything else when the app locks. */
+    var queue: List<Queued> by mutableStateOf(emptyList())
+        private set
+
+    /** The blank screen is the main chat's, whose id isn't known yet; otherwise it is a new chat's. */
+    private var blankMain by mutableStateOf(false)
+
+    /** [queue], as far as it is for what is on screen. */
+    val queuedHere: List<Queued> get() = queue.filter { q ->
+        if (openId == null) q.conversationId == null && q.toMain == blankMain else target(q) == openId
+    }
+
+    /** The message Nuo was asked to stop answering, and the recording being written out. */
+    private var stopped: Long? = null
+
+    /** The waiting message Nuo was asked to stop for. */
+    private var stoppedFor: Long? = null
+
+    /** The server answered since a recording last failed to reach it: only then is it worth trying again. */
+    private var heard = true
+
+    /** Asking Nuo to stop, or not to, one at a time and in order. */
+    private var asking = kotlinx.coroutines.sync.Mutex()
+    private var writing: Long? = null
+
+    private fun target(q: Queued): Long? = if (q.toMain) mainId else q.conversationId
+
+    /** Puts a message at the end of the queue, for what is on screen. */
+    private fun enqueue(message: String, files: List<Attachment> = emptyList(), audio: ByteArray? = null) {
+        queue = queue + Queued(
+            ++nextPending, openId, toMain = openId == null && blankMain, message, files,
+            dictated = audio != null, audio = audio, after = exchanges.lastOrNull()?.turnId ?: -1,
+        )
+        pump()
+    }
+
+    /** Counts messages back in the box to be edited: the screen puts the cursor there. */
+    var returned by mutableIntStateOf(0)
+        private set
+
+    /** A recording taken back while it was being written out: its words go to the box. */
+    private var toBox: Long? = null
+
+    /** Why some of what was given back didn't fit in the box, until the next. */
+    var returnProblem: String? by mutableStateOf(null)
+        private set
+
+    private fun giveBack(text: String, files: List<Attachment> = emptyList()) {
+        val waiting = attachments
+        attachments = emptyList()
+        returnProblem = attach(files + waiting)
+        // Always added, even if the box says the same: it was a message of its own.
+        val back = Bubbles.plain(text)
+        if (back.isNotEmpty()) draft = if (draft.isBlank()) back else "$back\n\n$draft"
+        returned++
+    }
+
+    /**
+     * Takes a waiting message back into the box, to be edited or dropped. A
+     * recording comes back as its words; one the server hasn't been reached
+     * for has none yet, and is let go.
+     */
+    fun unqueue(id: Long) {
+        val q = queue.firstOrNull { it.id == id } ?: return
+        queue = queue - q
+        // Nuo needn't stop for it any more; the next in line, if there is one, asks again.
+        if (q.id == stoppedFor) {
+            stopped = null
+            stoppedFor = null
+            val turn = live?.turn
+            val to = target(q)
+            if (turn != null && to != null) launch { asking.withLock { backend.keepGoing(to, turn) } }
+        }
+        if (q.message.isNotEmpty() || q.attachments.isNotEmpty()) giveBack(q.message, q.attachments)
+        else if (writing == q.id) toBox = q.id
+        pump()
+    }
+
+    /**
+     * Moves the queue along: writes out the next recording, sends what waits
+     * for the first chat that can take it, all together, and if only Nuo's work in its chat is in the
+     * way, asks Nuo to stop for it after the step it is on. One that didn't
+     * go holds up its own chat's, not the others'.
+     */
+    private fun pump() {
+        writeOut()
+        val stuck = pending?.takeIf { it.error != null && !it.lost }
+        val failed = held + listOfNotNull(stuck)
+        val q = queue.firstOrNull { q ->
+            // The main chat's wait until it is known, without holding up the others.
+            !(q.toMain && mainId == null) && failed.none { it.conversationId == target(q) }
+        } ?: return
+        // Its words first: a recording that can't be written out mustn't stop Nuo.
+        if (q.audio != null && q.problem == null) return
+        val to = target(q)
+        val p = pending
+        if (p != null && p !== stuck) {
+            val turn = live?.takeIf { it.pendingId == p.id }?.turn
+            if (q.problem == null && p.error == null && to != null && p.conversationId == to && turn != null) stopFor(q, p, to, turn)
+            return
+        }
+        if (!canSend) return
+        // One just spoken is about to have its words: they go together.
+        if (q.problem == null && heard && queue.any { it.audio != null && it.problem == null && it.tries == 0 && sameChat(it, q) }) return
+        if (stuck != null) {
+            pending = null
+            held = held + stuck
+        }
+        val together = if (q.problem != null) listOf(q) else together(q)
+        queue = queue - together.toSet()
+        val after = maxOf(together.maxOf { it.after }, if (to == openId) exchanges.lastOrNull()?.turnId ?: -1 else -1)
+        if (q.problem != null) {
+            didntGo(Pending(q.id, to, "", after = after, known = knownIds(to), dictated = true, audio = q.audio, error = q.problem, needsSetup = q.needsSetup))
+        } else {
+            sendTo(
+                to, Bubbles.join(together.filter { it.message.isNotEmpty() }.flatMap { Bubbles.split(it.message, it.dictated) }), together.flatMap { it.attachments }.distinct(), after,
+                dictated = together.any { it.dictated }, id = q.id,
+            )
+        }
+    }
+
+    private fun sameChat(a: Queued, b: Queued) = target(a) == target(b) && (target(a) != null || a.toMain == b.toMain)
+
+    /**
+     * [first] and what waits behind it for the same chat, to go as one
+     * message (see [Bubbles]): as many as one may carry, up to a recording without its words.
+     */
+    private fun together(first: Queued): List<Queued> {
+        var chars = 0
+        var files = emptyList<Attachment>()
+        return queue.filter { sameChat(it, first) }.takeWhile { q ->
+            chars += q.message.length + Bubbles.Extra
+            files = (files + q.attachments).distinct()
+            q.audio == null && (q === first || chars <= MaxMessageChars && files.size <= MaxAttachments && files.sumOf { it.size } <= MaxAttachmentTotal)
+        }
+    }
+
+    /**
+     * Asks Nuo to stop answering [p] for [q], and again every few seconds
+     * while [q] waits: the server forgets it soon, so a phone that is gone
+     * doesn't leave Nuo's work half done.
+     */
+    private fun stopFor(q: Queued, p: Pending, to: Long, turn: Long) {
+        if (stopped == p.id) return
+        stopped = p.id
+        stoppedFor = q.id
+        fun going(yes: Boolean) { queue = queue.map { if (it.id == q.id) it.copy(going = yes) else it } }
+        going(true)
+        launch {
+            while (true) {
+                asking.withLock {
+                    if (pending?.let { it.id == p.id && it.error == null } != true || queue.none { it.id == q.id }) return@launch
+                    try {
+                        backend.makeWay(to, turn)
+                        going(true)
+                    } catch (e: ServerError) {
+                        going(false)
+                    } catch (e: Unreachable) {
+                        going(false)
+                    }
+                }
+                delay(AskAgainMs)
+            }
+        }
+    }
+
+    /** Writes out the first recording waiting, one at a time, once the server can be reached. */
+    private fun writeOut() {
+        if (writing != null || unsynced || opening || !heard) return
+        val q = queue.firstOrNull { it.audio != null && it.problem == null } ?: return
+        writing = q.id
+        fun written(change: (Queued) -> Queued) {
+            writing = null
+            if (toBox == q.id) {
+                toBox = null
+                change(q).message.takeIf { it.isNotEmpty() }?.let { giveBack(it) }
+            }
+            queue = queue.map { if (it.id == q.id) change(it) else it }
+            pump()
+        }
+        launch({ e ->
+            // The connection only: it stays in line, and is tried again once the server answers. Not for ever, as each try may be paid for.
+            if (e is Unreachable && q.tries + 1 < WriteOutTries) {
+                writing = null
+                heard = false
+                if (toBox == q.id) toBox = null
+                queue = queue.map { if (it.id == q.id) it.copy(tries = it.tries + 1) else it }
+                // What was written before it needn't wait for another try.
+                pump()
+            }
+            else written { it.copy(problem = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable") }
+        }) {
+            val text = backend.transcribe(q.audio!!, "audio/wav").trim()
+            written { if (text.isEmpty()) it.copy(problem = NoWords) else it.copy(message = text, audio = null) }
+        }
+    }
 
     private var job = SupervisorJob(parent.coroutineContext[Job])
     private var scope = CoroutineScope(parent.coroutineContext + job)
@@ -371,6 +628,9 @@ class Chats(
         }
         // The server answers again: what couldn't be fetched can be now.
         if (sync == LedgerSync.Failed) resync()
+        heard = true
+        if (openError != null && queue.isNotEmpty()) retryOpen()
+        pump()
         keepLatest()
         if (written != null && visible && !opening && pending == null) {
             quietly {
@@ -431,6 +691,7 @@ class Chats(
     fun openMain() {
         mainId?.let { open(it); return }
         clear(null)
+        blankMain = true
         opening = true
         sync = LedgerSync.Syncing
         openJob = launch(::fetchFailed) {
@@ -440,7 +701,10 @@ class Chats(
                 // One kept from when the server had it goes too.
                 openId?.let { keeper?.forget(it) }
                 mainId = null
+                // What was meant for the main chat goes to the new one instead.
+                queue = queue.map { if (it.toMain) it.copy(toMain = false) else it }
                 clear(null)
+                pump()
                 return@launch
             }
             mainId = c.id
@@ -456,6 +720,7 @@ class Chats(
         openJob?.cancel()
         dropFailed()
         openId = id
+        blankMain = false
         this.title = title
         openTaskId = taskId
         exchanges = emptyList()
@@ -519,6 +784,7 @@ class Chats(
             // In the row it already has, so the screen doesn't lose it.
             answered(c, p)?.let { landed = landed + (it.turnId to p.id); pending = null; live = null }
         }
+        pump()
     }
 
     /** Puts [c] on screen. An answer that landed while it was on its way may be newer than what it has. */
@@ -540,7 +806,17 @@ class Chats(
     /** The conversation on screen couldn't be fetched: what the phone kept stays, with a warning; without it, the screen says why. */
     private fun fetchFailed(e: Exception) {
         val gone = e is ServerError && e.code == "conversation_not_found"
-        if (gone) openId?.let { keeper?.forget(it) }
+        if (gone) openId?.let { id ->
+            keeper?.forget(id)
+            // Nothing can go there any more, and its screen shows no messages: they go back to the box.
+            val failed = (held + listOfNotNull(pending?.takeIf { it.error != null && !it.lost })).filter { it.conversationId == id }
+            val waiting = queue.filter { target(it) == id }
+            held = held - failed.toSet()
+            if (pending in failed) pending = null
+            queue = queue - waiting.toSet()
+            waiting.asReversed().forEach { giveBack(it.message, it.attachments) }
+            failed.asReversed().forEach { giveBack(it.message, it.attachments) }
+        }
         sync = LedgerSync.Failed
         syncProblem = describe(e)
         if (opening || gone) {
@@ -575,14 +851,21 @@ class Chats(
     }
 
     /** A fresh conversation: an empty screen until the first message. Nothing exists on the server until then. */
-    fun newChat() = clear(null)
+    fun newChat() { clear(null); pump() }
 
-    /** Sends [text] to the conversation on screen. False if it can't go now. */
+    /**
+     * Sends [text] to the conversation on screen, or queues it until it can
+     * go. False if there is nothing to send, or its files are still being read.
+     */
     fun send(text: String): Boolean {
         val message = text.trim()
         val files = attachments
-        if ((message.isEmpty() && files.isEmpty()) || !canSend || readingFiles > 0) return false
+        if ((message.isEmpty() && files.isEmpty()) || readingFiles > 0) return false
         attachments = emptyList()
+        if (!canSend || queue.isNotEmpty() || pendingHere != null) {
+            enqueue(message, files)
+            return true
+        }
         sendTo(openId, message, files, after = exchanges.lastOrNull()?.turnId ?: -1)
         return true
     }
@@ -594,7 +877,15 @@ class Chats(
      */
     fun sendChoice(text: String): Boolean {
         val message = text.trim()
-        if (message.isEmpty() || !canSend) return false
+        if (message.isEmpty() || !canSend || queuedHere.isNotEmpty()) return false
+        // A recording that wasn't written out is dealt with first; a typed one goes back to the box.
+        if (pendingHere?.audio != null) return false
+        discard()
+        // Behind another chat's, which may be going or stuck.
+        if (!canSend || queue.isNotEmpty()) {
+            enqueue(message)
+            return true
+        }
         sendTo(openId, message, emptyList(), after = exchanges.lastOrNull()?.turnId ?: -1)
         return true
     }
@@ -602,10 +893,14 @@ class Chats(
     /**
      * Sends a spoken message to the conversation on screen: [audio] (a WAV
      * recording) is written out first, then goes as a message of its own,
-     * marked as dictated. False if it can't go now.
+     * marked as dictated. Queued until it can go; false if nothing was recorded.
      */
     fun sendVoice(audio: ByteArray): Boolean {
-        if (audio.isEmpty() || !canSend) return false
+        if (audio.isEmpty()) return false
+        if (!canSend || queue.isNotEmpty() || pendingHere != null) {
+            enqueue("", audio = audio)
+            return true
+        }
         transcribeThen(
             Pending(++nextPending, openId, "", after = exchanges.lastOrNull()?.turnId ?: -1, known = knownIds(openId), dictated = true, audio = audio),
         )
@@ -622,13 +917,13 @@ class Chats(
         live = null
         launch({ e ->
             if (pending?.id == p.id) {
-                pending = p.copy(error = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable")
+                didntGo(p.copy(error = describeVoice(e), needsSetup = e is ServerError && e.code == "transcription_unavailable"))
             }
         }) {
             val text = backend.transcribe(audio, "audio/wav").trim()
             if (pending?.id != p.id) return@launch
             if (text.isEmpty()) {
-                pending = p.copy(error = "Nuo didn't catch any words in that recording.")
+                didntGo(p.copy(error = NoWords))
                 return@launch
             }
             // The words replace the recording, which is let go here.
@@ -648,11 +943,13 @@ class Chats(
         val p = Pending(id, to, message, files, after = after, known = known, dictated = dictated)
         pending = p
         live = Live(p.id)
+        stopped = null
+        stoppedFor = null
         val here = scope
         launch({ e -> failed(p, e) }) {
             val reply = backend.chatStream(to, message, files, dictated) { e ->
                 // Heard on the network's thread; taken in on this scope's, in order. Gone once the app locks.
-                here.launch { live?.takeIf { it.pendingId == p.id }?.let { live = it.with(e) } }
+                here.launch { live?.takeIf { it.pendingId == p.id }?.let { live = it.with(e) }; pump() }
             }
             if (pending?.id == p.id) {
                 pending = null
@@ -668,13 +965,20 @@ class Chats(
      * would be answered, and paid for, twice.
      */
     fun retry() {
-        val p = pending?.takeIf { it.error != null && it.conversationId == openId } ?: return
+        val p = pendingHere?.takeIf { it.error != null } ?: return
         if (p.lost) {
             launch { runCatching { found(p) } }
             return
         }
         // Like any message, it waits for the conversation to be as the server has it.
         if (unsynced) return
+        if (p in held) {
+            // Another chat's may be going: it is next.
+            held = held - p
+            queue = listOf(Queued(p.id, p.conversationId, false, p.message, p.attachments, p.dictated, p.audio, p.after)) + queue
+            pump()
+            return
+        }
         pending = null
         val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.
@@ -684,9 +988,10 @@ class Chats(
 
     /** Drops the failed message, putting its text back where it can be edited. Not while it may still be answered. */
     fun discard() {
-        val p = pending?.takeIf { it.error != null && !it.lost } ?: return
-        pending = null
+        val p = pendingHere?.takeIf { it.error != null && !it.lost } ?: return
+        if (p in held) held = held - p else pending = null
         keep(p.message, p.attachments)
+        pump()
     }
 
     fun rename(id: Long, newTitle: String) {
@@ -710,7 +1015,10 @@ class Chats(
             keeper?.forget(id)
             // Whatever was waiting on it went with it.
             if (pending?.conversationId == id) pending = null
+            queue = queue.filter { target(it) != id }
+            held = held.filter { it.conversationId != id }
             if (openId == id) openMain()
+            pump()
             (list as? ChatListState.Loaded)?.let { l -> list = ChatListState.Loaded(l.chats.filter { it.id != id }) }
             fetchList()
         }
@@ -1001,6 +1309,8 @@ class Chats(
         if (gen != generation) return p
         val was = exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } }?.status
         keepProposal(p)
+        // Its newer version isn't here yet: the conversation has it.
+        if (p.status == Proposal.Status.Replaced) resync()
         if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) changed(p)
         return p
     }
@@ -1011,12 +1321,19 @@ class Chats(
         if (keeper != null) launch { backend.conversation(p.conversationId) }
     }
 
+    /** Proposals the server said a newer version replaced, which may not be here yet. */
+    private val corrected = mutableSetOf<Long>()
+
+    /** Proposal [id] left the chat because Nuo corrected it. */
+    fun wasCorrected(id: Long): Boolean = id in corrected || exchanges.any { e -> e.proposals.any { id in it.replaces } }
+
     /** Puts [p] in the exchange it came from, in place of what was there. */
     private fun keepProposal(p: Proposal) {
         if (p.conversationId != openId) return
-        exchanges = exchanges.map { e ->
+        if (p.status == Proposal.Status.Replaced) corrected += p.id
+        exchanges = withoutReplaced(exchanges.map { e ->
             if (e.proposals.none { it.id == p.id }) e else e.copy(proposals = e.proposals.map { if (it.id == p.id) p else it })
-        }
+        })
     }
 
     /**
@@ -1062,6 +1379,15 @@ class Chats(
         opening = false
         openError = null
         pending = null
+        queue = emptyList()
+        blankMain = false
+        stopped = null
+        stoppedFor = null
+        heard = true
+        asking = kotlinx.coroutines.sync.Mutex()
+        writing = null
+        toBox = null
+        held = emptyList()
         live = null
         landed = emptyMap()
         draft = ""
@@ -1089,11 +1415,12 @@ class Chats(
             else -> true
         }
         live = null
-        pending = p.copy(
+        queue = queue.map { it.copy(going = false) }
+        didntGo(p.copy(
             error = if (lost) Lost else describe(e),
             needsSetup = e is ServerError && e.code == "agent_unavailable",
             lost = lost,
-        )
+        ))
         // The server goes on with a turn whose phone went away, and stores it: watch for it.
         if (lost) launch { watch(pending!!) }
     }
@@ -1106,7 +1433,7 @@ class Chats(
             if (runCatching { found(p) }.getOrDefault(false)) return
         }
         // Longer than any turn runs: it isn't coming. Now it can be sent again.
-        if (pending?.id == p.id) pending = p.copy(lost = false, error = "Nuo didn't get to answer this one. Try again, or edit it.")
+        if (pending?.id == p.id) didntGo(p.copy(lost = false, error = "Nuo didn't get to answer this one. Try again, or edit it."))
     }
 
     /** Whether the server stored an answer to [p]; if so, shows it and clears the pending message. */
@@ -1131,6 +1458,7 @@ class Chats(
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
         }
+        settled(p.conversationId, id, answer.turnId)
         fetchList()
         return true
     }
@@ -1189,10 +1517,11 @@ class Chats(
         // A new chat's answer doesn't land on the main chat while it is still loading.
         if (openId == to && !(to == null && opening) && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
-            exchanges = exchanges + reply.exchange
+            exchanges = withoutReplaced(exchanges + reply.exchange)
             if (sync == LedgerSync.Synced) asOf = System.currentTimeMillis()
         }
         if (reply.compacting) summarizing(reply.conversationId)
+        settled(to, reply.conversationId, reply.exchange.turnId)
         // The reply doesn't say which model answered; the stored turn does.
         if (reply.exchange.model == null) {
             launch {
@@ -1209,11 +1538,25 @@ class Chats(
         }
     }
 
-    /** A failed message left behind by moving on: its text goes back to the box rather than away. */
+    /** A message to [to] was answered by [turn], in conversation [id]: what waits for the same one follows it there. */
+    private fun settled(to: Long?, id: Long, turn: Long) {
+        queue = queue.map { it.copy(going = false) }.map { q ->
+            when {
+                to == null && q.conversationId == null && !q.toMain -> q.copy(conversationId = id, after = turn)
+                target(q) == id -> q.copy(after = maxOf(q.after, turn))
+                else -> q
+            }
+        }
+        pump()
+    }
+
+    /** A failed message left behind by moving on: its text goes back to the box rather than away. A recording, or one others wait behind, waits in its chat. */
     private fun dropFailed() {
         val p = pending?.takeIf { it.error != null && !it.lost } ?: return
         pending = null
-        keep(p.message, p.attachments)
+        // What waits behind it needs it to go first.
+        if (p.audio != null || queue.any { it.conversationId == p.conversationId && !it.toMain || p.conversationId != null && target(it) == p.conversationId }) held = held + p
+        else keep(p.message, p.attachments)
     }
 
     private fun keep(text: String, sent: List<Attachment> = emptyList()) {
@@ -1222,10 +1565,19 @@ class Chats(
             attachments = emptyList()
             attach(sent + waiting)
         }
-        draft = if (draft.isBlank()) text else if (draft.contains(text)) draft else "$text\n\n$draft"
+        val back = Bubbles.plain(text)
+        draft = if (draft.isBlank()) back else if (draft.contains(back)) draft else "$back\n\n$draft"
     }
 
     companion object {
+        /** Well within what the server takes a request to make way for. */
+        private const val AskAgainMs = 5_000L
+
+        private const val WriteOutTries = 3
+
+        /** The longest message the server takes. */
+        private const val MaxMessageChars = 100_000
+
         /** Files one message may carry. */
         const val MaxAttachments = 10
 
@@ -1244,11 +1596,23 @@ class Chats(
         /** Fetched exchanges, then any held here that are newer: an answer that landed after the fetch left. */
         internal fun merge(fetched: List<Exchange>, local: List<Exchange>): List<Exchange> {
             val newest = fetched.maxOfOrNull { it.turnId } ?: Long.MIN_VALUE
-            return fetched + local.filter { it.turnId > newest }
+            return withoutReplaced(fetched + local.filter { it.turnId > newest })
+        }
+
+        /** [exchanges] without the proposals a newer version took the place of: only that one is there to decide on. */
+        internal fun withoutReplaced(exchanges: List<Exchange>): List<Exchange> {
+            val gone = exchanges.flatMap { e -> e.proposals.flatMap { it.replaces } }.toSet()
+            fun out(p: Proposal) = p.id in gone || p.status == Proposal.Status.Replaced
+            return exchanges.map { e -> if (e.proposals.none(::out)) e else e.copy(proposals = e.proposals.filterNot(::out)) }
         }
 
         /** A change sent to the server whose answer never came back. */
         class Uncertain(cause: Throwable) : Exception(cause)
+
+        /** The proposal under review gave way to a newer version. */
+        const val Corrected = "Nuo has corrected this proposal. Review the new version."
+
+        const val NoWords = "Nuo didn't catch any words in that recording."
 
         const val Lost = "Lost touch with the server while Nuo was answering. It may still finish: this chat will update when it does."
 
@@ -1278,6 +1642,7 @@ class Chats(
             e is ServerError && e.code in setOf("invalid_memory", "invalid_skill", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
+            e is ServerError && e.code == "proposal_decided" && e.detail == "replaced" -> Corrected
             e is ServerError && e.code == "proposal_decided" -> "This was already decided."
             e is ServerError && e.code == "record_not_found" -> "These changes aren't on the server any more."
             e is Uncertain -> "Lost touch with the server, so this may or may not have gone through. Check again in a moment."

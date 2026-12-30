@@ -44,6 +44,8 @@ fun LinkPageFor(
     active: Boolean = true,
     /** The month on the wheel, for the calendar to fetch what's in it. */
     onMonth: (YearMonth) -> Unit = {},
+    /** The id a new note is kept under until the server gives it one. */
+    newNoteId: () -> Long = { -System.nanoTime() },
 ) {
     fun change(id: Long, f: (Note) -> Note) = onNotes(notes.map { if (it.id == id) f(it) else it })
     when (from) {
@@ -101,8 +103,8 @@ fun LinkPageFor(
                 newLabel = { "New note" },
                 onNew = new@{
                     if (!active) return@new
-                    val id = (notes.maxOfOrNull { it.id } ?: 0) + 1
-                    onNotes(notes + Note(id, title = e.title, events = listOf(e.id), edited = now))
+                    val id = newNoteId()
+                    onNotes(notes + Note(id, title = com.alayshoo.nuo.ui.notes.oneLine(e.title), events = listOf(e.id), edited = now))
                     onOpenNote(id)
                 },
                 list = { _, query ->

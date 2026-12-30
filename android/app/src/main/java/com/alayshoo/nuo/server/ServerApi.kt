@@ -421,6 +421,16 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/conversations/$id/read" + (through?.let { "?through=$it" } ?: ""))
     }
 
+    /** Another message waits for conversation [id]: Nuo stops after the step it is on, keeping what it did. */
+    suspend fun makeWay(id: Long, turn: Long) {
+        request("POST", "/v1/conversations/$id/make_way?turn=$turn")
+    }
+
+    /** That message was taken back: Nuo goes on. */
+    suspend fun keepGoing(id: Long, turn: Long) {
+        request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
+    }
+
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
     suspend fun mainConversation(): Conversation? = mainConversationJson()?.let(ChatJson::conversation)
 
@@ -642,6 +652,20 @@ class ServerApi(address: String, var token: String? = null) {
     }
 
     private fun keyed(key: String?) = key?.let { "?key=$it" }.orEmpty()
+
+    /** Every note, the bin's too, as the server writes them. */
+    suspend fun notes(): List<JsonObject> = (request("GET", "/v1/notes").jsonObject["notes"] as JsonArray).map { it.jsonObject }
+
+    /** Sent again with the same [key], it isn't made twice. */
+    suspend fun createNote(body: JsonObject, key: String? = null): Long = request("POST", "/v1/notes" + keyed(key), body).jsonObject.long("id")
+
+    suspend fun changeNote(id: Long, patch: JsonObject) {
+        request("PATCH", "/v1/notes/$id", patch).jsonObject.long("id")
+    }
+
+    suspend fun deleteNote(id: Long) {
+        done(request("DELETE", "/v1/notes/$id"))
+    }
 
     /** A deletion answers with nothing: a page of something is from somewhere else, and nothing was deleted. */
     private fun done(answer: JsonElement) {

@@ -52,6 +52,13 @@ pub const DOMAIN_MIGRATION: &str =
 /// Applied by the chat vault: whether a proposal was applied without the user's approval.
 pub const AUTO_MIGRATION: &str = "ALTER TABLE proposals ADD COLUMN auto INTEGER NOT NULL DEFAULT 0";
 
+/// Applied by the chat vault: the newer proposal that took a waiting one's
+/// place. Its `status` is stored as `rejected`: that column's CHECK is from
+/// before proposals could be replaced.
+pub const REPLACED_MIGRATION: &str = "
+ALTER TABLE proposals ADD COLUMN replaced_by INTEGER;
+CREATE INDEX proposals_replaced ON proposals(replaced_by) WHERE replaced_by IS NOT NULL";
+
 /// What approving a proposal applies, and to which vault.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Batch {
@@ -79,21 +86,36 @@ impl Batch {
 /// A proposal made during a turn, stored with it.
 #[derive(Debug, Clone)]
 pub struct Proposed {
+    /// Its own already, so the model can name it (see [`reserve_id`]).
+    pub id: i64,
     pub call_id: String,
     pub summary: String,
     pub changes: Batch,
     pub view: Value,
+    /// Waiting proposals of earlier turns whose place it takes, by id.
+    pub replaces: Vec<i64>,
 }
 
 /// Whether a turn's calendar proposal is applied without asking: it is the
-/// turn's only one and changes a single event. With more than one event
+/// turn's only one and changes a single event or note. With more than one event
 /// changed in the turn, all of them wait for the user. Counted as the card
 /// shows them: a series deleted with its moved occurrences is more than one.
+/// One that corrects a proposal the user is reviewing waits as that did.
 pub fn applies_itself(proposed: &[Proposed]) -> bool {
+    changes_one_event(proposed)
+        && !proposed
+            .iter()
+            .any(|p| p.changes.domain() == "calendar" && !p.replaces.is_empty())
+}
+
+/// Whether a turn has one calendar proposal, for a single event or note.
+pub fn changes_one_event(proposed: &[Proposed]) -> bool {
     let mut events = proposed.iter().filter_map(|p| match &p.changes {
         Batch::Calendar(c) => Some(
-            c.len()
-                .max(p.view["changes"].as_array().map_or(0, Vec::len)),
+            // What's made alongside another, as a note with its event, is part of it.
+            c.len().max(p.view["changes"].as_array().map_or(0, |rows| {
+                rows.iter().filter(|r| r["linked"] != true).count()
+            })),
         ),
         Batch::Finance(_) => None,
     });
@@ -110,7 +132,8 @@ pub struct Proposal {
     pub call_id: String,
     pub summary: String,
     /// `pending`, `applying` (approved, being applied), `applied`,
-    /// `rejected`, `failed` or `reverted` (applied, then undone).
+    /// `rejected`, `failed`, `reverted` (applied, then undone) or `replaced`
+    /// (by a newer proposal, before it was decided; not shown in the chat).
     pub status: String,
     /// Applied without the user's approval (see [`applies_itself`]).
     pub auto: bool,
@@ -118,13 +141,44 @@ pub struct Proposal {
     pub record_id: Option<i64>,
     pub created_at: i64,
     pub decided_at: Option<i64>,
+    /// The proposals whose place it took, by id.
+    pub replaces: Vec<i64>,
     /// What the card shows: counts, totals, each change before and after.
     pub view: Value,
 }
 
 pub const MAX_NOTE_CHARS: usize = 2000;
 
-/// Store a turn's proposals, inside the turn's transaction.
+/// Why a correction isn't left waiting: approving it too would apply both.
+const APPROVED_FIRST: &str =
+    "The version it corrects was approved first, while this one was being made.";
+
+/// An id no proposal has or will be given, for one made before its turn is stored.
+pub fn reserve_id(conn: &Connection) -> rusqlite::Result<i64> {
+    let tx = conn.unchecked_transaction()?;
+    // Where AUTOINCREMENT keeps the last id given; no row until the first.
+    let raised = tx.execute(
+        "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'proposals'",
+        [],
+    )?;
+    if raised == 0 {
+        tx.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES ('proposals', 1)",
+            [],
+        )?;
+    }
+    let id = tx.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'proposals'",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// Store a turn's proposals, inside the turn's transaction. Those they
+/// replace stop waiting; if the user approved one of them meanwhile, the new
+/// one is stored as failed instead.
 pub fn insert(
     conn: &Connection,
     conversation_id: i64,
@@ -134,9 +188,20 @@ pub fn insert(
 ) -> rusqlite::Result<Vec<Proposal>> {
     let mut out = Vec::with_capacity(proposed.len());
     for p in proposed {
+        let mut approved = false;
+        for id in &p.replaces {
+            approved |= get(conn, *id)?
+                .is_some_and(|old| matches!(old.status.as_str(), "applying" | "applied"));
+        }
+        let (status, note) = if approved {
+            ("failed", Some(APPROVED_FIRST))
+        } else {
+            ("pending", None)
+        };
+        let decided_at = approved.then_some(now);
         conn.execute(
-            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at, domain)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at, domain, note, decided_at, id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, ?7, ?8, ?10, ?11, ?12)",
             params![
                 conversation_id,
                 turn_id,
@@ -145,22 +210,40 @@ pub fn insert(
                 p.changes.to_json(),
                 p.view.to_string(),
                 now,
-                p.changes.domain()
+                p.changes.domain(),
+                status,
+                note,
+                decided_at,
+                p.id
             ],
         )?;
+        let id = p.id;
+        let mut replaces = Vec::new();
+        for old in p.replaces.iter().filter(|_| !approved) {
+            // Only if it still waits: one rejected meanwhile stays so.
+            let replaced = conn.execute(
+                "UPDATE proposals SET status = 'rejected', replaced_by = ?2, decided_at = ?3
+                 WHERE id = ?1 AND conversation_id = ?4 AND status = 'pending'",
+                params![old, id, now, conversation_id],
+            )?;
+            if replaced == 1 {
+                replaces.push(*old);
+            }
+        }
         out.push(Proposal {
-            id: conn.last_insert_rowid(),
+            id,
             domain: p.changes.domain().into(),
             conversation_id,
             turn_id,
             call_id: p.call_id.clone(),
             summary: p.summary.clone(),
-            status: "pending".into(),
+            status: status.into(),
             auto: false,
-            note: None,
+            note: note.map(Into::into),
             record_id: None,
             created_at: now,
-            decided_at: None,
+            decided_at,
+            replaces,
             view: p.view.clone(),
         });
     }
@@ -169,10 +252,14 @@ pub fn insert(
 
 const SELECT: &str =
     "SELECT id, conversation_id, turn_id, call_id, summary, status, note, record_id,
-                             created_at, decided_at, view, domain, auto FROM proposals";
+                             created_at, decided_at, view, domain, auto, replaced_by,
+                             (SELECT json_group_array(id) FROM proposals old
+                              WHERE old.replaced_by = proposals.id) FROM proposals";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
     let view: String = r.get(10)?;
+    let replaced_by: Option<i64> = r.get(13)?;
+    let replaces: String = r.get(14)?;
     Ok(Proposal {
         id: r.get(0)?,
         domain: r.get(11)?,
@@ -180,12 +267,16 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         turn_id: r.get(2)?,
         call_id: r.get(3)?,
         summary: r.get(4)?,
-        status: r.get(5)?,
+        status: match replaced_by {
+            Some(_) => "replaced".into(),
+            None => r.get(5)?,
+        },
         auto: r.get(12)?,
         note: r.get(6)?,
         record_id: r.get(7)?,
         created_at: r.get(8)?,
         decided_at: r.get(9)?,
+        replaces: serde_json::from_str(&replaces).unwrap_or_default(),
         view: serde_json::from_str(&view).unwrap_or(Value::Null),
     })
 }
@@ -304,8 +395,9 @@ pub fn meaning(status: &str, auto: bool) -> &'static str {
         "reverted" => "The user approved it, then undid it: none of it is in the data any more.",
         "rejected" => "The user rejected it: nothing was applied. Their note, if any, says why.",
         "failed" => {
-            "Approved, but it could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense."
+            "It could not be applied (the data changed since): nothing was applied. Propose it again if it still makes sense."
         }
+        "replaced" => "You replaced it with a newer proposal: nothing of it was applied.",
         _ => "",
     }
 }
@@ -335,7 +427,7 @@ mod tests {
     #[test]
     fn every_status_has_its_own_meaning_for_the_model() {
         for status in [
-            "pending", "applying", "applied", "rejected", "failed", "reverted",
+            "pending", "applying", "applied", "rejected", "failed", "reverted", "replaced",
         ] {
             let p = Proposal {
                 id: 1,
@@ -350,6 +442,7 @@ mod tests {
                 record_id: None,
                 created_at: 0,
                 decided_at: None,
+                replaces: vec![],
                 view: Value::Null,
             };
             let v: Value = serde_json::from_str(&status_for_model(&p)).unwrap();
@@ -366,10 +459,12 @@ mod tests {
     fn only_a_turns_single_calendar_change_applies_itself() {
         use crate::calendar::changes::Change as Cal;
         let calendar = |n: i64| Proposed {
+            id: n,
             call_id: "c".into(),
             summary: "s".into(),
             changes: Batch::Calendar((1..=n).map(|id| Cal::Delete { id, seen: None }).collect()),
             view: Value::Null,
+            replaces: vec![],
         };
         let finance = Proposed {
             changes: Batch::Finance(vec![]),
@@ -387,5 +482,11 @@ mod tests {
         };
         assert!(!applies_itself(&[sweeping]));
         assert!(!applies_itself(&[]));
+        // A correction of one the user is reviewing waits too.
+        let correction = Proposed {
+            replaces: vec![3],
+            ..calendar(1)
+        };
+        assert!(!applies_itself(&[correction]));
     }
 }

@@ -243,6 +243,15 @@ fun CalendarTab(
         if (request.add && draft == null) { editing = null; fill = request.event; draft = request.event?.start ?: today.atTime(now.hour, 0).plusHours(1) }
         onRequestShown()
     }
+    // Back to the tab, or to the app after Android closed it, the views are where they were left; on another day than
+    // that, they're on today instead, unless a form is open: they stay by its event, so it's there to be saved.
+    var leftToday by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
+    remember {
+        if (leftToday != today.toEpochDay() && draft == null) { opened = null; anchor = today.toEpochDay(); focus = anchor; openings++ }
+        true
+    }
+    // Only as the views move: left on yesterday's today past midnight, they're on the new one next time.
+    androidx.compose.runtime.LaunchedEffect(focus) { leftToday = today.toEpochDay() }
     // An event asked for from a note: the views go to its day and it opens there.
     androidx.compose.runtime.LaunchedEffect(openEvent) {
         val e = openEvent ?: return@LaunchedEffect
@@ -286,6 +295,8 @@ fun CalendarTab(
                 (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.97f)) togetherWith fadeOut(motion.fastEffectsSpec())
             },
             label = "view",
+            // The view's name, as an enum in a Triple hashes differently each time the app starts: what a view saved wouldn't be found.
+            contentKey = { (v, a, n) -> "${v.name} $a $n" },
         ) { (v, a, _) ->
             val at = LocalDate.ofEpochDay(a)
             when (v) {

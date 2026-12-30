@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.ui.shell
 
+import com.alayshoo.nuo.ui.notes.changedSince
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -172,8 +173,14 @@ fun NuoShell(
     /** The conversation a tapped notification came from, until it's open. */
     openConversation: Long? = null,
     onConversationShown: () -> Unit = {},
+    /** What a tap on the notes widget asked for (see NoteRequest), until it's open. */
+    openNote: Long? = null,
+    onNoteShown: () -> Unit = {},
+    /** The Dictate shortcut was used: the main chat opens, listening. */
+    dictate: Boolean = false,
+    onDictateShown: () -> Unit = {},
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown) }
 }
 
 @Composable
@@ -193,6 +200,10 @@ private fun Shell(
     onRequestShown: () -> Unit,
     openConversation: Long?,
     onConversationShown: () -> Unit,
+    openNote: Long?,
+    onNoteShown: () -> Unit,
+    dictate: Boolean,
+    onDictateShown: () -> Unit,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -212,12 +223,11 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
-    // Notes: a shell on demo notes for now, kept while the app is open.
-    // Their links are to the demo calendar's events: against a real calendar they'd land on whatever has those ids.
-    var notes by remember {
-        mutableStateOf(session.notesShell ?: com.alayshoo.nuo.ui.notes.DemoNotes.notes(calendarNow).let { all -> if (session.isDemo) all else all.map { it.copy(events = emptyList()) } })
-    }
-    androidx.compose.runtime.SideEffect { session.notesShell = notes }
+    // The day the calendar's views are on.
+    var calendarDay by remember { mutableStateOf(today) }
+    // Notes: kept on the phone and synced with the server, as the calendar is.
+    val notesStore = session.notes
+    val notes = notesStore.notes
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
@@ -253,16 +263,13 @@ private fun Shell(
     val notesShown = remember(notes, shownEvents) { notes.map(::linkedShown) }
     fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
         val kept = linkedKept(n)
-        notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) kept else it } else notes + kept
-    }
-    // A new event's stand-in id, which a note may already be linked to, becomes the one the server gave it.
-    fun renameLinks(stand: Long, real: Long) {
-        notes = notes.map { n -> n.copy(events = n.events.map { if (it == stand) real else it }) }
+        notesStore.save(kept)
     }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
     val asked = request.takeIf { ready }
     androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
+    androidx.compose.runtime.LaunchedEffect(notesStore, ready) { if (ready) notesStore.open() }
     // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
     var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
@@ -353,12 +360,12 @@ private fun Shell(
     val saved = rememberSaveableStateHolder()
     // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
     var openCount by rememberSaveable { mutableIntStateOf(0) }
-    val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
+    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
+    val menu = remember { Animatable(if (menuOpen) 1f else 0f) }
     // Nuo's own side, on the right: the menu's mirror.
     var sideOpen by rememberSaveable { mutableStateOf(false) }
     // Open after a rotation if it was open before.
     val side = remember { Animatable(if (sideOpen) 1f else 0f) }
-    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     // Closing lands softly, without the spring's bounce, on the same curve as the pages,
@@ -399,6 +406,23 @@ private fun Shell(
         onConversationShown()
     }
 
+    // From the notes widget: the Notes tab, on the note tapped or a new one.
+    val tappedNote = openNote.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(tappedNote) {
+        if (tappedNote == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        linking = null
+        notesView = com.alayshoo.nuo.ui.notes.NotesView.All
+        current = Destination.Notes
+        noteToOpen = when (tappedNote) {
+            com.alayshoo.nuo.widget.NoteRequest.Tab -> null
+            com.alayshoo.nuo.widget.NoteRequest.New -> com.alayshoo.nuo.ui.notes.NewNoteRequest
+            else -> notesStore.shownId(tappedNote)
+        }
+        onNoteShown()
+    }
+
     fun setReview(id: Long?, velocity: Float = 0f) {
         if (id != null) focus.clearFocus()
         if (id != null) reviewing = id
@@ -413,7 +437,12 @@ private fun Shell(
     // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
     val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
     androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {
-        if (reviewing != null && (reviewed == null || current != Destination.Nuo)) setReview(null)
+        val id = reviewing ?: return@LaunchedEffect
+        // It closes under the person's hands, so say why.
+        if (reviewed == null && reviewOpen && session.chats.wasCorrected(id)) {
+            android.widget.Toast.makeText(context, com.alayshoo.nuo.server.Chats.Corrected, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (reviewed == null || current != Destination.Nuo) setReview(null)
     }
     PredictiveBackHandler(enabled = reviewOpen) { progress ->
         try {
@@ -443,6 +472,23 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
+    // From the Dictate shortcut: once unlocked, the main chat with nothing over it, listening.
+    var dictating by remember { mutableStateOf(false) }
+    val dictateNow = dictate && ready
+    androidx.compose.runtime.LaunchedEffect(dictateNow) {
+        if (!dictateNow) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false; linking = null
+        if (menuOpen) setMenu(false)
+        if (sideOpen) setSide(false)
+        if (reviewing != null) setReview(null)
+        focus.clearFocus()
+        current = Destination.Nuo
+        session.chats.openMain()
+        // Open already, but its last fetch failed: tried again.
+        if (session.chats.sync == com.alayshoo.nuo.server.LedgerSync.Failed) session.chats.resync()
+        dictating = true
+        onDictateShown()
+    }
     PredictiveBackHandler(enabled = sideOpen && taskShown == null) { progress ->
         try {
             progress.collect { event -> side.snapTo(1f - event.progress * 0.25f) }
@@ -583,11 +629,12 @@ private fun Shell(
                         androidx.compose.runtime.LaunchedEffect(Unit) { if (session.models !is com.alayshoo.nuo.server.ModelsState.Loaded) session.loadModels() }
                         val models = (session.models as? com.alayshoo.nuo.server.ModelsState.Loaded)?.models.orEmpty()
                         // Whether the server has checks: asked until it answers, then once a minute
-                        // the list, so a check that writes while the app is open shows up.
+                        // the list, so a check that writes while the app is open shows up, and what
+                        // waits for the server goes once it is back.
                         androidx.compose.runtime.LaunchedEffect(Unit) {
                             while (true) {
                                 if (session.chats.checksSupported == null) session.chats.refreshChecks()
-                                else if (session.chats.checksSupported == true && session.chats.mainId != null) {
+                                else if (session.chats.checksSupported == true && session.chats.mainId != null || session.chats.queue.isNotEmpty()) {
                                     session.chats.refreshList()
                                     // The checks too while they're shown: one that ran has moved on or gone.
                                     if (sideOpen) { session.chats.refreshChecks(); session.chats.refreshTasks() }
@@ -602,6 +649,7 @@ private fun Shell(
                             // Known once the settings are in: a server from before dictation, or one without a model, says so at the mic.
                             dictation = session.settings?.let { it.transcriptionSupported && it.transcriptionModel != null },
                             voiceInput = voiceInput,
+                            dictate = dictating, onDictated = { dictating = false },
                             // Shown once the server turns out to have checks.
                             onChecks = if (session.chats.checksSupported == true) ({ setSide(true) }) else null,
                             onTask = { id -> if (session.chats.checksSupported == true) { taskShown = id; setSide(true) } },
@@ -614,10 +662,10 @@ private fun Shell(
                             events = shownEvents,
                             calendars = calendarList,
                             // A new one joins the list; an edited one takes the old one's place.
-                            onSave = { e, opened -> calendars.save(e, opened) { real -> renameLinks(e.id, real) } },
+                            onSave = { e, opened -> calendars.save(e, opened) },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
-                            onFocus = calendars::near,
+                            onFocus = { calendarDay = it; calendars.near(it) },
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),
@@ -633,7 +681,7 @@ private fun Shell(
                             noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
                                 linked = { id -> val key = calendars.linkKey(id); notes.filter { n -> n.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash && n.events.any { calendars.settled(it) == key } } },
                                 onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                                onUnlink = { note, event -> val key = calendars.linkKey(event); notes = notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it } },
+                                onUnlink = { note, event -> val key = calendars.linkKey(event); notesStore.update(notesStore.notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it }) },
                                 onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
                             ),
                             openEvent = eventToOpen,
@@ -646,8 +694,8 @@ private fun Shell(
                             view = notesView,
                             onView = { notesView = it },
                             onSave = ::keepNote,
-                            onDelete = { n -> notes = notes.filter { it.id != n.id } },
-                            onEmptyBin = { notes = notes.filter { it.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash } },
+                            onDelete = { n -> notesStore.delete(n.id) },
+                            onEmptyBin = notesStore::emptyBin,
                             onOpenMenu = { setMenu(true) },
                             now = calendarNow,
                             events = shownEvents,
@@ -655,6 +703,13 @@ private fun Shell(
                             onOpenEvent = { eventToOpen = it; current = Destination.Calendar },
                             openRequest = noteToOpen,
                             onOpenRequestShown = { noteToOpen = null },
+                            newId = notesStore::newId,
+                            sync = notesStore.sync,
+                            onSync = notesStore::reload,
+                            syncProblem = notesStore.syncProblem,
+                            asOf = notesStore.asOf,
+                            unsaved = notesStore.unsaved,
+                            onUnsavedRead = notesStore::clearUnsaved,
                         )
                     },
                     health = {
@@ -791,7 +846,18 @@ private fun Shell(
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
                             notes = notesShown,
-                            onNotes = { list -> notes = list.map(::linkedKept) },
+                            // Only the notes the link page changed or made, laid over each as it is
+                            // now: the rest of its list is as it was drawn, maybe older than the store.
+                            onNotes = { list ->
+                                val drawn = notesShown.associateBy { it.id }
+                                list.filter { drawn[it.id] != it }.forEach { n ->
+                                    val kept = linkedKept(n)
+                                    val now = notesStore.notes.firstOrNull { it.id == n.id }
+                                    val base = drawn[n.id]
+                                    notesStore.save(if (now != null && base != null) n.changedSince(base, onto = now).copy(events = kept.events) else kept)
+                                }
+                            },
+                            newNoteId = notesStore::newId,
                             events = shownEvents,
                             calendars = calendarList,
                             today = today,
@@ -799,11 +865,12 @@ private fun Shell(
                             home = clock.zone,
                             onSaveEvent = { e ->
                                 // Notes linked to its stand-in id follow it to the one the server gives it.
-                                calendars.save(e, onCreated = { real -> renameLinks(e.id, real) })
+                                calendars.save(e)
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                            // The wheel may have taken the calendar's window months away: back to today, for the notes' links.
-                            onBack = { linking = null; calendars.near(today) },
+                            // The wheel may have taken the calendar's window months away: back to the day the calendar is on,
+                            // or to today, for the notes' links.
+                            onBack = { linking = null; calendars.near(calendarDay.takeIf { current == Destination.Calendar } ?: today) },
                             active = linking != null,
                             onMonth = { calendars.near(it.atDay(15)) },
                         )
@@ -984,6 +1051,8 @@ private fun Shell(
  */
 @Composable
 private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, notes: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+    // The calendar keeps its place, and the day it was on, while another tab is up.
+    val kept = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -999,7 +1068,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     ) { destination ->
         when (destination) {
             Destination.Nuo -> chat()
-            Destination.Calendar -> calendar()
+            Destination.Calendar -> kept.SaveableStateProvider(destination.name) { calendar() }
             Destination.Notes -> notes()
             Destination.Finance -> finance()
             Destination.Health -> health()

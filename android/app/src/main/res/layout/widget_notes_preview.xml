@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the widget picker shows: made-up notes. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_surface"
+    android:clipToOutline="true"
+    android:theme="@android:style/Theme.DeviceDefault.DayNight"
+    tools:targetApi="31">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingHorizontal="10dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/widget_note_box"
+            android:backgroundTint="#FFCFE3C2"
+            android:padding="14dp"
+            android:text="@string/widget_preview_groceries"
+            android:textAppearance="@style/Widget.NoteTitle"
+            android:textColor="#FF141414" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_note_box"
+            android:backgroundTint="#FFAECCDC"
+            android:padding="14dp"
+            android:text="@string/widget_preview_porto_body"
+            android:textAppearance="@style/Widget.NoteBody"
+            android:textColor="#FF141414" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_note_box"
+            android:backgroundTint="#FFF8C8DC"
+            android:padding="14dp"
+            android:text="@string/widget_preview_dentist"
+            android:textAppearance="@style/Widget.NoteBody"
+            android:textColor="#FF141414" />
+    </LinearLayout>
+
+    <ImageView
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="14dp"
+        android:background="@drawable/widget_fab"
+        android:contentDescription="@string/widget_new_note"
+        android:padding="18dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_plus"
+        android:tint="@color/widget_on_accent" />
+</FrameLayout>

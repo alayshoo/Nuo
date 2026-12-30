@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::{
-    agent::Turn,
+    agent::{StopReason, Turn},
     gateway::{Message, ToolCall},
     notes::Known,
     python::File,
@@ -90,6 +90,11 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE INDEX turns_conversation ON turns(conversation_id, id, cost_usd)",
     // A turn's single calendar change is applied without approval.
     crate::proposals::AUTO_MIGRATION,
+    // A turn that ended early for the user's next message. Its `stop` is
+    // stored as `done`: that column's CHECK is from before there were any.
+    "ALTER TABLE turns ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0",
+    // A proposal corrected before the user decided on it.
+    crate::proposals::REPLACED_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -487,6 +492,24 @@ pub fn history_from(
     .collect()
 }
 
+/// Told to the model before the message its last turn ended early for.
+pub const INTERRUPTED: &str = "[This message came while you were still working on the one before it. What you had done so far is above. Read this first, then carry on with that work as well, unless this message changes or replaces it.]";
+
+/// Whether the last turn that answered the user ended early for their next
+/// message. A check or a report may have come between.
+pub fn interrupted(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT interrupted FROM turns
+             WHERE conversation_id = ?1 AND check_id IS NULL AND wake IS NULL
+             ORDER BY id DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Told to the model before a dictated message.
 pub const DICTATED: &str =
     "[Dictated: spoken and transcribed, so a word may be misheard. Read it for what was meant.]";
@@ -758,15 +781,21 @@ pub fn save_turn(
         "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NULL",
         params![conversation_id, frozen.system_prompt],
     )?;
-    let stop = serde_json::to_value(turn.stop)
+    let interrupted = turn.stop == StopReason::Interrupted;
+    let stop = if interrupted {
+        StopReason::Done
+    } else {
+        turn.stop
+    };
+    let stop = serde_json::to_value(stop)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
     tx.execute(
         "INSERT INTO turns (conversation_id, model, stop, started_at, finished_at, model_calls,
                             prompt_tokens, completion_tokens, cost_usd, trace,
-                            cached_tokens, cache_write_tokens)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            cached_tokens, cache_write_tokens, interrupted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             conversation_id,
             model,
@@ -780,6 +809,7 @@ pub fn save_turn(
             serde_json::to_string(&turn.trace).unwrap_or_else(|_| "[]".into()),
             turn.usage.cached_tokens as i64,
             turn.usage.cache_write_tokens as i64,
+            interrupted,
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
@@ -855,9 +885,13 @@ pub fn save_turn(
     for p in &proposals {
         let told = match p.domain.as_str() {
             "calendar" if applies => "applied".into(),
-            _ => p.status.clone(),
+            // What its call's result said, even if it was settled as it was stored.
+            _ => "pending".into(),
         };
         known.proposals.insert(p.id, told);
+        for old in &p.replaces {
+            known.proposals.insert(*old, "replaced".into());
+        }
     }
     tx.execute(
         "UPDATE conversations SET known = ?2 WHERE id = ?1",
@@ -1098,7 +1132,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let turns = conn
         .prepare(
-            "SELECT id, model, stop, started_at, finished_at, model_calls, prompt_tokens,
+            "SELECT id, model, CASE interrupted WHEN 1 THEN 'interrupted' ELSE stop END, started_at, finished_at, model_calls, prompt_tokens,
                     completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id,
                     wake, wake_text
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
@@ -1153,7 +1187,11 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         messages,
         turns,
         files,
-        proposals: crate::proposals::of_conversation(conn, id)?,
+        // The one that took a replaced one's place is shown instead.
+        proposals: crate::proposals::of_conversation(conn, id)?
+            .into_iter()
+            .filter(|p| p.status != "replaced")
+            .collect(),
         memory_changes: crate::memory::changes_in_conversation(conn, id)?,
         skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
         checks: crate::checks::ran_in(conn, id)?,
@@ -1208,7 +1246,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        agent::{StopReason, TraceStep, TurnUsage},
+        agent::{TraceStep, TurnUsage},
         gateway::{FunctionCall, ToolCall},
     };
 
@@ -1461,15 +1499,53 @@ mod tests {
         assert!(loaded_skills(&c, id).unwrap().is_empty());
     }
 
+    /// Approving the old version while the new one is being made must not
+    /// leave the new one waiting: approving it too would apply both.
+    #[test]
+    fn a_correction_of_what_was_approved_meanwhile_is_dropped() {
+        for (meanwhile, status) in [("applied", "failed"), ("rejected", "pending")] {
+            let c = db();
+            let mut t = turn("ok", vec![]);
+            let save = |id, t: &Turn| {
+                save_turn(&c, id, "hi", false, &[], None, "m", 0, t, &plain(), None).unwrap()
+            };
+            let proposed = |replaces| crate::proposals::Proposed {
+                id: crate::proposals::reserve_id(&c).unwrap(),
+                call_id: "c1".into(),
+                summary: "Add rent".into(),
+                changes: crate::proposals::Batch::Finance(vec![]),
+                view: serde_json::json!({}),
+                replaces,
+            };
+            t.proposals = vec![proposed(vec![])];
+            let first = save(None, &t);
+            let old = first.proposals[0].id;
+            c.execute("UPDATE proposals SET status = ?1", [meanwhile])
+                .unwrap();
+            t.proposals = vec![proposed(vec![old])];
+            let id = first.conversation_id;
+            let new = save(Some(id), &t).proposals.remove(0);
+            assert_eq!((new.status.as_str(), &new.replaces[..]), (status, &[][..]));
+            assert_eq!(new, crate::proposals::get(&c, new.id).unwrap().unwrap());
+            let was = crate::proposals::get(&c, old).unwrap().unwrap();
+            assert_eq!(was.status, meanwhile);
+            // Its call said it waits: that it doesn't is still to be told.
+            let (_, known) = frozen(&c, id).unwrap().unwrap();
+            assert_eq!(known.proposals[&new.id], "pending");
+        }
+    }
+
     #[test]
     fn a_proposals_status_replaces_only_its_own_call_result() {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()
@@ -1518,10 +1594,12 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         t.seen = vec![crate::notes::Seen::Wrote {
             id: 3,
@@ -1593,10 +1671,12 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
             view: serde_json::json!({}),
+            replaces: vec![],
         }];
         let id = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &plain(), None)
             .unwrap()

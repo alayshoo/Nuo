@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
@@ -101,8 +102,6 @@ fun Composer(
     onText: (String) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
-    /** False while a message can't go yet: the arrow is dimmed, but still answers a tap by saying why. */
-    canSend: Boolean = true,
     /** Files waiting to go with the message, shown along the top of the box. */
     files: List<Attachment> = emptyList(),
     onRemove: (Attachment) -> Unit = {},
@@ -112,10 +111,10 @@ fun Composer(
     /** The microphone; recording while [VoiceInput.recording]. */
     voice: VoiceInput? = null,
     onMic: () -> Unit = {},
-    /** False until the chat is synced: the microphone is dimmed. */
-    canDictate: Boolean = true,
     onCancelVoice: () -> Unit = {},
     onSendVoice: () -> Unit = {},
+    /** Goes up when a message comes back to be edited: the cursor goes to the box. */
+    returned: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasText = text.isNotBlank() || files.isNotEmpty()
@@ -133,8 +132,13 @@ fun Composer(
     val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val arrow by animateFloatAsState(if (canSend) 1f else 0.4f, fadeSpec, label = "arrow")
-    val mic by animateFloatAsState(if (canDictate) 1f else 0.4f, fadeSpec, label = "mic")
+    val returnedBefore = remember { intArrayOf(returned) }
+    LaunchedEffect(returned) {
+        if (returned == returnedBefore[0]) return@LaunchedEffect
+        returnedBefore[0] = returned
+        // Not under a recording, which has the field's place.
+        if (!recording) { focus.requestFocus(); keyboard?.show() }
+    }
 
     Layout(
         modifier = modifier
@@ -202,13 +206,11 @@ fun Composer(
                                 R.drawable.ic_arrow_up, if (recording) "Send recording" else "Send",
                                 { if (recording) onSendVoice() else onSend() },
                                 tint = colors.onPrimary,
-                                modifier = Modifier.size(40.dp).clip(CircleShape).graphicsLayer { alpha = arrow }.background(colors.primary)
-                                    .semantics { if (!canSend) stateDescription = "Not available yet" }.testTag("send"),
+                                modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.primary).testTag("send"),
                             )
                         }
                     } else {
-                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.graphicsLayer { alpha = mic }
-                            .semantics { if (!canDictate) stateDescription = "Not available yet" }.testTag("mic"))
+                        NuoIconButton(R.drawable.ic_mic, "Dictate", onClick = onMic, tint = colors.onSurfaceVariant, modifier = Modifier.testTag("mic"))
                     }
                 }
             },
@@ -272,7 +274,8 @@ private fun Recording(voice: VoiceInput, modifier: Modifier = Modifier) {
             color = colors.onSurface,
         )
         Spacer(Modifier.width(12.dp))
-        Waveform(voice.levels, Modifier.weight(1f).fillMaxHeight())
+        // As far from the send arrow as from the time.
+        Waveform(voice.levels, Modifier.weight(1f).fillMaxHeight().padding(end = 12.dp))
     }
 }
 

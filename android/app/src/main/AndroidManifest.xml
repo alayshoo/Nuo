@@ -72,7 +72,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+        <!-- The Dictate shortcut: shows nothing, and hands over to the app in its own task. Launchers open it as Nuo itself, so no other app can. -->
+        <activity
+            android:name=".DictateActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
         <!-- Nuo as a calendar app: other apps' "Add to calendar", a tap on a date, and "open the calendar".
              It shows nothing, and hands over to the app in its own task, never one inside the app that called. -->
         <activity
@@ -152,6 +162,20 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_calendar" />
         </receiver>
+        <!-- The notes on the Home Screen, as the agenda: off before Android 9. -->
+        <receiver
+            android:name=".widget.NotesWidget"
+            android:enabled="@bool/widget_available"
+            android:exported="false"
+            android:label="@string/widget_notes">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_notes" />
+        </receiver>
         <!-- Nuo's pushed notifications: shown by Android with the app closed, by this with it open. -->
         <service
             android:name=".push.NuoMessagingService"
@@ -169,6 +193,10 @@
         <!-- Its rows before Android 12; only the system may ask for them. -->
         <service
             android:name=".widget.WidgetRowsService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <service
+            android:name=".widget.NotesRowsService"
             android:exported="false"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
         <!-- Files Nuo made, handed to another app to open or share: only from the cache's shared folder, read-only, for as long as that app needs. -->

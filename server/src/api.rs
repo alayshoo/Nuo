@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State,
+        ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection},
     },
     http::{StatusCode, header},
@@ -27,7 +27,7 @@ use crate::health::{self, HealthError};
 use crate::{
     agent::{
         Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
-        tools::{TurnContext, Workspace},
+        tools::{MakeWay, TurnContext, Workspace},
     },
     auth::DeviceAuth,
     chat,
@@ -73,6 +73,9 @@ pub struct AppState {
     /// Messages waiting for their conversation, by conversation: a check
     /// due there waits for them, so they don't queue behind every check.
     chat_waiting: Arc<Mutex<HashMap<i64, usize>>>,
+    /// Turns answering the user, by conversation: asked to end after the
+    /// round they are on while another message waits for them.
+    chat_answering: Arc<Mutex<HashMap<i64, Arc<MakeWay>>>>,
     /// Keeps exchange rates current; None if the config turns it off.
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
@@ -115,6 +118,7 @@ impl AppState {
             chat_compacting: Arc::default(),
             chat_checking: Arc::default(),
             chat_waiting: Arc::default(),
+            chat_answering: Arc::default(),
             fx: None,
             links: None,
             push: Arc::default(),
@@ -239,6 +243,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
+        .route(
+            "/v1/conversations/{id}/make_way",
+            post(make_way).delete(keep_going),
+        )
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -279,6 +287,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/calendar/copy", get(cal_copy))
         .route("/v1/calendar/records/{id}/revert", post(cal_revert))
+        // A note at its limits (1000 lines of 1000 characters, each up to four bytes) is past the default.
+        .route(
+            "/v1/notes",
+            get(notes_list)
+                .post(note_create)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/notes/{id}",
+            axum::routing::patch(note_change)
+                .delete(note_delete)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
         .route(
             "/v1/health/upload",
             post(upload_health).layer(DefaultBodyLimit::max(HEALTH_BODY_LIMIT)),
@@ -1304,6 +1325,66 @@ impl Drop for Waiting {
     }
 }
 
+/// A turn answering the user, which another message can end early while it lives.
+struct Answering {
+    map: Arc<Mutex<HashMap<i64, Arc<MakeWay>>>>,
+    id: i64,
+}
+
+impl Answering {
+    fn new(state: &AppState, id: i64) -> (Self, Arc<MakeWay>) {
+        let flag = Arc::new(MakeWay::new(chrono::Utc::now().timestamp_micros()));
+        let map = state.chat_answering.clone();
+        map.lock().unwrap().insert(id, flag.clone());
+        (Self { map, id }, flag)
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[derive(Deserialize)]
+struct WhichTurn {
+    /// As its rounds named it.
+    turn: i64,
+}
+
+/// The user has another message for this conversation: the turn answering
+/// them there ends after the round it is on, keeping what it did, and the
+/// phone sends the message once it has. It lasts a few seconds, so the phone
+/// asks again while the message waits. Nothing to do if that turn is over; a
+/// check, or a thread's work, is left to finish.
+async fn make_way(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.ask(std::time::Instant::now());
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// The message that was waiting was taken back: the turn goes on, unless it
+/// has ended already.
+async fn keep_going(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.take_back();
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// Marks a conversation as being compacted while it lives.
 struct Compacting {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -1629,6 +1710,12 @@ async fn start_turn_for(
         // Dropped in reverse: free before unmarked, so a message waiting on it goes.
         let _checking = checking;
         let busy = busy;
+        // Dropped before `busy`, so it is never the next turn's that goes.
+        let answering = body
+            .conversation_id
+            .filter(|_| wake.is_none())
+            .map(|id| Answering::new(&state, id));
+        let mut cut_short = false;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1677,6 +1764,10 @@ async fn start_turn_for(
             .iter()
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
+        if let Some(id) = body.conversation_id {
+            cut_short = chat_db(&state, move |c| chat::interrupted(c, id)).await?;
+        }
+        ctx.make_way = answering.as_ref().map(|(_, flag)| flag.clone());
         ctx.vaults = Some(state.vaults.clone());
         ctx.push = Some(state.push.clone());
         ctx.background = Some(state.background.clone());
@@ -1748,6 +1839,9 @@ async fn start_turn_for(
                 add_note(n);
             }
             task_note = Some(last);
+        }
+        if cut_short && wake.is_none() {
+            add_note(chat::INTERRUPTED.into());
         }
         // What woke the turn comes last, after any note of what changed.
         let woken = wake.as_ref().map(|w| match w {
@@ -1839,6 +1933,7 @@ async fn start_turn_for(
             })
             .or(thread_title);
         let turn = Arc::new(turn);
+        drop(answering);
 
         let model = agent.model_id().to_string();
         let mut saved = {
@@ -1861,7 +1956,9 @@ async fn start_turn_for(
             .await?
         };
         // Stored first, so the change is never made without its card.
-        if proposals::applies_itself(&turn.proposals)
+        // One cut short may have had more to propose, so its change waits for the user.
+        if turn.stop != StopReason::Interrupted
+            && proposals::applies_itself(&turn.proposals)
             && let Some(p) = saved.proposals.iter_mut().find(|p| p.domain == "calendar")
         {
             *p = apply_unasked(&state, p.clone()).await;
@@ -2259,6 +2356,7 @@ fn stopped_short(stop: &StopReason) -> Option<&'static str> {
         StopReason::MaxRounds => Some("it reached the most model calls one turn may make"),
         StopReason::Budget => Some("it reached the cost or token budget of one turn"),
         StopReason::Timeout => Some("it ran out of time for one turn"),
+        StopReason::Interrupted => Some("the user wrote meanwhile"),
     }
 }
 
@@ -2935,6 +3033,89 @@ impl From<crate::calendar::CalendarError> for ApiError {
             E::Db(e) => e.into(),
         }
     }
+}
+
+impl From<crate::notepad::NoteError> for ApiError {
+    fn from(e: crate::notepad::NoteError) -> Self {
+        use crate::notepad::NoteError as E;
+        match e {
+            E::Invalid(why) => ApiError::InvalidNote(why),
+            E::NotFound => ApiError::NoteNotFound,
+            E::Db(e) => e.into(),
+        }
+    }
+}
+
+/// Room for a note at every limit, written out as JSON.
+const NOTE_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+fn note_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id).map_err(|_| ApiError::NoteNotFound)
+}
+
+fn note_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidNote(e.body_text()))
+}
+
+/// Every note, the bin's too, once what has been in the bin a week is gone.
+async fn notes_list(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        crate::notepad::empty_old_bin(c, now)?;
+        Ok(serde_json::json!({ "notes": crate::notepad::notes(c)? }))
+    })
+    .await
+    .map(Json)
+}
+
+/// Makes a note; sent again with the same `key`, it's the one made then.
+async fn note_create(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
+    body: Result<Json<crate::notepad::NoteInput>, JsonRejection>,
+) -> Result<Json<crate::notepad::Note>, ApiError> {
+    let key = q
+        .map(|axum::extract::Query(q)| q.key)
+        .map_err(|e| ApiError::InvalidNote(e.body_text()))?;
+    let i = note_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::notepad::create_once(
+            c,
+            i,
+            key.as_deref(),
+            false,
+            now,
+        )?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Changes a note: a field left out stays as it is.
+async fn note_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::notepad::NotePatch>, JsonRejection>,
+) -> Result<Json<crate::notepad::Note>, ApiError> {
+    let (id, p) = (note_id(id)?, note_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::notepad::change(c, id, p, false, now)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Deletes a note for good. 204 when done.
+async fn note_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = note_id(id)?;
+    calendar_db(&state, move |c| Ok(crate::notepad::delete(c, id)?)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn calendar_db<R: Send + 'static>(
@@ -3698,6 +3879,10 @@ pub enum ApiError {
     InvalidCalendar(String),
     /// A link's calendar, whose events change where they come from.
     CalendarReadOnly(String),
+    /// No such note.
+    NoteNotFound,
+    /// A note that doesn't make sense: why.
+    InvalidNote(String),
     Internal,
 }
 
@@ -3813,6 +3998,11 @@ impl ApiError {
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_device")
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
+            ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+            ApiError::InvalidNote(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note")
+            }
             ApiError::InvalidCalendar(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_calendar")
