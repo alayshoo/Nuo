@@ -74,7 +74,7 @@ import com.alayshoo.nuo.ui.finance.Page
 import com.alayshoo.nuo.ui.finance.Section
 
 /** Where Settings is: its first page, or one of the pages it opens. */
-enum class SettingsRoute { Root, Server, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning, DictationModel, Compaction, CompactionModel, CompactionReasoning }
+enum class SettingsRoute { Root, Server, Computers, ChatModel, TitleModel, SearchModel, ReadingModel, ChatReasoning, TitleReasoning, SearchReasoning, ReadingReasoning, DictationModel, Compaction, CompactionModel, CompactionReasoning }
 
 private val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
@@ -110,6 +110,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
             when (r) {
                 SettingsRoute.Root -> SettingsRoot(session, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
+                SettingsRoute.Computers -> ComputersPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.TitleModel -> ModelPicker(session, ModelUse.Title, onDone = { route = SettingsRoute.Root })
                 SettingsRoute.SearchModel -> ModelPicker(session, ModelUse.Search, onDone = { route = SettingsRoute.Root })
@@ -132,6 +133,7 @@ fun SettingsScreen(session: Session, onBack: () -> Unit, modifier: Modifier = Mo
                 title = when (r) {
                     SettingsRoute.Root -> "Settings"
                     SettingsRoute.Server -> "Server"
+                    SettingsRoute.Computers -> "Computers"
                     SettingsRoute.ChatModel -> "Chat model"
                     SettingsRoute.TitleModel -> "Title model"
                     SettingsRoute.SearchModel -> "Search model"
@@ -321,6 +323,10 @@ private fun SettingsRoot(session: Session, onOpen: (SettingsRoute) -> Unit) {
                 Line(
                     "Server", session.address.removePrefix("http://").removePrefix("https://"),
                     leading = { IconBadge(R.drawable.ic_server) }, onClick = { onOpen(SettingsRoute.Server) },
+                )
+                Line(
+                    "Computers", "Your calendar and notes on a computer",
+                    leading = { IconBadge(R.drawable.ic_computer) }, onClick = { onOpen(SettingsRoute.Computers) },
                 )
             }
         }

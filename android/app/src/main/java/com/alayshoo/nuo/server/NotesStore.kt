@@ -55,6 +55,11 @@ class NotesStore(
     private var opened = false
     private var generation = 0
     private var pending = 0
+    /** A change made here is still being written down: [reset] now would lose it. */
+    val saving: Boolean get() = pending > 0
+    /** What was shown before the changes being kept, and whether one of them couldn't be. */
+    private var before: List<Note> = emptyList()
+    private var failed = false
     private val writes = Mutex()
     private var fetch: Job? = null
     private var soon: Job? = null
@@ -75,9 +80,13 @@ class NotesStore(
     /** The id the app knows the server's note [real] by. */
     fun shownId(real: Long): Long = backend.shown(real)
 
-    /** Takes [list] as the notes now: what differs from what's shown is kept, then sent. */
-    fun update(list: List<Note>) {
-        if (!opened) return
+    /**
+     * Takes [list] as the notes now: what differs from what's shown is kept,
+     * then sent. [base] is the note as the page that changed it had it, when
+     * it's one note written on a page. [onKept] hears whether it was kept.
+     */
+    fun update(list: List<Note>, base: Note? = null, onKept: (Boolean) -> Unit = {}) {
+        if (!opened) return onKept(false)
         val was = notes.associateBy { it.id }
         val now = list.associateBy { it.id }
         val made = list.filter { it.id !in was }
@@ -85,37 +94,46 @@ class NotesStore(
         val gone = notes.filter { it.id !in now }
         if (made.isEmpty() && changed.isEmpty() && gone.isEmpty()) {
             notes = list
-            return
+            return onKept(true)
         }
+        if (pending == 0) { before = notes; failed = false }
         notes = list
         onShown(list)
         val gen = generation
         pending++
         scope.launch {
+            var kept = false
             try {
                 writes.withLock {
                     if (gen != generation) return@withLock
                     made.forEach { backend.create(it) }
-                    changed.forEach { (a, b) -> backend.change(a, b) }
+                    changed.forEach { (a, b) -> backend.change(a, b, base ?: a) }
                     gone.forEach { backend.delete(it) }
+                    kept = true
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) unsaved = describe(e)
+                if (gen == generation) { unsaved = describe(e); failed = true }
             } finally {
+                onKept(kept)
                 if (gen == generation) {
                     pending--
                     // Kept or not, what the phone has is what's shown.
-                    if (pending == 0) showOwn(gen)
+                    if (pending == 0 && !showOwn(gen) && failed && pending == 0 && gen == generation) {
+                        // It can't be told what it has: at least what wasn't kept doesn't look as if it was.
+                        notes = before
+                        onShown(before)
+                    }
                     sendSoon()
                 }
             }
         }
     }
 
-    fun save(n: Note) = update(if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n)
+    fun save(n: Note, base: Note? = null, onKept: (Boolean) -> Unit = {}) =
+        update(if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n, base, onKept)
     fun delete(id: Long) = update(notes.filter { it.id != id })
     fun emptyBin() = update(notes.filter { it.shelf != NoteShelf.Trash })
 
@@ -128,12 +146,14 @@ class NotesStore(
         soon = scope.launch { delay(sendAfterMs); reload(quiet = true) }
     }
 
-    private suspend fun showOwn(gen: Int) {
-        val own = try { backend.notes() } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return
-        if (gen != generation || pending > 0) return
+    /** False if there's nothing kept to show, or it can't be read. */
+    private suspend fun showOwn(gen: Int): Boolean {
+        val own = try { backend.notes() } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return false
+        if (gen != generation || pending > 0) return true
         show(own)
         tellRefused()
         asOf = backend.savedAt
+        return true
     }
 
     /** Lines that stay the same keep their ids, so a sync moves nothing on screen. */
@@ -200,7 +220,7 @@ class NotesStore(
                 } else heldTries = 0
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Session.SignedOut) {
+            } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
                     tellRefused()
@@ -209,8 +229,8 @@ class NotesStore(
                     val n = backend.waiting
                     syncProblem = describe(e) + when (n) {
                         0 -> ""
-                        1 -> " 1 change you made is kept on this phone, and is sent once it can be."
-                        else -> " $n changes you made are kept on this phone, and are sent once they can be."
+                        1 -> " 1 change you made is kept on $ThisDevice, and is sent once it can be."
+                        else -> " $n changes you made are kept on $ThisDevice, and are sent once they can be."
                     }
                     if (n > 0) retryLater()
                 }

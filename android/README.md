@@ -27,7 +27,7 @@ counts up with the run number.
 
 With the signing secrets set, such a push to `main` also publishes a GitHub
 release (`build-<n>`) with the signed APK, ready to download and install on the
-phone. Without them, builds fall back to the runner's throwaway debug key and
+phone, and the Windows app's installer beside it. Without them, builds fall back to the runner's throwaway debug key and
 nothing is published.
 
 ### Signing, so updates install over each other
