@@ -77,6 +77,8 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
         val from = moment(was.start)
         val to = moment(now.start)
         fun shifted(s: String): String {
+            // One written the other way (a day in a timed series) isn't an occurrence.
+            if ((s.length == 10) != was.allDay) return s
             val t = moment(s)
             // Made all-day, one at another time than the start's isn't an occurrence.
             if (now.allDay && !was.allDay && t.toLocalTime() != from.toLocalTime()) return s

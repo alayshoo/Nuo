@@ -95,6 +95,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE calendars ADD COLUMN key TEXT",
     // The user's notes, here so they can be linked to events (see `notepad`).
     crate::notepad::SCHEMA,
+    // Links are read better than when these were last fetched: read every one again, changed or not.
+    "UPDATE calendars SET etag = NULL WHERE kind = 'link'",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -365,7 +367,11 @@ impl EventPatch {
                 (Some(end), _) => Some(end.clone()),
                 (None, Some(start)) if !switched => keep_length(e, start),
                 (None, Some(start)) => keep_days(e, start, all_day),
-                _ => Some(reshape(&e.end, all_day, switched, false)),
+                // One at midnight with no length still has its own day.
+                _ => Some(
+                    reshape(&e.end, all_day, switched, false)
+                        .max(reshape(&e.start, all_day, switched, true)),
+                ),
             },
             // An all-day event has no zone.
             zone: match &self.zone {
@@ -1601,6 +1607,14 @@ pub(crate) mod tests {
         // All day has no zone, and an end at midnight isn't another day.
         assert_eq!(
             changed(party(), serde_json::json!({"all_day": true})),
+            day("2026-12-24", "2026-12-24")
+        );
+        let midnight = EventInput {
+            end: Some("2026-12-24T00:00".into()),
+            ..input(cal, "Pay the rent", "2026-12-24T00:00")
+        };
+        assert_eq!(
+            changed(midnight, serde_json::json!({"all_day": true})),
             day("2026-12-24", "2026-12-24")
         );
         // Moved as well: not still ending on the old day.
