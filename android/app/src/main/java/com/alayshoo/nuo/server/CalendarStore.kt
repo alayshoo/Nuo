@@ -85,7 +85,7 @@ interface CalendarKeeper {
  * server can't be reached: [sync] says which of the two is on screen.
  *
  * A repeating event comes as one entry per occurrence. Changing one
- * changes them all: a move shifts the whole series by the same amount,
+ * changes them all, but for ticking a task off: a move shifts the whole series by the same amount,
  * and deleting one deletes the event.
  */
 class CalendarStore(
@@ -449,12 +449,14 @@ class CalendarStore(
         write(::notSaved) { backend.deleteEvent(src.eventId) }
     }
 
-    /** Ticks a task off, or back on. */
+    /** Ticks a task off, or back on; of a repeating one, only this occurrence. */
     fun toggle(e: CalEvent) {
         val src = sources[e.id] ?: return
         val now = !e.done
-        events = events.map { if (sources[it.id]?.eventId == src.eventId) it.copy(done = now) else it }
-        write(::notSaved) { backend.changeEvent(src.eventId, e, e.copy(done = now), tintOf(e.calendar), moved = false) }
+        events = events.map { if (it.id == e.id) it.copy(done = now) else it }
+        // As the server has it, whose start names the occurrence: [e]'s may be on the phone's clock.
+        val was = src.event.copy(done = e.done)
+        write(::notSaved) { backend.changeEvent(src.eventId, was, was.copy(done = now), tintOf(e.calendar), moved = false) }
     }
 
     /** Shows or hides a calendar's events. */

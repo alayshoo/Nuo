@@ -102,21 +102,8 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
                 })
         };
         let Some((start, end)) = span else { continue };
-        // The start as an instant, from the event's own zone (the user's if
-        // none), and counted back in real time: a change of clocks between,
-        // here or there, doesn't move it.
-        let own = o
-            .zone
-            .as_deref()
-            .and_then(|z| z.parse::<chrono_tz::Tz>().ok())
-            .unwrap_or(home);
-        let local = if o.all_day {
-            Some(start)
-        } else {
-            parse_local(&o.start)
-        };
-        let Some(starts_at) = local.and_then(|t| millis(if o.all_day { home } else { own }, t))
-        else {
+        // Counted back in real time: a change of clocks between, here or there, doesn't move it.
+        let Some(starts_at) = starts_at(&o.start, o.all_day, o.zone.as_deref(), home) else {
             continue;
         };
         for &m in &o.reminders {
@@ -153,6 +140,62 @@ fn lead(minutes: i64, fire_at: i64, starts_at: i64, now: i64) -> i64 {
         return minutes;
     }
     ((starts_at - now) as f64 / 60_000.0).round().max(0.0) as i64
+}
+
+/// An event's start as an instant: in its own zone, the user's if it has none;
+/// an all-day one's midnight is always the user's.
+fn starts_at(start: &str, all_day: bool, zone: Option<&str>, home: chrono_tz::Tz) -> Option<i64> {
+    if all_day {
+        return millis(home, calendar::recur::midnight(parse_day(start)?));
+    }
+    let own = zone.and_then(|z| z.parse().ok()).unwrap_or(home);
+    millis(own, parse_local(start)?)
+}
+
+/// Whether an event has reminders and the time of every one has passed, so none
+/// would come: of a repeating one, those of every occurrence.
+pub fn all_past(e: &calendar::EventInput, home: chrono_tz::Tz, now: i64) -> bool {
+    let Some(last) = e.reminders.iter().min() else {
+        return false;
+    };
+    // Before something still to come, one a little late is sent all the same, saying
+    // how long is left: with time for the turn that sets it to end.
+    let passed = |start: &str| {
+        starts_at(start, e.all_day, e.zone.as_deref(), home).is_some_and(|s| {
+            let late = if s > now {
+                LATE_MS - 2 * 60_000
+            } else {
+                60_000
+            };
+            s - last * 60_000 < now - late
+        })
+    };
+    if !passed(&e.start) {
+        return false;
+    }
+    let Some(rule) = &e.rule else { return true };
+    // Only one that ends can have no more.
+    if rule.count.is_none() && rule.until.is_none() {
+        return false;
+    }
+    let first = parse_day(&e.start)
+        .map(calendar::recur::midnight)
+        .or_else(|| parse_local(&e.start));
+    let Some((first, here)) = first.zip(chrono::DateTime::from_timestamp_millis(now)) else {
+        return false;
+    };
+    // A day before now, whatever the zone, to long after any end.
+    let (from, mut budget) = (here.naive_utc() - Duration::days(2), usize::MAX);
+    let to = from + Duration::days(366 * 200);
+    rule.starts(first, from, to, &|_| false, &mut budget)
+        .iter()
+        .all(|t| {
+            passed(&if e.all_day {
+                calendar::fmt_day(t.date())
+            } else {
+                calendar::fmt_local(*t)
+            })
+        })
 }
 
 /// A local time in `home`, in ms; one skipped by a change of clocks is read an hour on.
@@ -298,6 +341,84 @@ mod tests {
 
     fn event(cal: &Connection, i: EventInput) -> i64 {
         calendar::create_event(cal, i, 0).unwrap().id
+    }
+
+    #[test]
+    fn one_occurrence_ticked_off_leaves_the_others_reminding() {
+        let (cal, _) = vaults();
+        let home = chrono_tz::Europe::Lisbon;
+        let id = event(
+            &cal,
+            EventInput {
+                calendar: 1,
+                title: "Bins".into(),
+                start: T0.into(),
+                task: true,
+                reminders: vec![0],
+                rule: Some(serde_json::from_str(r#"{"freq": "weekly"}"#).unwrap()),
+                ..Default::default()
+            },
+        );
+        let tick = serde_json::from_value(
+            serde_json::json!({"done": true, "occurrences": ["2026-03-17T14:00"]}),
+        )
+        .unwrap();
+        calendar::change_event(&cal, id, tick, 1).unwrap();
+        let on = |t| due(&cal, home, at(home, t)).unwrap().len();
+        assert_eq!(on("2026-03-10T14:00"), 1);
+        assert_eq!(on("2026-03-17T14:00"), 0, "ticked off ahead");
+        assert_eq!(on("2026-03-24T14:00"), 1);
+    }
+
+    #[test]
+    fn reminders_all_past_are_told_apart() {
+        let home = chrono_tz::Europe::Lisbon;
+        let e = |reminders: Vec<i64>| EventInput {
+            calendar: 1,
+            title: "Call".into(),
+            start: T0.into(),
+            reminders,
+            ..Default::default()
+        };
+        let now = at(home, "2026-03-10T13:45");
+        assert!(!all_past(&e(vec![]), home, now), "none to miss");
+        assert!(!all_past(&e(vec![0]), home, now));
+        assert!(all_past(&e(vec![30]), home, now));
+        assert!(
+            !all_past(&e(vec![25]), home, now),
+            "a little late, still sent"
+        );
+        assert!(!all_past(&e(vec![0, 30]), home, now), "one still comes");
+        let tokyo = EventInput {
+            zone: Some("Asia/Tokyo".into()),
+            ..e(vec![0])
+        };
+        assert!(all_past(&tokyo, home, now));
+        let weekly = EventInput {
+            rule: Some(serde_json::from_str(r#"{"freq": "weekly"}"#).unwrap()),
+            ..e(vec![30])
+        };
+        assert!(!all_past(&weekly, home, now));
+        let ends = |rule: &str| EventInput {
+            rule: Some(serde_json::from_str(rule).unwrap()),
+            ..weekly.clone()
+        };
+        assert!(all_past(
+            &ends(r#"{"freq": "daily", "count": 1}"#),
+            home,
+            now
+        ));
+        assert!(!all_past(
+            &ends(r#"{"freq": "daily", "count": 2}"#),
+            home,
+            now
+        ));
+        let today = EventInput {
+            start: "2026-03-10".into(),
+            all_day: true,
+            ..e(vec![0])
+        };
+        assert!(all_past(&today, home, now), "midnight has gone");
     }
 
     #[test]
