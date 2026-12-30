@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -42,6 +43,7 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The app's folder: on Windows in the local app data, which doesn't roam to other computers. */
 private fun home(): File = System.getenv("NUO_HOME")?.let(::File)
@@ -90,6 +92,8 @@ fun main(args: Array<String>) {
             // It comes on AWT's own thread, which is where the interface runs.
             WindowsWindow.onAway { java.awt.EventQueue.invokeLater { leave(session, keys) } }
         }
+        // Unlocking counts as being here: the answer to Windows Hello isn't a key or the mouse in this window.
+        LaunchedEffect(session.phase) { if (session.phase == DeskPhase.Ready) active = System.currentTimeMillis() }
         LaunchedEffect(Unit) {
             while (true) {
                 delay(5_000)
@@ -116,9 +120,15 @@ fun main(args: Array<String>) {
                 this@Window.window.minimumSize = Dimension(900, 560)
                 while (true) {
                     delay(700)
-                    if (one.asked()) { window.isMinimized = false; this@Window.window.toFront(); this@Window.window.requestFocus() }
+                    if (one.asked()) {
+                        // On the window itself: its state would only reach it after the lines below.
+                        this@Window.window.isMinimized = false; this@Window.window.toFront(); this@Window.window.requestFocus()
+                        askToUnlock(session, this@Window.window)
+                    }
                 }
             }
+            // Opening the app asks to unlock it at once. A lock later on waits for the button: there may be nobody there.
+            LaunchedEffect(Unit) { askToUnlock(session, this@Window.window) }
             var frame by remember { mutableStateOf<WindowsWindow.Frame?>(null) }
             LaunchedEffect(Unit) {
                 // Windows has nothing to work on until the window is made.
@@ -136,6 +146,10 @@ fun main(args: Array<String>) {
             NuoTheme(dark) {
                 val bar = MaterialTheme.colorScheme.surfaceDim
                 LaunchedEffect(bar, dark, frame) { if (frame != null) WindowsWindow.edge(this@Window.window.windowHandle, bar, dark) }
+                // What shows for a moment where the page isn't drawn yet, as when the window is made larger.
+                val behind = if (session.phase == DeskPhase.Ready) bar else MaterialTheme.colorScheme.surface
+                remember(behind) { this@Window.window.paintBehind(java.awt.Color(behind.toArgb())) }
+                LaunchedEffect(behind, frame) { frame?.behind(java.awt.Color(behind.toArgb())) }
                 val controls = remember(window.placement, frame) {
                     WindowControls(
                         maximized = window.placement == WindowPlacement.Maximized,
@@ -152,6 +166,19 @@ fun main(args: Array<String>) {
             }
         }
     }
+}
+
+/** Gives this and all it holds [color] for a background: left alone, Swing's own is a light grey, in the dark too. */
+private fun java.awt.Component.paintBehind(color: java.awt.Color) {
+    background = color
+    if (this is java.awt.Container) components.forEach { it.paintBehind(color) }
+}
+
+/** Asks to unlock, if it's locked, once [window] is the one in use: only then does Windows bring the prompt to the front. */
+private suspend fun askToUnlock(session: DeskSession, window: java.awt.Window) {
+    if (session.phase != DeskPhase.Locked) return
+    withTimeoutOrNull(2_000) { while (!window.isActive) delay(20) }
+    if (session.phase == DeskPhase.Locked) session.unlock()
 }
 
 /** Locks, once the note being written is kept. */

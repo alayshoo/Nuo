@@ -10,6 +10,6 @@ openssl rsa -RSAPublicKey_in -inform DER -in "$root/server/src/update_key.der" -
 jq -r .manifest "$1" | base64 -d > "$tmp/manifest"
 jq -r .signature "$1" | base64 -d > "$tmp/signature"
 openssl dgst -sha256 -verify "$tmp/key.pem" -signature "$tmp/signature" "$tmp/manifest"
-key=$(grep -v -- ----- "$tmp/key.pem" | tr -d '\n')
+key=$(grep -v -- ----- "$tmp/key.pem" | tr -d '+\n')
 tr -d '" +\n' < "$root/android/app/src/main/java/com/alayshoo/nuo/update/Release.kt" | grep -qF "$key" ||
   { echo "Release.kt has another key than the server" >&2; exit 1; }

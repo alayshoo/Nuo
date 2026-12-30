@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -117,6 +118,7 @@ class Shots {
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
+        "commands_light", "commands_dark", "commands_picked", "commands_summarizing", "commands_done", "commands_nothing",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
@@ -131,6 +133,70 @@ class Shots {
         if (!allShots && name !in kept) return
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** A slash in the typing box lists the commands; one picked is written out, and sent, it runs. */
+    @Test
+    fun commands() {
+        looperTime = true
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        val session = demo()
+        compose.setContent {
+            NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) }
+        }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Holiday savings plan")[0].performClick()
+        advance(3_000)
+        val box = compose.onNodeWithTag("composer")
+        compose.onAllNodesWithTag("commands").assertCountEquals(0)
+        box.performTextInput("/")
+        advance(1_000)
+        compose.onNodeWithTag("command-/compact").assertExists()
+        save("commands_light")
+        dark = true
+        advance(1_000)
+        save("commands_dark")
+        dark = false
+        // Only while it may still become a command.
+        box.performTextReplacement("/x")
+        advance(1_000)
+        compose.onAllNodesWithTag("commands").assertCountEquals(0)
+        box.performTextReplacement("/CO")
+        advance(1_000)
+        compose.onNodeWithTag("command-/compact").performClick()
+        advance(1_000)
+        compose.onAllNodesWithTag("commands").assertCountEquals(0)
+        // Written out, with the cursor after it.
+        box.assert(androidx.compose.ui.test.hasText("/compact"))
+        org.junit.Assert.assertEquals(
+            androidx.compose.ui.text.TextRange(8),
+            box.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange],
+        )
+        save("commands_picked")
+        demoChats.summaryHold = kotlinx.coroutines.CompletableDeferred()
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("summarizing").assertExists()
+        box.assert(androidx.compose.ui.test.hasText("/compact").not())
+        save("commands_summarizing")
+        demoChats.summaryHold?.complete(Unit)
+        advance(5_000)
+        advance(1_000)
+        compose.onAllNodesWithTag("summarizing").assertCountEquals(0)
+        save("commands_done")
+        compose.onNodeWithContentDescription("Menu").performClick()
+        advance(1_500)
+        compose.onAllNodesWithText("Groceries and eating out")[0].performClick()
+        advance(3_000)
+        box.performTextInput("/compact")
+        advance(300)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("compact-problem").assertExists()
+        save("commands_nothing")
     }
 
     /**

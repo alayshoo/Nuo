@@ -834,6 +834,12 @@ class DemoChats(
         }
     }
 
+    override suspend fun compact(id: Long): Boolean {
+        if (conversations.getValue(id).exchanges.size < 3) return false
+        summarizing += id
+        return true
+    }
+
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val stopped = cut.also { cut = false }

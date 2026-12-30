@@ -92,7 +92,7 @@ pub struct AppState {
     work: Arc<Work>,
 }
 
-/// Turns under way, and when a device last asked for something.
+/// Turns and compactions under way, and when a device last asked for something.
 #[derive(Default)]
 struct Work {
     turns: std::sync::atomic::AtomicUsize,
@@ -330,6 +330,7 @@ pub fn router(state: AppState) -> Router {
             post(make_way).delete(keep_going),
         )
         .route("/v1/conversations/{id}/stop", post(stop_turn))
+        .route("/v1/conversations/{id}/compact", post(compact_now))
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -1692,7 +1693,11 @@ async fn compact(
     busy: Busy,
 ) {
     let _busy = busy;
-    let threshold = agent.compaction_tokens();
+    let threshold = match agent.compaction_tokens() {
+        // Never by itself, but the user asked for this one.
+        0 => crate::settings::DEFAULT_COMPACTION_TOKENS,
+        n => n,
+    };
     let summary = match agent
         .summarize(plan.previous_summary.as_deref(), &plan.transcript)
         .await
@@ -1735,6 +1740,53 @@ async fn compact(
         Ok(false) => tracing::info!(conversation = id, "compaction: conversation changed"),
         Err(e) => tracing::warn!(conversation = id, error = ?e, "compaction: not stored"),
     }
+}
+
+#[derive(Serialize)]
+struct CompactResponse {
+    /// Its start is being summarized now; false when there is nothing to
+    /// fold in, as only its last turn isn't summarized yet.
+    compacting: bool,
+}
+
+/// The user asked to summarize conversation `id` now, however long it is
+/// (`/compact` in the app): all but its last turn. The answer doesn't wait
+/// for the summary; `compacting` in the conversation says when it is done.
+/// One already being compacted goes on as it was.
+async fn compact_now(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<CompactResponse>, ApiError> {
+    let (agent, turning) = ready_agent(&state).await?;
+    let busy = match Busy::acquire(&state, id) {
+        Err(ApiError::ConversationBusy) if state.chat_compacting.lock().unwrap().contains(&id) => {
+            return Ok(Json(CompactResponse { compacting: true }));
+        }
+        other => other?,
+    };
+    // Dropped in reverse if it stops here: free before unmarked, so a
+    // message waiting on it goes.
+    let marked = Compacting::mark(&state, id);
+    let busy = busy;
+    let zone = agent.zone();
+    let plan = chat_db(&state, move |c| {
+        if !chat::exists(c, id)? {
+            return Ok(None);
+        }
+        // With no room for more, only the last turn is kept.
+        crate::compaction::plan(c, id, 0, zone).map(Some)
+    })
+    .await?
+    .ok_or(ApiError::ConversationNotFound)?;
+    let Some(plan) = plan else {
+        return Ok(Json(CompactResponse { compacting: false }));
+    };
+    tokio::spawn(async move {
+        let _turning = turning;
+        let _marked = marked;
+        compact(state, agent, id, plan, busy).await;
+    });
+    Ok(Json(CompactResponse { compacting: true }))
 }
 
 /// One agent turn in a stored conversation. Needs every vault unlocked: the
@@ -1879,6 +1931,28 @@ async fn start_turn(
     start_turn_for(state, body, events, None).await
 }
 
+/// The agent, with every vault unlocked, as anything that calls the model
+/// about a conversation needs; and the count of it as work under way, to
+/// keep until it's done.
+async fn ready_agent(state: &AppState) -> Result<(Arc<Agent>, Turning), ApiError> {
+    if !state.vaults.is_initialized() {
+        return Err(ApiError::Vault(VaultError::NotInitialized));
+    }
+    // Waits out an unlock, lock or settings change in progress, so the
+    // vaults' state and the agent are read together: a chat just after
+    // unlocking finds the agent built, and one during a lock says locked.
+    let _settled = state.agents.changing.lock().await;
+    // Counted while that's held, so a restart sees it or it sees the restart.
+    let turning = Turning::new(state);
+    if Domain::ALL
+        .into_iter()
+        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+    {
+        return Err(ApiError::Vault(VaultError::Locked));
+    }
+    Ok((state.agent().ok_or(ApiError::AgentUnavailable)?, turning))
+}
+
 /// What starts a turn other than a message from the user.
 enum Wake {
     /// A scheduled check is due (see `checks`).
@@ -1898,24 +1972,7 @@ async fn start_turn_for(
     events: Option<EventSink>,
     wake: Option<Wake>,
 ) -> Result<TurnTask, ApiError> {
-    if !state.vaults.is_initialized() {
-        return Err(ApiError::Vault(VaultError::NotInitialized));
-    }
-    // Waits out an unlock, lock or settings change in progress, so the
-    // vaults' state and the agent are read together: a chat just after
-    // unlocking finds the agent built, and one during a lock says locked.
-    let (agent, turning) = {
-        let _settled = state.agents.changing.lock().await;
-        // Counted while that's held, so a restart sees it or it sees the restart.
-        let turning = Turning::new(&state);
-        if Domain::ALL
-            .into_iter()
-            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-        {
-            return Err(ApiError::Vault(VaultError::Locked));
-        }
-        (state.agent().ok_or(ApiError::AgentUnavailable)?, turning)
-    };
+    let (agent, turning) = ready_agent(&state).await?;
     let message = body.message.trim().to_string();
     if (message.is_empty() && body.attachments.is_empty() && wake.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
