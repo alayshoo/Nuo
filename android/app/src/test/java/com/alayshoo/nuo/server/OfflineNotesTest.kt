@@ -178,6 +178,47 @@ class OfflineNotesTest {
     }
 
     @Test
+    fun wordsAreSentWithWhatTheyWere() = runBlocking {
+        val sent = mutableListOf<JsonObject>()
+        var old = false
+        val server = MemoryNotesServer(listOf(note(1, "Trip")))
+        val watching = object : NotesServer by server {
+            override suspend fun change(id: Long, patch: JsonObject) {
+                if (old && "was" in patch) throw ServerError(422, "invalid_note", "Failed to deserialize: unknown field `was`, expected one of `title`")
+                sent += patch
+                server.change(id, patch)
+            }
+        }
+        val notes = OfflineNotes(watching, MemoryNotesFiles())
+        notes.sync()
+        val n = notes.notes()!!.single()
+        notes.change(n, n.copy(body = "First", tint = NoteTint.Sage))
+        val then = notes.notes()!!.single()
+        notes.change(then, then.copy(body = "Second"))
+        notes.sync()
+        // Each says what it replaced, so the second isn't taken for a clash with the first.
+        assertEquals(listOf("""{"body":""}""", """{"body":"First"}"""), sent.map { it["was"].toString() })
+        assertFalse("was" in server.notes().single())
+        // A server from before that still gets the change.
+        old = true
+        val now = notes.notes()!!.single()
+        notes.change(now, now.copy(title = "Porto"))
+        notes.sync()
+        assertEquals("""{"title":"Porto"}""", sent.last().toString())
+        assertTrue(notes.refused.isEmpty())
+    }
+
+    @Test
+    fun wordsWrittenOnAPageSayWhatThePageHadNotWhatSyncedInUnderIt() {
+        val opened = note(1, "Groceries", "Eggs").copy(body = "A")
+        // The phone wrote more while the page was open, and it has synced in here.
+        val here = opened.copy(body = "A, and more", items = opened.items + NoteItem("Milk"))
+        val page = opened.copy(body = "A!")
+        val patch = NotesJson.patch(here, page.changedSince(opened, onto = here), base = opened)
+        assertEquals("""{"body":"A!","was":{"body":"A"}}""", patch.toString())
+    }
+
+    @Test
     fun linksToEventsMadeOfflineAreSentWithTheirIds() = runBlocking {
         val server = MemoryNotesServer()
         val notes = OfflineNotes(server, MemoryNotesFiles(), eventId = { if (it == -9L) 42L else it })
@@ -263,6 +304,29 @@ class OfflineNotesTest {
         }
         scope.cancel()
         pool.close()
+    }
+
+    @Test
+    fun aChangeNotKeptDoesntStayShownWhenWhatIsKeptCantBeRead() = runBlocking {
+        val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + pool)
+        val memory = MemoryNotesFiles()
+        var held = true
+        val files = object : NotesFiles by memory {
+            override suspend fun changes(): NoteChanges? = if (held) throw java.io.IOException("held") else memory.changes()
+        }
+        val store = NotesStore(OfflineNotes(MemoryNotesServer(), files), scope, sendAfterMs = 60_000)
+        withContext(pool) { store.open() }
+        val answers = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val n = note(-1, "Written")
+        suspend fun save() = withContext(pool) { store.save(n) { answers.add(it) } }.let { withContext(kotlinx.coroutines.Dispatchers.IO) { answers.poll(5, java.util.concurrent.TimeUnit.SECONDS) } }
+        assertEquals(false, save())
+        withContext(pool) { assertTrue(store.notes.isEmpty()) }
+        // So the same note saved again is a change still to be kept.
+        held = false
+        assertEquals(true, save())
+        assertEquals(1, memory.changes!!.list.size)
+        scope.cancel(); pool.close()
     }
 
     @Test

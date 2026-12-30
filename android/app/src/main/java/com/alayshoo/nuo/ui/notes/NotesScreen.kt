@@ -97,8 +97,8 @@ fun NotesTab(
     notes: List<Note>,
     view: NotesView,
     onView: (NotesView) -> Unit,
-    /** A note saved: a new one joins the wall, a changed one takes its old place. */
-    onSave: (Note) -> Unit,
+    /** A note saved: a new one joins the wall, a changed one takes its old place. With it, the note as the page had it before. */
+    onSave: (Note, base: Note?) -> Unit,
     /** Gone for good, from the bin. */
     onDelete: (Note) -> Unit,
     onEmptyBin: () -> Unit,
@@ -252,8 +252,8 @@ fun NotesTab(
                     var keptId: Long? = null
                     when {
                         isNew && edited.isBlank -> {}
-                        isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now)) }
-                        edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
+                        isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now), null) }
+                        edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now), opened.value)
                     }
                     if (!isNew) opened.value = closed
                     if (close) { openId = null; draft = null; onPage.value = null }
@@ -280,14 +280,14 @@ fun NotesTab(
                         if (edited.id == DraftId && draft == null) return@onLink
                         // A new note is kept first, so there's something to link.
                         val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.changedSince(opened.value, onto = note)
-                        if (edited.id == DraftId) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
+                        if (edited.id == DraftId) onSave(kept, null) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now), opened.value)
                         // What's on the page is saved now: later changes are counted from it.
                         opened.value = edited.copy(id = kept.id)
                         openId = kept.id; draft = null
                         onLink(kept.id)
                     },
-                    onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
-                    onStopTracking = { onSave(note.untracked()) },
+                    onUnlink = { e -> onSave(note.copy(events = note.events - e.id), null) },
+                    onStopTracking = { onSave(note.untracked(), null) },
                     onClose = { keep(it, true) },
                     onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
@@ -308,7 +308,7 @@ internal const val DraftId = Long.MIN_VALUE + 1
 
 /** Search across titles, text and list lines. */
 @Composable
-private fun SearchPill(query: String, onQuery: (String) -> Unit) {
+internal fun SearchPill(query: String, onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -322,7 +322,7 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit) {
         Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Search your notes", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+            if (query.isEmpty()) Text("Search your notes", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,
@@ -336,7 +336,7 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit) {
 }
 
 @Composable
-private fun SectionHead(text: String) {
+internal fun SectionHead(text: String) {
     Text(
         text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
@@ -344,7 +344,7 @@ private fun SectionHead(text: String) {
 }
 
 @Composable
-private fun BinLine(onEmpty: () -> Unit) {
+internal fun BinLine(onEmpty: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Notes in the bin go for good after 7 days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -356,7 +356,7 @@ private fun BinLine(onEmpty: () -> Unit) {
 }
 
 @Composable
-private fun Empty(view: NotesView, query: String) {
+internal fun Empty(view: NotesView, query: String) {
     val colors = MaterialTheme.colorScheme
     val (icon, line) = when {
         query.isNotBlank() -> R.drawable.ic_search to "Nothing matches \u201c${query.trim()}\u201d."
@@ -375,7 +375,7 @@ private fun Empty(view: NotesView, query: String) {
 
 /** One note on the wall: its title, a taste of its text or its first lines, and what's attached. */
 @Composable
-private fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
+internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()

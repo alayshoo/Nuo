@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -36,7 +37,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,8 +46,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -56,21 +54,22 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.ServerError
-import com.alayshoo.nuo.server.Session
-import com.alayshoo.nuo.ui.chat.rememberCopy
+import com.alayshoo.nuo.server.describeProblem
 import com.alayshoo.nuo.ui.components.NuoIconButton
+import com.alayshoo.nuo.ui.components.rememberCopy
+import com.alayshoo.nuo.ui.components.rememberPaste
 import com.alayshoo.nuo.ui.notes.isDark
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /** Lets something stick out [by] on each side of what holds it, so its rounded corners sit well with the text above. */
 internal fun Modifier.stickOut(by: Dp): Modifier = layout { m, c ->
@@ -255,7 +254,7 @@ private fun ParcelPreview(p: Parcel, now: LocalDateTime, zone: ZoneId, looking: 
 
 /** A field on the link page, with a button of its own at the end. */
 @Composable
-private fun NumberField(value: String, onValue: (String) -> Unit, hint: String, tag: String, end: @Composable () -> Unit = {}) {
+private fun NumberField(value: String, onValue: (String) -> Unit, hint: String, tag: String, onDone: () -> Unit = {}, end: @Composable () -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer).padding(start = 18.dp, end = 8.dp),
@@ -267,7 +266,8 @@ private fun NumberField(value: String, onValue: (String) -> Unit, hint: String, 
                 value, onValue, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onDone() }),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint }.testTag(tag),
             )
         }
@@ -302,17 +302,18 @@ private fun WideButton(label: String, main: Boolean, enabled: Boolean = true, on
 @Composable
 internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTime, zone: ZoneId, onTrack: (Parcel) -> Unit, onStop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
     var text by rememberSaveable { mutableStateOf("") }
     // What the carrier asks for besides the number, once it has.
     var extra by rememberSaveable { mutableStateOf("") }
     var found by remember { mutableStateOf<Parcel?>(null) }
     var looking by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf<String?>(null) }
+    // The server found no number in it.
+    var refused by remember { mutableStateOf(false) }
     fun with(p: Parcel, need: String?) = if (need != null && extra.isNotBlank()) p.copy(details = p.details + (need to extra.trim())) else p
 
     LaunchedEffect(text) {
-        found = null; why = null; looking = false; extra = ""
+        found = null; why = null; refused = false; looking = false; extra = ""
         if (text.isBlank()) return@LaunchedEffect
         // Typed a letter at a time, it's looked up once it rests.
         delay(500)
@@ -324,7 +325,8 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
             throw e
         } catch (e: Exception) {
             // No number in it is said; the server away, a plain number can be tracked all the same.
-            why = if ((e as? ServerError)?.code == "invalid_parcel" || plainNumber(text) == null) Session.describe(e)
+            refused = (e as? ServerError)?.code == "invalid_parcel"
+            why = if (refused || plainNumber(text) == null) describeProblem(e)
             else "Nuo couldn't look it up now. It can still be tracked, and is looked up later."
         }
         looking = false
@@ -342,6 +344,9 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
         if (again != null) found = again.copy(needs = again.needs ?: need)
     }
 
+    // Known enough to track: looked up, or a number that stands by itself, unless the server says it's none.
+    val ready = found?.let { with(it, need) } ?: plainNumber(text)?.takeIf { !refused }?.let { Parcel(it) }
+
     Column(Modifier.fillMaxSize().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -351,20 +356,14 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
                 ParcelPreview(tracked, now, zone, looking = false)
                 if (tracked.needs != null) NumberField(extra, { extra = it }, needHint(tracked.needs), "parcel-extra")
             } else {
-                val clipboard = LocalClipboard.current
-                val context = LocalContext.current
-                NumberField(text, { text = it }, "Tracking number or link", "parcel-number") {
+                val paste = rememberPaste { text = it.trim().take(8_000) }
+                NumberField(text, { text = it }, "Tracking number or link", "parcel-number", onDone = { ready?.let(onTrack) }) {
                     if (text.isEmpty()) Box(
                         Modifier
                             .height(44.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(colors.surfaceContainerHigh)
-                            .clickable(role = Role.Button) {
-                                scope.launch {
-                                    val clip = clipboard.getClipEntry()?.clipData ?: return@launch
-                                    if (clip.itemCount > 0) text = clip.getItemAt(0).coerceToText(context).toString().trim().take(8_000)
-                                }
-                            }
+                            .clickable(role = Role.Button, onClick = paste)
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) { Text("Paste", style = MaterialTheme.typography.labelLarge, color = colors.primary) }
@@ -390,7 +389,6 @@ internal fun ParcelTab(tracked: Parcel?, lookup: ParcelLookup, now: LocalDateTim
             }
             WideButton("Stop tracking", main = false, onClick = onStop)
         } else {
-            val ready = found?.let { with(it, need) } ?: plainNumber(text)?.takeIf { why == null || !why!!.startsWith("There's no") }?.let { Parcel(it) }
             WideButton("Track parcel", main = true, enabled = ready != null) { ready?.let(onTrack) }
         }
     }

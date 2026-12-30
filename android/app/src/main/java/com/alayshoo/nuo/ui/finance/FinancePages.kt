@@ -71,7 +71,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal val Hero = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp)
-internal val SectionStyle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
 internal val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
 private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
 
@@ -121,28 +120,6 @@ internal fun Page(content: LazyListScope.() -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
     )
-}
-
-/** A raised card, like a widget. */
-@Composable
-internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(vertical = 8.dp),
-    ) { content() }
-}
-
-@Composable
-internal fun Intro(text: String) {
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 4.dp))
-}
-
-@Composable
-internal fun Section(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = SectionStyle, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(start = 4.dp, top = 8.dp))
 }
 
 /** A row in a card: badge, two lines, and a figure on the right. */

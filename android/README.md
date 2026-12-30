@@ -22,12 +22,12 @@ The application ID is `com.alayshoo.nuo`.
 ## Releases
 
 CI (`.github/workflows/build.yml`) builds a minified release APK on every push
-and pull request and attaches it to the run as `nuo-apk`. The version code
+that touches an app and attaches it to the run as `nuo-apk`. The version code
 counts up with the run number.
 
-With the signing secrets set, every push to `main` also publishes a GitHub
+With the signing secrets set, such a push to `main` also publishes a GitHub
 release (`build-<n>`) with the signed APK, ready to download and install on the
-phone. Without them, builds fall back to the runner's throwaway debug key and
+phone, and the Windows app's installer beside it. Without them, builds fall back to the runner's throwaway debug key and
 nothing is published.
 
 ### Signing, so updates install over each other

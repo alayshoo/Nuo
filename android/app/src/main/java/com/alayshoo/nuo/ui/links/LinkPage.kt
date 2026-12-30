@@ -5,9 +5,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,7 +205,8 @@ private fun KindSelector(kinds: List<LinkKind>, kind: LinkKind, onKind: (LinkKin
                     .then(if (on) Modifier.shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.14f)) else Modifier)
                     .clip(CircleShape)
                     .background(if (on) (if (isDark()) Color(0xFF3A3936) else Color.White) else Color.Transparent)
-                    .clickable(role = Role.Tab) { onKind(k) }
+                    // The one shown takes no tint: under a resting mouse it would no longer stand out.
+                    .clickable(remember { MutableInteractionSource() }, if (on) null else LocalIndication.current, role = Role.Tab) { onKind(k) }
                     .semantics { selected = on },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,

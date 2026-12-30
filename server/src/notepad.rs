@@ -13,6 +13,12 @@
 //! Only events there are get linked: an id the server doesn't have (one the
 //! app made offline and hasn't sent, or one deleted since) is left out. The
 //! app waits for the calendar to send an event before a note linking to it.
+//!
+//! Two devices can change the same note without seeing each other's change.
+//! So a change to its words says what they were where it was made ([`Was`]).
+//! If the note says something else by now, nothing is lost: lists are merged
+//! line by line, and of a title or text, the one arriving takes the note and
+//! the one it would have replaced becomes a note of its own beside it.
 
 use crate::parcels::{self, Parcel, ParcelInput};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -147,6 +153,22 @@ pub struct NotePatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub parcel: Option<Option<ParcelInput>>,
+    /// What the words it changes were before, on the device that changed
+    /// them. Read by [`change`]; without it, the change just replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Was>,
+}
+
+/// A note's words as a device last had them, those a patch changes.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Was {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<Item>>,
 }
 
 impl NotePatch {
@@ -551,15 +573,136 @@ pub fn links_by_event(
     Ok(out)
 }
 
+/// Lines by their text, a repeated one told apart by which it is.
+fn lines(items: &[Item]) -> Vec<((&str, usize), bool)> {
+    let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+    items
+        .iter()
+        .map(|i| {
+            let nth = seen.entry(&i.text).or_default();
+            *nth += 1;
+            ((i.text.as_str(), *nth), i.done)
+        })
+        .collect()
+}
+
+/// `new`, a list changed from `was` on one device, with what changed since on
+/// the server, where it's `now`: lines added there go at the end, lines
+/// deleted there go, and ticks made there stay. A line reworded on both comes
+/// out as both. None when it can't be merged: a list made from text or turned
+/// into it, or too long.
+fn merged(was: &[Item], now: &[Item], new: &[Item]) -> Option<Vec<Item>> {
+    if was.is_empty() || now.is_empty() || new.is_empty() {
+        return None;
+    }
+    let before: std::collections::HashMap<_, _> = lines(was).into_iter().collect();
+    let there: std::collections::HashMap<_, _> = lines(now).into_iter().collect();
+    let here = lines(new);
+    let mut out: Vec<Item> = here
+        .iter()
+        .filter(|(line, done)| {
+            // Gone there and untouched here: gone. Ticked or not here since, it stays.
+            there.contains_key(line) || before.get(line) != Some(done)
+        })
+        .map(|(line, done)| Item {
+            text: line.0.into(),
+            done: match (before.get(line), there.get(line)) {
+                (Some(was), Some(now)) if was == done => *now,
+                _ => *done,
+            },
+        })
+        .collect();
+    let here: std::collections::HashSet<_> = here.into_iter().map(|(line, _)| line).collect();
+    out.extend(
+        lines(now)
+            .into_iter()
+            .filter(|(line, _)| !before.contains_key(line) && !here.contains(line))
+            .map(|((text, _), done)| Item {
+                text: text.into(),
+                done,
+            }),
+    );
+    (!out.is_empty() && out.len() <= MAX_ITEMS).then_some(out)
+}
+
+/// Fits the patch to the note as it is now, if its words changed since the
+/// patch was made. True if the note's own version has to be kept beside it.
+fn settle(n: &Note, p: &mut NotePatch) -> bool {
+    let Some(was) = p.was.take() else {
+        return false;
+    };
+    // Changed on both sides, and not to the same.
+    fn clash<T: PartialEq>(was: &Option<T>, now: &T, new: &Option<T>) -> bool {
+        matches!((was, new), (Some(was), Some(new)) if now != was && now != new)
+    }
+    let mut keep = clash(&was.title, &n.title, &p.title) || clash(&was.body, &n.body, &p.body);
+    if clash(&was.items, &n.items, &p.items)
+        && let (Some(before), Some(new)) = (&was.items, &p.items)
+    {
+        match merged(before, &n.items, new) {
+            Some(items) => p.items = Some(items),
+            None => keep = true,
+        }
+    }
+    // Made a list on one device and given text on the other: with lines in it
+    // a note's text doesn't show, so it takes what this patch brings, and what
+    // it had goes in the note kept beside.
+    let text = !p.body.as_ref().unwrap_or(&n.body).is_empty();
+    let lines = !p.items.as_ref().unwrap_or(&n.items).is_empty();
+    if text && lines && (n.body.is_empty() || n.items.is_empty()) {
+        let brings_text = p.body.as_ref().is_some_and(|b| !b.is_empty());
+        let brings_lines = p.items.as_ref().is_some_and(|i| !i.is_empty());
+        match (brings_text, brings_lines) {
+            (true, false) => p.items = Some(Vec::new()),
+            (false, true) => p.body = Some(String::new()),
+            _ => return keep,
+        }
+        keep = true;
+    }
+    keep
+}
+
+const OTHER: &str = " (other version)";
+
+/// Puts the note as it is now in a note of its own, before a change replaces its words.
+fn keep_beside(c: &Connection, n: &Note, now: i64) -> Result<(), NoteError> {
+    let title: String = n
+        .title
+        .chars()
+        .take(MAX_TITLE_CHARS - OTHER.len())
+        .collect();
+    let copy = NoteInput {
+        title: format!("{title}{OTHER}").trim_start().into(),
+        body: n.body.clone(),
+        items: n.items.clone(),
+        tint: n.tint.clone(),
+        pinned: false,
+        shelf: Some(n.shelf.clone()),
+        events: n.events.clone(),
+        // Its parcel stays with the note itself: it's followed once.
+        parcel: None,
+    };
+    insert(c, &copy, None, n.by_nuo, now)?;
+    Ok(())
+}
+
 /// Changes a note: only what the patch has. Into the bin, it's unpinned and its time there starts.
+/// Words changed meanwhile by another device aren't lost (see [`NotePatch::was`]).
 pub fn change(
     c: &Connection,
     id: i64,
-    p: NotePatch,
+    mut p: NotePatch,
     by_nuo: bool,
     now: i64,
 ) -> Result<Note, NoteError> {
-    let tx = c.unchecked_transaction()?;
+    // Immediate: another device's change can't come between reading the note and writing it.
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    if p.was.is_some() {
+        let n = note(&tx, id)?;
+        if settle(&n, &mut p) {
+            keep_beside(&tx, &n, now)?;
+        }
+    }
     update(&tx, id, &p, by_nuo, now)?;
     tx.commit()?;
     note(c, id)
@@ -823,6 +966,156 @@ mod tests {
                 .unwrap()
                 .by_nuo
         );
+    }
+
+    fn list(lines: &[&str]) -> Vec<Item> {
+        // "x Eggs" is ticked.
+        lines
+            .iter()
+            .map(|l| Item {
+                text: l.trim_start_matches("x ").into(),
+                done: l.starts_with("x "),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_changed_on_two_devices_is_kept_twice() {
+        let c = vault();
+        let n = create_once(&c, input("Trip"), None, false, 1).unwrap();
+        let body = |was: &str, new: &str| {
+            patch(&serde_json::json!({"body": new, "was": {"body": was}}).to_string())
+        };
+        change(&c, n.id, body("", "From the laptop"), false, 2).unwrap();
+        // The phone had the empty one.
+        let now = change(&c, n.id, body("", "From the phone"), false, 3).unwrap();
+        assert_eq!(now.body, "From the phone");
+        let kept = |c: &Connection| -> Vec<(String, String)> {
+            let mut all: Vec<_> = notes(c)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.id != n.id)
+                .map(|m| (m.title, m.body))
+                .collect();
+            all.sort();
+            all
+        };
+        let one = vec![("Trip (other version)".into(), "From the laptop".into())];
+        assert_eq!(kept(&c), one);
+        // Sent again, or changed further on the phone, nothing more is kept.
+        change(&c, n.id, body("", "From the phone"), false, 4).unwrap();
+        change(&c, n.id, body("From the phone", "And more"), false, 5).unwrap();
+        assert_eq!(kept(&c), one);
+        assert_eq!(note(&c, n.id).unwrap().body, "And more");
+        // What the other device didn't touch is no clash: both changes stand.
+        change(
+            &c,
+            n.id,
+            patch(r#"{"title":"Porto","was":{"title":"Trip"}}"#),
+            false,
+            6,
+        )
+        .unwrap();
+        change(&c, n.id, patch(r#"{"pinned":true}"#), false, 7).unwrap();
+        assert_eq!(kept(&c), one);
+        // A refused change keeps nothing beside.
+        let long = body("x", &"y".repeat(MAX_BODY_CHARS + 1));
+        assert!(change(&c, n.id, long, false, 8).is_err());
+        assert_eq!(kept(&c), one);
+    }
+
+    #[test]
+    fn lists_changed_on_two_devices_are_merged() {
+        let was = list(&["Eggs", "Milk", "Bread", "Salt"]);
+        // There: eggs ticked, milk deleted, tea added.
+        let now = list(&["x Eggs", "Bread", "Salt", "Tea"]);
+        // Here: bread ticked, salt deleted, jam added on top.
+        let new = list(&["Jam", "Eggs", "Milk", "x Bread"]);
+        assert_eq!(
+            merged(&was, &now, &new).unwrap(),
+            list(&["Jam", "x Eggs", "x Bread", "Tea"])
+        );
+        // Applied again, as when its answer was lost, it's the same.
+        let once = merged(&was, &now, &new).unwrap();
+        assert_eq!(merged(&was, &once, &new).unwrap(), once);
+        // The same line reworded on both: both.
+        assert_eq!(
+            merged(&list(&["Milk"]), &list(&["Oat milk"]), &list(&["2 milk"])).unwrap(),
+            list(&["2 milk", "Oat milk"])
+        );
+        // Lines that say the same are told apart.
+        assert_eq!(
+            merged(
+                &list(&["Egg", "Egg"]),
+                &list(&["Egg", "Egg", "Egg"]),
+                &list(&["x Egg", "Egg"])
+            )
+            .unwrap(),
+            list(&["x Egg", "Egg", "Egg"])
+        );
+    }
+
+    #[test]
+    fn text_changed_while_it_was_made_a_list_shows_and_the_list_is_kept_beside() {
+        let c = vault();
+        let n = create_once(&c, input("Trip"), None, false, 1).unwrap();
+        change(&c, n.id, patch(r#"{"body":"Eggs"}"#), false, 2).unwrap();
+        let eggs = serde_json::json!([{"text": "Eggs", "done": false}]);
+        let list =
+            serde_json::json!({"body": "", "items": eggs, "was": {"body": "Eggs", "items": []}});
+        change(&c, n.id, patch(&list.to_string()), false, 3).unwrap();
+        let text = r#"{"body":"Eggs and more","was":{"body":"Eggs"}}"#;
+        let now = change(&c, n.id, patch(text), false, 4).unwrap();
+        assert_eq!((now.body.as_str(), now.items.len()), ("Eggs and more", 0));
+        let all = notes(&c).unwrap();
+        let beside = all.iter().find(|m| m.id != n.id).unwrap();
+        assert_eq!(beside.items[0].text, "Eggs");
+    }
+
+    #[test]
+    fn an_empty_note_given_text_on_one_device_and_lines_on_another_keeps_both() {
+        let text = r#"{"body":"Words","was":{"body":""}}"#;
+        let list = r#"{"items":[{"text":"Eggs","done":false}],"was":{"items":[]}}"#;
+        for (first, then) in [(text, list), (list, text)] {
+            let c = vault();
+            let n = create_once(&c, input("Trip"), None, false, 1).unwrap();
+            change(&c, n.id, patch(first), false, 2).unwrap();
+            change(&c, n.id, patch(then), false, 3).unwrap();
+            // Sent again, it keeps nothing more.
+            change(&c, n.id, patch(then), false, 4).unwrap();
+            let all = notes(&c).unwrap();
+            assert_eq!(all.len(), 2);
+            assert!(all.iter().all(|m| m.body.is_empty() != m.items.is_empty()));
+            let now = note(&c, n.id).unwrap();
+            assert_eq!(now.body.is_empty(), then == list);
+        }
+    }
+
+    #[test]
+    fn a_list_turned_to_text_meanwhile_is_kept_beside() {
+        let c = vault();
+        let n = create_once(
+            &c,
+            NoteInput {
+                items: list(&["Eggs"]),
+                ..input("Shop")
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let eggs = serde_json::json!([{"text": "Eggs", "done": false}]);
+        let more =
+            serde_json::json!([{"text": "Eggs", "done": false}, {"text": "Tea", "done": false}]);
+        let p = serde_json::json!({"items": more, "was": {"items": eggs}});
+        change(&c, n.id, patch(&p.to_string()), false, 2).unwrap();
+        let p =
+            serde_json::json!({"items": [], "body": "Eggs", "was": {"items": eggs, "body": ""}});
+        let now = change(&c, n.id, patch(&p.to_string()), false, 3).unwrap();
+        assert_eq!((now.body.as_str(), now.items.len()), ("Eggs", 0));
+        let other = notes(&c).unwrap().into_iter().find(|m| m.id != n.id);
+        assert_eq!(other.unwrap().items, list(&["Eggs", "Tea"]));
     }
 
     #[test]

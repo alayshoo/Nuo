@@ -19,7 +19,7 @@ import java.time.format.DateTimeFormatter
 
 /**
  * An event as the server keeps it: a repeating one once, with its rule, the
- * starts it skips, and for a moved occurrence the event it belongs to and
+ * starts it skips, those ticked off if it's a task, and for a moved occurrence the event it belongs to and
  * the slot it had. Its JSON is kept whole, so a rule the form can't show
  * isn't lost.
  */
@@ -27,12 +27,18 @@ class KeptEvent(val json: JsonObject) {
     val id: Long = json.long("id")
     val calendar: Long = json.long("calendar")
     val allDay: Boolean = json.strOrNull("all_day") == "true"
+    val task: Boolean = json.strOrNull("task") == "true"
+    /** Never on a repeating one: see [doneOn]. */
+    val done: Boolean = json.strOrNull("done") == "true"
     val start: String = json.str("start")
     val end: String = json.str("end")
     val seriesId: Long? = json.longOrNull("recurrence_of")
     val slot: String? = json.strOrNull("recurrence_id")
     val rule: Recurrence? = (json["rule"] as? JsonObject)?.let(Recurrence::of)
     val exdates: List<String> = (json["exdates"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }
+
+    /** The starts of a repeating task's occurrences that are ticked off, in order. */
+    val doneOn: List<String> = (json["done_on"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }
 
     fun with(vararg changes: Pair<String, JsonElement>) = with(changes.toMap())
     fun with(changes: Map<String, JsonElement>) = KeptEvent(JsonObject(json + changes))
@@ -51,7 +57,7 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
             // A copy that came since may have it already.
             if (events.any { it.id == c.id }) this else counting(made.calendar, 1, events + made)
         }
-        CalendarChange.Op.ChangeEvent -> events.firstOrNull { it.id == c.id }?.let { was -> changed(was, was.with(c.body)) } ?: this
+        CalendarChange.Op.ChangeEvent -> events.firstOrNull { it.id == c.id }?.let { was -> changed(was, c.body) } ?: this
         CalendarChange.Op.DeleteEvent -> events.firstOrNull { it.id == c.id }?.let(::without) ?: this
         CalendarChange.Op.CreateCalendar -> if (calendars.any { it.id == c.id }) this else {
             val made = Cal(c.id, c.body.str("name"), CalendarJson.tint(c.body.str("tint")) ?: EventTint.Stone)
@@ -71,8 +77,12 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
         CalendarChange.Op.DeleteCalendar -> CalendarContents(calendars.filter { it.id != c.id }, events.filter { it.calendar != c.id })
     }
 
-    /** A repeating event whose start moves, or turns from a time to a whole day or back, takes its skipped days and moved occurrences with it; those follow it to another calendar too. */
-    private fun changed(was: KeptEvent, now: KeptEvent): CalendarContents {
+    /**
+     * A repeating event whose start moves, or turns from a time to a whole day or back, takes its skipped days, ticks and
+     * moved occurrences with it; those follow it to another calendar too.
+     */
+    private fun changed(was: KeptEvent, patch: JsonObject): CalendarContents {
+        val now = was.with(patch - "occurrences")
         val moves = was.rule != null && was.start != now.start
         val from = moment(was.start)
         val to = moment(now.start)
@@ -84,7 +94,26 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
             if (now.allDay && !was.allDay && t.toLocalTime() != from.toLocalTime()) return s
             return written(t.plus(Duration.between(from, to)), now.allDay)
         }
-        val after = if (moves) now.with("exdates" to JsonArray(was.exdates.map { JsonPrimitive(shifted(it)) })) else now
+        // A repeating task has a tick for each occurrence; `done` says how those in the patch are now.
+        val about = (patch["occurrences"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }
+        val ticks = if (was.rule == null || "done" !in patch) was.doneOn
+            else (was.doneOn - about.toSet() + if (now.done) about else emptyList()).sorted()
+        // They move with the series, but never past the last day ticked: one still to come would then count as done.
+        val last = ticks.maxOfOrNull { it.take(10) }.orEmpty()
+        val ticked = if (moves) ticks.map(::shifted).filter { it.take(10) <= last } else ticks
+        // One that stops or starts repeating: its own tick is its first occurrence's.
+        val done = when {
+            !now.task || now.rule != null -> false
+            was.rule == null || "done" in patch -> now.done
+            else -> now.start in ticked
+        }
+        val doneOn = when {
+            !now.task || now.rule == null -> emptyList()
+            was.rule == null && now.done -> listOf(now.start)
+            else -> ticked
+        }
+        val settled = now.with("done" to JsonPrimitive(done), "done_on" to JsonArray(doneOn.map(::JsonPrimitive)))
+        val after = if (moves) settled.with("exdates" to JsonArray(was.exdates.map { JsonPrimitive(shifted(it)) })) else settled
         val all = events.map { e ->
             when {
                 e.id == was.id -> after
@@ -127,10 +156,11 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
             val base = CalendarJson.occurrence(e.json, tints) ?: continue
             val zone = base.event.zone
             fun place(t: LocalDateTime) = if (e.allDay || zone == null || zone == home) t else t.atZone(zone).withZoneSameInstant(home).toLocalDateTime()
+            val ticked = e.doneOn.toHashSet()
             fun add(start: LocalDateTime, end: LocalDateTime, first: LocalDateTime?) {
                 val a = place(start)
                 val b = place(end).let { if (e.allDay) it.plusDays(1) else it }
-                if (a < hi && (b > lo || a == b && a >= lo)) out += a to Occurrence(base.event.copy(start = start, end = end), e.id, first)
+                if (a < hi && (b > lo || a == b && a >= lo)) out += a to Occurrence(base.event.copy(start = start, end = end, done = base.event.done || written(start, e.allDay) in ticked), e.id, first)
             }
             val first = base.event.start
             val last = base.event.end
