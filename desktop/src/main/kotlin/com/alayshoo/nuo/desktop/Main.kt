@@ -87,6 +87,8 @@ fun main(args: Array<String>) {
             // It comes on AWT's own thread, which is where the interface runs.
             WindowsWindow.onAway { java.awt.EventQueue.invokeLater { leave(session, keys) } }
         }
+        // Unlocking counts as being here: the answer to Windows Hello isn't a key or the mouse in this window.
+        LaunchedEffect(session.phase) { if (session.phase == DeskPhase.Ready) active = System.currentTimeMillis() }
         LaunchedEffect(Unit) {
             while (true) {
                 delay(5_000)
@@ -114,17 +116,14 @@ fun main(args: Array<String>) {
                 while (true) {
                     delay(700)
                     if (one.asked()) {
-                        window.isMinimized = false; this@Window.window.toFront(); this@Window.window.requestFocus()
-                        if (session.phase == DeskPhase.Locked) session.unlock()
+                        // On the window itself: its state would only reach it after the lines below.
+                        this@Window.window.isMinimized = false; this@Window.window.toFront(); this@Window.window.requestFocus()
+                        askToUnlock(session, this@Window.window)
                     }
                 }
             }
             // Opening the app asks to unlock it at once. A lock later on waits for the button: there may be nobody there.
-            LaunchedEffect(Unit) {
-                // Windows brings the prompt to the front only for the window in use.
-                withTimeoutOrNull(2_000) { while (!this@Window.window.isActive) delay(20) }
-                if (session.phase == DeskPhase.Locked) session.unlock()
-            }
+            LaunchedEffect(Unit) { askToUnlock(session, this@Window.window) }
             var frame by remember { mutableStateOf<WindowsWindow.Frame?>(null) }
             LaunchedEffect(Unit) {
                 // Windows has nothing to work on until the window is made.
@@ -168,6 +167,13 @@ fun main(args: Array<String>) {
 private fun java.awt.Component.paintBehind(color: java.awt.Color) {
     background = color
     if (this is java.awt.Container) components.forEach { it.paintBehind(color) }
+}
+
+/** Asks to unlock, if it's locked, once [window] is the one in use: only then does Windows bring the prompt to the front. */
+private suspend fun askToUnlock(session: DeskSession, window: java.awt.Window) {
+    if (session.phase != DeskPhase.Locked) return
+    withTimeoutOrNull(2_000) { while (!window.isActive) delay(20) }
+    if (session.phase == DeskPhase.Locked) session.unlock()
 }
 
 /** Locks, once the note being written is kept. */
