@@ -402,6 +402,23 @@ pub fn meaning(status: &str, auto: bool) -> &'static str {
     }
 }
 
+/// How `p` stands, as a note or a checkpoint tells the model: what its
+/// status means, why, and its record.
+pub fn standing(p: &Proposal) -> String {
+    let mut line = meaning(&p.status, p.auto).to_string();
+    if let Some(n) = &p.note {
+        line.push_str(&if p.status == "rejected" {
+            format!(" Their note: {n}")
+        } else {
+            format!(" Reason: {n}")
+        });
+    }
+    if let Some(r) = p.record_id {
+        line.push_str(&format!(" Record {r}."));
+    }
+    line
+}
+
 /// What the model sees as the result of the call that made `p`.
 pub fn status_for_model(p: &Proposal) -> String {
     let mut v = json!({ "proposal": p.id, "summary": p.summary });
