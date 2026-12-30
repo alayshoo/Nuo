@@ -179,8 +179,10 @@ fun NuoShell(
     /** The Dictate shortcut was used: the main chat opens, listening. */
     dictate: Boolean = false,
     onDictateShown: () -> Unit = {},
+    /** Reporting an issue: told which screen is up, and offered in Settings. */
+    reports: com.alayshoo.nuo.report.IssueReports? = null,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports) }
 }
 
 @Composable
@@ -204,6 +206,7 @@ private fun Shell(
     onNoteShown: () -> Unit,
     dictate: Boolean,
     onDictateShown: () -> Unit,
+    reports: com.alayshoo.nuo.report.IssueReports?,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -803,13 +806,27 @@ private fun Shell(
                     }
                 }
                 }
+                // Which screen an issue report is about: its general name, never what is on it.
+                androidx.compose.runtime.SideEffect {
+                    reports?.screen = when {
+                        settingsOpen -> "Settings"
+                        memoriesOpen -> "Memories"
+                        skillsOpen -> "Skills"
+                        syncOpen -> "Health backup"
+                        calendarsOpen -> "Calendars"
+                        linking != null -> "Links"
+                        reviewShown -> "Proposal review"
+                        current == Destination.Nuo -> "Chat"
+                        else -> current.name
+                    }
+                }
                 // Settings cover the whole sheet, from the chat menu.
                 androidx.compose.animation.AnimatedVisibility(
                     settingsOpen,
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    SettingsScreen(session, onBack = { settingsOpen = false })
+                    SettingsScreen(session, onBack = { settingsOpen = false }, reports = reports)
                 }
                 // The health backup covers the sheet too, from the Health menu.
                 androidx.compose.animation.AnimatedVisibility(

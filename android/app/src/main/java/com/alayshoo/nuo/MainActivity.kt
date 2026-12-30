@@ -71,6 +71,9 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         if (android.os.SystemClock.elapsedRealtime() - dictateAskedAt > 60_000) dictate = false
     }
 
+    /** Reporting an issue, from a shake of the phone or Settings. */
+    val reports = com.alayshoo.nuo.report.IssueReports(app)
+
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
@@ -196,7 +199,12 @@ class MainActivity : FragmentActivity() {
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
                         openNote = model.openNote, onNoteShown = { model.openNote = null },
                         dictate = model.dictate, onDictateShown = { model.dictateShown() },
+                        reports = model.reports,
                     )
+                }
+                // Over everything, so connecting and unlocking can be reported too.
+                com.alayshoo.nuo.report.ReportHost(model.reports) {
+                    if (session.phase is com.alayshoo.nuo.server.Phase.Ready) model.reports.screen else "Connecting or unlocking"
                 }
             }
         }
