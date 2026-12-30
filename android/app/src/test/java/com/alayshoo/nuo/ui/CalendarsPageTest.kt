@@ -81,6 +81,53 @@ class CalendarsPageTest {
         compose.onNodeWithText("Calendars").assertExists()
     }
 
+    /** Merging offers Nuo's own calendars but the one merged, never a link's, and goes back to the calendar it came from. */
+    @Test
+    fun mergingPicksAnotherOfNuosOwn() {
+        val asked = mutableListOf<Pair<Long, Long>>()
+        val answers = mutableListOf<(String?) -> Unit>()
+        val all = cals + listOf(
+            Cal(3, "Imported", EventTint.Sky), Cal(4, "Proton", EventTint.Sage, Cal.Kind.Link, "https://example.com/a.ics"),
+        )
+        val actions = object : CalendarActions by slow() {
+            override fun merge(from: Long, into: Long, done: (String?) -> Unit) { asked += from to into; answers += done }
+        }
+        compose.setContent { NuoTheme { CalendarsScreen(all, actions, 0L, onBack = {}) } }
+        compose.onNodeWithText("Imported").performScrollTo().performClick()
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        compose.onNodeWithText("Work").assertExists()
+        compose.onNodeWithText("Proton").assertDoesNotExist()
+        // Nothing chosen yet.
+        compose.onNodeWithText("Merge").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(0, asked.size) }
+        compose.onNodeWithText("Personal").performClick()
+        compose.onNodeWithText("Merge into Personal").performScrollTo().performClick()
+        compose.onNodeWithText("Merging…").performClick()
+        compose.runOnIdle { assertEquals(listOf(3L to 1L), asked); answers.single()("No.") }
+        compose.onNodeWithText("No.").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Remove calendar").assertExists()
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        compose.onNodeWithText("Work").performClick()
+        compose.onNodeWithText("Merge into Work").performScrollTo().performClick()
+        compose.runOnIdle { answers.last()(null) }
+        compose.onNodeWithText("Calendars").assertExists()
+    }
+
+    /** Its answer lost, a merge may still have been made: with the calendar gone, so is its page. */
+    @Test
+    fun thePageOfACalendarThatsGoneGivesWayToTheList() {
+        val all = mutableStateListOf(*cals.toTypedArray(), Cal(3, "Imported", EventTint.Sky, hidden = true))
+        compose.setContent { NuoTheme { CalendarsScreen(all, slow(), 0L, onBack = {}) } }
+        compose.onNodeWithText("Imported").performScrollTo().performClick()
+        compose.onNodeWithText("Merge into another calendar").performScrollTo().performClick()
+        compose.onNodeWithText("Work").performClick()
+        compose.onNodeWithText("Work isn't hidden", substring = true).assertExists()
+        compose.runOnIdle { all.removeAll { it.id == 3L } }
+        compose.onNodeWithText("Calendars").assertExists()
+        compose.onNodeWithText("Merge calendar").assertDoesNotExist()
+    }
+
     @Test
     fun aWholeDayWithNoTimesIsOneDayLateInTheEvening() {
         val at = LocalDate.of(2026, 12, 30).atTime(23, 0)

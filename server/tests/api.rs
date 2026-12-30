@@ -3923,6 +3923,51 @@ async fn calendars_events_imports_and_nuos_proposals() {
     assert!(!notes[1].contains("user approved"), "{notes:?}");
     assert!(notes[2].contains("The user approved it"), "{notes:?}");
 
+    // One merged into another leaves its events there.
+    let (_, spare) = h2
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Spare", "tint": "sage"})),
+        )
+        .await;
+    let spare = spare["id"].as_i64().unwrap();
+    let (_, errand) = h2
+        .authed(
+            "POST",
+            "/v1/calendar/events",
+            Some(json!({"calendar": spare, "title": "Errand", "start": "2027-02-01T10:00"})),
+        )
+        .await;
+    let merge = format!("/v1/calendar/calendars/{spare}/merge");
+    let (status, into) = h2
+        .authed("POST", &merge, Some(json!({"into": personal})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{into}");
+    assert_eq!(into["id"], personal);
+    let (_, day) = h2
+        .authed(
+            "GET",
+            "/v1/calendar/events?from=2027-02-01&to=2027-02-01",
+            None,
+        )
+        .await;
+    assert!(
+        day["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == errand["id"] && e["calendar"] == personal),
+        "{day}"
+    );
+    let (status, again) = h2
+        .authed("POST", &merge, Some(json!({"into": personal})))
+        .await;
+    assert_eq!(
+        (status, again["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("calendar_not_found"))
+    );
+
     // Removing a calendar takes its events.
     let climbing = imported["calendar"]["id"].as_i64().unwrap();
     let (status, _) = h2

@@ -66,6 +66,10 @@ open class DeviceApi(address: String, var token: String? = null) {
         done(request("DELETE", "/v1/calendar/calendars/$id"))
     }
 
+    /** Moves every event of calendar [from] into [into] and removes [from]; the one they went to. */
+    suspend fun mergeCalendar(from: Long, into: Long): com.alayshoo.nuo.ui.calendar.Cal =
+        CalendarJson.calendar(request("POST", "/v1/calendar/calendars/$from/merge", buildJsonObject { put("into", into) }).jsonObject)
+
     /** Fetches a link's calendar now; a failed fetch is on the calendar it sends back. */
     suspend fun refreshCalendar(id: Long): com.alayshoo.nuo.ui.calendar.Cal =
         CalendarJson.calendar(request("POST", "/v1/calendar/calendars/$id/refresh", slow = true).jsonObject["calendar"]!!.jsonObject)

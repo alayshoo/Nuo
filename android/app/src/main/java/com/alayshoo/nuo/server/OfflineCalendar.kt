@@ -286,6 +286,7 @@ class OfflineCalendar(
     // What only the server can do, after the changes before it.
 
     override suspend fun refreshCalendar(id: Long): Cal { send(); return server.refreshCalendar(real(id)) }
+    override suspend fun mergeCalendar(from: Long, into: Long): Cal { send(); return server.mergeCalendar(real(from), real(into)) }
     override suspend fun subscribe(url: String, name: String, tint: EventTint): Cal { send(); return server.subscribe(url, name, tint) }
     override suspend fun import(text: String, into: Long?, name: String, tint: EventTint): Cal { send(); return server.import(text, into?.let(::real), name, tint) }
 
