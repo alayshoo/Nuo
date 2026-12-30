@@ -214,7 +214,7 @@ internal fun NoteEditor(
                         if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard && n.items.any { !it.done }) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
                     },
                 )
-                if (n.isList) ListEditor(n.items, writeItem, { writeItem = it }) { items, field -> edit(n.copy(items = items), field) }
+                if (n.isList) ListEditor(n.items, { n.items }, writeItem, { writeItem = it }) { items, field -> edit(n.copy(items = items), field) }
                 else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"), write)
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
@@ -440,6 +440,8 @@ private fun Field(
 @Composable
 private fun ListEditor(
     items: List<NoteItem>,
+    /** The lines as they are at this moment: a keyboard can correct a word and press Next before the page has caught up. */
+    current: () -> List<NoteItem>,
     /** The line the cursor is to go to, until it has. */
     write: Long?,
     onWrite: (Long?) -> Unit,
@@ -453,8 +455,11 @@ private fun ListEditor(
     fun groupOf(item: NoteItem) = turning[item.id] ?: item.done
     // Lines that have just moved between groups: only they ease in; the rest are simply there.
     val moved = remember { mutableSetOf<Long>() }
-    fun replace(id: Long, f: (NoteItem) -> NoteItem) = items.map { if (it.id == id) f(it) else it }
+    fun replace(id: Long, f: (NoteItem) -> NoteItem) = current().map { if (it.id == id) f(it) else it }
     fun add(after: NoteItem? = null) {
+        val items = current()
+        // A line left empty is already the next one.
+        if (after != null && items.none { it.id == after.id && it.text.isNotBlank() }) return
         val new = NoteItem("")
         val at = if (after == null) items.size else items.indexOfFirst { it.id == after.id } + 1
         onItems(items.take(at) + new + items.drop(at), null)
@@ -516,8 +521,7 @@ private fun ListEditor(
                         item.text, { t -> onItems(replace(item.id) { it.copy(text = t) }, "item-${item.id}") },
                         singleLine = true, textStyle = style, cursorBrush = SolidColor(colors.primary),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
-                        // A line left empty is already the next one.
-                        keyboardActions = KeyboardActions(onNext = { if (item.text.isNotBlank()) add(item) }),
+                        keyboardActions = KeyboardActions(onNext = { add(item) }),
                         onTextLayout = { width = it.size.width.coerceAtMost(it.getLineRight(0).toInt().coerceAtLeast(0)) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -531,7 +535,7 @@ private fun ListEditor(
                             },
                     )
                 }
-                NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(items.filter { it.id != item.id }, null) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
+                NuoIconButton(R.drawable.ic_close, "Remove ${item.text}", { onItems(current().filter { it.id != item.id }, null) }, tint = colors.onSurfaceVariant, iconSize = 16.dp)
             }
         }
     }

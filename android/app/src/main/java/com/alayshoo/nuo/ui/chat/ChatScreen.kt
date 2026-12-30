@@ -86,6 +86,7 @@ import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import kotlin.random.Random
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -214,9 +215,14 @@ fun ChatScreen(
         asked = null
         if (at >= 0) {
             list.scrollToItem(at + head)
-            // Again once what is above it has its height.
+            // Again once what is above it has its height; a finger already moving the list has the last word.
             delay(300)
-            list.scrollToItem(at + head)
+            try {
+                list.scrollToItem(at + head)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Only the scroll was called off, or this whole wait was: then it isn't done.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
         }
         chats.wentTo()
     }

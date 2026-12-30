@@ -100,6 +100,22 @@ class StopAndSearchTest {
 
     @Test fun stoppingNuoAtNight() = stopping(dark = true)
 
+    /** Sending while Nuo answers, a second tap on the arrow lands on what is now the stop button: Nuo goes on. */
+    @Test
+    fun aDoubleTapOnSendDoesNotStopNuo() {
+        val demo = DemoChats()
+        val session = start(demo)
+        demo.hold = CompletableDeferred()
+        compose.onNodeWithTag("composer").performTextInput("How much did I save this year?"); advance(300)
+        compose.onNodeWithTag("send").performClick(); advance(1_500)
+        compose.onNodeWithTag("composer").performTextInput("Only since March"); advance(700)
+        compose.onNodeWithTag("send").performClick(); advance(100)
+        compose.onNodeWithTag("stop").performClick(); advance(100)
+        assertTrue(!session.chats.stoppingHere && session.chats.exchanges.none { it.stop == com.alayshoo.nuo.server.Stop.Stopped })
+        advance(500)
+        compose.onNodeWithTag("stop").assertIsDisplayed()
+    }
+
     @Test
     fun aChatIsFoundByWhatWasSaid() {
         val session = start(DemoChats())

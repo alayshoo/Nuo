@@ -211,7 +211,9 @@ fun NotesTab(
             )
         }
 
-        UndoMove(moved, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 20.dp), onGone = { moved = null }) { m ->
+        // Beside the buttons, or above them where the text is too large for both to fit.
+        val besideButtons = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.05f
+        UndoMove(moved, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = if (besideButtons) 20.dp else 88.dp), onGone = { moved = null }) { m ->
             moved = null
             // As it is now: only where it was comes back, not what it said.
             notes.firstOrNull { it.id == m.id }?.let { n -> onSave(n.copy(shelf = m.from, pinned = m.pinned, edited = m.edited ?: n.edited)) }

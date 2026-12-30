@@ -162,7 +162,7 @@ class WayAroundTest {
         start(Destination.Notes)
         compose.onNodeWithContentDescription("New list").performClick(); advance(1_500)
         compose.onNode(isFocused() and hasSetTextAction()).performTextInput("Bread")
-        advance(300)
+        // Next straight after a word, before the page has caught up with it.
         compose.onNode(isFocused() and hasSetTextAction()).performImeAction(); advance(1_000)
         compose.onNode(isFocused() and hasSetTextAction()).performTextInput("Butter"); advance(300)
         save("list_typed")

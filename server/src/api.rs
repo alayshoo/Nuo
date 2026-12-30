@@ -2067,6 +2067,7 @@ struct SearchQuery {
 /// Past conversations matching `q` (see `search`), matched words between
 /// U+E000 and U+E001 (private-use characters, which text doesn't hold,
 /// unlike Markdown's `**`); with only `since`/`until` (YYYY-MM-DD), those active then.
+/// The threads Nuo works in on its own are left out.
 async fn search_conversations(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
@@ -2088,6 +2089,7 @@ async fn search_conversations(
     let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
     let filter = search::Filter {
         exclude: None,
+        no_threads: true,
         zone,
         since,
         until,

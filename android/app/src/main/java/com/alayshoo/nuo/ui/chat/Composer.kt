@@ -72,6 +72,7 @@ import androidx.compose.ui.util.lerp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -279,6 +280,8 @@ fun Composer(
 
 private enum class Round { Send, Stop }
 
+private const val StopSettlesMs = 400L
+
 /**
  * The round button at the right end of the box, when [kind] says there is
  * one. Between the send arrow and the stop button it stays the same circle:
@@ -291,6 +294,13 @@ private fun RoundAction(kind: Round?, sendLabel: String, stopping: Boolean, onSe
     // What it last was, to leave as.
     val last = remember { arrayOf(kind) }
     if (kind != null) last[0] = kind
+    // Just turned into the stop button, it takes no tap for a moment: a second one on the arrow would stop Nuo.
+    val settled = remember { booleanArrayOf(false) }
+    LaunchedEffect(kind) {
+        settled[0] = false
+        delay(StopSettlesMs)
+        settled[0] = true
+    }
     AnimatedVisibility(
         kind != null,
         enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
@@ -308,7 +318,7 @@ private fun RoundAction(kind: Round?, sendLabel: String, stopping: Boolean, onSe
                 .graphicsLayer { scaleX = press; scaleY = press }
                 // On its way out, a tap does nothing.
                 .clickable(interaction, indication = null, enabled = kind != null, role = Role.Button) {
-                    if (send) onSend() else if (!stopping) onStop()
+                    if (send) onSend() else if (!stopping && settled[0]) onStop()
                 }
                 .semantics { contentDescription = if (send) sendLabel else if (stopping) "Stopping" else "Stop Nuo" }
                 .testTag(if (send) "send" else "stop"),

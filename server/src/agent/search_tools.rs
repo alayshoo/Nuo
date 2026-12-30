@@ -126,6 +126,7 @@ impl Tool for SearchConversations {
             let query = args.query.unwrap_or_default();
             let filter = Filter {
                 exclude: ctx.conversation_id,
+                no_threads: false,
                 zone: ctx.zone,
                 since: day("since", args.since)?,
                 until: day("until", args.until)?,

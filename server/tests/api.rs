@@ -5148,12 +5148,21 @@ async fn stopping_nuo_midway_keeps_what_it_wrote() {
     let (status, _) = h.authed("POST", &stop(1), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
+    let ended = std::sync::atomic::AtomicBool::new(false);
     let ((status, cut), ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         tokio::join!(
-            h.authed("POST", "/v1/chat", ask("Add up the year")),
+            async {
+                let cut = h.authed("POST", "/v1/chat", ask("Add up the year")).await;
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                cut
+            },
             async {
                 let turn = rx.await.unwrap();
                 wrote.await.unwrap();
+                // Meant for another turn, it stops nothing.
+                h.authed("POST", &stop(turn + 1), None).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                assert!(!ended.load(std::sync::atomic::Ordering::SeqCst));
                 h.authed("POST", &stop(turn), None).await;
             }
         )
