@@ -224,7 +224,7 @@ internal fun NoteEditor(
                 } else Spacer(Modifier.width(48.dp))
                 Spacer(Modifier.weight(1f))
                 Text(
-                    if (note.id < 0) "New" else editedLabel(note.edited, now),
+                    if (note.id == DraftId) "New" else editedLabel(note.edited, now),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
