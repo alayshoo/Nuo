@@ -126,6 +126,37 @@ class WayAroundTest {
         assertEquals(0, count("Draft"))
     }
 
+    /** Put away or binned in one tap, a note comes back as it was: pinned, and in its place. */
+    @Test
+    fun aNotePutAwayCanBeUndone() {
+        start(Destination.Notes)
+        for ((button, said) in listOf("Archive" to "Archived", "Move to bin" to "Moved to bin")) {
+            compose.onNodeWithTag("note-1").performClick(); advance(1_500)
+            compose.onNodeWithContentDescription(button).performClick(); advance(1_500)
+            compose.onNodeWithTag("note-1").assertDoesNotExist()
+            compose.onNodeWithText(said).assertIsDisplayed()
+            save("undo_${button.lowercase().replace(' ', '_')}")
+            compose.onNodeWithText("Undo").performClick(); advance(1_500)
+            compose.onNodeWithTag("note-1").assertIsDisplayed()
+            compose.onNodeWithTag("note-moved").assertDoesNotExist()
+            // Still pinned.
+            compose.onNodeWithTag("note-1").performClick(); advance(1_500)
+            compose.onNodeWithContentDescription("Unpin").assertExists()
+            compose.onNodeWithContentDescription("Back").performClick(); advance(1_500)
+        }
+        // Left alone, the offer goes after a few seconds and the note stays where it went.
+        compose.onNodeWithTag("note-1").performClick(); advance(1_500)
+        compose.onNodeWithContentDescription("Move to bin").performClick(); advance(12_000)
+        compose.onNodeWithTag("note-moved").assertDoesNotExist()
+        compose.onNodeWithTag("note-1").assertDoesNotExist()
+        // From the bin it goes for good, so there it still asks.
+        compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
+        compose.onAllNodesWithText("Bin")[0].performClick(); advance(1_500)
+        compose.onNodeWithTag("note-1").performClick(); advance(1_500)
+        compose.onNodeWithContentDescription("Delete for good").performClick(); advance(1_500)
+        compose.onNodeWithText("Delete this note for good? It can't be brought back.").assertIsDisplayed()
+    }
+
     @Test
     fun aListIsWrittenWithoutLeavingTheKeyboard() {
         start(Destination.Notes)

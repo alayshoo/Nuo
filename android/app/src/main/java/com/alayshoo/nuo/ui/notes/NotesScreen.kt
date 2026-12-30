@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -133,6 +134,8 @@ fun NotesTab(
     var opening by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     fun openNote(id: Long) { opening++; draft = null; openId = id }
     fun openDraft(kind: String) { opening++; openId = null; draft = kind }
+    // The note just put away or taken out, while that can still be undone.
+    var moved by androidx.compose.runtime.remember { mutableStateOf<Moved?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
@@ -207,6 +210,12 @@ fun NotesTab(
             )
         }
 
+        UndoMove(moved, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 20.dp), onGone = { moved = null }) { m ->
+            moved = null
+            // As it is now: only where it was comes back, not what it said.
+            notes.firstOrNull { it.id == m.id }?.let { n -> onSave(n.copy(shelf = m.from, pinned = m.pinned, edited = m.edited ?: n.edited)) }
+        }
+
         // Kept, and left open, when the app goes to the background: it may be locked, or its
         // process ended, before it's back.
         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -253,6 +262,10 @@ fun NotesTab(
                         isNew && edited.isBlank -> {}
                         isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now)) }
                         edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
+                    }
+                    if (close && edited.shelf != note.shelf && !(isNew && edited.isBlank)) {
+                        val only = !isNew && edited.copy(shelf = note.shelf, pinned = note.pinned) == note
+                        moved = Moved(keptId ?: note.id, note.shelf, edited.shelf, pinned = if (isNew) false else note.pinned, edited = note.edited.takeIf { only })
                     }
                     if (!isNew) opened.value = closed
                     if (close) { openId = null; draft = null; onPage.value = null }
@@ -303,6 +316,60 @@ const val NewNoteRequest = Long.MIN_VALUE
 
 /** The note being written, until it's kept under an id of its own. */
 internal const val DraftId = Long.MIN_VALUE + 1
+
+/** A note that went from one shelf to another, and what puts it back; [edited] is when it last changed, if moving it was all that did. */
+private data class Moved(val id: Long, val from: NoteShelf, val to: NoteShelf, val pinned: Boolean, val edited: LocalDateTime?) {
+    val said: String
+        get() = when (to) {
+            NoteShelf.Archive -> "Archived"
+            NoteShelf.Trash -> "Moved to bin"
+            NoteShelf.Notes -> if (from == NoteShelf.Archive) "Unarchived" else "Put back"
+        }
+}
+
+/** Says where a note went, for a few seconds, with a way back: "Archived  Undo". Beside the buttons for a new note. */
+@Composable
+private fun UndoMove(moved: Moved?, modifier: Modifier, onGone: () -> Unit, onUndo: (Moved) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val patience = androidx.compose.ui.platform.LocalAccessibilityManager.current
+    androidx.compose.runtime.LaunchedEffect(moved) {
+        if (moved == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(patience?.calculateRecommendedTimeoutMillis(UndoMs, containsText = true, containsControls = true) ?: UndoMs)
+        onGone()
+    }
+    // Kept while it fades out, so it doesn't empty as it goes.
+    var last by androidx.compose.runtime.remember { mutableStateOf(moved) }
+    if (moved != null) last = moved
+    AnimatedVisibility(
+        moved != null, modifier,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it },
+        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.9f),
+    ) {
+        Row(
+            Modifier
+                .height(56.dp)
+                .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.18f))
+                .clip(CircleShape)
+                .background(colors.surfaceContainerHigh)
+                .padding(start = 22.dp, end = 6.dp)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
+                .testTag("note-moved"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(last?.said.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.height(44.dp).clip(CircleShape).clickable(role = Role.Button) { moved?.let(onUndo) }.padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Undo", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+            }
+        }
+    }
+}
+
+private const val UndoMs = 6_000L
 
 /** Search across titles, text and list lines. */
 @Composable

@@ -63,6 +63,9 @@ impl Message {
     pub fn user(text: impl Into<String>) -> Self {
         Self::text("user", text)
     }
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::text("assistant", text)
+    }
     pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             annotations: None,

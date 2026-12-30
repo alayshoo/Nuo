@@ -495,10 +495,14 @@ pub fn history_from(
 /// Told to the model before the message its last turn ended early for.
 pub const INTERRUPTED: &str = "[This message came while you were still working on the one before it. What you had done so far is above. Read this first, then carry on with that work as well, unless this message changes or replaces it.]";
 
-/// Whether the last turn that answered the user ended early for their next
-/// message. A check or a report may have come between.
-pub fn interrupted(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    Ok(conn
+/// Told to the model before the message after one the user stopped it on.
+pub const STOPPED: &str = "[The user stopped you while you were working on the message before this one. What you had done and written so far is above; it may break off midway. Don't pick that work up again unless this message asks for it.]";
+
+/// The note for a message whose last turn ended early, for it or because
+/// the user stopped it; None if that turn ran to its end. A check or a
+/// report may have come between.
+pub fn cut_short(conn: &Connection, id: i64) -> rusqlite::Result<Option<&'static str>> {
+    let how: Option<i64> = conn
         .query_row(
             "SELECT interrupted FROM turns
              WHERE conversation_id = ?1 AND check_id IS NULL AND wake IS NULL
@@ -506,8 +510,12 @@ pub fn interrupted(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
             [id],
             |r| r.get(0),
         )
-        .optional()?
-        .unwrap_or(false))
+        .optional()?;
+    Ok(match how {
+        Some(1) => Some(INTERRUPTED),
+        Some(2) => Some(STOPPED),
+        _ => None,
+    })
 }
 
 /// Told to the model before a dictated message.
@@ -781,8 +789,13 @@ pub fn save_turn(
         "UPDATE conversations SET system_prompt = ?2 WHERE id = ?1 AND system_prompt IS NULL",
         params![conversation_id, frozen.system_prompt],
     )?;
-    let interrupted = turn.stop == StopReason::Interrupted;
-    let stop = if interrupted {
+    // 1: for the user's next message; 2: the user stopped it.
+    let interrupted = match turn.stop {
+        StopReason::Interrupted => 1,
+        StopReason::Stopped => 2,
+        _ => 0,
+    };
+    let stop = if interrupted > 0 {
         StopReason::Done
     } else {
         turn.stop
@@ -1132,7 +1145,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
 
     let turns = conn
         .prepare(
-            "SELECT id, model, CASE interrupted WHEN 1 THEN 'interrupted' ELSE stop END, started_at, finished_at, model_calls, prompt_tokens,
+            "SELECT id, model, CASE interrupted WHEN 1 THEN 'interrupted' WHEN 2 THEN 'stopped' ELSE stop END, started_at, finished_at, model_calls, prompt_tokens,
                     completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id,
                     wake, wake_text
              FROM turns WHERE conversation_id = ?1 ORDER BY id",

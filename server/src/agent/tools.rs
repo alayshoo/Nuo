@@ -130,6 +130,8 @@ pub struct MakeWay {
     /// Names the turn, so a request that arrives late doesn't end the next one.
     pub turn: i64,
     until: std::sync::Mutex<Option<std::time::Instant>>,
+    /// The user pressed stop: for good, unlike a message that may be taken back.
+    stopped: tokio::sync::watch::Sender<bool>,
 }
 
 impl MakeWay {
@@ -140,7 +142,23 @@ impl MakeWay {
         Self {
             turn,
             until: Default::default(),
+            stopped: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// The user wants the turn to end here, message or no message.
+    pub fn stop(&self) {
+        self.stopped.send_replace(true);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        *self.stopped.borrow()
+    }
+
+    /// Once the user has pressed stop; at once if they already did.
+    pub async fn until_stopped(&self) {
+        // The sender lives in `self`, so it can't close first.
+        let _ = self.stopped.subscribe().wait_for(|s| *s).await;
     }
 
     pub fn ask(&self, now: std::time::Instant) {

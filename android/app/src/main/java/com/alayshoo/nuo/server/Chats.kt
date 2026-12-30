@@ -32,6 +32,10 @@ interface ChatBackend {
     suspend fun makeWay(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
     /** The message [makeWay] was for was taken back: Nuo goes on, unless it has stopped already. */
     suspend fun keepGoing(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
+    /** The person pressed stop: turn [turn] of conversation [id] ends there, keeping what it did and wrote. */
+    suspend fun stop(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
+    /** The conversations whose messages match [query], best first. */
+    suspend fun search(query: String): List<ChatFound> = throw ServerError(404, "not_found", null)
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -164,12 +168,14 @@ data class Live(
     val checkRunning: Boolean = false,
     /** The server's name for the turn, to ask it to make way; null when it can't be asked. */
     val turn: Long? = null,
+    /** Whether that turn can be stopped outright; a server from before it can't. */
+    val stoppable: Boolean = false,
 ) {
     /** This, with [e] taken in. */
     fun with(e: TurnEvent): Live = when (e) {
         TurnEvent.Compacting -> copy(compacting = true)
         TurnEvent.CheckRunning -> copy(checkRunning = true)
-        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false, turn = e.turn)
+        is TurnEvent.Round -> round(e.round) { it }.copy(compacting = false, checkRunning = false, turn = e.turn, stoppable = e.stoppable)
         is TurnEvent.Text -> round(e.round) { it.copy(text = it.text + e.text) }
         is TurnEvent.Reasoning -> round(e.round) { it.copy(reasoning = it.reasoning + e.text) }
         is TurnEvent.ToolStart -> round(e.round) { it.copy(tools = it.tools + LiveTool(e.callId, e.tool, e.arguments)) }
@@ -387,6 +393,26 @@ class Chats(
 
     /** [live], if it belongs to the message being answered on screen. */
     val liveHere: Live? get() = live?.takeIf { l -> pendingHere?.let { it.id == l.pendingId && it.error == null } == true }
+
+    /** The message Nuo was told to stop answering ([Pending.id]), until it has. */
+    private var stopping: Long? by mutableStateOf(null)
+
+    /** Nuo was told to stop answering here, and is about to: a tool it was running finishes first. */
+    val stoppingHere: Boolean get() = stopping != null && stopping == pendingHere?.id
+
+    /** Whether Nuo can be stopped here: it is at work on a turn the server lets go of. */
+    val canStop: Boolean get() = pendingHere?.conversationId != null && liveHere?.let { it.stoppable && it.turn != null } == true
+
+    /** Stops Nuo where it is. What it did and wrote so far lands as its answer; what waits in the queue then goes. */
+    fun stop() {
+        if (!canStop || stoppingHere) return
+        val p = pendingHere ?: return
+        val to = p.conversationId ?: return
+        val turn = liveHere?.turn ?: return
+        stopping = p.id
+        // Not reached: it goes on, and stop can be pressed again.
+        launch({ if (stopping == p.id) stopping = null }) { backend.stop(to, turn) }
+    }
 
     /** Whether a message can go now: only to a conversation that is as the server has it. */
     val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced
@@ -682,6 +708,27 @@ class Chats(
         }
     }
 
+    /** The message to go to in the conversation on screen, as a search found it, until the screen is there ([wentTo]). */
+    var goTo: Long? by mutableStateOf(null)
+        private set
+
+    /** Opens conversation [id] at message [messageId]. */
+    fun openAt(id: Long, messageId: Long) {
+        open(id)
+        goTo = messageId
+        // Already open, but the message has only just landed: its id comes with the server's copy.
+        if (!opening && exchanges.none { messageId in it.messageIds }) resync()
+    }
+
+    /** The screen went to [goTo], or it isn't in the conversation after all. */
+    fun wentTo() { goTo = null }
+
+    /** The conversations whose messages match [query], best first; a failure says why in words. Nuo's own threads are left out. */
+    suspend fun search(query: String): Result<List<ChatFound>> = attempt {
+        val threads = (list as? ChatListState.Loaded)?.chats.orEmpty().filter { it.taskId != null }.map { it.id }.toSet()
+        backend.search(query).filter { it.conversationId !in threads }
+    }
+
     /**
      * Opens the main chat: where the app starts, and where it goes back to when
      * the open chat is deleted. The first time, it is asked for from the server,
@@ -720,6 +767,7 @@ class Chats(
         openJob?.cancel()
         dropFailed()
         openId = id
+        goTo = null
         blankMain = false
         this.title = title
         openTaskId = taskId
@@ -1364,6 +1412,8 @@ class Chats(
         list = ChatListState.Loading
         listShown = listAsked
         openId = null
+        goTo = null
+        stopping = null
         mainId = null
         title = null
         openTaskId = null

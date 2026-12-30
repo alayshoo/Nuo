@@ -247,6 +247,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/conversations/{id}/make_way",
             post(make_way).delete(keep_going),
         )
+        .route("/v1/conversations/{id}/stop", post(stop_turn))
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -1385,6 +1386,22 @@ async fn keep_going(
     StatusCode::NO_CONTENT
 }
 
+/// The user pressed stop: the turn answering them ends there, keeping what
+/// it had done and written (see [`MakeWay::stop`]). Nothing to do if that
+/// turn is over.
+async fn stop_turn(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.stop();
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// Marks a conversation as being compacted while it lives.
 struct Compacting {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -1715,7 +1732,7 @@ async fn start_turn_for(
             .conversation_id
             .filter(|_| wake.is_none())
             .map(|id| Answering::new(&state, id));
-        let mut cut_short = false;
+        let mut cut_short = None;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1765,7 +1782,7 @@ async fn start_turn_for(
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
         if let Some(id) = body.conversation_id {
-            cut_short = chat_db(&state, move |c| chat::interrupted(c, id)).await?;
+            cut_short = chat_db(&state, move |c| chat::cut_short(c, id)).await?;
         }
         ctx.make_way = answering.as_ref().map(|(_, flag)| flag.clone());
         ctx.vaults = Some(state.vaults.clone());
@@ -1840,8 +1857,10 @@ async fn start_turn_for(
             }
             task_note = Some(last);
         }
-        if cut_short && wake.is_none() {
-            add_note(chat::INTERRUPTED.into());
+        if let Some(how) = cut_short
+            && wake.is_none()
+        {
+            add_note(how.into());
         }
         // What woke the turn comes last, after any note of what changed.
         let woken = wake.as_ref().map(|w| match w {
@@ -1957,7 +1976,7 @@ async fn start_turn_for(
         };
         // Stored first, so the change is never made without its card.
         // One cut short may have had more to propose, so its change waits for the user.
-        if turn.stop != StopReason::Interrupted
+        if !matches!(turn.stop, StopReason::Interrupted | StopReason::Stopped)
             && proposals::applies_itself(&turn.proposals)
             && let Some(p) = saved.proposals.iter_mut().find(|p| p.domain == "calendar")
         {
@@ -2357,6 +2376,7 @@ fn stopped_short(stop: &StopReason) -> Option<&'static str> {
         StopReason::Budget => Some("it reached the cost or token budget of one turn"),
         StopReason::Timeout => Some("it ran out of time for one turn"),
         StopReason::Interrupted => Some("the user wrote meanwhile"),
+        StopReason::Stopped => Some("the user stopped it"),
     }
 }
 

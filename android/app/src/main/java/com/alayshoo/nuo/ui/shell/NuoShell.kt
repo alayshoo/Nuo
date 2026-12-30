@@ -1014,6 +1014,8 @@ private fun Shell(
                         onMemories = { memoriesOpen = true; setMenu(false) },
                         onSkills = { skillsOpen = true; setMenu(false) },
                         notice = chats.notice,
+                        onSearch = chats::search,
+                        onOpenAt = { id, message -> chats.openAt(id, message); current = Destination.Nuo; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 }

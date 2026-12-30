@@ -101,6 +101,10 @@ Holding the app's icon offers "Dictate to Nuo" (`res/xml/shortcuts.xml`), which 
 
 The send arrow always works, for typed and dictated messages. One that can't go yet (the chat still syncing, the server away, Nuo at work) waits above the typing box, where its ✕ puts it back in the box to edit (a dictated one as its words), and goes by itself at the first opportunity (`Chats.queue`): everything waiting for a chat goes together, as one message in the order it was written, with a box each in the chat (`Bubbles`). While Nuo is working in that chat, the phone asks it to make way (`POST /v1/conversations/{id}/make_way`): it stops after the step it is on, keeping what it did, reads the message, and carries on. Taken back in time (`DELETE` on the same path), Nuo goes on as if it never came. The request names the turn (each `round` event carries it) and lasts 15 seconds; the phone asks again every 5 while the message waits, so if it goes away Nuo's work isn't left half done. On a server from before that, the message waits for the whole answer.
 
+While Nuo answers, a stop button sits beside the microphone (`Chats.stop`, `POST /v1/conversations/{id}/stop?turn=`). The server cuts what Nuo is writing at once, or lets the tool it is running finish and starts no other; what it did and wrote so far is stored as the answer, and Nuo is told with the next message not to pick that work up again unasked. Messages waiting in the queue then go. A `round` event says whether its turn is `stoppable`: on a server from before this, and for the first message of a new chat (which has no conversation yet), there is no button.
+
+The search in the chats menu filters titles as you type and asks the server for what was said (`GET /v1/conversations/search`); a result opens its chat at that message. Without the server, it searches titles only and says so.
+
 A message that fails holds up only its own chat's: it waits there to be tried again, and another chat on screen says so. A recording that couldn't be written out for lack of a connection stays in line.
 
 The queue is in memory only: it goes when the app locks itself (five minutes in the background) or is closed.

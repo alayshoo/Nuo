@@ -1149,6 +1149,8 @@ class Session(
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun makeWay(id: Long, turn: Long) = server { it.makeWay(id, turn) }
             override suspend fun keepGoing(id: Long, turn: Long) = server { it.keepGoing(id, turn) }
+            override suspend fun stop(id: Long, turn: Long) = server { it.stopTurn(id, turn) }
+            override suspend fun search(query: String) = server { it.search(query) }
             override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
                 server { it.chat(conversationId, message, attachments, dictated) }
             override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =

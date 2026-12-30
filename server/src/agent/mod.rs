@@ -122,6 +122,10 @@ pub enum TurnEvent {
         /// [`tools::MakeWay`]); None when nothing can cut it short.
         #[serde(skip_serializing_if = "Option::is_none")]
         turn: Option<i64>,
+        /// Whether that turn can be stopped outright (see [`tools::MakeWay::stop`]):
+        /// a phone offers it only then, as a server from before it can't.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        stoppable: bool,
     },
     /// The model's reasoning (or a summary of it), as it reasons.
     Reasoning { round: u32, text: String },
@@ -254,6 +258,9 @@ pub enum StopReason {
     /// The user wrote meanwhile: the turn ended after the round it was on,
     /// so their message goes in now (see [`tools::TurnContext::make_way`]).
     Interrupted,
+    /// The user pressed stop: the turn ended there, keeping what it had
+    /// done and written. A tool that was running finished first.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -612,8 +619,18 @@ impl Agent {
             emit(TurnEvent::Round {
                 round,
                 turn: ctx.make_way.as_ref().map(|w| w.turn),
+                stoppable: ctx.make_way.is_some(),
             });
+            // What it has written so far, kept if the user stops it midway.
+            let written = std::sync::Mutex::new((String::new(), String::new()));
             let on_text = |piece: Streamed<'_>| {
+                {
+                    let mut w = written.lock().unwrap();
+                    match piece {
+                        Streamed::Reasoning(t) => w.0.push_str(t),
+                        Streamed::Text(t) => w.1.push_str(t),
+                    }
+                }
                 emit(match piece {
                     Streamed::Reasoning(t) => TurnEvent::Reasoning {
                         round,
@@ -625,15 +642,34 @@ impl Agent {
                     },
                 })
             };
-            let response =
-                match tokio::time::timeout_at(deadline, self.model.chat_stream(&request, &on_text))
-                    .await
-                {
-                    Ok(Ok(r)) => r,
-                    Ok(Err(e)) => return Err(failed(e, &usage)),
-                    // The cut-off call may still be billed; it can't be counted.
-                    Err(_) => break StopReason::Timeout,
-                };
+            let stop = async {
+                match &ctx.make_way {
+                    Some(w) => w.until_stopped().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let answered = tokio::select! {
+                biased;
+                () = stop => None,
+                r = tokio::time::timeout_at(deadline, self.model.chat_stream(&request, &on_text)) => Some(r),
+            };
+            let response = match answered {
+                Some(Ok(Ok(r))) => r,
+                Some(Ok(Err(e))) => return Err(failed(e, &usage)),
+                // The cut-off call may still be billed; it can't be counted.
+                Some(Err(_)) => break StopReason::Timeout,
+                // Nor here. What it had written stays, as far as it got.
+                None => {
+                    let (reasoning, text) = written.into_inner().unwrap();
+                    if !text.trim().is_empty() {
+                        let mut message = Message::assistant(text);
+                        message.reasoning =
+                            Some(reasoning.trim().to_owned()).filter(|r| !r.is_empty());
+                        messages.push(message);
+                    }
+                    break StopReason::Stopped;
+                }
+            };
             usage.add(response.usage.as_ref());
             if let Some(u) = &response.usage {
                 usage.context_tokens = u.prompt_tokens + u.completion_tokens;
@@ -695,6 +731,14 @@ impl Agent {
                     );
                     continue;
                 }
+                if ctx.make_way.as_ref().is_some_and(|w| w.is_stopped()) {
+                    self.answer_unrun(
+                        &mut messages,
+                        std::slice::from_ref(call),
+                        "the user stopped you",
+                    );
+                    continue;
+                }
                 emit(TurnEvent::ToolStart {
                     round,
                     call_id: call.id.clone(),
@@ -713,6 +757,9 @@ impl Agent {
                 });
                 trace.push(step);
                 messages.push(Message::tool_result(&call.id, result));
+            }
+            if ctx.make_way.as_ref().is_some_and(|w| w.is_stopped()) {
+                break StopReason::Stopped;
             }
             if timed_out {
                 break StopReason::Timeout;
@@ -740,6 +787,10 @@ impl Agent {
         }
         let reply = match stop {
             StopReason::Done => new.last().and_then(|m| m.content.clone()),
+            StopReason::Stopped => new
+                .last()
+                .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
+                .and_then(|m| m.content.clone()),
             _ => None,
         };
         tracing::info!(

@@ -187,7 +187,8 @@ fun ChatScreen(
     // just sent to the top, and to keep the end in view when the keyboard or the typing box would cover it.
     // Never as an answer streams in or lands: the reader stays where they are.
     LaunchedEffect(chats.opened) {
-        if (groups.isEmpty() || pendingHere != null) return@LaunchedEffect
+        // Opened at a message a search found: that is where it goes (below).
+        if (groups.isEmpty() || pendingHere != null || chats.goTo != null) return@LaunchedEffect
         asked = null
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
@@ -195,6 +196,29 @@ fun ChatScreen(
         delay(300)
         // The server's messages may have come in since, so the end is where it is now.
         if (asked == null) list.scrollToItem(end, scrollOffset = Int.MAX_VALUE)
+    }
+    // To the message a search found, once the messages it is among are here.
+    LaunchedEffect(chats.goTo, chats.opening, chats.sync, exchanges) {
+        val target = chats.goTo ?: return@LaunchedEffect
+        if (chats.opening || groups.isEmpty()) return@LaunchedEffect
+        val turn = exchanges.firstOrNull { target in it.messageIds }?.turnId
+        if (turn == null) {
+            // Not among the ones kept on the phone: the server's are on their way, or it's gone.
+            if (chats.sync == LedgerSync.Syncing) return@LaunchedEffect
+            chats.wentTo()
+            list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+            return@LaunchedEffect
+        }
+        val key = "u" + (landed[turn]?.let { "p$it" } ?: "t$turn")
+        val at = groups.indexOfFirst { g -> g.any { it.key == key } }
+        asked = null
+        if (at >= 0) {
+            list.scrollToItem(at + head)
+            // Again once what is above it has its height.
+            delay(300)
+            list.scrollToItem(at + head)
+        }
+        chats.wentTo()
     }
     // Going back to a chat Nuo is still answering in, the message is there before the rest: wait for it all.
     // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
@@ -487,6 +511,8 @@ fun ChatScreen(
                     onMic = ::mic,
                     onCancelVoice = { voice.cancel() },
                     returned = chats.returned,
+                    onStop = if (chats.canStop) chats::stop else null,
+                    stopping = chats.stoppingHere,
                     onSendVoice = {
                         val audio = voice.stop()
                         attachProblem = if (audio == null || !chats.sendVoice(audio)) "Nothing was recorded." else null

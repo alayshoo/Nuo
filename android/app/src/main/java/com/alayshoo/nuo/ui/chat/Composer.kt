@@ -95,6 +95,9 @@ private const val MaxLines = 6
  * While [voice] is recording it stays a capsule: a cross on the left throws
  * the recording away, the waveform moves with the voice in the middle, and
  * the send arrow on the right sends it to be written out.
+ *
+ * While Nuo answers, a stop button joins on the right, beside the microphone
+ * or the send arrow: either still works, for a message that goes in next.
  */
 @Composable
 fun Composer(
@@ -115,6 +118,10 @@ fun Composer(
     onSendVoice: () -> Unit = {},
     /** Goes up when a message comes back to be edited: the cursor goes to the box. */
     returned: Int = 0,
+    /** Stops Nuo, while it is answering here; null when there is nothing to stop. */
+    onStop: (() -> Unit)? = null,
+    /** Nuo was told to stop, and is finishing the step it's on. */
+    stopping: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasText = text.isNotBlank() || files.isNotEmpty()
@@ -126,6 +133,9 @@ fun Composer(
         MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "expand",
     )
+    // Nor under a recording, whose waveform has that room.
+    val stoppable = onStop != null && !recording
+    val stop by animateFloatAsState(if (stoppable) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "stop")
     val textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     val shape = RoundedCornerShape(Corner)
     val fadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -217,20 +227,35 @@ fun Composer(
             {
                 if (files.isNotEmpty()) WaitingFiles(files, onRemove)
             },
+            {
+                if (stop > 0.01f) Box(
+                    Modifier.size(ButtonSize).graphicsLayer { alpha = stop.coerceIn(0f, 1f); scaleX = 0.6f + 0.4f * stop; scaleY = scaleX },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NuoIconButton(
+                        R.drawable.ic_stop, if (stopping) "Stopping" else "Stop Nuo",
+                        { if (!stopping) onStop?.invoke() },
+                        tint = colors.onSecondaryContainer.copy(alpha = if (stopping) 0.4f else 1f),
+                        modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.secondaryContainer).testTag("stop"),
+                    )
+                }
+            },
         ),
-    ) { (plusM, fieldM, actionM, filesM), constraints ->
+    ) { (plusM, fieldM, actionM, filesM, stopM), constraints ->
         val w = constraints.maxWidth
         val inset = ButtonInset.roundToPx()
         val button = ButtonSize.roundToPx()
         val p = expanded
 
         // The field narrows between the buttons when collapsed and runs edge to edge when expanded.
-        val collapsedFieldW = w - 2 * (inset + button)
+        val stopW = (button * stop.coerceIn(0f, 1f)).roundToInt()
+        val collapsedFieldW = w - 2 * (inset + button) - stopW
         val expandedFieldW = w - 2 * TextInsetH.roundToPx()
         val fieldW = lerp(collapsedFieldW, expandedFieldW, p.coerceIn(0f, 1f)).coerceAtLeast(0)
         val field = fieldM.first().measure(Constraints(minWidth = fieldW, maxWidth = fieldW))
         val plus = plusM.first().measure(Constraints.fixed(button, button))
         val action = actionM.first().measure(Constraints.fixed(button, button))
+        val stopButton = stopM.firstOrNull()?.measure(Constraints.fixed(button, button))
 
         // Files run the full width of the box, above the text.
         val strip = filesM.firstOrNull()?.measure(Constraints(maxWidth = w))
@@ -245,6 +270,7 @@ fun Composer(
             // Buttons: centred in the capsule, or along the bottom row once expanded.
             val buttonY = h - inset - button
             plus.place(inset, buttonY)
+            stopButton?.place(w - inset - 2 * button, buttonY)
             action.place(w - inset - button, buttonY)
             // Field: between the buttons and vertically centred, or across the top.
             val fieldX = lerp((inset + button).toFloat(), TextInsetH.toPx(), p).roundToInt()

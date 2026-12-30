@@ -385,6 +385,7 @@ private fun note(e: Exchange): String? = when (e.stop) {
     Stop.Budget -> "Nuo stopped at the most it may spend on one answer."
     Stop.Timeout -> "Nuo ran out of time for this answer."
     Stop.Interrupted -> "Nuo paused here to read your next message."
+    Stop.Stopped -> "You stopped Nuo here."
 }
 
 /** A check an answer scheduled or cancelled, as a line under it says. */

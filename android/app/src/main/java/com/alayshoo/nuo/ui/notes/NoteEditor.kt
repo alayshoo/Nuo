@@ -88,10 +88,11 @@ private val Retracted = 28.dp
 /**
  * A note, full page, in its own colour: title, then its text or its list,
  * then what it's linked to. Pin, link and archive sit at the top; colour,
- * the list switch and the bin at the bottom. Colour and the bin each open a
- * tray: the note's colour draws back up and the tray sits on the plain page
- * under it. Leaving saves the note; a
- * new one left blank is dropped.
+ * the list switch and the bin at the bottom. Archive and the bin act at once
+ * and close the note, as the wall then offers to undo it; only deleting for
+ * good, from the bin, asks first. That and colour open a tray: the note's
+ * colour draws back up and the tray sits on the plain page under it. Leaving
+ * saves the note; a new one left blank is dropped.
  */
 @Composable
 internal fun NoteEditor(
@@ -255,7 +256,9 @@ internal fun NoteEditor(
                 )
                 Spacer(Modifier.weight(1f))
                 if (!inBin) Spacer(Modifier.width(48.dp))
-                ToolButton(R.drawable.ic_trash, if (inBin) "Delete for good" else "Move to bin", tray == Tray.Delete) { toggle(Tray.Delete) }
+                ToolButton(R.drawable.ic_trash, if (inBin) "Delete for good" else "Move to bin", tray == Tray.Delete) {
+                    if (inBin) toggle(Tray.Delete) else onClose(n.copy(shelf = NoteShelf.Trash, pinned = false))
+                }
             }
         }
         // With a tray open, a tap anywhere on the note closes it.
@@ -281,10 +284,9 @@ internal fun NoteEditor(
                 when (t) {
                     Tray.Colour -> ColourTray(n.tint) { edit(n.copy(tint = it)) }
                     Tray.Delete -> ConfirmTray(
-                        if (inBin) "Delete this note for good? It can't be brought back." else "Move this note to the bin? It stays there for 7 days.",
-                        if (inBin) "Delete for good" else "Move to bin",
+                        "Delete this note for good? It can't be brought back.", "Delete for good",
                         onCancel = { tray = Tray.None },
-                        onConfirm = { if (inBin) onDelete(n) else onClose(n.copy(shelf = NoteShelf.Trash, pinned = false)) },
+                        onConfirm = { onDelete(n) },
                     )
                     Tray.None -> Spacer(Modifier.height(1.dp))
                 }
