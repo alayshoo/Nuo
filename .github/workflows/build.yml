@@ -75,10 +75,8 @@ jobs:
           name: nuo-apk
           path: android/nuo-${{ github.run_number }}.apk
 
-  # The Windows app: its tests, the installer, and a look at it running. Pushes
-  # already build every branch, so a pull request doesn't do it again.
+  # The Windows app: its tests, the installer, and a look at it running.
   windows:
-    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
