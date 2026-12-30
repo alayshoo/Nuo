@@ -277,7 +277,7 @@ pub fn update(
         && *n != task.next_step.as_deref().unwrap_or_default()
     {
         if !n.is_empty() {
-            log.push(format!("Next step is now \"{n}\"."));
+            log.push(format!("Set the next step to \"{n}\"."));
         } else if !matches!(
             new_status.as_deref().unwrap_or(&task.status),
             "done" | "dropped"
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(step("Wait for the date", Author::User).is_empty());
         assert_eq!(
             step("Ask Ana first", Author::User),
-            ["Next step is now \"Ask Ana first\"."]
+            ["Set the next step to \"Ask Ana first\"."]
         );
         assert_eq!(step("", Author::User)[1..], ["Cleared the next step."]);
     }

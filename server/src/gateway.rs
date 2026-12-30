@@ -916,12 +916,11 @@ impl StreamAssembler {
     }
 
     /// The whole response, as a non-streamed call would have returned it.
-    pub fn finish(mut self) -> Result<ChatResponse, GatewayError> {
+    pub fn finish(self) -> Result<ChatResponse, GatewayError> {
         if self.chunks == 0 {
             return Err(GatewayError::Empty);
         }
         let calls: Vec<ToolCall> = self.calls.into_values().collect();
-        self.reasoning.sort_by_key(|(index, _)| *index);
         Ok(ChatResponse {
             id: self.id,
             model: self.model,
@@ -1319,6 +1318,7 @@ data: [DONE]\n\n";
         for line in [
             r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Sum "}]}}]}"#,
             r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"the rows."}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":1,"summary":"Then more."}]}}]}"#,
             r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","index":0,"id":"rs_1","data":"abc"}]}}]}"#,
         ] {
             a.line(line).unwrap();
@@ -1327,6 +1327,7 @@ data: [DONE]\n\n";
             a.finish().unwrap().choices[0].message.reasoning_details,
             Some(json!([
                 {"type": "reasoning.summary", "index": 0, "summary": "Sum the rows."},
+                {"type": "reasoning.summary", "index": 1, "summary": "Then more."},
                 {"type": "reasoning.encrypted", "index": 0, "id": "rs_1", "data": "abc"}
             ]))
         );
