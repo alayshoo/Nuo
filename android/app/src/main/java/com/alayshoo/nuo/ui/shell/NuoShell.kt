@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.ui.shell
 
-import com.alayshoo.nuo.ui.notes.changedSince
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -247,27 +246,8 @@ private fun Shell(
             calendars.events.filter { it.calendar in shown }.map { it.local(clock.zone) }.joinHolidays(calendarList)
         }
     }
-    // Notes keep links as linkKey has them (a repeating event once, for all its occurrences); the pages
-    // work on what's shown, so a note goes to them with every occurrence of what it's linked to, and comes
-    // back with what was ticked or unticked there turned back into keys.
-    fun linkedShown(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
-        val keys = n.events.map(calendars::settled).toSet()
-        val hits = shownEvents.filter { calendars.linkKey(it.id) in keys }
-        val found = hits.map { calendars.linkKey(it.id) }.toSet()
-        return n.copy(events = hits.map { it.id } + n.events.filter { calendars.settled(it) !in found })
-    }
-    fun linkedKept(n: com.alayshoo.nuo.ui.notes.Note): com.alayshoo.nuo.ui.notes.Note {
-        val old = notes.firstOrNull { it.id == n.id } ?: return n.copy(events = n.events.map(calendars::linkKey).distinct())
-        val was = linkedShown(old).events
-        val gone = (was - n.events.toSet()).map(calendars::linkKey).toSet()
-        val added = (n.events - was.toSet()).map(calendars::linkKey)
-        return n.copy(events = (old.events.filter { calendars.settled(it) !in gone } + added).distinctBy(calendars::settled))
-    }
-    val notesShown = remember(notes, shownEvents) { notes.map(::linkedShown) }
-    fun keepNote(n: com.alayshoo.nuo.ui.notes.Note) {
-        val kept = linkedKept(n)
-        notesStore.save(kept)
-    }
+    val links = remember(calendars, notesStore) { com.alayshoo.nuo.ui.links.LinkKeys(calendars, notesStore) { shownEvents } }
+    val notesShown = remember(notes, shownEvents) { notes.map(links::shown) }
     // Locking, the shell is still here while it fades out: it mustn't open anything, or answer the widget, for the next one.
     val ready = session.phase == com.alayshoo.nuo.server.Phase.Ready
     val asked = request.takeIf { ready }
@@ -683,9 +663,9 @@ private fun Shell(
                             request = asked?.takeIf { it.file == null },
                             onRequestShown = onRequestShown,
                             noteLinks = com.alayshoo.nuo.ui.notes.NoteLinks(
-                                linked = { id -> val key = calendars.linkKey(id); notes.filter { n -> n.shelf != com.alayshoo.nuo.ui.notes.NoteShelf.Trash && n.events.any { calendars.settled(it) == key } } },
+                                linked = links::notesOf,
                                 onOpen = { id -> noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                                onUnlink = { note, event -> val key = calendars.linkKey(event); notesStore.update(notesStore.notes.map { if (it.id == note) it.copy(events = it.events.filter { e -> calendars.settled(e) != key }) else it }) },
+                                onUnlink = links::unlink,
                                 onLinkPage = { linking = com.alayshoo.nuo.ui.links.LinkFrom.FromEvent(it) },
                             ),
                             openEvent = eventToOpen,
@@ -697,7 +677,7 @@ private fun Shell(
                             notes = notesShown,
                             view = notesView,
                             onView = { notesView = it },
-                            onSave = ::keepNote,
+                            onSave = { n, base -> links.save(n, base) },
                             onDelete = { n -> notesStore.delete(n.id) },
                             onEmptyBin = notesStore::emptyBin,
                             onOpenMenu = { setMenu(true) },
@@ -864,17 +844,7 @@ private fun Shell(
                         com.alayshoo.nuo.ui.links.LinkPageFor(
                             from = from,
                             notes = notesShown,
-                            // Only the notes the link page changed or made, laid over each as it is
-                            // now: the rest of its list is as it was drawn, maybe older than the store.
-                            onNotes = { list ->
-                                val drawn = notesShown.associateBy { it.id }
-                                list.filter { drawn[it.id] != it }.forEach { n ->
-                                    val kept = linkedKept(n)
-                                    val now = notesStore.notes.firstOrNull { it.id == n.id }
-                                    val base = drawn[n.id]
-                                    notesStore.save(if (now != null && base != null) n.changedSince(base, onto = now).copy(events = kept.events) else kept)
-                                }
-                            },
+                            onNotes = { links.saveChanged(notesShown, it) },
                             newNoteId = notesStore::newId,
                             events = shownEvents,
                             calendars = calendarList,

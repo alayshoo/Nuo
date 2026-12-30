@@ -135,7 +135,9 @@ impl Tool for WriteMemory {
 
     fn description(&self) -> String {
         format!(
-            "Save a memory that lasts across conversations, or change one. Without id it creates \
+            "Save a memory that lasts across conversations, or change one: what helps you know the \
+             user. Something for them to look back at (a list, an idea, a code) goes in their notes \
+             (the notes skill), and something to do, in their calendar (the calendar skill). Without id it creates \
              a memory (text and summary required); with id it replaces the fields you give (read \
              the memory first, and send the whole new text). text: up to {} characters. summary: \
              one line of up to {} characters saying what the memory holds and when it is useful; \

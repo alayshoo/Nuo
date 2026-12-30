@@ -26,26 +26,9 @@ import java.io.IOException
 import java.math.BigDecimal
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Base64
-
-/** The server answered with an error: its HTTP status, its `error` code and any `detail`. */
-class ServerError(val status: Int, val code: String, val detail: String?) : Exception("$status $code${detail?.let { ": $it" } ?: ""}")
-
-/** The server couldn't be reached at all: wrong address, Tailscale off, or the server down. */
-class Unreachable(cause: Throwable) : Exception(cause.message, cause) {
-    /** Whether the request may have reached the server: false only when the connection never opened. */
-    val maybeSent: Boolean = !(
-        cause is java.net.ConnectException || cause is java.net.UnknownHostException || cause is java.net.NoRouteToHostException ||
-            (cause is java.net.SocketTimeoutException && cause.message?.contains("connect", ignoreCase = true) == true)
-        )
-}
-
-/** What was typed isn't an address at all. */
-class BadAddress : Exception("not an address")
-
 /** Each vault's state, and whether the server has been set up. */
 data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?) {
     val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
@@ -106,16 +89,24 @@ data class ServerSettings(
     val readingModelUsed: String? get() = readingModel ?: chatModel
 }
 
+/** A computer paired with the server, which reaches the calendar and the notes only. [addedAt] is epoch ms. */
+data class Computer(val id: String, val name: String, val addedAt: Long)
+
+/** A one-time code that pairs a computer, until [until] (ms on the clock that keeps going in sleep, whatever the time is set to). */
+data class ComputerCode(val code: String, val until: Long) {
+    fun secondsLeft(): Long = ((until - now() + 999) / 1000).coerceAtLeast(0)
+
+    companion object {
+        fun lasting(code: String, seconds: Long) = ComputerCode(code, now() + seconds * 1000)
+        private fun now() = android.os.SystemClock.elapsedRealtime()
+    }
+}
+
 /**
- * The Nuo server's HTTP API (server/README.md). Plain HTTP over the tailnet,
- * JSON in and out; every call runs off the main thread. [token] is the device
- * token, sent on every call that needs one.
+ * The whole of the Nuo server's HTTP API, for the phone: what every device
+ * may call (see [DeviceApi]) and the rest.
  */
-class ServerApi(address: String, var token: String? = null) {
-    val base: String = normalize(address)
-
-    suspend fun healthy(): Boolean = request("GET", "/healthz", auth = false).let { true }
-
+class ServerApi(address: String, token: String? = null) : DeviceApi(address, token) {
     /** The Argon2id parameters, or null if the server has never been set up. */
     suspend fun kdf(): KdfParams? = try {
         KdfParams.fromJson(request("GET", "/v1/kdf", auth = false).jsonObject)
@@ -125,15 +116,15 @@ class ServerApi(address: String, var token: String? = null) {
 
     /** Sets the server up with this key, and pairs this phone: returns the device token. */
     suspend fun setup(params: KdfParams, masterKey: ByteArray): String =
-        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", b64(masterKey)) }, auth = false)
+        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", DeviceApi.b64(masterKey)) }, auth = false)
             .jsonObject.str("device_token")
 
     /** Pairs this phone by proving it knows the passphrase; the phone paired before is signed out. */
     suspend fun pair(masterKey: ByteArray): String =
-        request("POST", "/v1/pair", buildJsonObject { put("master_key", b64(masterKey)) }, auth = false).jsonObject.str("device_token")
+        request("POST", "/v1/pair", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) }, auth = false).jsonObject.str("device_token")
 
     suspend fun unlock(masterKey: ByteArray) {
-        request("POST", "/v1/unlock", buildJsonObject { put("master_key", b64(masterKey)) })
+        request("POST", "/v1/unlock", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) })
     }
 
     /** Notifications are pushed to this phone, by its FCM token. */
@@ -144,6 +135,19 @@ class ServerApi(address: String, var token: String? = null) {
     /** No more pushes to this phone. */
     suspend fun forgetPushDevice(token: String) {
         request("DELETE", "/v1/push/devices", buildJsonObject { put("token", token) })
+    }
+
+    /** The computers paired, oldest first. */
+    suspend fun computers(): List<Computer> = request("GET", "/v1/computers").jsonArray.map { it.jsonObject }.map {
+        Computer(it.str("id"), it.str("name"), it.long("added_at"))
+    }
+
+    /** A new code to pair a computer with, and the seconds it lasts; the one before stops working. */
+    suspend fun computerCode(): Pair<String, Long> =
+        request("POST", "/v1/computers/code").jsonObject.let { it.str("code") to it.long("expires_in") }
+
+    suspend fun removeComputer(id: String) {
+        request("DELETE", "/v1/computers/$id")
     }
 
     suspend fun lock() {
@@ -460,7 +464,7 @@ class ServerApi(address: String, var token: String? = null) {
             .build()
         try {
             // Not resent behind the app's back: each try is paid for.
-            slowClient.newCall(req).execute().use { res ->
+            DeviceApi.slowClient.newCall(req).execute().use { res ->
                 val text = res.body.string()
                 val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                 if (!res.isSuccessful) throw ServerError(res.code, o?.strOrNull("error") ?: "http_${res.code}", o?.strOrNull("detail"))
@@ -482,7 +486,7 @@ class ServerApi(address: String, var token: String? = null) {
         val req = Request.Builder().url("$base/v1/chat/stream")
             .header("Accept", "application/x-ndjson")
             .apply { token?.let { header("Authorization", "Bearer $it") } }
-            .post(body.toString().toRequestBody(JsonType))
+            .post(body.toString().toRequestBody(DeviceApi.JsonType))
             .build()
         val outcome = withContext(Dispatchers.IO) {
             try {
@@ -575,103 +579,6 @@ class ServerApi(address: String, var token: String? = null) {
         request("POST", "/v1/finance/records/$id/revert", slow = true)
     }
 
-    // The calendar.
-
-    suspend fun calendars(): List<com.alayshoo.nuo.ui.calendar.Cal> = CalendarJson.calendars(request("GET", "/v1/calendar/calendars"))
-
-    /** Sent again with the same [key], it isn't made twice. */
-    suspend fun createCalendar(name: String, tint: String, key: String? = null): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(request("POST", "/v1/calendar/calendars" + keyed(key), buildJsonObject { put("name", name); put("tint", tint) }).jsonObject)
-
-    /** Changes a calendar's name, colour or whether it's shown; a null field stays as it is. */
-    suspend fun changeCalendar(id: Long, name: String? = null, tint: String? = null, hidden: Boolean? = null): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(
-            request("PATCH", "/v1/calendar/calendars/$id", buildJsonObject {
-                name?.let { put("name", it) }; tint?.let { put("tint", it) }; hidden?.let { put("hidden", it) }
-            }).jsonObject,
-        )
-
-    suspend fun deleteCalendar(id: Long) {
-        done(request("DELETE", "/v1/calendar/calendars/$id"))
-    }
-
-    /** Fetches a link's calendar now; a failed fetch is on the calendar it sends back. */
-    suspend fun refreshCalendar(id: Long): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(request("POST", "/v1/calendar/calendars/$id/refresh", slow = true).jsonObject["calendar"]!!.jsonObject)
-
-    /** Adds a calendar link; an empty [name] takes the calendar's own. */
-    suspend fun subscribeCalendar(url: String, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(
-            request("POST", "/v1/calendar/links", buildJsonObject {
-                put("url", url); if (name.isNotBlank()) put("name", name); put("tint", tint)
-            }, slow = true).jsonObject["calendar"]!!.jsonObject,
-        )
-
-    /** The countries whose public holidays can be added, each a link to `holidays:<code>`. */
-    suspend fun holidayCountries(): List<com.alayshoo.nuo.ui.calendar.HolidayCountry> =
-        (request("GET", "/v1/calendar/holidays") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            .map { com.alayshoo.nuo.ui.calendar.HolidayCountry(it.str("code"), it.str("name")) }
-
-    /** Copies an .ics file's events into calendar [into], or a new one called [name]. */
-    suspend fun importCalendar(text: String, into: Long?, name: String, tint: String): com.alayshoo.nuo.ui.calendar.Cal =
-        CalendarJson.calendar(
-            request("POST", "/v1/calendar/import", buildJsonObject {
-                put("text", text)
-                if (into != null) put("calendar", into) else { if (name.isNotBlank()) put("name", name); put("tint", tint) }
-            }, slow = true).jsonObject["calendar"]!!.jsonObject,
-        )
-
-    /** Every occurrence from [from] to [to], both included: the server's time zone, and the occurrences as JSON. */
-    suspend fun calendarEvents(from: java.time.LocalDate, to: java.time.LocalDate): Pair<String?, List<JsonObject>> {
-        val o = request("GET", "/v1/calendar/events?from=$from&to=$to").jsonObject
-        return o.strOrNull("time_zone") to (o["events"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-    }
-
-    /**
-     * The calendars, and the events themselves from [from] to [to], repeats
-     * not worked out: their version, the calendars, and the events, null when
-     * they are still those of version [have].
-     */
-    suspend fun calendarCopy(from: java.time.LocalDate, to: java.time.LocalDate, have: String?): Triple<String, List<com.alayshoo.nuo.ui.calendar.Cal>, List<KeptEvent>?> {
-        val o = request("GET", "/v1/calendar/copy?from=$from&to=$to" + have?.let { "&have=$it" }.orEmpty()).jsonObject
-        return withContext(Dispatchers.Default) {
-            Triple(o.str("version"), CalendarJson.calendars(o.getValue("calendars")), (o["events"] as? JsonArray)?.let(CalendarCopy::events))
-        }
-    }
-
-    /** Sent again with the same [key], it isn't made twice. */
-    suspend fun createEvent(body: JsonObject, key: String? = null): Long = request("POST", "/v1/calendar/events" + keyed(key), body).jsonObject.long("id")
-
-    suspend fun changeEvent(id: Long, patch: JsonObject) {
-        // The event comes back: anything else, such as a hotel's sign-in page, isn't the server.
-        request("PATCH", "/v1/calendar/events/$id", patch).jsonObject.long("id")
-    }
-
-    suspend fun deleteEvent(id: Long) {
-        done(request("DELETE", "/v1/calendar/events/$id"))
-    }
-
-    private fun keyed(key: String?) = key?.let { "?key=$it" }.orEmpty()
-
-    /** Every note, the bin's too, as the server writes them. */
-    suspend fun notes(): List<JsonObject> = (request("GET", "/v1/notes").jsonObject["notes"] as JsonArray).map { it.jsonObject }
-
-    /** Sent again with the same [key], it isn't made twice. */
-    suspend fun createNote(body: JsonObject, key: String? = null): Long = request("POST", "/v1/notes" + keyed(key), body).jsonObject.long("id")
-
-    suspend fun changeNote(id: Long, patch: JsonObject) {
-        request("PATCH", "/v1/notes/$id", patch).jsonObject.long("id")
-    }
-
-    suspend fun deleteNote(id: Long) {
-        done(request("DELETE", "/v1/notes/$id"))
-    }
-
-    /** A deletion answers with nothing: a page of something is from somewhere else, and nothing was deleted. */
-    private fun done(answer: JsonElement) {
-        if ((answer as? JsonPrimitive)?.content?.isBlank() != true) throw Unreachable(IOException("that wasn't the Nuo server"))
-    }
-
     suspend fun revertCalendarRecord(id: Long) {
         request("POST", "/v1/calendar/records/$id/revert", slow = true)
     }
@@ -681,7 +588,7 @@ class ServerApi(address: String, var token: String? = null) {
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
             .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
         try {
-            client.newCall(req).execute().use { res ->
+            DeviceApi.client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
                     throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))
@@ -713,83 +620,9 @@ class ServerApi(address: String, var token: String? = null) {
         pushSupported = "firebase_project_id" in o,
     )
 
-    private suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =
-        withContext(Dispatchers.IO) {
-            val req = try {
-                Request.Builder()
-                    .url(base + path)
-                    .header("Accept", "application/json")
-                    .apply { if (auth) token?.let { header("Authorization", "Bearer $it") } }
-                    .method(method, body?.toString()?.toRequestBody(JsonType) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
-                    .build()
-            } catch (e: IllegalArgumentException) {
-                throw BadAddress()
-            }
-            try {
-                (if (slow) slowClient else client).newCall(req).execute().use { res ->
-                    val text = res.body.string()
-                    if (!res.isSuccessful) {
-                        val err = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                        throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))
-                    }
-                    val json = res.header("Content-Type")?.startsWith("application/json") == true
-                    if (text.isBlank() || !json) JsonPrimitive(text) else Json.parseToJsonElement(text)
-                }
-            } catch (e: IOException) {
-                throw Unreachable(e)
-            }
-        }
-
-    companion object {
-        /** `nuo-home:8740` → `http://nuo-home:8740`; no trailing slash. */
-        fun normalize(address: String): String {
-            val a = address.trim().trimEnd('/')
-            return if ("://" in a) a else "http://$a"
-        }
-
-        /**
-         * Whether [address] stays inside the tailnet or the local network: a
-         * MagicDNS name (no dot, or under ts.net), a Tailscale (100.64.0.0/10) or
-         * private IP, or localhost. Anything else over plain HTTP would send the
-         * master key across the internet unencrypted.
-         */
-        fun isPrivate(address: String): Boolean {
-            val url = normalize(address)
-            if (url.startsWith("https://")) return true
-            val host = url.substringAfter("://").substringBefore('/').let {
-                if (it.startsWith("[")) it.substringAfter('[').substringBefore(']') else it.substringBefore(':')
-            }.lowercase()
-            if (host.isEmpty()) return true
-            if (host == "localhost" || host == "::1" || '.' !in host && ':' !in host) return true
-            if (host.endsWith(".ts.net") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) return true
-            if (':' in host) return host.startsWith("fd") || host.startsWith("fe80")
-            val parts = host.split('.').map { it.toIntOrNull() ?: return false }
-            if (parts.size != 4) return false
-            val (a, b) = parts
-            return a == 10 || a == 127 || (a == 100 && b in 64..127) || (a == 172 && b in 16..31) || (a == 192 && b == 168)
-        }
-
-        fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
-
-        private val JsonType = "application/json".toMediaType()
-
-        // Unlocking runs Argon2 on the server only for a passphrase; a master key is quick. The ledger can be a few MB.
-        private val client = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
-
-        /** For calls that take minutes. A chat turn not streamed can outlast it; its answer is then watched for. */
-        // Never resent behind the app's back: a chat sent twice is answered, and paid for, twice.
-        private val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
-
+    private companion object {
         /** For a streamed turn: the server writes at least every 15 s, so a minute of silence means the line is gone. */
-        private val streamClient = client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+        private val streamClient = DeviceApi.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
     }
 }
 
-internal fun JsonObject.str(key: String): String = this[key]!!.jsonPrimitive.content
-internal fun JsonObject.strOrNull(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
-internal fun JsonObject.bool(key: String): Boolean = this[key]!!.jsonPrimitive.content.toBoolean()
-internal fun JsonObject.long(key: String): Long = this[key]!!.jsonPrimitive.content.toLong()
-internal fun JsonObject.longOrNull(key: String): Long? = strOrNull(key)?.toLong()

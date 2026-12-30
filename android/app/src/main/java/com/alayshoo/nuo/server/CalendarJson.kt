@@ -189,7 +189,8 @@ object CalendarJson {
     /**
      * What changed from [was] to [now], as a patch: only the fields that
      * differ, so a rule the form can't show stays as it is unless the repeat
-     * itself was changed. Empty when nothing did. When it was [moved] its
+     * itself was changed. A repeating task's tick goes with the start of the
+     * occurrence it's on, [was]'s. Empty when nothing did. When it was [moved] its
      * times and zone all go, whatever [was] says: that may be older than a
      * change just made here.
      */
@@ -197,6 +198,7 @@ object CalendarJson {
         val a = fields(was, calendarTint)
         val b = fields(now, calendarTint)
         val repeatSame = was.repeat == now.repeat && was.rule == now.rule
+        val tick = if (now.task && was.repeat != Repeat.Never && was.done != now.done) mapOf("occurrences" to JsonArray(listOf(a.getValue("start")))) else emptyMap()
         return JsonObject(
             b.filter { (k, v) ->
                 when (k) {
@@ -206,7 +208,7 @@ object CalendarJson {
                     "tint" -> was.tint != now.tint || was.calendar != now.calendar
                     else -> a[k] != v
                 }
-            },
+            } + tick,
         )
     }
 }

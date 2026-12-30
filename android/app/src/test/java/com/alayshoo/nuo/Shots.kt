@@ -98,7 +98,7 @@ class Shots {
         "copy_light_answer", "copy_light_details", "copy_light_menu", "copy_light_copied", "copy_dark_menu", "copy_dark_copied",
         "light_chat", "chat_light_steps", "files_light_waiting_text", "files_light_reading", "files_light_steps", "files_dark_stored", "chat_light_working", "stream_landed", "chat_light_answered", "chat_dark_answered",
         "menu_light_open", "finance_light_top", "finance_light_mid", "finance_dark_top", "finance_sync_syncing", "finance_sync_synced", "finance_sync_failed", "finance_sync_problem",
-        "connect_light_address", "connect_light_pair", "settings_light", "models_light",
+        "connect_light_address", "connect_light_pair", "settings_light", "settings_light_computers_code", "models_light",
         "passphrase_light_open", "passphrase_light_wrong", "passphrase_light_right",
         "pages_light_menu", "pages_light_transactions",
         "detail_light_flows", "networth_light_hold", "goals_new_added", "arrange_light_editing",
@@ -1254,6 +1254,11 @@ class Shots {
             advance(1_500)
             save("settings_${theme}_saved")
             show("settings_${theme}_server") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Server) }
+            show("settings_${theme}_computers") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.Computers) }
+            compose.onNodeWithText("Add a computer").performClick()
+            advance(800)
+            save("settings_${theme}_computers_code")
+            session.endComputerCode()
             show("settings_${theme}_reasoning") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatReasoning) }
             show("models_${theme}") { SettingsScreen(session, onBack = {}, initial = SettingsRoute.ChatModel) }
             compose.onAllNodesWithText("Google")[0].performClick()

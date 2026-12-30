@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.server
 
-import android.content.Context
 import java.io.File
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -66,15 +65,14 @@ interface SealedFile {
     fun clear()
 }
 
-/** In the app's private files, in the folder backups never copy. Written whole or not at all, which throws. */
-class PrivateSealedFile(context: Context, name: String) : SealedFile {
-    private val file = File(context.noBackupFilesDir, name)
-    private val tmp = File(file.parentFile, "$name.tmp")
+/** On the disk. Written whole or not at all, which throws. */
+open class DiskSealedFile(private val file: File) : SealedFile {
+    private val tmp = File(file.parentFile, "${file.name}.tmp")
 
     override fun read(): ByteArray? = if (file.exists()) runCatching { file.readBytes() }.getOrNull() else null
 
     override fun write(blob: ByteArray) {
-        // On the disk before it takes the old one's place, so a phone that dies meanwhile has one or the other.
+        // On the disk before it takes the old one's place, so a device that dies meanwhile has one or the other.
         java.io.FileOutputStream(tmp).use { it.write(blob); it.fd.sync() }
         if (!tmp.renameTo(file)) {
             tmp.delete()

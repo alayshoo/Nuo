@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.ui.calendar
 
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,6 +72,10 @@ internal fun MonthView(
     jumps: Int,
     onFocus: (LocalDate) -> Unit,
     onPick: (LocalDate) -> Unit,
+    /** Opens an event tapped in a wide enough cell; without it, the tap is the day's. */
+    onOpen: ((CalEvent) -> Unit)? = null,
+    /** Room at the foot for the add button, so it never covers a day. */
+    foot: Dp = 84.dp,
 ) {
     val base = YearMonth.from(anchor)
     val pager = rememberPagerState(initialPage = Middle) { Pages }
@@ -105,19 +110,18 @@ internal fun MonthView(
         val picked by androidx.compose.runtime.rememberUpdatedState(onPick)
         val pick = remember { { d: LocalDate -> picked(d) } }
         HorizontalPager(pager, Modifier.fillMaxSize().testTag("month"), beyondViewportPageCount = 0) { page ->
-            MonthPage(month(page), events, today, pick)
+            MonthPage(month(page), events, today, foot, pick, onOpen)
         }
     }
 }
 
 @Composable
-private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate, onPick: (LocalDate) -> Unit) {
+private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate, foot: Dp, onPick: (LocalDate) -> Unit, onOpen: ((CalEvent) -> Unit)?) {
     val first = month.atDay(1).weekStart()
     val weeks = ((ChronoUnit.DAYS.between(first, month.atEndOfMonth()) / 7) + 1).toInt()
     val days = remember(events, month) { events.byDay(first, first.plusDays(weeks * 7L - 1)) }
     val line = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    // Room at the foot for the add button, so it never covers a day.
-    Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, bottom = 84.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, bottom = foot)) {
         for (w in 0 until weeks) {
             Row(
                 Modifier
@@ -127,7 +131,7 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
             ) {
                 for (i in 0 until 7) {
                     val d = first.plusDays(w * 7L + i)
-                    MonthCell(d, d.month == month.month, days[d].orEmpty(), today, Modifier.weight(1f).fillMaxHeight()) { onPick(d) }
+                    MonthCell(d, d.month == month.month, days[d].orEmpty(), today, Modifier.weight(1f).fillMaxHeight(), onOpen) { onPick(d) }
                 }
             }
         }
@@ -135,7 +139,7 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
 }
 
 @Composable
-private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, today: LocalDate, modifier: Modifier, onClick: () -> Unit) {
+private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, today: LocalDate, modifier: Modifier, onOpen: ((CalEvent) -> Unit)?, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val isToday = day == today
     Column(
@@ -156,27 +160,34 @@ private fun MonthCell(day: LocalDate, inMonth: Boolean, events: List<CalEvent>, 
             )
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val fit = ((maxHeight + ChipGap) / (Chip + ChipGap)).toInt().coerceAtLeast(0)
+            // A cell this wide has room for a readable line, with the time.
+            val wide = maxWidth >= 110.dp
+            val chip = if (wide) 21.dp else Chip
+            val text = MaterialTheme.typography.labelSmall.let { if (wide) it.copy(fontSize = 12.sp, lineHeight = 15.sp) else it.copy(fontSize = 10.sp, lineHeight = 12.sp) }
+            val fit = ((maxHeight + ChipGap) / (chip + ChipGap)).toInt().coerceAtLeast(0)
             val shown = if (events.size > fit) (fit - 1).coerceAtLeast(0) else events.size
             Column(verticalArrangement = Arrangement.spacedBy(ChipGap)) {
                 events.take(shown).forEach { e ->
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(Chip)
+                            .height(chip)
                             .graphicsLayer { alpha = (if (inMonth) 1f else 0.45f) * (if (e.done) 0.5f else 1f) }
                             .calCard(e, 5.dp)
-                            .padding(horizontal = if (e.task) 5.dp else 4.dp),
+                            .then(if (wide && onOpen != null) Modifier.clickable { onOpen(e) } else Modifier)
+                            .padding(horizontal = if (wide) 7.dp else if (e.task) 5.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            e.title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp, textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                            color = e.ink(), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
+                            e.title, style = text.copy(textDecoration = if (e.done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
+                            color = e.ink(), maxLines = 1, overflow = if (wide) TextOverflow.Ellipsis else TextOverflow.Clip, softWrap = false,
+                            modifier = if (wide) Modifier.weight(1f) else Modifier,
                         )
+                        if (wide && !e.allDay && !e.multiDay) Text(hm(e.start.toLocalTime()), style = text, color = e.ink().copy(alpha = 0.7f), modifier = Modifier.padding(start = 4.dp))
                     }
                 }
                 if (events.size > shown) Text(
-                    "+${events.size - shown}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                    "+${events.size - shown}" + if (wide) " more" else "", style = text,
                     color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp),
                 )
             }
