@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 
 /** Puts text on the phone's clipboard, as ordinary text: the system shows it in its preview. */
 @Composable
-private fun rememberCopy(): (String) -> Unit {
+internal fun rememberCopy(): (String) -> Unit {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     return remember(clipboard, scope) {

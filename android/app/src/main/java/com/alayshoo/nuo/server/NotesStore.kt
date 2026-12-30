@@ -79,6 +79,7 @@ class NotesStore(
     fun update(list: List<Note>) {
         if (!opened) return
         val was = notes.associateBy { it.id }
+        if (list.any { n -> n.parcel != null && n.parcel.asked != was[n.id]?.parcel?.asked }) parcelTries = 0
         val now = list.associateBy { it.id }
         val made = list.filter { it.id !in was }
         val changed = list.mapNotNull { n -> was[n.id]?.takeIf { !same(it, n) }?.let { it to n } }
@@ -198,6 +199,11 @@ class NotesStore(
                     val wait = minOf(HeldBackMs shl minOf(heldTries++, 6), LastRetryMs)
                     retry = scope.launch { delay(wait); reload(quiet = true) }
                 } else heldTries = 0
+                // A parcel just added: the server is asking its carrier, and will know in a moment.
+                if (!backend.heldBack && notes.any { it.parcel?.unknown == true && it.shelf != NoteShelf.Trash } && parcelTries < ParcelWaitsMs.size) {
+                    val wait = ParcelWaitsMs[parcelTries++]
+                    retry = scope.launch { delay(wait); reload(quiet = true) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Session.SignedOut) {
@@ -220,6 +226,9 @@ class NotesStore(
 
     /** Syncs in a row that waited on the calendar, to wait longer each time it's still busy. */
     private var heldTries = 0
+
+    /** Fetches made since a parcel was added, to see what its carrier says. */
+    private var parcelTries = 0
 
     private fun retryLater() {
         retry?.cancel()
@@ -267,6 +276,7 @@ class NotesStore(
         private const val SendAfterMs = 2_000L
         private const val StaleAfterMs = 5 * 60_000L
         private const val FirstRetryMs = 30_000L
+        private val ParcelWaitsMs = longArrayOf(3_000, 8_000, 20_000, 60_000, 120_000)
         private const val HeldBackMs = 5_000L
         private const val LastRetryMs = 10 * 60_000L
     }

@@ -1217,7 +1217,11 @@ mod tests {
         change(&c, n.id, TRACK);
         assert!(!change(&c, n.id, r#"{"shelf":"trash"}"#).pinned);
         assert!(due(&c, NOW + DAY).unwrap().is_empty());
-        change(&c, n.id, r#"{"shelf":"notes"}"#);
+        assert!(change(&c, n.id, r#"{"shelf":"notes"}"#).pinned);
+        change(&c, n.id, r#"{"shelf":"archive","pinned":false}"#);
+        let back = change(&c, n.id, r#"{"shelf":"notes"}"#);
+        assert!(back.pinned, "still on its way");
+        assert_eq!(back.parcel.unwrap().was_pinned, Some(false));
         assert_eq!(due(&c, NOW + DAY).unwrap().len(), 1);
         notepad::delete(&c, n.id).unwrap();
         assert!(all(&c).unwrap().is_empty());
@@ -1290,5 +1294,29 @@ mod tests {
         assert_eq!(p[0].data[1], ("note_id", "7".into()));
         assert!(pending(&chat, NOW + PUSH_WITHIN_MS).unwrap().is_empty());
         assert_eq!(news("in_transit"), None);
+    }
+
+    /// Against the real service (docs/05): `parcel-scraper serve` on port 8741.
+    /// `NUO_PARCEL=<number> cargo test --lib real_service -- --ignored --nocapture` follows a real one.
+    #[tokio::test]
+    #[ignore = "needs the tracking service"]
+    async fn the_real_service_answers() {
+        let t = Tracker::new("http://127.0.0.1:8741").unwrap();
+        let f = t.find("Your parcel RR 123 456 785 PT is on its way").await.unwrap();
+        assert_eq!(f.number, "RR123456785PT");
+        let f = t.find("https://www.ups.com/track?tracknum=1Z999AA10123456784").await.unwrap();
+        assert_eq!((f.number.as_str(), f.carrier.unwrap().name.as_str()), ("1Z999AA10123456784", "UPS"));
+        assert!(matches!(t.find("see you at eight").await, Err(TrackError::NoNumber)));
+        let number = std::env::var("NUO_PARCEL").unwrap_or("RR123456785PT".into());
+        let f = t.find(&number).await.unwrap();
+        let p = ParcelInput {
+            number: f.number,
+            carrier: f.carrier.as_ref().map(|c| c.id.clone()),
+            carrier_name: f.carrier.map(|c| c.name),
+            url: f.url,
+            ..Default::default()
+        };
+        let a = t.look(&p, &State::default(), chrono::Utc::now().timestamp_millis()).await;
+        println!("{p:#?}\n{a:#?}");
     }
 }

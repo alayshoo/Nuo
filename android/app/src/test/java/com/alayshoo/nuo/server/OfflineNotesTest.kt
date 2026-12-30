@@ -4,6 +4,8 @@ import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteItem
 import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NoteTint
+import com.alayshoo.nuo.ui.parcels.untracked
+import com.alayshoo.nuo.ui.parcels.tracking
 import com.alayshoo.nuo.ui.notes.changedSince
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -62,6 +64,50 @@ class OfflineNotesTest {
         assertEquals(-5L, porto.id)
         assertEquals(listOf(7L), porto.events)
         assertEquals(-5L, again.shown(there.single { it.str("title") == "Porto" }.long("id")))
+    }
+
+    @Test
+    fun aParcelIsTrackedAndStoppedWithTheServerAway() = runBlocking {
+        val server = MemoryNotesServer(listOf(note(1, "Shoes"), note(2, "Keys").copy(pinned = true)))
+        val notes = OfflineNotes(server, MemoryNotesFiles())
+        notes.sync()
+        server.away = true
+        suspend fun now(id: Long) = notes.notes()!!.single { it.id == id }
+        val p = com.alayshoo.nuo.ui.parcels.Parcel("RR123456785PT", stage = "in_transit", checkedAt = 5)
+        for (id in listOf(1L, 2L)) now(id).let { notes.change(it, it.tracking(p)) }
+        assertTrue(now(1).pinned && now(2).pinned)
+        assertEquals("in_transit", now(1).parcel?.stage)
+        // Unpinned by hand while it's tracked: that's how it stays.
+        now(2).let { notes.change(it, it.copy(pinned = false)) }
+        assertEquals(false, now(2).parcel?.wasPinned)
+        // Into the bin and back, it's pinned for its parcel again.
+        now(1).let { notes.change(it, it.copy(shelf = NoteShelf.Trash, pinned = false)) }
+        assertEquals(false, now(1).pinned)
+        now(1).let { notes.change(it, it.copy(shelf = NoteShelf.Notes)) }
+        assertTrue(now(1).pinned)
+        for (id in listOf(1L, 2L)) now(id).let { notes.change(it, it.untracked()) }
+        server.away = false
+        notes.sync()
+        for (id in listOf(1L, 2L)) { assertEquals(false, now(id).pinned); assertNull(now(id).parcel) }
+    }
+
+    @Test
+    fun theServerIsSentOnlyWhatToFollow() {
+        val p = com.alayshoo.nuo.ui.parcels.Parcel(
+            "RR123456785PT", carrierName = "CTT", details = mapOf("postcode" to "1000-001"), stage = "in_transit", checkedAt = 5,
+            expected = java.time.LocalDate.of(2027, 3, 4), events = listOf(com.alayshoo.nuo.ui.parcels.ParcelEvent("2027-03-01T08:00:00Z", "Accepted", "Madrid")),
+        )
+        val was = note(1, "Shoes")
+        val patch = NotesJson.patch(was, was.tracking(p))
+        assertEquals(
+            """{"pinned":true,"parcel":{"number":"RR123456785PT","carrier_name":"CTT","details":{"postcode":"1000-001"},"was_pinned":false}}""",
+            NotesJson.sent(patch).toString(),
+        )
+        assertEquals(p.copy(wasPinned = false), NotesJson.parcel(patch["parcel"] as kotlinx.serialization.json.JsonObject))
+        // News from the carrier isn't a change to send; stopping is.
+        val tracked = was.tracking(p)
+        assertTrue(NotesJson.patch(tracked, tracked.copy(parcel = tracked.parcel!!.copy(stage = "delivered"))).isEmpty())
+        assertEquals("""{"pinned":false,"parcel":null}""", NotesJson.patch(tracked, tracked.untracked()).toString())
     }
 
     @Test

@@ -50,6 +50,7 @@ fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     tint = if (tint != base.tint) tint else onto.tint,
     pinned = if (pinned != base.pinned) pinned else onto.pinned,
     shelf = if (shelf != base.shelf) shelf else onto.shelf,
+    parcel = if (parcel?.asked != base.parcel?.asked) parcel else onto.parcel,
 )
 
 private val LineBreaks = Regex("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]+")
@@ -77,9 +78,11 @@ data class Note(
     val edited: LocalDateTime,
     /** Written or last changed by Nuo, from a chat. */
     val byNuo: Boolean = false,
+    /** The parcel it tracks, if any: pinned while it does (see [com.alayshoo.nuo.ui.parcels.tracking]). */
+    val parcel: com.alayshoo.nuo.ui.parcels.Parcel? = null,
 ) {
     val isList: Boolean get() = items.isNotEmpty()
-    val isBlank: Boolean get() = title.isBlank() && body.isBlank() && items.all { it.text.isBlank() }
+    val isBlank: Boolean get() = title.isBlank() && body.isBlank() && items.all { it.text.isBlank() } && parcel == null
 }
 
 /** What the wall shows: the main notes, the archive or the bin. */
@@ -116,6 +119,34 @@ object DemoLinks {
     const val PackForPorto = 5L
     const val DesignReview = 13L
     const val PortoTrip = 19L
+}
+
+/** Parcels at three points of their way, for the demo. */
+object DemoParcels {
+    private fun at(t: LocalDateTime) = t.withSecond(0).withNano(0).toString()
+
+    fun shoes(now: LocalDateTime) = com.alayshoo.nuo.ui.parcels.Parcel(
+        "RR123456785PT", "ctt", "CTT", wasPinned = false, stage = "out_for_delivery", expected = now.toLocalDate(), checkedAt = 1,
+        events = listOf(
+            com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.withHour(8).withMinute(12)), "Out for delivery", "Lisboa"),
+            com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.withHour(5).withMinute(40)), "Arrived at the delivery centre", "Lisboa"),
+            com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.minusDays(4).withHour(11).withMinute(30)), "Accepted by the carrier", "Madrid"),
+        ),
+    )
+
+    fun phoneCase(now: LocalDateTime) = com.alayshoo.nuo.ui.parcels.Parcel(
+        "620012344417", "inpost", "InPost", wasPinned = true, stage = "ready_for_pickup", checkedAt = 1,
+        collectBy = now.toLocalDate().plusDays(3), collectAt = "Locker, Rua da Palma",
+        events = listOf(com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.minusDays(1).withHour(18).withMinute(22)), "Waiting in the locker", "Rua da Palma")),
+    )
+
+    fun grinder(now: LocalDateTime) = com.alayshoo.nuo.ui.parcels.Parcel(
+        "00340434161094042557", "dhl", "DHL", wasPinned = false, stage = "in_transit", expected = now.toLocalDate().plusDays(2), checkedAt = 1,
+        events = listOf(
+            com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.withHour(2).withMinute(15)), "Left the sorting centre", "Leipzig"),
+            com.alayshoo.nuo.ui.parcels.ParcelEvent(at(now.minusDays(1).withHour(15).withMinute(48)), "Picked up from the shop", "Berlin"),
+        ),
+    )
 }
 
 /** A week of notes to draw the shell with, around [now]. */
@@ -163,6 +194,16 @@ object DemoNotes {
         Note(
             9, "Plant care", body = "Monstera: water when the top 3 cm are dry. Fern: mist every other day.",
             tint = NoteTint.Teal, edited = now.minusDays(6),
+        ),
+        Note(
+            12, "Running shoes", body = "Size 42. Keep the box until they fit: returns until 12 Jan.",
+            tint = NoteTint.Stone, pinned = true, edited = now.minusHours(3),
+            parcel = DemoParcels.shoes(now),
+        ),
+        Note(13, "Phone case", pinned = true, edited = now.minusHours(30), parcel = DemoParcels.phoneCase(now)),
+        Note(
+            14, "Coffee grinder", body = "You asked me to follow this order. Returns until 28 Jan.",
+            pinned = true, edited = now.minusHours(31), byNuo = true, parcel = DemoParcels.grinder(now),
         ),
         Note(10, "Old flat inventory", body = "Sofa, desk, two lamps.", shelf = NoteShelf.Archive, edited = now.minusDays(40)),
         Note(11, "Draft", body = "Never mind.", shelf = NoteShelf.Trash, edited = now.minusDays(3)),

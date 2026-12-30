@@ -859,6 +859,7 @@ private fun Shell(
                                 }
                             },
                             newNoteId = notesStore::newId,
+                            parcels = session.parcels,
                             events = shownEvents,
                             calendars = calendarList,
                             today = today,

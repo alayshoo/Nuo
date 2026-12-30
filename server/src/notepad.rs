@@ -229,8 +229,8 @@ fn check_shelf(s: &str) -> Result<(), NoteError> {
 /// Whether note `was` is pinned once changed by `p` onto `shelf`, and its parcel then.
 ///
 /// Tracking a parcel pins the note, and stopping puts back how it was. Pinned
-/// or unpinned by hand meanwhile, that's how it stays after. One out of the
-/// bin with its parcel is pinned for it again.
+/// or unpinned by hand meanwhile, that's how it stays after. One back on the
+/// wall with its parcel, from the archive or the bin, is pinned for it again.
 fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parcel>), NoteError> {
     let live = was.parcel.as_ref().and_then(|x| x.was_pinned);
     let (pinned, parcel) = match &p.parcel {
@@ -243,7 +243,10 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
             let pin = x.delivered_at.is_none() || live.is_some();
             (p.pinned.unwrap_or(pin || was.pinned), Some(x))
         }
-        Some(None) => (p.pinned.or(live).unwrap_or(was.pinned), None),
+        Some(None) => {
+            let before = live.filter(|_| shelf == "notes");
+            (p.pinned.or(before).unwrap_or(was.pinned), None)
+        }
         None => {
             let mut x = was.parcel.clone();
             // With a move (into the bin and back) it's not the user's own pinning.
@@ -253,7 +256,7 @@ fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parc
             {
                 x.was_pinned = Some(now);
             }
-            let back = was.shelf == "trash" && shelf != "trash" && live.is_some();
+            let back = was.shelf != "notes" && shelf == "notes" && live.is_some();
             (p.pinned.unwrap_or(was.pinned || back), x)
         }
     };

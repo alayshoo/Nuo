@@ -175,6 +175,34 @@ sudo systemd-run --pipe --wait -p User=nuo-holidays -p TemporaryFileSystem=/mnt:
 
 The server only reads the table it writes, checks it line by line, and falls back to the built-in one. PyPI sees the server's IP address, not which countries are shown. Calendars pick a new table up within the hour while the vaults are unlocked.
 
+**Parcel tracking (optional).** Nuo asks where parcels are of [Universal Parcel Scraper](https://github.com/plhery/universal-parcel-scraper), a free service that runs beside it and reads the carriers' own tracking sites. Its licence allows personal, noncommercial use; none of its code is in Nuo. Without it everything else works, and a note with a parcel says the lookup isn't running. It needs Node 24, kept in a folder of its own:
+
+```sh
+cd /tmp
+curl -fsSLO https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt
+f=$(grep -o 'node-v24.*-linux-x64.tar.xz' SHASUMS256.txt)
+curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$f"
+grep "$f" SHASUMS256.txt | sha256sum -c -
+sudo mkdir -p /opt/nuo-node /opt/nuo-parcels
+sudo tar -xJf "$f" -C /opt/nuo-node --strip-components=1
+cd -
+sudo env PATH=/opt/nuo-node/bin:$PATH npm install --prefix /opt/nuo-parcels --ignore-scripts universal-parcel-scraper
+sudo install -m 0644 systemd/nuo-parcels.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nuo-parcels
+curl http://127.0.0.1:8741/health          # {"ok":true}
+```
+
+Then try a number of yours; the first look can take up to a minute:
+
+```sh
+curl http://127.0.0.1:8741/v1/track -H 'Content-Type: application/json' -d '{"number": "YOUR NUMBER"}'
+```
+
+Carriers change their sites, so when one stops answering, update the service: run the `npm install` line again with `universal-parcel-scraper@latest`, then `sudo systemctl restart nuo-parcels`. Some carriers answer only a real browser, which this setup leaves out; the service's own [README](https://github.com/plhery/universal-parcel-scraper#readme) says how to give it one.
+
+It listens on this machine only, on port 8741 (`[parcels] url` in `nuo.toml` if you move it), as a user of its own that can't reach the vaults. Carriers see the server's IP address and the tracking number (doc 02).
+
 ### 7. Set up from the app, right away
 
 In the app, enter the server's address (`http://nuo-home:8740`) and choose the passphrase. The app derives the master key, sets up the vaults (`POST /v1/setup`) and is paired in one step. Do this as soon as the service runs: until then, any device on your tailnet could claim the server.
