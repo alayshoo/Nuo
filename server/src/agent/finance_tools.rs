@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
+use super::{lenient, replaces};
 use crate::{
     finance::changes::{self, ApplyError, ChangeInput},
     proposals::Proposed,
@@ -146,6 +146,8 @@ struct ProposeArgs {
     changes: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "lenient::opt_text")]
     file: Option<String>,
+    #[serde(default, deserialize_with = "lenient::ints")]
+    replaces: Vec<i64>,
 }
 
 impl Tool for ProposeChanges {
@@ -159,7 +161,8 @@ impl Tool for ProposeChanges {
          if anything is wrong you get an error to fix and nothing is proposed. Give the changes \
          inline, or for many of them write a JSON file to /work/out with run_python and pass its \
          name as file (the file holds the same array)."
-            .into()
+            .to_string()
+            + replaces::WHEN
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -190,7 +193,8 @@ impl Tool for ProposeChanges {
                 "file": {
                     "type": "string",
                     "description": "Instead of changes: the name of a JSON file you wrote to /work/out (it is then in /work/data) holding the array."
-                }
+                },
+                "replaces": replaces::schema()
             },
             "required": ["summary"],
             "additionalProperties": false
@@ -207,6 +211,7 @@ impl Tool for ProposeChanges {
                 summary,
                 changes: inline,
                 file,
+                replaces: corrected,
             } = parse_args(args)?;
             // One line: line breaks and tabs become spaces.
             let summary = summary
@@ -256,6 +261,7 @@ impl Tool for ProposeChanges {
             let input = ChangeInput::list(raw).map_err(ToolError::InvalidArguments)?;
             let parsed = changes::parse(input).map_err(ToolError::InvalidArguments)?;
             let vaults = ctx.vaults.clone().ok_or_else(unavailable)?;
+            let replaces = replaces::find(ctx, "finance", corrected).await?;
             let title = summary.clone();
             let previewed = tokio::task::spawn_blocking(move || {
                 vaults.with_conn_try(Domain::Finance, |c| {
@@ -280,19 +286,26 @@ impl Tool for ProposeChanges {
                 Err(e) => return Err(ToolError::Failed(e.to_string())),
             };
             let counts = view["counts"].clone();
+            let id = replaces::reserve_id(ctx).await?;
+            let replaced = replaces.settle(ctx);
             ctx.proposals.push(Proposed {
+                id,
                 call_id: ctx.call_id.clone(),
                 summary: summary.clone(),
                 changes: crate::proposals::Batch::Finance(checked),
                 view,
+                replaces: replaced,
             });
-            Ok(json!({
+            let mut out = json!({
+                "proposal": id,
                 "status": "pending",
                 "summary": summary,
                 "counts": counts,
                 "meaning": "Checked and waiting for the user's review: nothing is applied yet. \
                             Tell the user what you proposed; don't assume it was applied.",
-            }))
+            });
+            replaces.tell(id, &mut out);
+            Ok(out)
         })
     }
 }

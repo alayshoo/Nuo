@@ -300,15 +300,18 @@ class Analytics(val ledger: Ledger, val period: Period) {
                 Slice("inst-${inst.id}", inst.name, Series.entries.getOrNull(i), latest.total(Metric.InstitutionValue(inst.id)))
             }.filter { it.value > 0 }.sortedByDescending { it.value }
         }
-        Breakdown.SpendingCategory -> categorySlices(TxKind.Expense)
-        Breakdown.IncomeSource -> categorySlices(TxKind.Income)
+        // A category that got back more than it spent is no part of the spending.
+        Breakdown.SpendingCategory -> categorySlices(TxKind.Expense).filter { it.value > 0 }
+        Breakdown.IncomeSource -> categorySlices(TxKind.Income).filter { it.value > 0 }
     }
 
-    private fun categorySlices(kind: TxKind): List<Slice> =
-        inRange.filter { it.kind == kind }
+    private fun categorySlices(kind: TxKind): List<Slice> {
+        val sign = if (kind == TxKind.Expense) -1 else 1
+        return inRange.filter { it.kind == kind }
             .groupBy { ledger.topCategory(it.categoryId) }
-            .mapNotNull { (c, t) -> c?.let { Slice("cat-${it.id}", it.name, it.series, kotlin.math.abs(t.sumOf { x -> x.inMain })) } }
+            .mapNotNull { (c, t) -> c?.let { Slice("cat-${it.id}", it.name, it.series, sign * t.sumOf { x -> x.inMain }) } }
             .sortedBy { s -> ledger.categories.indexOfFirst { "cat-${it.id}" == s.key } }
+    }
 
     /** The breakdown per bucket: balances at each bucket's end, flows summed within it. */
     fun stack(breakdown: Breakdown): Stack = once("stack", breakdown) { stackOf(breakdown) }
@@ -330,7 +333,7 @@ class Analytics(val ledger: Ledger, val period: Period) {
             )
         }
         Breakdown.SpendingCategory, Breakdown.IncomeSource -> {
-            val keys = slices(breakdown)
+            val keys = categorySlices(if (breakdown == Breakdown.SpendingCategory) TxKind.Expense else TxKind.Income)
             Stack(
                 buckets,
                 keys.map { s ->

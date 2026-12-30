@@ -95,6 +95,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE calendars ADD COLUMN key TEXT",
     // The user's notes, here so they can be linked to events (see `notepad`).
     crate::notepad::SCHEMA,
+    // Links are read better than when these were last fetched: read every one again, changed or not.
+    "UPDATE calendars SET etag = NULL WHERE kind = 'link'",
 ];
 
 /// The colours an event or calendar can be, as the app names them.
@@ -364,9 +366,19 @@ impl EventPatch {
             end: match (&self.end, &self.start) {
                 (Some(end), _) => Some(end.clone()),
                 (None, Some(start)) if !switched => keep_length(e, start),
-                _ => Some(reshape(&e.end, all_day, switched, false)),
+                (None, Some(start)) => keep_days(e, start, all_day),
+                // One at midnight with no length still has its own day.
+                _ => Some(
+                    reshape(&e.end, all_day, switched, false)
+                        .max(reshape(&e.start, all_day, switched, true)),
+                ),
             },
-            zone: self.zone.clone().unwrap_or_else(|| e.zone.clone()),
+            // An all-day event has no zone.
+            zone: match &self.zone {
+                Some(zone) => zone.clone(),
+                None if all_day => None,
+                None => e.zone.clone(),
+            },
             task: self.task.unwrap_or(e.task),
             done: self.done.unwrap_or(e.done),
             tint: self.tint.clone().unwrap_or_else(|| e.tint.clone()),
@@ -387,7 +399,13 @@ fn reshape(s: &str, all_day: bool, switched: bool, start: bool) -> String {
         return s.to_string();
     }
     if all_day {
-        s.get(..10).unwrap_or(s).to_string()
+        // An end at midnight is the end of the day before.
+        match parse_local(s) {
+            Some(t) if !start && t.time() == chrono::NaiveTime::MIN => {
+                fmt_day(t.date() - Duration::days(1))
+            }
+            _ => s.get(..10).unwrap_or(s).to_string(),
+        }
     } else {
         format!("{s}T{}", if start { "09:00" } else { "10:00" })
     }
@@ -404,6 +422,21 @@ fn keep_length(e: &Event, start: &str) -> Option<String> {
             parse_local(start)?,
         );
         Some(fmt_local(s + (b - a)))
+    }
+}
+
+/// The end of an event turned all-day or timed at a new `start`: as many days
+/// as it had. None: as long as a new event.
+fn keep_days(e: &Event, start: &str, all_day: bool) -> Option<String> {
+    let first = parse_day(&reshape(&e.start, true, !e.all_day, true))?;
+    let last = parse_day(&reshape(&e.end, true, !e.all_day, false))?;
+    let days = (last - first).max(Duration::zero());
+    if all_day {
+        Some(fmt_day(parse_day(start)? + days))
+    } else if days.is_zero() {
+        None
+    } else {
+        Some(fmt_local(parse_local(start)? + days + Duration::hours(1)))
     }
 }
 
@@ -834,19 +867,26 @@ pub fn insert(
     Ok(c.last_insert_rowid())
 }
 
-/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`.
-pub(crate) fn shifted(s: &str, from: &str, to: &str, all_day: bool) -> String {
-    if all_day {
-        match (parse_day(s), parse_day(from), parse_day(to)) {
-            (Some(s), Some(a), Some(b)) => fmt_day(s + (b - a)),
-            _ => s.to_string(),
-        }
-    } else {
-        match (parse_local(s), parse_local(from), parse_local(to)) {
-            (Some(s), Some(a), Some(b)) => fmt_local(s + (b - a)),
-            _ => s.to_string(),
-        }
-    }
+/// A start (or skipped day, or replaced occurrence) moved by as much as `from` to `to`,
+/// which may have turned from a time to a whole day or back.
+pub(crate) fn shifted(s: &str, from: &str, to: &str) -> String {
+    let moved = match (parse_day(from), parse_day(to)) {
+        (Some(a), Some(b)) => parse_day(s).map(|s| fmt_day(s + (b - a))),
+        (None, None) => match (parse_local(s), parse_local(from), parse_local(to)) {
+            (Some(s), Some(a), Some(b)) => Some(fmt_local(s + (b - a))),
+            _ => None,
+        },
+        // One at another time than the start's isn't an occurrence.
+        (None, Some(b)) => match (parse_local(s), parse_local(from)) {
+            (Some(s), Some(a)) if s.time() == a.time() => Some(fmt_day(s.date() + (b - a.date()))),
+            _ => None,
+        },
+        (Some(a), None) => match (parse_day(s), parse_local(to)) {
+            (Some(s), Some(b)) => Some(fmt_local((s + (b.date() - a)).and_time(b.time()))),
+            _ => None,
+        },
+    };
+    moved.unwrap_or_else(|| s.to_string())
 }
 
 /// A repeating event's start moved from `from` to `to`: the occurrences its
@@ -856,7 +896,6 @@ pub(crate) fn shift_overrides(
     id: i64,
     from: &str,
     to: &str,
-    all_day: bool,
 ) -> rusqlite::Result<()> {
     let rows: Vec<(i64, String)> = c
         .prepare("SELECT id, recurrence_id FROM events WHERE recurrence_of = ?1 AND recurrence_id IS NOT NULL")?
@@ -865,7 +904,7 @@ pub(crate) fn shift_overrides(
     for (o, rid) in rows {
         c.execute(
             "UPDATE events SET recurrence_id = ?2 WHERE id = ?1",
-            params![o, shifted(&rid, from, to, all_day)],
+            params![o, shifted(&rid, from, to)],
         )?;
     }
     Ok(())
@@ -874,28 +913,24 @@ pub(crate) fn shift_overrides(
 /// Changes an event in place. A repeating one whose start moves takes its
 /// skipped days and moved occurrences with it.
 pub fn update(c: &Connection, id: i64, e: &Checked, now: i64) -> rusqlite::Result<()> {
-    let was: Option<(String, bool, bool, String)> = c
+    let was: Option<(String, bool, String)> = c
         .query_row(
-            "SELECT start, all_day, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
+            "SELECT start, rule IS NOT NULL, exdates FROM events WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((from, all_day, repeats, exdates)) = was
+    if let Some((from, repeats, exdates)) = was
         && repeats
-        && all_day == e.all_day
         && from != e.start
     {
         let days: Vec<String> = serde_json::from_str(&exdates).unwrap_or_default();
-        let days: Vec<String> = days
-            .iter()
-            .map(|d| shifted(d, &from, &e.start, all_day))
-            .collect();
+        let days: Vec<String> = days.iter().map(|d| shifted(d, &from, &e.start)).collect();
         c.execute(
             "UPDATE events SET exdates = ?2 WHERE id = ?1",
             params![id, serde_json::to_string(&days).expect("serializable")],
         )?;
-        shift_overrides(c, id, &from, &e.start, all_day)?;
+        shift_overrides(c, id, &from, &e.start)?;
     }
     // Its moved occurrences go where it goes.
     c.execute(
@@ -1551,6 +1586,58 @@ pub(crate) mod tests {
         assert_eq!(
             (whole.start.as_str(), whole.end.as_str()),
             ("2026-12-16", "2026-12-16")
+        );
+    }
+
+    #[test]
+    fn turning_all_day_or_timed_keeps_to_the_new_start() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let changed = |e: EventInput, patch: serde_json::Value| {
+            let e = create_event(&c, e, 5).unwrap();
+            let e = change_event(&c, e.id, serde_json::from_value(patch).unwrap(), 6).unwrap();
+            (e.start, e.end, e.zone)
+        };
+        let party = || EventInput {
+            end: Some("2026-12-25T00:00".into()),
+            zone: Some("Europe/Berlin".into()),
+            ..input(cal, "Party", "2026-12-24T20:00")
+        };
+        let day = |s: &str, e: &str| (s.to_string(), e.to_string(), None);
+        // All day has no zone, and an end at midnight isn't another day.
+        assert_eq!(
+            changed(party(), serde_json::json!({"all_day": true})),
+            day("2026-12-24", "2026-12-24")
+        );
+        let midnight = EventInput {
+            end: Some("2026-12-24T00:00".into()),
+            ..input(cal, "Pay the rent", "2026-12-24T00:00")
+        };
+        assert_eq!(
+            changed(midnight, serde_json::json!({"all_day": true})),
+            day("2026-12-24", "2026-12-24")
+        );
+        // Moved as well: not still ending on the old day.
+        for start in ["2026-12-20", "2026-12-28"] {
+            assert_eq!(
+                changed(
+                    party(),
+                    serde_json::json!({"all_day": true, "start": start})
+                ),
+                day(start, start)
+            );
+        }
+        let trip = EventInput {
+            all_day: true,
+            end: Some("2026-12-18".into()),
+            ..input(cal, "Porto", "2026-12-14")
+        };
+        assert_eq!(
+            changed(
+                trip,
+                serde_json::json!({"all_day": false, "start": "2026-12-20T15:00"})
+            ),
+            day("2026-12-20T15:00", "2026-12-24T16:00")
         );
     }
 

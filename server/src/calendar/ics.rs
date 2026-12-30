@@ -7,7 +7,9 @@
 //! RRULE that `recur` understands; a rule it can't follow keeps only the
 //! first occurrence.
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};
+use std::collections::HashMap;
+
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Weekday};
 
 use super::recur::{Freq, Rule};
 use super::{fmt_day, fmt_local};
@@ -73,6 +75,28 @@ impl Line<'_> {
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// A file's bytes as text. Lines are folded by bytes, so a fold can be inside a letter:
+/// those are joined here, before what's left of the letter is lost.
+pub fn decode(bytes: &[u8]) -> String {
+    let mut whole = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let fold = match &bytes[i..] {
+            [b'\r', b'\n', b' ' | b'\t', ..] => 3,
+            [b'\n', b' ' | b'\t', ..] => 2,
+            _ => 0,
+        };
+        // The next byte goes on with a letter.
+        if fold > 0 && bytes.get(i + fold).is_some_and(|b| b & 0xC0 == 0x80) {
+            i += fold;
+            continue;
+        }
+        whole.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&whole).into_owned()
 }
 
 /// Lines joined back where they were folded.
@@ -279,9 +303,11 @@ fn parse_duration(s: &str) -> Option<Duration> {
     Some(if neg { -total } else { total })
 }
 
-/// RRULE, if `recur` can follow it. `zone` and `home`: for an UNTIL in UTC.
-fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
+/// RRULE, if `recur` can follow it, of an event on `start` (its first day). `zone`: for an UNTIL in UTC.
+fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
     let mut freq = None;
+    let mut months: Vec<u32> = Vec::new();
+    let mut week_start = Weekday::Mon;
     let mut rule = Rule {
         freq: Freq::Daily,
         interval: 1,
@@ -339,22 +365,31 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
                     }
                 })
             }
-            // The week starts on Monday here too; other parts change which days
-            // a rule picks, so a rule with them isn't followed.
-            "WKST" => {}
+            "WKST" => week_start = super::recur::weekday(v.trim().to_ascii_uppercase().as_str())?,
             "BYMONTH" => {
-                // A yearly rule on the start's own month is the same rule.
-                if freq != Some(Freq::Yearly) || !rule.by_day.is_empty() {
-                    return None;
-                }
+                months = v
+                    .split(',')
+                    .map(|m| m.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .ok()?
             }
+            // Other parts change which days a rule picks, so a rule with them isn't followed.
             _ => return None,
         }
     }
-    rule.freq = freq?;
-    // A yearly rule by weekday (the last Sunday of March) isn't followed.
-    if rule.freq == Freq::Yearly && (!rule.by_day.is_empty() || !rule.by_month_day.is_empty()) {
+    let freq = freq?;
+    rule.freq = freq;
+    // A yearly rule on the start's own month, and day of it, is the same as one that
+    // names neither. Any other, or by weekday (the last Sunday of March), isn't followed.
+    if months.iter().any(|m| *m != start.month()) || (!months.is_empty() && freq != Freq::Yearly) {
         return None;
+    }
+    if freq == Freq::Yearly {
+        let own_day = !months.is_empty() && rule.by_month_day == [start.day() as i32];
+        if !rule.by_day.is_empty() || !(rule.by_month_day.is_empty() || own_day) {
+            return None;
+        }
+        rule.by_month_day.clear();
     }
     // A weekly rule's numbered days ("1MO") mean every such weekday.
     if rule.freq != Freq::Monthly {
@@ -363,6 +398,16 @@ fn parse_rule(value: &str, zone: Option<chrono_tz::Tz>) -> Option<Rule> {
                 .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
                 .trim()
                 .to_string();
+        }
+    }
+    // Weeks start on Monday here. Every other week from another day is the same only if
+    // the start and the rule's days all fall before that day of the week, or all from it.
+    if freq == Freq::Weekly && rule.interval > 1 && week_start != Weekday::Mon {
+        let from = |w: Weekday| w.num_days_from_monday() >= week_start.num_days_from_monday();
+        let starts = from(start.weekday());
+        let mut days = rule.by_day.iter().filter_map(|d| super::recur::weekday(d));
+        if days.any(|w| from(w) != starts) {
+            return None;
         }
     }
     rule.check().ok()?;
@@ -404,7 +449,7 @@ struct Draft {
     notes: Option<String>,
     rrule: Option<String>,
     exdates: Vec<When>,
-    recurrence_id: Option<(String, Option<chrono_tz::Tz>, bool)>,
+    recurrence_id: Option<When>,
     status: Option<String>,
     reminders: Vec<i64>,
 }
@@ -425,6 +470,8 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
     let mut out = Parsed::default();
     let mut stack: Vec<String> = Vec::new();
     let mut draft: Option<Draft> = None;
+    // The occurrence each of `out.items` replaces, as written.
+    let mut replaces: Vec<Option<When>> = Vec::new();
     for raw in unfold(text) {
         let Some(line) = split_line(&raw) else {
             continue;
@@ -452,8 +499,10 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
                     && stack.last().map(String::as_str) == Some("VCALENDAR")
                     && let Some(d) = draft.take()
                 {
+                    let slot = d.recurrence_id;
                     match finish(d, home) {
                         Some(item) => {
+                            replaces.push(slot);
                             out.items.push(item);
                             if out.items.len() > MAX_EVENTS {
                                 return Err(IcsError::TooMany);
@@ -508,9 +557,7 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
                         .filter_map(|v| parse_when(v, zone, date_only)),
                 );
             }
-            "RECURRENCE-ID" => {
-                d.recurrence_id = Some((line.value.trim().to_string(), zone, date_only))
-            }
+            "RECURRENCE-ID" => d.recurrence_id = parse_when(line.value.trim(), zone, date_only),
             "STATUS" => d.status = Some(line.value.trim().to_ascii_uppercase()),
             _ => {}
         }
@@ -520,6 +567,23 @@ pub fn parse(text: &str, home: chrono_tz::Tz) -> Result<Parsed, IcsError> {
         && out.skipped == 0
     {
         return Err(IcsError::NotIcs);
+    }
+    // An occurrence can be moved to another zone, or to a whole day: which one it
+    // replaces is matched as its series writes its starts, not as it does its own.
+    let series: HashMap<String, (bool, Option<chrono_tz::Tz>)> = out
+        .items
+        .iter()
+        .rev()
+        .filter(|i| i.recurrence_id.is_none() && !i.cancelled)
+        .map(|i| {
+            let zone = i.zone.as_deref().and_then(|z| z.parse().ok());
+            (i.uid.clone(), (i.all_day, zone))
+        })
+        .collect();
+    for (item, slot) in out.items.iter_mut().zip(replaces) {
+        if let (Some(w), Some((all_day, zone))) = (slot, series.get(&item.uid)) {
+            item.recurrence_id = Some(stored(w, *all_day, *zone));
+        }
     }
     Ok(out)
 }
@@ -561,15 +625,12 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
             (fmt_local(s), fmt_local(end.max(s)))
         }
     };
-    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, zone));
-    let exdates = d
-        .exdates
-        .iter()
-        .map(|w| stored(*w, all_day, zone))
-        .collect();
-    let recurrence_id = d.recurrence_id.as_ref().and_then(|(v, tz, date_only)| {
-        parse_when(v, *tz, *date_only).map(|w| stored(w, all_day, zone))
-    });
+    let first = match start {
+        When::Day(s) => s,
+        When::Local(s, _) => s.date(),
+    };
+    let rule = d.rrule.as_deref().and_then(|r| parse_rule(r, first, zone));
+    let recurrence_id = d.recurrence_id.map(|w| stored(w, all_day, zone));
     // A single event in UTC reads better on the user's clock; a repeat keeps UTC (see parse_when).
     let (start_s, end_s, zone) = match zone {
         Some(chrono_tz::UTC) if rule.is_none() && !all_day => {
@@ -587,6 +648,11 @@ fn finish(d: Draft, home: chrono_tz::Tz) -> Option<Item> {
         }
         _ => (start_s, end_s, zone),
     };
+    let exdates = d
+        .exdates
+        .iter()
+        .map(|w| stored(*w, all_day, zone))
+        .collect();
     let mut reminders = d.reminders;
     reminders.retain(|m| (0..=40 * 24 * 60).contains(m));
     reminders.sort_unstable();
@@ -844,6 +910,78 @@ mod tests {
                 "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{far}\r\nEND:VEVENT\r\n"
             ));
             assert_eq!(parse(&text, LISBON).unwrap().skipped, 1);
+        }
+    }
+
+    #[test]
+    fn every_other_week_starting_on_sunday_isnt_taken_for_monday() {
+        let rule = |start: &str, rrule: &str| {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{start}T090000\r\nRRULE:FREQ=WEEKLY;{rrule}\r\nEND:VEVENT\r\n"
+            ));
+            parse(&text, LISBON).unwrap().items.remove(0).rule
+        };
+        // From Wednesday the 2nd: the next is Sunday the 13th, not the 6th.
+        assert_eq!(rule("20261202", "INTERVAL=2;WKST=SU;BYDAY=SU,WE"), None);
+        // The rule names Wednesday only, but its weeks are counted from a Sunday.
+        assert_eq!(rule("20261206", "WKST=SU;INTERVAL=2;BYDAY=WE"), None);
+        // The same dates whichever day the week starts on.
+        for (start, same) in [
+            ("20261202", "WKST=SU;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;WKST=MO;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;BYDAY=SU,WE"),
+            ("20261202", "INTERVAL=2;WKST=SU;BYDAY=MO,WE,FR"),
+            ("20261206", "INTERVAL=2;WKST=SU;BYDAY=SU"),
+            ("20261206", "INTERVAL=2;WKST=SU"),
+            ("20261205", "INTERVAL=2;WKST=SA;BYDAY=SA,SU"),
+        ] {
+            assert!(rule(start, same).is_some(), "{same}");
+        }
+    }
+
+    #[test]
+    fn a_line_folded_inside_a_letter_is_read_whole() {
+        // Lines are folded by bytes, so some servers cut one through an accented letter.
+        let mut file = ics("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261215T090000\r\nSUMMARY:Reuni~o em Set~bal\r\nEND:VEVENT\r\n").into_bytes();
+        for (letter, fold) in [("ã", &b"\r\n "[..]), ("ú", b"\n\t")] {
+            let at = file.iter().position(|b| *b == b'~').unwrap();
+            let l = letter.as_bytes();
+            file.splice(at..=at, [&l[..1], fold, &l[1..]].concat());
+        }
+        let p = parse(&decode(&file), LISBON).unwrap();
+        assert_eq!(p.items[0].title, "Reunião em Setúbal");
+        // Any other fold is left to `unfold`, and bytes that aren't text are marked.
+        assert_eq!(decode(b"a\r\n b\xff"), "a\r\n b\u{fffd}");
+    }
+
+    #[test]
+    fn a_yearly_rule_that_names_its_own_day_repeats() {
+        let rule = |rrule: &str| {
+            let text = ics(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261225\r\nRRULE:{rrule}\r\nEND:VEVENT\r\n"
+            ));
+            parse(&text, LISBON).unwrap().items.remove(0).rule
+        };
+        // As Outlook writes a birthday, in whichever order.
+        for same in [
+            "FREQ=YEARLY",
+            "FREQ=YEARLY;BYMONTH=12",
+            "FREQ=YEARLY;INTERVAL=1;BYMONTHDAY=25;BYMONTH=12",
+            "BYMONTH=12;BYMONTHDAY=25;FREQ=YEARLY",
+        ] {
+            let r = rule(same).unwrap_or_else(|| panic!("{same}: no rule"));
+            assert_eq!((r.freq, r.by_month_day.len()), (Freq::Yearly, 0), "{same}");
+        }
+        // Other days than the start's: not a rule that can be followed.
+        for other in [
+            "FREQ=YEARLY;BYMONTH=6,12",
+            "FREQ=YEARLY;BYMONTH=6",
+            "FREQ=YEARLY;BYMONTHDAY=25",
+            "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=24,25",
+            "FREQ=YEARLY;BYMONTH=12;BYDAY=-1FR",
+            "FREQ=DAILY;BYMONTH=12",
+        ] {
+            assert_eq!(rule(other), None, "{other}");
         }
     }
 

@@ -52,6 +52,12 @@ fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     shelf = if (shelf != base.shelf) shelf else onto.shelf,
 )
 
+private val LineBreaks = Regex("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]+")
+
+/** A title is one line, though it may wrap: any line breaks, as from a paste, become spaces. */
+fun oneLine(title: String): String =
+    if (LineBreaks.containsMatchIn(title)) title.split(LineBreaks).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ") else title
+
 data class Note(
     val id: Long,
     val title: String = "",

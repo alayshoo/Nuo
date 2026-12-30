@@ -375,17 +375,6 @@ private fun Shell(
         }
     }
 
-    // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
-    val tapped = openConversation.takeIf { ready }
-    androidx.compose.runtime.LaunchedEffect(tapped) {
-        if (tapped == null) return@LaunchedEffect
-        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
-        if (menuOpen) setMenu(false)
-        current = Destination.Nuo
-        session.chats.open(tapped)
-        onConversationShown()
-    }
-
     // From the notes widget: the Notes tab, on the note tapped or a new one.
     val tappedNote = openNote.takeIf { ready }
     androidx.compose.runtime.LaunchedEffect(tappedNote) {
@@ -417,7 +406,12 @@ private fun Shell(
     // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
     val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
     androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {
-        if (reviewing != null && (reviewed == null || current != Destination.Nuo)) setReview(null)
+        val id = reviewing ?: return@LaunchedEffect
+        // It closes under the person's hands, so say why.
+        if (reviewed == null && reviewOpen && session.chats.wasCorrected(id)) {
+            android.widget.Toast.makeText(context, com.alayshoo.nuo.server.Chats.Corrected, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (reviewed == null || current != Destination.Nuo) setReview(null)
     }
     PredictiveBackHandler(enabled = reviewOpen) { progress ->
         try {
@@ -447,6 +441,18 @@ private fun Shell(
     }
     // Nuo's side belongs to the chat: leaving it, however, closes it.
     androidx.compose.runtime.LaunchedEffect(current) { if (current != Destination.Nuo && sideOpen) setSide(false) }
+    // From a tapped notification: once unlocked, Nuo's chat, open on the conversation it came from.
+    val tapped = openConversation.takeIf { ready }
+    androidx.compose.runtime.LaunchedEffect(tapped) {
+        if (tapped == null) return@LaunchedEffect
+        settingsOpen = false; memoriesOpen = false; skillsOpen = false; syncOpen = false; calendarsOpen = false
+        if (menuOpen) setMenu(false)
+        if (sideOpen) setSide(false)
+        current = Destination.Nuo
+        session.chats.open(tapped)
+        onConversationShown()
+    }
+
     // From the Dictate shortcut: once unlocked, the main chat with nothing over it, listening.
     var dictating by remember { mutableStateOf(false) }
     val dictateNow = dictate && ready

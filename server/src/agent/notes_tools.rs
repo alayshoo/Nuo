@@ -62,7 +62,8 @@ impl Tool for ProposeNoteChanges {
          and can undo it. When a turn changes more than one note or event, in one call or \
          several, none is applied until the user approves. Changes are checked first; if \
          anything is wrong you get an error to fix and nothing is changed."
-            .into()
+            .to_string()
+            + super::replaces::WHEN
     }
 
     fn parameters(&self) -> Value {
@@ -103,7 +104,8 @@ impl Tool for ProposeNoteChanges {
                         "additionalProperties": false
                     },
                     "description": "create: {op, note}, and task to make a new task linked to it; update: {op, id, set, link, unlink}, each only if needed; delete: {op, id} puts it in the bin, where the user can take it back for a week."
-                }
+                },
+                "replaces": super::replaces::schema()
             },
             "required": ["summary", "changes"],
             "additionalProperties": false
@@ -131,7 +133,7 @@ struct NotesArgs {
     search: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_text")]
     shelf: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_int")]
     id: Option<i64>,
 }
 
@@ -237,5 +239,22 @@ impl Tool for NotesQuery {
             })
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_is_asked_for_by_id_however_it_is_written() {
+        for (args, want) in [
+            (json!({}), None),
+            (json!({"id": 12}), Some(12)),
+            (json!({"id": "12"}), Some(12)),
+        ] {
+            let a: NotesArgs = parse_args(args.clone()).unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert_eq!(a.id, want, "{args}");
+        }
     }
 }

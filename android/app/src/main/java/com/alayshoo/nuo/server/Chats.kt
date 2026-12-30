@@ -110,7 +110,7 @@ data class Pending(
      * send the message again meanwhile, which would be a second, paid answer.
      */
     val lost: Boolean = false,
-    /** The newest turn of that conversation when it was sent: an answer is a turn after it. */
+    /** The newest turn of that conversation when it was sent, 0 with none there, -1 if that isn't known: an answer is a turn after it. */
     val after: Long = -1,
     /** For a new conversation: the ones known to exist when it was sent. */
     val known: Set<Long> = emptySet(),
@@ -428,7 +428,7 @@ class Chats(
     private fun enqueue(message: String, files: List<Attachment> = emptyList(), audio: ByteArray? = null) {
         queue = queue + Queued(
             ++nextPending, openId, toMain = openId == null && blankMain, message, files,
-            dictated = audio != null, audio = audio, after = exchanges.lastOrNull()?.turnId ?: -1,
+            dictated = audio != null, audio = audio, after = newestHere() ?: -1,
         )
         pump()
     }
@@ -507,7 +507,7 @@ class Chats(
         }
         val together = if (q.problem != null) listOf(q) else together(q)
         queue = queue - together.toSet()
-        val after = maxOf(together.maxOf { it.after }, if (to == openId) exchanges.lastOrNull()?.turnId ?: -1 else -1)
+        val after = maxOf(together.maxOf { it.after }, if (to == openId) newestHere() ?: -1 else -1)
         if (q.problem != null) {
             didntGo(Pending(q.id, to, "", after = after, known = knownIds(to), dictated = true, audio = q.audio, error = q.problem, needsSetup = q.needsSetup))
         } else {
@@ -866,7 +866,7 @@ class Chats(
             enqueue(message, files)
             return true
         }
-        sendTo(openId, message, files, after = exchanges.lastOrNull()?.turnId ?: -1)
+        sendTo(openId, message, files, after = newestHere() ?: -1)
         return true
     }
 
@@ -886,7 +886,7 @@ class Chats(
             enqueue(message)
             return true
         }
-        sendTo(openId, message, emptyList(), after = exchanges.lastOrNull()?.turnId ?: -1)
+        sendTo(openId, message, emptyList(), after = newestHere() ?: -1)
         return true
     }
 
@@ -902,7 +902,7 @@ class Chats(
             return true
         }
         transcribeThen(
-            Pending(++nextPending, openId, "", after = exchanges.lastOrNull()?.turnId ?: -1, known = knownIds(openId), dictated = true, audio = audio),
+            Pending(++nextPending, openId, "", after = newestHere() ?: -1, known = knownIds(openId), dictated = true, audio = audio),
         )
         return true
     }
@@ -980,7 +980,7 @@ class Chats(
             return
         }
         pending = null
-        val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
+        val after = if (p.conversationId == openId) newestHere() ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.
         if (p.audio != null) return transcribeThen(p.copy(error = null, needsSetup = false, after = after))
         sendTo(p.conversationId, p.message, p.attachments, after = after, dictated = p.dictated)
@@ -1309,6 +1309,8 @@ class Chats(
         if (gen != generation) return p
         val was = exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } }?.status
         keepProposal(p)
+        // Its newer version isn't here yet: the conversation has it.
+        if (p.status == Proposal.Status.Replaced) resync()
         if (was != null && was != p.status && p.status in setOf(Proposal.Status.Applied, Proposal.Status.Reverted)) changed(p)
         return p
     }
@@ -1319,12 +1321,19 @@ class Chats(
         if (keeper != null) launch { backend.conversation(p.conversationId) }
     }
 
+    /** Proposals the server said a newer version replaced, which may not be here yet. */
+    private val corrected = mutableSetOf<Long>()
+
+    /** Proposal [id] left the chat because Nuo corrected it. */
+    fun wasCorrected(id: Long): Boolean = id in corrected || exchanges.any { e -> e.proposals.any { id in it.replaces } }
+
     /** Puts [p] in the exchange it came from, in place of what was there. */
     private fun keepProposal(p: Proposal) {
         if (p.conversationId != openId) return
-        exchanges = exchanges.map { e ->
+        if (p.status == Proposal.Status.Replaced) corrected += p.id
+        exchanges = withoutReplaced(exchanges.map { e ->
             if (e.proposals.none { it.id == p.id }) e else e.copy(proposals = e.proposals.map { if (it.id == p.id) p else it })
-        }
+        })
     }
 
     /**
@@ -1492,9 +1501,20 @@ class Chats(
         }
     }
 
-    /** The turn in [c] that answers [p]: newer than what was there when it was sent, with its message. */
+    /** The newest turn of the conversation on screen, 0 if it has none; null for a new one, or while the server's hasn't come. */
+    private fun newestHere(): Long? =
+        exchanges.lastOrNull()?.turnId ?: 0L.takeIf { openId != null && !opening && openError == null && !unsynced }
+
+    /**
+     * The turn in [c] that answers [p]: newer than what was there when it was
+     * sent, with its message. Sent before its chat had opened, what was there
+     * isn't known: then the turn's own time tells an old one with the same words.
+     */
     private fun answered(c: Conversation, p: Pending): Exchange? =
-        c.exchanges.firstOrNull { it.turnId > p.after && it.check == null && it.wake == null && it.message == p.message }
+        c.exchanges.firstOrNull {
+            it.turnId > p.after && it.check == null && it.wake == null && it.message == p.message &&
+                (p.conversationId == null || p.after >= 0 || it.startedAt <= 0 || it.startedAt >= p.sentAt - ClockSlackMs)
+        }
 
     private suspend fun land(to: Long?, reply: ChatReply, p: Pending) {
         landed = landed + (reply.exchange.turnId to p.id)
@@ -1508,7 +1528,7 @@ class Chats(
         // A new chat's answer doesn't land on the main chat while it is still loading.
         if (openId == to && !(to == null && opening) && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
-            exchanges = exchanges + reply.exchange
+            exchanges = withoutReplaced(exchanges + reply.exchange)
             if (sync == LedgerSync.Synced) asOf = System.currentTimeMillis()
         }
         if (reply.compacting) summarizing(reply.conversationId)
@@ -1587,11 +1607,21 @@ class Chats(
         /** Fetched exchanges, then any held here that are newer: an answer that landed after the fetch left. */
         internal fun merge(fetched: List<Exchange>, local: List<Exchange>): List<Exchange> {
             val newest = fetched.maxOfOrNull { it.turnId } ?: Long.MIN_VALUE
-            return fetched + local.filter { it.turnId > newest }
+            return withoutReplaced(fetched + local.filter { it.turnId > newest })
+        }
+
+        /** [exchanges] without the proposals a newer version took the place of: only that one is there to decide on. */
+        internal fun withoutReplaced(exchanges: List<Exchange>): List<Exchange> {
+            val gone = exchanges.flatMap { e -> e.proposals.flatMap { it.replaces } }.toSet()
+            fun out(p: Proposal) = p.id in gone || p.status == Proposal.Status.Replaced
+            return exchanges.map { e -> if (e.proposals.none(::out)) e else e.copy(proposals = e.proposals.filterNot(::out)) }
         }
 
         /** A change sent to the server whose answer never came back. */
         class Uncertain(cause: Throwable) : Exception(cause)
+
+        /** The proposal under review gave way to a newer version. */
+        const val Corrected = "Nuo has corrected this proposal. Review the new version."
 
         const val NoWords = "Nuo didn't catch any words in that recording."
 
@@ -1623,6 +1653,7 @@ class Chats(
             e is ServerError && e.code in setOf("invalid_memory", "invalid_skill", "proposal_stale", "revert_conflict") ->
                 e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
+            e is ServerError && e.code == "proposal_decided" && e.detail == "replaced" -> Corrected
             e is ServerError && e.code == "proposal_decided" -> "This was already decided."
             e is ServerError && e.code == "record_not_found" -> "These changes aren't on the server any more."
             e is Uncertain -> "Lost touch with the server, so this may or may not have gone through. Check again in a moment."

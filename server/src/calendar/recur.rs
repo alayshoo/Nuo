@@ -60,7 +60,7 @@ const MAX_UNTIL_BYTES: usize = 32;
 /// Most occurrences one event is expanded to, whatever the range.
 pub const MAX_OCCURRENCES: usize = 5_000;
 
-fn weekday(code: &str) -> Option<Weekday> {
+pub(crate) fn weekday(code: &str) -> Option<Weekday> {
     Some(match code {
         "MO" => Weekday::Mon,
         "TU" => Weekday::Tue,
@@ -367,7 +367,8 @@ impl Rule {
     }
 }
 
-/// The days of the month starting `first` that a monthly rule picks.
+/// The days of the month starting `first` that a monthly rule picks. With days
+/// of the month and weekdays both, those that are both: Friday the 13th.
 fn month_days(
     first: NaiveDate,
     start: NaiveDate,
@@ -382,6 +383,7 @@ fn month_days(
             out.push(first.with_day(day as u32).expect("in the month"));
         }
     }
+    let dates = out.len();
     for &(n, w) in by_day {
         // The first such weekday, and how many the month has.
         let day = 1 + w.days_since(first.weekday());
@@ -396,6 +398,10 @@ fn month_days(
             Some(n) if n > 0 => pick(n - 1),
             Some(n) => pick(many + n),
         }
+    }
+    if !by_month_day.is_empty() && !by_day.is_empty() {
+        let weekdays = out.split_off(dates);
+        out.retain(|d| weekdays.contains(d));
     }
     if by_month_day.is_empty() && by_day.is_empty() {
         // The start's day; months without it are skipped.
@@ -483,6 +489,31 @@ mod tests {
         assert_eq!(
             starts(&r, "2027-02-01T08:00", "2028-01-01T00:00"),
             ["2027-02-28T08:00", "2027-03-31T08:00"]
+        );
+    }
+
+    #[test]
+    fn a_weekday_and_a_day_of_the_month_are_both_needed() {
+        // Friday the 13th, not every Friday and every 13th.
+        let r =
+            rule(serde_json::json!({"freq": "monthly", "by_day": ["FR"], "by_month_day": [13]}));
+        assert_eq!(
+            starts(&r, "2026-02-13T10:00", "2027-12-31T00:00"),
+            [
+                "2026-02-13T10:00",
+                "2026-03-13T10:00",
+                "2026-11-13T10:00",
+                "2027-08-13T10:00"
+            ]
+        );
+        // The first Saturday from the 7th on.
+        let days: Vec<i32> = (7..=13).collect();
+        let r = rule(
+            serde_json::json!({"freq": "monthly", "by_day": ["SA"], "by_month_day": days, "count": 2}),
+        );
+        assert_eq!(
+            starts(&r, "2026-12-01T10:00", "2027-12-31T00:00"),
+            ["2026-12-12T10:00", "2027-01-09T10:00"]
         );
     }
 

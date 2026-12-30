@@ -241,6 +241,43 @@ class ChatsTest {
         scope.coroutineContext[Job]!!.cancel()
     }
 
+    /** A corrected proposal takes the old card's place as the answer lands, and an approval of the old one brings the new. */
+    @Test
+    fun aCorrectedProposalReplacesTheOldCard() = runBlocking {
+        val fake = Fake()
+        fun proposal(id: Long, turn: Long, s: Proposal.Status = Proposal.Status.Pending, replaces: List<Long> = emptyList()) =
+            Proposal(id, 1, turn, "Fix $id", s, null, null, 0, null, ProposalView(0, 0, 0, emptyList(), emptyList(), emptyList()), replaces = replaces)
+        fake.add(1, 100, "One")
+        fun stored(vararg e: Exchange) { fake.convos[1] = fake.convos.getValue(1).copy(exchanges = e.toList()) }
+        val first = ex(10, "One")
+        stored(first.copy(proposals = listOf(proposal(7, 10))))
+        val server = object : ChatBackend by fake {
+            override suspend fun approve(id: Long): Proposal = throw ServerError(409, "proposal_decided", "replaced")
+            override suspend fun proposal(id: Long) = proposal(id, 11, Proposal.Status.Replaced)
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit): ChatReply {
+                val e = ex(11, message).copy(proposals = listOf(proposal(8, 11, replaces = listOf(7))))
+                stored(first, e)
+                return ChatReply(1, e)
+            }
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(server, scope)
+        fun shown() = chats.exchanges.flatMap { it.proposals }.map { it.id }
+        chats.open(1); settle()
+        assertEquals(listOf(7L), shown())
+        chats.send("Make it 12"); settle()
+        assertEquals(listOf(8L), shown())
+        // Corrected from elsewhere: approving the old version fails, and the new one comes.
+        stored(first, ex(11, "Make it 12"), ex(12, "And 13").copy(proposals = listOf(proposal(9, 12, replaces = listOf(8)))))
+        val failed = chats.decide(chats.exchanges.last().proposals.single(), approve = true); settle()
+        assertTrue(failed.isFailure)
+        assertEquals(listOf(9L), shown())
+        assertTrue(chats.wasCorrected(8))
+        assertFalse(chats.wasCorrected(9))
+        chats.reset()
+        scope.coroutineContext[Job]!!.cancel()
+    }
+
     private suspend fun settle() = repeat(5) { delay(1) }
 
     /** Nuo changes a single event without asking: the calendar is read again when the answer comes, not for one still waiting. */
@@ -1079,5 +1116,66 @@ class ChatsTest {
         assertEquals(listOf(main), fake.read)
         // Read up to the last turn shown: one a check writes after it stays unread on the server.
         assertEquals(listOf(fake.convos.getValue(main).exchanges.lastOrNull()?.turnId), fake.readThrough)
+    }
+
+    /** Sent while its chat was still opening, from another one: coming back doesn't take an old "ok" for this one. */
+    @Test
+    fun anOldMessageLikeOneSentBeforeItsChatOpenedIsNotTakenForIt() = runBlocking {
+        val fake = Fake()
+        fake.add(1, 100, "ok")
+        fake.add(2, 200, "Hello")
+        fake.convos[1] = fake.convos.getValue(1).let { c -> c.copy(exchanges = c.exchanges.map { it.copy(startedAt = System.currentTimeMillis() - 24 * 3_600_000L) }) }
+        val slow = CompletableDeferred<Unit>()
+        val backend = object : ChatBackend by fake {
+            var asked = 0
+            // The first look at chat 1 never comes back.
+            override suspend fun conversation(id: Long): Conversation { if (id == 1L && asked++ == 0) slow.await(); return fake.conversation(id) }
+            override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =
+                fake.chatStream(conversationId, message, attachments, dictated, onEvent)
+        }
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(backend, scope)
+        try {
+            fake.gate = CompletableDeferred()
+            chats.open(1); settle()
+            assertTrue(chats.send("ok"))
+            chats.open(2); settle()
+            assertEquals("it goes once another chat is open", 1, fake.chats)
+            chats.open(1); settle()
+            assertEquals("ok", chats.pendingHere?.message)
+            assertTrue(chats.answering)
+            fake.gate!!.complete(Unit); settle()
+            assertNull(chats.pendingHere)
+            assertEquals(listOf("ok", "ok"), chats.exchanges.map { it.message })
+        } finally {
+            chats.reset()
+            scope.coroutineContext[Job]!!.cancel()
+        }
+    }
+
+    /** An empty chat has no old message to mistake for this one, however far apart the clocks are. */
+    @Test
+    fun theFirstMessageOfAnEmptyChatIsFoundWithAPhoneWellAhead() = runBlocking {
+        val fake = Fake()
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(fake, scope)
+        try {
+            chats.openMain(); settle()
+            val main = fake.mainId!!
+            fake.onChat = {
+                val c = fake.convos.getValue(main)
+                fake.convos[main] = c.copy(exchanges = c.exchanges.map { it.copy(startedAt = System.currentTimeMillis() - 15 * 60_000L) })
+                throw Unreachable(java.net.SocketException("Connection reset"))
+            }
+            assertTrue(chats.send("Hello")); settle()
+            assertTrue(chats.pendingHere!!.lost)
+            chats.retry(); settle()
+            assertNull(chats.pendingHere)
+            assertEquals(listOf("Hello"), chats.exchanges.map { it.message })
+            assertEquals(1, fake.chats)
+        } finally {
+            chats.reset()
+            scope.coroutineContext[Job]!!.cancel()
+        }
     }
 }

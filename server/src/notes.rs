@@ -287,22 +287,12 @@ impl Known {
             if told.as_deref().unwrap_or("pending") == p.status {
                 continue;
             }
-            let mut line = format!(
-                "- Your proposal \"{}\": {}",
+            changes.push(format!(
+                "- Your proposal {} \"{}\": {}",
+                p.id,
                 p.summary,
-                crate::proposals::meaning(&p.status, p.auto)
-            );
-            if let Some(n) = &p.note {
-                line.push_str(&if p.status == "rejected" {
-                    format!(" Their note: {n}")
-                } else {
-                    format!(" Reason: {n}")
-                });
-            }
-            if let Some(r) = p.record_id {
-                line.push_str(&format!(" Record {r}."));
-            }
-            changes.push(line);
+                crate::proposals::standing(p)
+            ));
         }
 
         let mut lines = Vec::new();
@@ -414,6 +404,7 @@ mod tests {
             record_id: None,
             created_at: 0,
             decided_at: None,
+            replaces: vec![],
             view: serde_json::Value::Null,
         }
     }
@@ -546,7 +537,7 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             format!(
-                "[System: Changed since you last saw it:\n- Your proposal \"Add rent\": {} Their note: wrong month]",
+                "[System: Changed since you last saw it:\n- Your proposal 1 \"Add rent\": {} Their note: wrong month]",
                 crate::proposals::meaning("rejected", false)
             )
         );

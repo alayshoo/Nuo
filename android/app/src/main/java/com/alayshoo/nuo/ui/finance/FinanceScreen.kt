@@ -249,7 +249,7 @@ private fun NetWorthCard(data: Analytics, enabled: Boolean, onOpen: () -> Unit) 
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${moneyDelta(change)}  ·  ${if (start != 0.0) percent(change / start) else "—"}",
+                    "${moneyDelta(change)}  ·  ${if (start > 0) percent(change / start) else "—"}",
                     style = MaterialTheme.typography.labelLarge,
                     color = onCard,
                     modifier = Modifier
