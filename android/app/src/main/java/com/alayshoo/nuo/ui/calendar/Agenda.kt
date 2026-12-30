@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +58,9 @@ private sealed interface AgendaRow {
     data class Day(override val date: LocalDate, val events: List<CalEvent>) : AgendaRow { override val key get() = dayKey(date) }
     companion object { fun dayKey(day: LocalDate) = "d-$day" }
 }
+
+/** The day a row's key stands for; null for a month's name. */
+private fun dayOf(key: Any?): LocalDate? = (key as? String)?.takeIf { it.startsWith("d-") }?.let { LocalDate.parse(it.drop(2)) }
 
 /** How far back and ahead the list reaches from where it opens. */
 private const val BackDays = 60L
@@ -100,30 +104,52 @@ internal fun AgendaView(
         }
         out
     }
+    // The first day shown from [day] on, or the last there is.
+    fun dayFrom(day: LocalDate): Int =
+        rows.indexOfFirst { it is AgendaRow.Day && it.date >= day }.let { if (it >= 0) it else rows.indexOfLast { r -> r is AgendaRow.Day } }.coerceAtLeast(0)
     // Where a day sits in the list, with its month's name above it when it's the first day shown in that month.
     fun startOf(day: LocalDate): Int {
-        val i = rows.indexOfFirst { it is AgendaRow.Day && it.date >= day }.coerceAtLeast(0)
+        val i = dayFrom(day)
         return if (i > 0 && rows[i - 1] is AgendaRow.Month) i - 1 else i
     }
     // The day the list is held on: the one it opened on, or today after the button, until it's scrolled by hand.
     // The events often come after the list has opened. On its own it would then stay on the row at its top, and
     // when that's a month's name the days filled in under it push the day asked for out of view.
     var held by rememberSaveable { mutableStateOf<LocalDate?>(anchor) }
+    // Where a finger left the list: the first day in view, and how far down the page it was. The days around it can go
+    // and come back (the app reopened before its events are in, another window of them fetched), and the list with them:
+    // on its own it would then stay on whatever was left at its top, often a month's name.
+    var leftOn by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    var leftAt by rememberSaveable { mutableIntStateOf(0) }
     var gliding by remember { mutableStateOf(false) }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = remember { startOf(anchor) })
     val placed = remember(rows) { held?.let { startOf(it) } }
     DisposableEffect(list, placed, rows) {
-        if (placed != null && held != null) list.requestScrollToItem(placed)
+        val left = leftOn
+        if (placed != null) list.requestScrollToItem(placed)
+        // Not under a moving finger: that would stop it.
+        else if (left != null && !list.isScrollInProgress) list.requestScrollToItem(dayFrom(left), -leftAt)
         onDispose { }
     }
     LaunchedEffect(list) {
-        // A finger on a list too short to scroll moves nothing, so it doesn't count.
-        snapshotFlow { list.isScrollInProgress && !gliding && (list.canScrollForward || list.canScrollBackward) }.collect { byHand -> if (byHand) held = null }
+        var was = false
+        snapshotFlow {
+            // A finger on a list too short to scroll moves nothing, so it doesn't count.
+            val byHand = list.isScrollInProgress && !gliding && (list.canScrollForward || list.canScrollBackward)
+            val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= list.firstVisibleItemIndex && dayOf(it.key) != null }
+            Triple(byHand, dayOf(top?.key), top?.offset ?: 0)
+        }.collect { (byHand, day, at) ->
+            // Once more as it stops, for the last of the way.
+            if ((byHand || was && !gliding) && day != null) { held = null; leftOn = day; leftAt = at }
+            was = byHand
+        }
     }
     LaunchedEffect(list, rows) {
         snapshotFlow {
-            // The day it's held on, even when too little comes after it to bring it to the top; else the first in view.
+            // The day it's held on, even when too little comes after it to bring it to the top; else the one it was left on,
+            // even while its events are away, so it's the days around it that are fetched; else the first in view.
             held?.takeIf { d -> list.layoutInfo.visibleItemsInfo.any { it.key == AgendaRow.dayKey(d) } }
+                ?: leftOn?.takeIf { held == null }
                 ?: rows.drop(list.firstVisibleItemIndex).firstOrNull { it is AgendaRow.Day }?.date
         }.collect { day -> day?.let(onFocus) }
     }
