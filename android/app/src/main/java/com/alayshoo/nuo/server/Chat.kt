@@ -359,6 +359,9 @@ object ChatJson {
         )
     }
 
+    /** Whether the summary asked for is being written: false when there was nothing to summarize. */
+    fun compacting(json: JsonElement): Boolean = (json.jsonObject["compacting"] as? JsonPrimitive)?.booleanOrNull == true
+
     /**
      * The model's messages for one turn, read into thoughts, tool uses and a
      * reply: an assistant message with tool calls is thinking out loud, the
