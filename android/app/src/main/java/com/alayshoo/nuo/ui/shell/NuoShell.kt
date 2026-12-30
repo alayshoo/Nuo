@@ -223,6 +223,8 @@ private fun Shell(
     }
     val today = calendarNow.toLocalDate()
     var calendarView by rememberSaveable { mutableStateOf(CalendarView.Agenda) }
+    // The day the calendar's views are on.
+    var calendarDay by remember { mutableStateOf(today) }
     // Notes: kept on the phone and synced with the server, as the calendar is.
     val notesStore = session.notes
     val notes = notesStore.notes
@@ -358,12 +360,12 @@ private fun Shell(
     val saved = rememberSaveableStateHolder()
     // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
     var openCount by rememberSaveable { mutableIntStateOf(0) }
-    val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
+    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
+    val menu = remember { Animatable(if (menuOpen) 1f else 0f) }
     // Nuo's own side, on the right: the menu's mirror.
     var sideOpen by rememberSaveable { mutableStateOf(false) }
     // Open after a rotation if it was open before.
     val side = remember { Animatable(if (sideOpen) 1f else 0f) }
-    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     // Closing lands softly, without the spring's bounce, on the same curve as the pages,
@@ -435,7 +437,12 @@ private fun Shell(
     // The proposal as it stands now; gone from the chat on screen (another opened), the review closes.
     val reviewed = reviewing?.let { id -> session.chats.exchanges.firstNotNullOfOrNull { e -> e.proposals.firstOrNull { it.id == id } } }
     androidx.compose.runtime.LaunchedEffect(reviewed == null, current) {
-        if (reviewing != null && (reviewed == null || current != Destination.Nuo)) setReview(null)
+        val id = reviewing ?: return@LaunchedEffect
+        // It closes under the person's hands, so say why.
+        if (reviewed == null && reviewOpen && session.chats.wasCorrected(id)) {
+            android.widget.Toast.makeText(context, com.alayshoo.nuo.server.Chats.Corrected, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (reviewed == null || current != Destination.Nuo) setReview(null)
     }
     PredictiveBackHandler(enabled = reviewOpen) { progress ->
         try {
@@ -658,7 +665,7 @@ private fun Shell(
                             onSave = { e, opened -> calendars.save(e, opened) },
                             onDelete = calendars::delete,
                             onToggle = calendars::toggle,
-                            onFocus = calendars::near,
+                            onFocus = { calendarDay = it; calendars.near(it) },
                             onOpenMenu = { setMenu(true) },
                             today = today,
                             now = calendarNow.toLocalTime(),
@@ -861,8 +868,9 @@ private fun Shell(
                                 calendars.save(e)
                             },
                             onOpenNote = { id -> linking = null; noteToOpen = id; notesView = com.alayshoo.nuo.ui.notes.NotesView.All; current = Destination.Notes },
-                            // The wheel may have taken the calendar's window months away: back to today, for the notes' links.
-                            onBack = { linking = null; calendars.near(today) },
+                            // The wheel may have taken the calendar's window months away: back to the day the calendar is on,
+                            // or to today, for the notes' links.
+                            onBack = { linking = null; calendars.near(calendarDay.takeIf { current == Destination.Calendar } ?: today) },
                             active = linking != null,
                             onMonth = { calendars.near(it.atDay(15)) },
                         )
@@ -1043,6 +1051,8 @@ private fun Shell(
  */
 @Composable
 private fun DestinationContent(current: Destination, chat: @Composable () -> Unit, calendar: @Composable () -> Unit, notes: @Composable () -> Unit, health: @Composable () -> Unit, finance: @Composable () -> Unit) {
+    // The calendar keeps its place, and the day it was on, while another tab is up.
+    val kept = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -1058,7 +1068,7 @@ private fun DestinationContent(current: Destination, chat: @Composable () -> Uni
     ) { destination ->
         when (destination) {
             Destination.Nuo -> chat()
-            Destination.Calendar -> calendar()
+            Destination.Calendar -> kept.SaveableStateProvider(destination.name) { calendar() }
             Destination.Notes -> notes()
             Destination.Finance -> finance()
             Destination.Health -> health()

@@ -93,7 +93,7 @@ pub struct Note {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoteInput {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "title")]
     pub title: String,
     #[serde(default)]
     pub body: String,
@@ -113,7 +113,11 @@ pub struct NoteInput {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotePatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "title_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -143,6 +147,33 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
+}
+
+/// A title is one line: any line breaks in it become spaces.
+fn one_line(s: String) -> String {
+    let breaks = |c: char| {
+        matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    if !s.contains(breaks) {
+        return s;
+    }
+    let lines: Vec<&str> = s
+        .split(breaks)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join(" ")
+}
+
+fn title<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(one_line)
+}
+
+fn title_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(one_line))
 }
 
 fn chars(s: &str) -> usize {
@@ -212,7 +243,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     let items: String = r.get(3)?;
     Ok(Note {
         id: r.get(0)?,
-        title: r.get(1)?,
+        title: one_line(r.get(1)?),
         body: r.get(2)?,
         items: serde_json::from_str(&items).unwrap_or_default(),
         tint: r.get(4)?,
@@ -448,7 +479,7 @@ pub fn links_by_event(
         ))
     })? {
         let (e, n, t) = r?;
-        out.entry(e).or_default().push((n, t));
+        out.entry(e).or_default().push((n, one_line(t)));
     }
     Ok(out)
 }
@@ -578,6 +609,27 @@ mod tests {
         assert_eq!(b.title, "Groceries");
         assert_eq!(notes(&c).unwrap().len(), 1);
         assert!(create_once(&c, input("x"), Some("bad key!"), false, 3).is_err());
+    }
+
+    #[test]
+    fn a_title_is_one_line() {
+        let c = vault();
+        let i = serde_json::from_str(r#"{"title":"Porto\nin spring ","body":"a\nb"}"#).unwrap();
+        let n = create_once(&c, i, None, false, 1).unwrap();
+        assert_eq!((&*n.title, &*n.body), ("Porto in spring", "a\nb"));
+        let n = change(
+            &c,
+            n.id,
+            patch(r#"{"title":"Porto\r\n\r\nin May"}"#),
+            false,
+            2,
+        )
+        .unwrap();
+        assert_eq!(n.title, "Porto in May");
+        // One kept from before titles were held to a line.
+        c.execute("UPDATE notes SET title = 'Old' || char(10) || 'one'", [])
+            .unwrap();
+        assert_eq!(note(&c, n.id).unwrap().title, "Old one");
     }
 
     #[test]

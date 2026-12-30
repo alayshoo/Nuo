@@ -1481,9 +1481,11 @@ mod tests {
         assert_eq!(rows[1]["after"]["kind"], "task");
         // One change as the turn counts them: it applies itself.
         let proposed = crate::proposals::Proposed {
+            id: 1,
             call_id: "c".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Calendar(checked.clone()),
+            replaces: vec![],
             view: view.clone(),
         };
         assert!(crate::proposals::applies_itself(&[proposed]));

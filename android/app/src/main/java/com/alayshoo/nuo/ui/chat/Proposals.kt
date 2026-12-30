@@ -104,6 +104,7 @@ private fun Proposal.Status.words(): String = when (this) {
     Proposal.Status.Rejected -> "Rejected"
     Proposal.Status.Failed -> "Couldn't apply"
     Proposal.Status.Reverted -> "Undone"
+    Proposal.Status.Replaced -> "Replaced"
 }
 
 /** How the chip in the chat names where a proposal stands. */
@@ -114,6 +115,7 @@ private fun Proposal.Status.chipWords(): String = when (this) {
     Proposal.Status.Rejected -> "Changes rejected"
     Proposal.Status.Failed -> "Couldn't be applied"
     Proposal.Status.Reverted -> "Changes undone"
+    Proposal.Status.Replaced -> "Corrected"
 }
 
 /** Only notes change, but for what's made alongside them. */
@@ -579,7 +581,7 @@ private fun Footer(
                 Text("Being applied now.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
                 ActionPill(if (busy) "Checking…" else "Check again", primary = false, enabled = !busy, onClick = onRecheck)
             }
-            Proposal.Status.Rejected -> ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
+            Proposal.Status.Rejected, Proposal.Status.Replaced -> ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
             Proposal.Status.Reverted -> {
                 Text("Applied, then undone. Your ${dataWords(p)} ${if (p.domain == "calendar") "is as it was" else "are as they were"} before.", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
                 ActionPill("Back to the chat", primary = false, enabled = true, onClick = onClose)
