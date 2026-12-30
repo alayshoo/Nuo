@@ -215,7 +215,9 @@ class NotesShots {
     @Test
     fun enterInAListsTitleGoesToItsFirstLine() {
         val at = java.time.LocalDateTime.of(2027, 3, 1, 9, 0)
+        lateinit var input: androidx.compose.ui.input.InputModeManager
         compose.setContent {
+            input = androidx.compose.ui.platform.LocalInputModeManager.current
             NuoTheme {
                 com.alayshoo.nuo.ui.notes.NoteEditor(
                     note = com.alayshoo.nuo.ui.notes.Note(1, "Groceries", items = listOf(com.alayshoo.nuo.ui.notes.NoteItem("Eggs")), edited = at),
@@ -229,7 +231,13 @@ class NotesShots {
         )
         title.requestFocus()
         title.performImeAction()
-        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Eggs"), useUnmergedTree = true).assertIsFocused()
+        val eggs = compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Eggs"), useUnmergedTree = true)
+        eggs.assertIsFocused()
+        // The same from a keyboard, where the tick box can be focused too.
+        compose.runOnIdle { org.junit.Assert.assertTrue(input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)) }
+        title.requestFocus()
+        title.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+        eggs.assertIsFocused()
     }
 
     /** A note open here when the widget asks for another: what was typed is kept, and so is what synced in meanwhile. */

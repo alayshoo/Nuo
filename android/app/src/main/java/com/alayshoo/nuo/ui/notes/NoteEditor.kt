@@ -192,11 +192,16 @@ internal fun NoteEditor(
             ) {
                 // One line, though it may wrap: Enter goes on to the note instead of breaking it.
                 val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                val input = androidx.compose.ui.platform.LocalInputModeManager.current
                 Field(
                     n.title, { edit(n.copy(title = oneLine(it)), "title") }, "Title",
                     MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     Modifier.padding(top = 8.dp, bottom = 12.dp).testTag("note-title"),
-                    onEnter = { focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) },
+                    onEnter = {
+                        focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                        // On a keyboard, a line's tick box takes focus before its words do.
+                        if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard && n.items.any { !it.done }) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                    },
                 )
                 if (n.isList) ListEditor(n.items) { items, field -> edit(n.copy(items = items), field) }
                 else Field(n.body, { edit(n.copy(body = it), "body") }, "Note", MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().testTag("note-body"))
