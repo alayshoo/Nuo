@@ -55,6 +55,15 @@ class AgentJsonTest {
     }
 
     @Test
+    fun a_proposal_says_which_ones_it_replaces() {
+        fun read(more: String) = AgentJson.proposal(ChatJson.parse("""{"id": 3$more}"""))
+        assertEquals(listOf(1L, 2L), read(""", "replaces": [1, 2]""").replaces)
+        assertEquals(Proposal.Status.Replaced, read(""", "status": "replaced"""").status)
+        // A server from before.
+        assertEquals(emptyList<Long>(), read("").replaces)
+    }
+
+    @Test
     fun a_memory_reads_with_its_versions() {
         val h = AgentJson.history(ChatJson.parse("""
             {"id": 2, "text": "Under 400", "summary": "Groceries budget", "pinned": true, "created_at": 1, "updated_at": 3,

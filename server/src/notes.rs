@@ -288,7 +288,8 @@ impl Known {
                 continue;
             }
             let mut line = format!(
-                "- Your proposal \"{}\": {}",
+                "- Your proposal {} \"{}\": {}",
+                p.id,
                 p.summary,
                 crate::proposals::meaning(&p.status, p.auto)
             );
@@ -414,6 +415,7 @@ mod tests {
             record_id: None,
             created_at: 0,
             decided_at: None,
+            replaces: vec![],
             view: serde_json::Value::Null,
         }
     }
@@ -546,7 +548,7 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             format!(
-                "[System: Changed since you last saw it:\n- Your proposal \"Add rent\": {} Their note: wrong month]",
+                "[System: Changed since you last saw it:\n- Your proposal 1 \"Add rent\": {} Their note: wrong month]",
                 crate::proposals::meaning("rejected", false)
             )
         );

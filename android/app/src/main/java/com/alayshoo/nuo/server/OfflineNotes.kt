@@ -4,6 +4,7 @@ import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteItem
 import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NoteTint
+import com.alayshoo.nuo.ui.notes.oneLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -121,7 +122,7 @@ object NotesJson {
 
     fun note(o: JsonObject, zone: ZoneId, id: Long = o.long("id")): Note = Note(
         id = id,
-        title = o.strOrNull("title").orEmpty(),
+        title = oneLine(o.strOrNull("title").orEmpty()),
         body = o.strOrNull("body").orEmpty(),
         items = (o["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { NoteItem(it.strOrNull("text").orEmpty(), it.strOrNull("done") == "true") },
         tint = tint(o.strOrNull("tint")),
