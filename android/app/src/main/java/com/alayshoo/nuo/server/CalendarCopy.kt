@@ -96,12 +96,15 @@ class CalendarContents(val calendars: List<Cal>, val events: List<KeptEvent>) {
         }
         // A repeating task has a tick for each occurrence; `done` says how those in the patch are now.
         val about = (patch["occurrences"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }
-        val ticked = (if (was.rule == null || "done" !in patch) was.doneOn
-            else (was.doneOn - about.toSet() + if (now.done) about else emptyList()).sorted()).map { if (moves) shifted(it) else it }
+        val ticks = if (was.rule == null || "done" !in patch) was.doneOn
+            else (was.doneOn - about.toSet() + if (now.done) about else emptyList()).sorted()
+        // They move with the series, but never past the last day ticked: one still to come would then count as done.
+        val last = ticks.maxOfOrNull { it.take(10) }.orEmpty()
+        val ticked = if (moves) ticks.map(::shifted).filter { it.take(10) <= last } else ticks
         // One that stops or starts repeating: its own tick is its first occurrence's.
         val done = when {
             !now.task || now.rule != null -> false
-            was.rule == null || "done" in patch && now.done -> now.done
+            was.rule == null || "done" in patch -> now.done
             else -> now.start in ticked
         }
         val doneOn = when {

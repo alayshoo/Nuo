@@ -401,9 +401,17 @@ impl EventPatch {
 
     /// Whether what's ticked can be: a repeating task's `done` says which
     /// occurrences it's about, and each is one of them.
-    pub fn check_ticks(&self, e: &Event) -> Result<(), CalendarError> {
+    pub fn check_ticks(&self, c: &Connection, e: &Event) -> Result<(), CalendarError> {
         let repeats = e.rule.is_some() && !matches!(self.rule, Some(None));
-        if !repeats || !self.task.unwrap_or(e.task) {
+        if !self.task.unwrap_or(e.task) {
+            if !self.occurrences.is_empty() {
+                return Err(invalid(
+                    "occurrences: this is an event, and only a task is ticked off",
+                ));
+            }
+            return Ok(());
+        }
+        if !repeats {
             return Ok(());
         }
         if self.done.is_some() && self.occurrences.is_empty() {
@@ -416,10 +424,24 @@ impl EventPatch {
             return Err(invalid("occurrences: goes with done, true or false"));
         }
         for s in &self.occurrences {
-            if e.occurrence_at(s).is_none() {
+            let Some(at) = e.occurrence_at(s) else {
                 return Err(invalid(format!(
                     "occurrences: no occurrence of {} starts at {s:?}",
                     e.title
+                )));
+            };
+            // One moved on its own has its own tick.
+            let moved: Option<i64> = c
+                .query_row(
+                    "SELECT id FROM events WHERE recurrence_of = ?1 AND recurrence_id = ?2",
+                    params![e.id, at],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = moved {
+                return Err(invalid(format!(
+                    "occurrences: the one at {s} was moved on its own: tick off event {id} instead, \
+                     with done alone"
                 )));
             }
         }
@@ -449,12 +471,20 @@ impl EventPatch {
             .start
             .clone()
             .unwrap_or_else(|| reshape(&e.start, all_day, switched, true));
-        // The ticks move with the series, as its skipped days do.
-        let done_on = self
-            .ticked(e)
-            .iter()
-            .map(|s| shifted(s, &e.start, &start))
-            .collect();
+        // The ticks move with the series, as its skipped days do, but never past the last
+        // day ticked: one still to come would then count as done, and never remind.
+        let ticked = self.ticked(e);
+        let day = |s: &str| s.get(..10).unwrap_or(s).to_string();
+        let last = ticked.iter().map(|s| day(s)).max().unwrap_or_default();
+        let done_on = if matches!(self.rule, Some(None)) && self.done == Some(false) {
+            Vec::new()
+        } else {
+            ticked
+                .iter()
+                .map(|s| shifted(s, &e.start, &start))
+                .filter(|s| day(s) <= last)
+                .collect()
+        };
         EventInput {
             calendar: self.calendar.unwrap_or(e.calendar),
             title: self.title.clone().unwrap_or_else(|| e.title.clone()),
@@ -1195,7 +1225,7 @@ pub fn change_event(
     now: i64,
 ) -> Result<Event, CalendarError> {
     let before = own_event(c, id)?;
-    p.check_ticks(&before)?;
+    p.check_ticks(c, &before)?;
     let after = check(p.onto(&before))?;
     if after.calendar != before.calendar {
         own_calendar(c, after.calendar)?;
@@ -2039,8 +2069,14 @@ pub(crate) mod tests {
             );
         }
         // The ticks move with the series, and turn with it.
+        tick(serde_json::json!({"done": true, "occurrences": ["2027-01-18T09:00"]})).unwrap();
         tick(serde_json::json!({"start": "2027-01-05T10:00"})).unwrap();
         assert_eq!(done()[1], ("2027-01-12T10:00".into(), true));
+        assert_eq!(
+            done()[2],
+            ("2027-01-19T10:00".into(), false),
+            "not past the last ticked"
+        );
         tick(serde_json::json!({"all_day": true})).unwrap();
         assert_eq!(done()[1], ("2027-01-12".into(), true));
         // Back on.
@@ -2052,9 +2088,89 @@ pub(crate) mod tests {
         assert!(e.done && e.done_on.is_empty());
         let e = tick(serde_json::json!({"rule": {"freq": "daily"}})).unwrap();
         assert!(!e.done && e.done_on == ["2027-01-05"]);
-        // As an event it has none.
+        // Said not to be done as it stops repeating, it isn't.
+        let e = tick(serde_json::json!({"rule": null, "done": false})).unwrap();
+        assert!(!e.done);
+        tick(serde_json::json!({"rule": {"freq": "daily"}})).unwrap();
+        // As an event it has none, and can't.
+        assert!(
+            tick(serde_json::json!({"task": false, "done": true, "occurrences": ["2027-01-05"]}))
+                .is_err()
+        );
         let e = tick(serde_json::json!({"task": false, "done": false})).unwrap();
         assert!(e.done_on.is_empty());
+    }
+
+    /// A daily one done up to today and moved to tomorrow at another time still has all its days to do.
+    #[test]
+    fn moving_a_repeating_task_forward_leaves_what_is_to_come_undone() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let patch = |v: serde_json::Value| serde_json::from_value::<EventPatch>(v).unwrap();
+        let meds = create_event(
+            &c,
+            EventInput {
+                task: true,
+                rule: Some(serde_json::from_str(r#"{"freq": "daily"}"#).unwrap()),
+                ..input(cal, "Meds", "2027-03-01T08:00")
+            },
+            1,
+        )
+        .unwrap();
+        let days: Vec<String> = (1..=10).map(|d| format!("2027-03-{d:02}T08:00")).collect();
+        let p = serde_json::json!({"done": true, "occurrences": days});
+        change_event(&c, meds.id, patch(p), 2).unwrap();
+        // Later the same day: the ones done stay done.
+        let p = serde_json::json!({"start": "2027-03-01T09:00"});
+        assert_eq!(
+            change_event(&c, meds.id, patch(p), 3)
+                .unwrap()
+                .done_on
+                .len(),
+            10
+        );
+        let p = serde_json::json!({"start": "2027-03-11T09:00"});
+        assert!(
+            change_event(&c, meds.id, patch(p), 4)
+                .unwrap()
+                .done_on
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_occurrence_moved_on_its_own_is_ticked_off_by_its_own_id() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let bins = create_event(
+            &c,
+            EventInput {
+                task: true,
+                rule: Some(serde_json::from_str(r#"{"freq": "weekly"}"#).unwrap()),
+                ..input(cal, "Bins", "2027-01-04T09:00")
+            },
+            1,
+        )
+        .unwrap();
+        let moved = Event {
+            id: bins.id + 1,
+            uid: "moved@nuo".into(),
+            start: "2027-01-12T09:00".into(),
+            end: "2027-01-12T09:00".into(),
+            rule: None,
+            recurrence_of: Some(bins.id),
+            recurrence_id: Some("2027-01-11T09:00".into()),
+            ..bins.clone()
+        };
+        restore(&c, &moved).unwrap();
+        let p = |v| serde_json::from_value::<EventPatch>(v).unwrap();
+        let tick = serde_json::json!({"done": true, "occurrences": ["2027-01-11T09:00"]});
+        let err = change_event(&c, bins.id, p(tick), 2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("event {}", moved.id)), "{err}");
+        let e = change_event(&c, moved.id, p(serde_json::json!({"done": true})), 2).unwrap();
+        assert!(e.done);
     }
 
     #[test]

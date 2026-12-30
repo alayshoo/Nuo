@@ -153,14 +153,41 @@ fn starts_at(start: &str, all_day: bool, zone: Option<&str>, home: chrono_tz::Tz
 }
 
 /// Whether an event has reminders and the time of every one has passed, so none
-/// would come. A repeating event has later ones.
+/// would come: of a repeating one, those of every occurrence.
 pub fn all_past(e: &calendar::EventInput, home: chrono_tz::Tz, now: i64) -> bool {
     let Some(last) = e.reminders.iter().min() else {
         return false;
     };
-    e.rule.is_none()
-        && starts_at(&e.start, e.all_day, e.zone.as_deref(), home)
+    let passed = |start: &str| {
+        starts_at(start, e.all_day, e.zone.as_deref(), home)
             .is_some_and(|s| s - last * 60_000 < now - 60_000)
+    };
+    if !passed(&e.start) {
+        return false;
+    }
+    let Some(rule) = &e.rule else { return true };
+    // Only one that ends can have no more.
+    if rule.count.is_none() && rule.until.is_none() {
+        return false;
+    }
+    let first = parse_day(&e.start)
+        .map(calendar::recur::midnight)
+        .or_else(|| parse_local(&e.start));
+    let Some((first, here)) = first.zip(chrono::DateTime::from_timestamp_millis(now)) else {
+        return false;
+    };
+    // A day before now, whatever the zone, to long after any end.
+    let (from, mut budget) = (here.naive_utc() - Duration::days(2), usize::MAX);
+    let to = from + Duration::days(366 * 200);
+    rule.starts(first, from, to, &|_| false, &mut budget)
+        .iter()
+        .all(|t| {
+            passed(&if e.all_day {
+                calendar::fmt_day(t.date())
+            } else {
+                calendar::fmt_local(*t)
+            })
+        })
 }
 
 /// A local time in `home`, in ms; one skipped by a change of clocks is read an hour on.
@@ -360,6 +387,20 @@ mod tests {
             ..e(vec![30])
         };
         assert!(!all_past(&weekly, home, now));
+        let ends = |rule: &str| EventInput {
+            rule: Some(serde_json::from_str(rule).unwrap()),
+            ..weekly.clone()
+        };
+        assert!(all_past(
+            &ends(r#"{"freq": "daily", "count": 1}"#),
+            home,
+            now
+        ));
+        assert!(!all_past(
+            &ends(r#"{"freq": "daily", "count": 2}"#),
+            home,
+            now
+        ));
         let today = EventInput {
             start: "2026-03-10".into(),
             all_day: true,

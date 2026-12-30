@@ -425,12 +425,25 @@ fn missed_reminder(
             Change::CreateNote { task: Some(t), .. } | Change::UpdateNote { task: Some(t), .. } => {
                 t.clone()
             }
-            // Only where the reminders are what changes: moving an event keeps its own.
-            Change::Update { id, set, .. } if set.reminders.is_some() => {
-                match calendar::event(c, *id) {
-                    Ok(before) => set.onto(&before),
-                    Err(_) => return false,
+            Change::Update { id, set, .. } => {
+                let Ok(before) = calendar::event(c, *id) else {
+                    return false;
+                };
+                let after = set.onto(&before);
+                // Where the reminders are what changes, or a task that was still to remind
+                // is moved: an event moved to where it was keeps its own.
+                let moved = (set.start.is_some() || set.all_day.is_some())
+                    && after.task
+                    && !after.done
+                    && !crate::reminders::all_past(
+                        &calendar::EventPatch::default().onto(&before),
+                        home,
+                        now,
+                    );
+                if set.reminders.is_none() && !moved {
+                    return false;
                 }
+                after
             }
             _ => return false,
         };
@@ -692,6 +705,12 @@ mod tests {
         assert!(says(set(json!({"start": "2026-12-18T08:00"})), Kind::Calendar).is_none());
         assert!(says(set(json!({"reminders": [0]})), Kind::Calendar).is_some());
         assert!(says(set(json!({"reminders": []})), Kind::Calendar).is_none());
+        // One still to come, moved to a time that has passed, would never remind.
+        let e = serde_json::from_value(task("2026-12-18T17:00")).unwrap();
+        let mum = calendar::create_event(&c, e, 1).unwrap();
+        let to = |start: &str| json!([{"op": "update", "id": mum.id, "set": {"start": start}}]);
+        assert!(says(to("2026-12-18T14:00"), Kind::Calendar).is_some());
+        assert!(says(to("2026-12-18T16:00"), Kind::Calendar).is_none());
     }
 
     #[test]

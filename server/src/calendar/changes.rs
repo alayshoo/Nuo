@@ -543,7 +543,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     return Err(format!("change {}: set holds nothing to change", n + 1));
                 }
                 let before = super::own_event(c, id).map_err(at)?;
-                set.check_ticks(&before).map_err(at)?;
+                set.check_ticks(c, &before).map_err(at)?;
                 let checked = super::check(set.onto(&before)).map_err(at)?;
                 if checked.calendar != before.calendar {
                     super::own_calendar(c, checked.calendar).map_err(at)?;
@@ -663,7 +663,7 @@ pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
     };
     let names = Default::default();
     super::own_event(c, *id).is_ok_and(|before| {
-        set.check_ticks(&before).is_ok()
+        set.check_ticks(c, &before).is_ok()
             && super::check(set.onto(&before)).is_ok_and(|e| {
                 e.calendar == before.calendar
                     && e.done_on == before.done_on
@@ -945,7 +945,7 @@ pub fn apply(
                         before.title
                     )));
                 }
-                set.check_ticks(&before).map_err(|e| stale(n, e))?;
+                set.check_ticks(c, &before).map_err(|e| stale(n, e))?;
                 let e = super::check(set.onto(&before)).map_err(|e| stale(n, e))?;
                 if e.calendar != before.calendar {
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
@@ -1714,7 +1714,19 @@ mod tests {
         assert!(err.contains("occurrences"), "{err}");
         // Two at once are shown each.
         let two = tick(json!(["2027-01-18T09:00", "2027-01-25T09:00"]));
-        assert_eq!(preview(&c, changes(two)).unwrap().1["counts"]["update"], 2);
+        let (checked, view) = preview(&c, changes(two)).unwrap();
+        assert_eq!(view["counts"]["update"], 2);
+        // It's one event all the same, so it waits for nobody.
+        assert!(crate::proposals::applies_itself(&[
+            crate::proposals::Proposed {
+                id: 1,
+                call_id: "c".into(),
+                summary: "s".into(),
+                changes: crate::proposals::Batch::Calendar(checked),
+                view,
+                replaces: vec![],
+            }
+        ]));
         revert(&c, record, 6).unwrap();
         assert!(now().done_on.is_empty());
     }

@@ -114,7 +114,14 @@ pub fn changes_one_event(proposed: &[Proposed]) -> bool {
         Batch::Calendar(c) => Some(
             // What's made alongside another, as a note with its event, is part of it.
             c.len().max(p.view["changes"].as_array().map_or(0, |rows| {
-                rows.iter().filter(|r| r["linked"] != true).count()
+                // Occurrences of one event ticked off are a row each.
+                let mut seen = std::collections::HashSet::new();
+                rows.iter()
+                    .filter(|r| r["linked"] != true)
+                    .filter(|r| {
+                        r["id"].is_null() || seen.insert((r["entity"].as_str(), r["id"].as_i64()))
+                    })
+                    .count()
             })),
         ),
         Batch::Finance(_) => None,
