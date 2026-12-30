@@ -1211,6 +1211,7 @@ class Session(
                 server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun makeWay(id: Long, turn: Long) = server { it.makeWay(id, turn) }
+            override suspend fun compact(id: Long) = server { it.compact(id) }
             override suspend fun keepGoing(id: Long, turn: Long) = server { it.keepGoing(id, turn) }
             override suspend fun stop(id: Long, turn: Long) = server { it.stopTurn(id, turn) }
             override suspend fun search(query: String) = server { it.search(query) }

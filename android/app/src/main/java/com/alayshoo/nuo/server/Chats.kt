@@ -36,6 +36,11 @@ interface ChatBackend {
     suspend fun stop(id: Long, turn: Long): Unit = throw ServerError(404, "not_found", null)
     /** The conversations whose messages match [query], best first. */
     suspend fun search(query: String): List<ChatFound> = throw ServerError(404, "not_found", null)
+    /**
+     * Summarizes the start of conversation [id] now, however long it is; false when there is nothing to
+     * summarize yet. The conversation says when it's done. A server from before it has no such thing.
+     */
+    suspend fun compact(id: Long): Boolean = throw ServerError(404, "not_found", null)
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -773,6 +778,7 @@ class Chats(
         openTaskId = taskId
         exchanges = emptyList()
         compactions = emptyList()
+        compactProblem = null
         earlierCostUsd = 0.0
         openError = null
         opening = false
@@ -896,6 +902,33 @@ class Chats(
     /** Tries again to open what didn't open: the conversation on screen, or else the main chat. */
     fun retryOpen() {
         openId?.let { open(it) } ?: openMain()
+    }
+
+    /** Why the last [compact] came to nothing, for the screen to say; cleared by the next, or by leaving the chat. */
+    var compactProblem: String? by mutableStateOf(null)
+
+    /**
+     * The user asked to summarize the start of the chat on screen now. False,
+     * with [compactProblem] saying why, if it can't be asked for as things are.
+     */
+    fun compact(): Boolean {
+        val id = openId
+        compactProblem = when {
+            opening || openError != null || unsynced -> "This chat can be summarized once it's synced."
+            id == null || exchanges.isEmpty() -> NothingToSummarize
+            pendingHere?.let { it.error == null || it.lost } == true || queuedHere.isNotEmpty() -> "Nuo is still answering. Summarize once it's done."
+            else -> null
+        }
+        if (compactProblem != null || id == null) return false
+        if (id in compacting) return true
+        val before = compactions.lastOrNull()?.id
+        fun problem(text: String) { if (openId == id) compactProblem = text }
+        launch({ e -> problem(if (e is ServerError && e.code == "conversation_busy") "Nuo is busy in this chat. Summarize once it's done." else describe(e)) }) {
+            if (backend.compact(id)) summarizing(id) { c ->
+                if (c.compactions.lastOrNull()?.id == before) problem("Couldn't write the summary, so this chat stays as it was. Try again in a moment.")
+            } else problem(NothingToSummarize)
+        }
+        return true
     }
 
     /** A fresh conversation: an empty screen until the first message. Nothing exists on the server until then. */
@@ -1420,6 +1453,7 @@ class Chats(
         exchanges = emptyList()
         compactions = emptyList()
         compacting = emptySet()
+        compactProblem = null
         earlierCostUsd = 0.0
         sync = LedgerSync.Synced
         syncProblem = null
@@ -1519,8 +1553,9 @@ class Chats(
      * one can take, and shows the summary it stored, if any (one that fails
      * leaves the conversation as it was). A check that doesn't get through is
      * tried again at the next. One already being watched goes on being watched.
+     * [done] is told what the conversation is after it.
      */
-    private fun summarizing(id: Long) {
+    private fun summarizing(id: Long, done: (Conversation) -> Unit = {}) {
         if (id in compacting) return
         compacting = compacting + id
         launch {
@@ -1542,6 +1577,7 @@ class Chats(
                     } ?: return@repeat
                     if (!c.compacting) {
                         if (openId == id && !opening) compactions = c.compactions
+                        done(c)
                         return@launch
                     }
                 }
@@ -1672,6 +1708,8 @@ class Chats(
 
         /** The proposal under review gave way to a newer version. */
         const val Corrected = "Nuo has corrected this proposal. Review the new version."
+
+        const val NothingToSummarize = "There's nothing to summarize yet: the latest answer always stays as it is."
 
         const val NoWords = "Nuo didn't catch any words in that recording."
 

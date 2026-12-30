@@ -65,7 +65,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -154,6 +156,9 @@ fun Composer(
     val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // Text put in the box rather than typed (a command picked, a message back to be edited) leaves the cursor after it.
+    var typed by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val value = if (typed.text == text) typed else TextFieldValue(text, TextRange(text.length))
     val returnedBefore = remember { intArrayOf(returned) }
     LaunchedEffect(returned) {
         if (returned == returnedBefore[0]) return@LaunchedEffect
@@ -196,8 +201,13 @@ fun Composer(
             },
             {
                 if (recording && voice != null) Recording(voice, Modifier.height(Height - 16.dp)) else BasicTextField(
-                    value = text,
-                    onValueChange = onText,
+                    value = value,
+                    onValueChange = {
+                        // Told of what is written, not of the cursor moving.
+                        val changed = it.text != typed.text || it.text != text
+                        typed = it
+                        if (changed) onText(it.text)
+                    },
                     textStyle = textStyle,
                     cursorBrush = SolidColor(colors.onSurface),
                     maxLines = MaxLines,
