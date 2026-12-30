@@ -1302,11 +1302,23 @@ mod tests {
     #[ignore = "needs the tracking service"]
     async fn the_real_service_answers() {
         let t = Tracker::new("http://127.0.0.1:8741").unwrap();
-        let f = t.find("Your parcel RR 123 456 785 PT is on its way").await.unwrap();
+        let f = t
+            .find("Your parcel RR 123 456 785 PT is on its way")
+            .await
+            .unwrap();
         assert_eq!(f.number, "RR123456785PT");
-        let f = t.find("https://www.ups.com/track?tracknum=1Z999AA10123456784").await.unwrap();
-        assert_eq!((f.number.as_str(), f.carrier.unwrap().name.as_str()), ("1Z999AA10123456784", "UPS"));
-        assert!(matches!(t.find("see you at eight").await, Err(TrackError::NoNumber)));
+        let f = t
+            .find("https://www.ups.com/track?tracknum=1Z999AA10123456784")
+            .await
+            .unwrap();
+        assert_eq!(
+            (f.number.as_str(), f.carrier.unwrap().name.as_str()),
+            ("1Z999AA10123456784", "UPS")
+        );
+        assert!(matches!(
+            t.find("see you at eight").await,
+            Err(TrackError::NoNumber)
+        ));
         let number = std::env::var("NUO_PARCEL").unwrap_or("RR123456785PT".into());
         let f = t.find(&number).await.unwrap();
         let p = ParcelInput {
@@ -1316,7 +1328,9 @@ mod tests {
             url: f.url,
             ..Default::default()
         };
-        let a = t.look(&p, &State::default(), chrono::Utc::now().timestamp_millis()).await;
+        let a = t
+            .look(&p, &State::default(), chrono::Utc::now().timestamp_millis())
+            .await;
         println!("{p:#?}\n{a:#?}");
     }
 }
