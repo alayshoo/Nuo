@@ -104,7 +104,7 @@ fun LinkPageFor(
                 onNew = new@{
                     if (!active) return@new
                     val id = newNoteId()
-                    onNotes(notes + Note(id, title = e.title, events = listOf(e.id), edited = now))
+                    onNotes(notes + Note(id, title = com.alayshoo.nuo.ui.notes.oneLine(e.title), events = listOf(e.id), edited = now))
                     onOpenNote(id)
                 },
                 list = { _, query ->
