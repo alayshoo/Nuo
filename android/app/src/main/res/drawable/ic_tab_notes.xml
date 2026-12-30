@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Dock icon: a note with its corner folded and lines on it. Solid, like the other tabs. Tinted at runtime. -->
+<!-- Dock icon: a note with its bottom right corner cut off and lines on it. Solid, like the other tabs. Tinted at runtime. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="26dp"
     android:height="26dp"
@@ -8,8 +8,5 @@
     <path
         android:fillColor="#FF000000"
         android:fillType="evenOdd"
-        android:pathData="M9.00,3.00H21.00A5.5,5.5 0,0 1 26.50,8.50V15.80A1,1 0,0 1 25.50,16.80H22.20A5.4,5.4 0,0 0 16.80,22.20V25.50A1,1 0,0 1 15.80,26.50H9.00A5.5,5.5 0,0 1 3.50,21.00V8.50A5.5,5.5 0,0 1 9.00,3.00ZM9.60,9.00H20.40A1.4,1.4 0,0 1 20.40,11.80H9.60A1.4,1.4 0,0 1 9.60,9.00ZM9.60,14.20H16.40A1.4,1.4 0,0 1 16.40,17.00H9.60A1.4,1.4 0,0 1 9.60,14.20Z" />
-    <path
-        android:fillColor="#FF000000"
-        android:pathData="M22.20,19.00H25.05A0.6,0.6 0,0 1 25.47,20.03L20.03,25.47A0.6,0.6 0,0 1 19.00,25.05V22.20A3.2,3.2 0,0 1 22.20,19.00Z" />
+        android:pathData="M9.00,3.00H21.00A5.5,5.5 0,0 1 26.50,8.50V16.67A2,2 0,0 1 25.91,18.09L18.09,25.91A2,2 0,0 1 16.67,26.50H9.00A5.5,5.5 0,0 1 3.50,21.00V8.50A5.5,5.5 0,0 1 9.00,3.00ZM9.60,9.00H20.40A1.4,1.4 0,0 1 20.40,11.80H9.60A1.4,1.4 0,0 1 9.60,9.00ZM9.60,14.20H16.40A1.4,1.4 0,0 1 16.40,17.00H9.60A1.4,1.4 0,0 1 9.60,14.20Z" />
 </vector>
