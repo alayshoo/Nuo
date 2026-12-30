@@ -1935,10 +1935,17 @@ async fn the_phone_lists_and_removes_computers() {
         (status, b["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("computer_not_found"))
     );
-    assert_eq!(
-        h.call("GET", "/v1/notes", Some(&one), None).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    // Told that it was removed, which a token never known isn't: only then does it delete what it keeps.
+    for (token, error) in [
+        (one.as_str(), "computer_removed"),
+        ("never", "unauthorized"),
+    ] {
+        let (status, b) = h.call("GET", "/v1/notes", Some(token), None).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::UNAUTHORIZED, Some(error))
+        );
+    }
 
     // A new phone signs out the old one, but no computer.
     let master = h

@@ -25,6 +25,7 @@ import com.alayshoo.nuo.server.ServerNotesBackend
 import com.alayshoo.nuo.server.SignedOut
 import com.alayshoo.nuo.server.describeProblem
 import java.io.File
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
@@ -157,6 +158,12 @@ class DeskSession(
 
     init {
         dir.mkdirs()
+        // Held by something else for now, it isn't taken for a computer never paired: Unlock tries again.
+        try { readAbout() } catch (e: IOException) { phase = DeskPhase.Locked; error = e.message }
+        if (demo != null) { name = "Laptop"; address = "http://nuo-home:8740"; guard = guards.first(); phase = DeskPhase.Ready }
+    }
+
+    private fun readAbout() {
         val o = DiskFile(about).read()?.let { runCatching { Json.parseToJsonElement(it.decodeToString()).jsonObject }.getOrNull() }
         fun text(k: String) = (o?.get(k) as? JsonPrimitive)?.content
         settings = DeskSettings(text("lock_after")?.toIntOrNull() ?: 15, text("hide_from_capture") != "false")
@@ -166,16 +173,15 @@ class DeskSession(
         if (by != null && kept != null) {
             guard = by; wrapped = kept; name = text("name").orEmpty()
             phase = DeskPhase.Locked
-        }
-        if (demo != null) { name = "Laptop"; address = "http://nuo-home:8740"; guard = guards.first(); phase = DeskPhase.Ready }
+        } else phase = DeskPhase.Pair(null)
     }
 
     /** Pairs with a one-time code from the phone, then makes this computer's key and has it guarded. */
     fun pair(address: String, code: String, name: String) = run {
         val api = ComputerApi(address)
-        val token = api.pair(code, name)
-        // Whatever an earlier pairing left goes with its key.
+        // Whatever an earlier pairing left goes, before the code is used up: its key is gone already.
         withContext(disk) { clearFiles() }
+        val token = api.pair(code, name)
         this.api = ComputerApi(api.base, token)
         this.address = api.base
         this.name = name
@@ -206,6 +212,7 @@ class DeskSession(
     fun unlock() = run {
         closing?.join()
         if (demo != null) { phase = DeskPhase.Ready; return@run }
+        if (guard == null) readAbout()
         val by = guard ?: return@run
         val opened = withContext(Dispatchers.IO) { by.open(wrapped!!, window()) }
         val token = withContext(disk) { tokenFile.read()?.let { TokenSeal.open(opened, it) } }
@@ -272,14 +279,14 @@ class DeskSession(
         withContext(disk) { DiskFile(about).write(o.toString().toByteArray()) }
     }
 
-    /** Calls the server. A token it no longer takes means this computer was removed on the phone: what it kept is deleted. */
+    /** Calls the server. Told that this computer was removed on the phone, it deletes what it kept; one the server just doesn't know, as after a restore, it doesn't. */
     private suspend fun <T> server(call: suspend (DeviceApi) -> T): T {
         val api = api ?: throw SignedOut()
         val gen = generation
         return try {
             call(api)
         } catch (e: ServerError) {
-            if (e.code != "unauthorized" || gen != generation) throw e
+            if (e.code != "computer_removed" || gen != generation) throw e
             // On its own: this call may be part of a sync, which the wipe stops.
             scope.launch { if (gen == generation) wipe("This computer was removed on your phone, so what it kept was deleted. Pair it again to use it.") }
             throw SignedOut()
@@ -335,6 +342,7 @@ class DeskSession(
 
         fun describe(e: Throwable): String = when {
             e is BadAddress -> "That doesn't look like an address. Try something like nuo-home:8740."
+            e is ServerError && e.code == "unauthorized" -> "The server doesn't know this computer, as when it was set up again or restored. What's here is kept. To pair again, unpair in the settings first; changes not sent yet go with that."
             e is ServerError && e.code == "wrong_code" -> "That code isn't right, or it has run out. Ask your phone for a new one."
             e is ServerError && e.code == "invalid_computer" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
             e is ServerError && e.code == "locked" -> "The server is locked. Open Nuo on your phone to unlock it; what you change here meanwhile is kept, and sent after."

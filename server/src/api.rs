@@ -358,6 +358,7 @@ fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
     let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
     match state.auth.device(token) {
+        Ok(Some(PairedDevice::RemovedComputer)) => Err(ApiError::ComputerRemoved),
         Ok(d) => d.ok_or(ApiError::Unauthorized),
         Err(e) => {
             tracing::error!(error = %e, "reading the paired devices");
@@ -370,7 +371,7 @@ fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
 async fn require_phone(State(state): State<AppState>, req: Request, next: Next) -> Response {
     match device(&state, &req) {
         Ok(PairedDevice::Phone) => next.run(req).await,
-        Ok(PairedDevice::Computer) => ApiError::PhoneOnly.into_response(),
+        Ok(_) => ApiError::PhoneOnly.into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -3957,6 +3958,8 @@ pub enum ApiError {
     Unauthorized,
     /// A computer asked for something only the phone gets.
     PhoneOnly,
+    /// The phone removed this computer, which deletes what it keeps.
+    ComputerRemoved,
     /// The code to pair a computer is wrong, used or has run out.
     WrongCode,
     /// A computer that can't be paired: why.
@@ -4141,6 +4144,7 @@ impl ApiError {
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
             ApiError::PhoneOnly => (StatusCode::FORBIDDEN, "phone_only"),
+            ApiError::ComputerRemoved => (StatusCode::UNAUTHORIZED, "computer_removed"),
             ApiError::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
             ApiError::InvalidComputer(why) => {
                 detail = Some(why.clone());

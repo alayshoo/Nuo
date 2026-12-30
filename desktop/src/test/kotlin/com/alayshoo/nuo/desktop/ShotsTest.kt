@@ -157,4 +157,13 @@ class ShotsTest {
             onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-body")), useUnmergedTree = true).assertTextContains("Written on the phone")
         }
     }
+
+    @Test fun anEventBeingFilledInIsntLeftByAClickElsewhere() = page {
+        onNodeWithTag("new-event").performClick()
+        waitForIdle()
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        onNodeWithText("Save or close the event first.").assertIsDisplayed()
+        onNodeWithTag("notes").assertDoesNotExist()
+    }
 }

@@ -77,10 +77,7 @@ fun main(args: Array<String>) {
         var shown by remember { mutableStateOf(true) }
         // What was just written is on the disk before the app is gone.
         fun end() { if (shown) { shown = false; scope.launch { session.written(); exitApplication() } } }
-        // A note that can't be kept holds the window open, once: closing it again goes without.
-        var held by remember { mutableStateOf(false) }
-        LaunchedEffect(held) { if (held) { delay(60_000); held = false } }
-        val quit = { if (held) { keys.keep(null); end() } else { held = true; keys.keep { end() } } }
+        val quit = { keys.leaving { end() } }
         // When the user last did anything, for the idle lock.
         var active by remember { mutableStateOf(System.currentTimeMillis()) }
         remember {

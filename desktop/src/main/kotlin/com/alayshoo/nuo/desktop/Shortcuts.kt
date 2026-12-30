@@ -1,5 +1,8 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.isAltPressed
@@ -25,6 +28,27 @@ class Shortcuts {
     var keep: (then: (() -> Unit)?) -> Unit = Nothing
 
     fun nothingOpen() { keep = Nothing }
+
+    /** An event is being filled in, which only its form can save. */
+    var filling = false
+    /** Why something asked for didn't happen, said for a moment. */
+    var notice: String? by mutableStateOf(null)
+    private var held = 0L
+
+    /** Whether the page can be left: not while an event is being filled in, and it's said why. */
+    fun free(): Boolean {
+        if (filling) notice = "Save or close the event first."
+        return !filling
+    }
+
+    /** Before closing or locking on request: what isn't kept holds it back, once. Asked again within a minute, it goes without. */
+    fun leaving(then: () -> Unit) {
+        val at = System.currentTimeMillis()
+        if (at - held < 60_000) { keep(null); then(); return }
+        held = at
+        if (filling) { notice = "The event isn't saved. Do that again to go without it."; return }
+        keep { held = 0; then() }
+    }
 
     private companion object {
         val Nothing: ((() -> Unit)?) -> Unit = { it?.invoke() }

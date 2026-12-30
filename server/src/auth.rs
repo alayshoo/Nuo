@@ -38,6 +38,8 @@ pub const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// guessing is hopeless; this leaves room for typing it wrong.
 const CODE_TRIES: u32 = 5;
 const CODE_LEN: usize = 8;
+/// How many removed computers are remembered, the latest ones.
+const REMOVED_KEPT: usize = 50;
 /// 32 of them, so 5 bits each; without 0, 1, I and O, which look alike.
 const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
@@ -46,6 +48,8 @@ const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub enum Device {
     Phone,
     Computer,
+    /// A computer the phone removed: it's told so, and deletes what it keeps.
+    RemovedComputer,
 }
 
 /// A paired computer, as kept in [`COMPUTERS_FILE`].
@@ -54,6 +58,9 @@ struct StoredComputer {
     #[serde(flatten)]
     computer: Computer,
     token_sha256: String,
+    /// Kept a while after it's removed, so the computer can be told.
+    #[serde(default)]
+    removed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,8 +124,7 @@ impl DeviceAuth {
     }
 
     /// Whose token this is; None if no paired device has it. An error if that
-    /// can't be told: a computer deletes what it keeps when it's told that it
-    /// isn't paired, so a file that can't be read must not look like that.
+    /// can't be told, as when a file can't be read.
     pub fn device(&self, token: &str) -> anyhow::Result<Option<Device>> {
         match std::fs::read_to_string(&self.hash_file) {
             Ok(stored) if matches(stored.trim(), token) => return Ok(Some(Device::Phone)),
@@ -130,13 +136,21 @@ impl DeviceAuth {
         Ok(self
             .stored()?
             .iter()
-            .any(|c| matches(&c.token_sha256, token))
-            .then_some(Device::Computer))
+            .find(|c| matches(&c.token_sha256, token))
+            .map(|c| match c.removed {
+                true => Device::RemovedComputer,
+                false => Device::Computer,
+            }))
     }
 
     /// The paired computers, in the order they were added.
     pub fn computers(&self) -> anyhow::Result<Vec<Computer>> {
-        Ok(self.stored()?.into_iter().map(|c| c.computer).collect())
+        Ok(self
+            .stored()?
+            .into_iter()
+            .filter(|c| !c.removed)
+            .map(|c| c.computer)
+            .collect())
     }
 
     /// A new code to pair one computer with, in place of any before it.
@@ -189,7 +203,7 @@ impl DeviceAuth {
             return Err(PairError::WrongCode);
         }
         let mut all = self.stored()?;
-        if all.len() >= MAX_COMPUTERS {
+        if all.iter().filter(|c| !c.removed).count() >= MAX_COMPUTERS {
             return Err(PairError::Invalid(
                 "there are 10 computers already: remove one on the phone first",
             ));
@@ -203,22 +217,31 @@ impl DeviceAuth {
         all.push(StoredComputer {
             computer: computer.clone(),
             token_sha256: digest(&token),
+            removed: false,
         });
         self.store(&all)?;
         *current = None;
         Ok((computer, token))
     }
 
-    /// Remove a computer: its token stops working. False if there is none
-    /// with this id.
+    /// Remove a computer: its token stops working, but for telling it that
+    /// it was removed. False if there is none with this id.
     pub fn remove_computer(&self, id: &str) -> anyhow::Result<bool> {
         let _one = self.lock();
         let mut all = self.stored()?;
-        let before = all.len();
-        all.retain(|c| c.computer.id != id);
-        if all.len() == before {
+        let Some(at) = all.iter().position(|c| !c.removed && c.computer.id == id) else {
             return Ok(false);
-        }
+        };
+        let mut gone = all.remove(at);
+        gone.removed = true;
+        gone.computer.name.clear();
+        all.push(gone);
+        let mut extra = (all.iter().filter(|c| c.removed).count()).saturating_sub(REMOVED_KEPT);
+        all.retain(|c| {
+            let drop = c.removed && extra > 0;
+            extra -= usize::from(drop);
+            !drop
+        });
         self.store(&all)?;
         Ok(true)
     }
@@ -321,9 +344,33 @@ mod tests {
             Err(PairError::Invalid(_))
         ));
         // Making room is enough: the code still works.
+        assert_eq!(auth.computers().unwrap().len(), MAX_COMPUTERS);
         let first = auth.computers().unwrap().remove(0);
         assert!(auth.remove_computer(&first.id).unwrap());
         assert!(auth.pair_computer(&code, "One more", 0).is_ok());
+    }
+
+    #[test]
+    fn a_removed_computer_is_told_apart_from_one_never_known() {
+        let (_dir, auth) = auth();
+        let mut tokens = Vec::new();
+        for _ in 0..=REMOVED_KEPT {
+            let code = auth.new_code().unwrap();
+            let (computer, token) = auth.pair_computer(&code, "Laptop", 0).unwrap();
+            assert_eq!(auth.device(&token).unwrap(), Some(Device::Computer));
+            assert!(auth.remove_computer(&computer.id).unwrap());
+            assert!(!auth.remove_computer(&computer.id).unwrap());
+            assert_eq!(auth.device(&token).unwrap(), Some(Device::RemovedComputer));
+            tokens.push(token);
+        }
+        assert!(auth.computers().unwrap().is_empty());
+        // Only so many are remembered.
+        assert_eq!(auth.device(&tokens[0]).unwrap(), None);
+        assert_eq!(
+            auth.device(&tokens[1]).unwrap(),
+            Some(Device::RemovedComputer)
+        );
+        assert_eq!(auth.device("never paired").unwrap(), None);
     }
 
     #[test]
@@ -334,7 +381,6 @@ mod tests {
         let (_, token) = auth.pair_computer(&code, "Laptop", 0).unwrap();
         let file = dir.path().join(COMPUTERS_FILE);
         std::fs::write(&file, "[{").unwrap();
-        // Not "no such computer", which would have it delete what it keeps.
         assert!(auth.device(&token).is_err());
         assert_eq!(auth.device(&phone).unwrap(), Some(Device::Phone));
         let code = auth.new_code().unwrap();

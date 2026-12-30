@@ -568,7 +568,13 @@ fn settle(n: &Note, p: &mut NotePatch) -> bool {
     fn clash<T: PartialEq>(was: &Option<T>, now: &T, new: &Option<T>) -> bool {
         matches!((was, new), (Some(was), Some(new)) if now != was && now != new)
     }
-    let mut keep = clash(&was.title, &n.title, &p.title) || clash(&was.body, &n.body, &p.body);
+    let body = clash(&was.body, &n.body, &p.body);
+    // Made a list there while its text was changed here: with lines left in
+    // it the text wouldn't show. The list is in the note kept beside.
+    if body && p.items.is_none() && p.body.as_ref().is_some_and(|b| !b.is_empty()) {
+        p.items = Some(Vec::new());
+    }
+    let mut keep = body || clash(&was.title, &n.title, &p.title);
     if clash(&was.items, &n.items, &p.items)
         && let (Some(before), Some(new)) = (&was.items, &p.items)
     {
@@ -966,6 +972,23 @@ mod tests {
             .unwrap(),
             list(&["x Egg", "Egg", "Egg"])
         );
+    }
+
+    #[test]
+    fn text_changed_while_it_was_made_a_list_shows_and_the_list_is_kept_beside() {
+        let c = vault();
+        let n = create_once(&c, input("Trip"), None, false, 1).unwrap();
+        change(&c, n.id, patch(r#"{"body":"Eggs"}"#), false, 2).unwrap();
+        let eggs = serde_json::json!([{"text": "Eggs", "done": false}]);
+        let list =
+            serde_json::json!({"body": "", "items": eggs, "was": {"body": "Eggs", "items": []}});
+        change(&c, n.id, patch(&list.to_string()), false, 3).unwrap();
+        let text = r#"{"body":"Eggs and more","was":{"body":"Eggs"}}"#;
+        let now = change(&c, n.id, patch(text), false, 4).unwrap();
+        assert_eq!((now.body.as_str(), now.items.len()), ("Eggs and more", 0));
+        let all = notes(&c).unwrap();
+        let beside = all.iter().find(|m| m.id != n.id).unwrap();
+        assert_eq!(beside.items[0].text, "Eggs");
     }
 
     #[test]

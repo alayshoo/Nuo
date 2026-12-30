@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.desktop
 
-import androidx.activity.compose.BackStack
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -126,20 +125,18 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     var searches by remember { mutableIntStateOf(0) }
     var linking by remember { mutableStateOf<LinkFrom?>(null) }
 
-    fun go(p: Place, then: () -> Unit = {}) = keys.keep { place = p; then() }
-    // Away from the notes, something open (an event being filled in) isn't left by a shortcut: Escape closes it first.
-    fun free() = place == Place.Notes || !BackStack.busy
+    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { place = p; then() } }
     calendars.chooser = { picked -> picked(chooseIcs()) }
     SideEffect {
         keys.withControl.clear()
-        keys.withControl[Key.One to false] = { if (free()) go(Place.Calendar) }
-        keys.withControl[Key.Two to false] = { if (free()) go(Place.Notes) }
-        keys.withControl[Key.Comma to false] = { if (free()) go(Place.Settings) }
-        keys.withControl[Key.L to false] = { keys.keep(null); session.lock() }
+        keys.withControl[Key.One to false] = { go(Place.Calendar) }
+        keys.withControl[Key.Two to false] = { go(Place.Notes) }
+        keys.withControl[Key.Comma to false] = { go(Place.Settings) }
+        keys.withControl[Key.L to false] = { keys.leaving(session::lock) }
         keys.withControl[Key.R to false] = { calendars.reload(); store.reload() }
-        keys.withControl[Key.F to false] = { if (free()) go(Place.Notes) { searches++ } }
-        keys.withControl[Key.N to false] = { if (place == Place.Notes) noteToOpen = NoteAsk.New(list = false) else if (free()) go(Place.Calendar) { newEvents++ } }
-        keys.withControl[Key.N to true] = { if (free()) go(Place.Notes) { noteToOpen = NoteAsk.New(list = true) } }
+        keys.withControl[Key.F to false] = { go(Place.Notes) { searches++ } }
+        keys.withControl[Key.N to false] = { if (place == Place.Notes) noteToOpen = NoteAsk.New(list = false) else go(Place.Calendar) { newEvents++ } }
+        keys.withControl[Key.N to true] = { go(Place.Notes) { noteToOpen = NoteAsk.New(list = true) } }
         if (place != Place.Calendar) keys.alone.clear()
     }
 
@@ -151,7 +148,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                     Icon(painterResource(R.drawable.nuo_mark), null, tint = Color.Unspecified, modifier = Modifier.size(30.dp))
                     Spacer(Modifier.width(10.dp))
                     Text("Nuo", style = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp), color = colors.onSurface, modifier = Modifier.weight(1f))
-                    NuoIconButton(R.drawable.ic_lock, "Lock", { keys.keep(null); session.lock() }, Modifier.size(36.dp), iconSize = 18.dp)
+                    NuoIconButton(R.drawable.ic_lock, "Lock", { keys.leaving(session::lock) }, Modifier.size(36.dp), iconSize = 18.dp)
                 }
                 SideRow(R.drawable.ic_tab_calendar, "Calendar", place == Place.Calendar || place == Place.Calendars) { go(Place.Calendar) }
                 SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
@@ -163,7 +160,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                         SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { shelf = NotesView.Trash } }
                     } else {
                         Spacer(Modifier.height(14.dp))
-                        MiniMonth(day, today) { goTo = GoTo(it); go(Place.Calendar) }
+                        MiniMonth(day, today) { d -> go(Place.Calendar) { goTo = GoTo(d) } }
                         SideLabel("Calendars")
                         calendars.calendars.forEach { c -> key(c.id) { CalendarRow(c) { calendars.toggleHidden(c) } } }
                         calendars.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
@@ -207,6 +204,13 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 onSaveEvent = { calendars.save(it) },
                 onOpenNote = { linking = null; noteToOpen = NoteAsk.Open(it); place = Place.Notes },
                 onBack = close, active = linking != null, onMonth = { calendars.near(it.atDay(15)) },
+            )
+        }
+        keys.notice?.let { said ->
+            LaunchedEffect(said) { delay(4_000); keys.notice = null }
+            Text(
+                said, style = MaterialTheme.typography.labelLarge, color = colors.inverseOnSurface,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp).clip(CircleShape).background(colors.inverseSurface).padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
     }

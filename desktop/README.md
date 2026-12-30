@@ -29,8 +29,8 @@ to reach the server, so it needs to be on the same tailnet.
   The passphrase and the server's master key never come to it.
 - Windows Hello guards that key, or the Windows sign-in if you choose so.
 - It locks with Windows, when the computer sleeps, after a while without the
-  mouse or a key (settings), and with Ctrl+L. A note being written is kept;
-  an event form not saved yet is not.
+  mouse or a key (settings), and with Ctrl+L. A note being written is kept,
+  unless it's too long or the disk is full; an event form not saved yet isn't.
 - Removed on the phone, it deletes all this the next time it reaches the server.
 - The window is left out of screenshots and shared screens, unless you turn
   that off.

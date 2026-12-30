@@ -87,7 +87,7 @@ Either way, add an application-layer layer of device authentication so a leaked 
 
 - **Computers** pair beside the phone, with less: a computer's token reaches the calendar and the notes and nothing else (no finance, health, chats, settings, unlocking or locking). The limit is in the server's router, where every other route asks for the phone's token.
   - **Pairing:** the phone asks for a one-time code (Settings, Computers), which is typed on the computer. A code has 40 random bits, lasts five minutes, works once, and stops after five wrong tries; it is kept in memory only. The computer never sees the passphrase or the master key, so it can't unlock the server: after a restart it waits for the phone to.
-  - **Removing** one on the phone ends its access at once. Pairing a new phone leaves the computers paired, so after losing a phone, check that list too.
+  - **Removing** one on the phone ends its access at once; the computer deletes what it kept the next time it reaches the server, which remembers the last 50 removed (by token hash, not name) to tell them. A server that merely doesn't know a computer, as after a restore, has it delete nothing. Pairing a new phone leaves the computers paired, so after losing a phone, check that list too.
   - The server keeps each computer's name, when it was added and its token's SHA-256 in `computers.json`, beside the phone's token hash. The names aren't encrypted: tokens are checked while the vaults are locked.
   - A computer can add a calendar from a link, which the server fetches: so its token can have the server ask any address it can reach, its own network's too. What comes back is only ever read as a calendar.
 

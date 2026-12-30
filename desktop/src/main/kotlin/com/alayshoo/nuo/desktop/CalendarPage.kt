@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -131,7 +132,10 @@ internal fun CalendarPage(
         opened = e.id
         onOpened()
     }
+    DisposableEffect(Unit) { onDispose { keys.filling = false } }
+    val filling = draft != null
     SideEffect {
+        keys.filling = filling
         keys.alone.clear()
         keys.alone[Key.T] = { jumps++ }
         keys.alone[Key.DirectionLeft] = { turn(-1) }
