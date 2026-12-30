@@ -73,6 +73,8 @@ fun ConnectFlow(session: Session, app: @Composable () -> Unit) {
         targetState = phase::class,
         transitionSpec = { fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec) },
         label = "connect",
+        // A class hashes differently each time the app starts: under its name, the app finds what it saved before Android closed it.
+        contentKey = { it.java.name },
     ) { kind ->
         // Each phase keeps its latest state, read fresh rather than from the transition's snapshot.
         when (kind) {

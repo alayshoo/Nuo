@@ -410,6 +410,8 @@ class CalendarStore(
         val src = sources[e.id] ?: opened?.let { seen[it.id] ?: renamed(it.id) }
         val was = opened ?: src?.event
         val tint = tintOf(e.calendar)
+        // A form brought back after Android closed the app, its event not fetched since: made anew, there would be two.
+        if (opened != null && src == null) { notSaved(NotHere); return }
         if (was == null || src == null) {
             events = events + e
             write(::notSaved) { onCreated(backend.createEvent(e, tint)) }
@@ -438,7 +440,11 @@ class CalendarStore(
     /** Deletes [e]'s event: every occurrence of it. */
     fun delete(e: CalEvent) {
         val src = sources[e.id] ?: seen[e.id] ?: renamed(e.id)
-        if (src == null) { events = events.filter { it.id != e.id }; return }
+        if (src == null) {
+            if (events.none { it.id == e.id }) notSaved(NotHere)
+            events = events.filter { it.id != e.id }
+            return
+        }
         events = events.filter { sources[it.id]?.eventId != src.eventId }
         write(::notSaved) { backend.deleteEvent(src.eventId) }
     }
@@ -526,6 +532,7 @@ class CalendarStore(
         internal const val After = 120L
         /** How close to the window's edge a view gets before the next is fetched. */
         private const val Margin = 30L
+        private const val NotHere = "The event hasn't loaded on this phone. Go to its day in the calendar and try again."
         private const val StaleAfterMs = 5 * 60_000L
         private const val FirstRetryMs = 30_000L
         private const val LastRetryMs = 10 * 60_000L

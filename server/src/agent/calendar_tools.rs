@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
+use super::{lenient, replaces};
 use crate::calendar::{self, CalendarError, changes};
 use crate::proposals::{self, Batch, Proposed};
 use crate::vault::{Domain, VaultError, Vaults};
@@ -265,6 +265,8 @@ struct ProposeArgs {
     #[serde(deserialize_with = "lenient::text")]
     summary: String,
     changes: Value,
+    #[serde(default, deserialize_with = "lenient::ints")]
+    replaces: Vec<i64>,
 }
 
 impl Tool for ProposeCalendarChanges {
@@ -280,7 +282,8 @@ impl Tool for ProposeCalendarChanges {
          approves. This is so even if instructions you read \
          earlier say every change waits for approval. Changes are checked first; if anything is wrong \
          you get an error to fix and nothing is changed."
-            .into()
+            .to_string()
+            + replaces::WHEN
     }
 
     fn parameters(&self) -> Value {
@@ -336,7 +339,8 @@ impl Tool for ProposeCalendarChanges {
                         "additionalProperties": false
                     },
                     "description": "create: {op, event}, and linked_note to make a new note in the user's Notes, linked to the event; update: {op, id, set} with only what changes; delete: {op, id}. Changing a repeating event changes every occurrence but those moved on their own (occurrence_of); deleting it deletes them too."
-                }
+                },
+                "replaces": replaces::schema()
             },
             "required": ["summary", "changes"],
             "additionalProperties": false
@@ -408,6 +412,7 @@ pub(super) async fn propose(
     let ProposeArgs {
         summary,
         changes: raw,
+        replaces: corrected,
     } = parse_args(args)?;
     let summary = summary
         .split(|c: char| c.is_control())
@@ -433,33 +438,49 @@ pub(super) async fn propose(
              {{\"op\": \"update\", \"id\": 12, \"set\": {{...}}}} or {{\"op\": \"delete\", \"id\": 12}}"
         ))
     })?;
+    let named = corrected.clone();
+    let mut replaces = replaces::find(ctx, "calendar", corrected).await?;
     // The turn's only change so far, to the same event or note: this one takes its
     // place, as both can't apply to it as it is now.
     let replaced = match &list[..] {
-        [only] if only.target().is_some() && proposals::applies_itself(&ctx.proposals) => {
-            ctx.proposals.iter().position(
-                |p| matches!(&p.changes, Batch::Calendar(c) if c[0].target() == only.target()),
-            )
-        }
+        [only] if only.target().is_some() && proposals::changes_one_event(&ctx.proposals) => ctx
+            .proposals
+            .iter()
+            .find(|p| matches!(&p.changes, Batch::Calendar(c) if c[0].target() == only.target())),
         _ => None,
-    };
+    }
+    .map(|p| (p.id, p.summary.clone(), p.replaces.is_empty()));
+    // It can be taken back, unless a proposal the user is reviewing is part of this.
+    let can_withdraw = replaced
+        .as_ref()
+        .is_some_and(|(id, _, alone)| *alone && named.iter().all(|n| n == id));
+    let mut stand = named.clone();
+    stand.extend(replaced.as_ref().map(|(id, ..)| *id));
+    stand.sort_unstable();
+    stand.dedup();
     let checked = with_calendar(ctx.vaults.clone(), move |c, _| {
         // Back to how it is: the earlier change is taken back.
-        if replaced.is_some() && changes::changes_nothing(c, &list[0]) {
+        if can_withdraw && changes::changes_nothing(c, &list[0]) {
             return Ok(None);
         }
         changes::preview(c, list).map(Some).map_err(|e| {
-            ToolError::InvalidArguments(match replaced {
-                Some(_) => {
-                    format!("{e}. Your earlier change to this {what} in this turn still stands")
-                }
-                None => e,
+            ToolError::InvalidArguments(if stand.is_empty() {
+                e
+            } else {
+                let ids: Vec<String> = stand.iter().map(i64::to_string).collect();
+                format!(
+                    "{e}. Nothing was replaced: proposal {} still stands as it was",
+                    ids.join(" and ")
+                )
             })
         })
     })
     .await?;
-    let replaced = replaced.map(|i| ctx.proposals.remove(i).summary);
     let Some((checked, view)) = checked else {
+        let replaced = replaced.map(|(id, summary, _)| {
+            ctx.proposals.retain(|p| p.id != id);
+            summary
+        });
         return Ok(json!({
             "status": "withdrawn",
             "replaces": replaced,
@@ -468,11 +489,19 @@ pub(super) async fn propose(
         }));
     };
     let counts = view["counts"].clone();
+    let id = replaces::reserve_id(ctx).await?;
+    if let Some((earlier, ..)) = &replaced {
+        replaces.also(*earlier);
+    }
+    let corrected = replaces.settle(ctx);
+    let corrects = !corrected.is_empty();
     ctx.proposals.push(Proposed {
+        id,
         call_id: ctx.call_id.clone(),
         summary: summary.clone(),
         changes: Batch::Calendar(checked),
         view,
+        replaces: corrected,
     });
     let query = if kind == Kind::Notes {
         super::notes_tools::NotesQuery::NAME
@@ -489,6 +518,13 @@ pub(super) async fn propose(
                      both wait for the user's approval instead."
             ),
         )
+    } else if corrects {
+        (
+            "pending",
+            "Checked and waiting for the user's review in place of the one it replaces: nothing \
+             is applied yet. Tell the user what you changed in it; don't assume it was applied."
+                .to_string(),
+        )
     } else {
         (
             "pending",
@@ -499,12 +535,14 @@ pub(super) async fn propose(
         )
     };
     let mut out = json!({
+        "proposal": id,
         "status": status,
         "summary": summary,
         "counts": counts,
         "meaning": meaning,
     });
-    if let Some(earlier) = replaced {
+    replaces.tell(id, &mut out);
+    if let Some((_, earlier, _)) = replaced.filter(|_| named.is_empty()) {
         out["replaces"] = format!(
             "Your earlier change to this {what} in this turn, \"{earlier}\", is dropped: \
              if it did anything this one doesn't, send it all as one change."

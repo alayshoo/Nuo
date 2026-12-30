@@ -21,6 +21,7 @@ pub mod notify_tool;
 pub mod prompt;
 pub mod python_tool;
 pub mod read_file;
+pub mod replaces;
 pub mod search_tools;
 pub mod skill_tools;
 pub mod skills;

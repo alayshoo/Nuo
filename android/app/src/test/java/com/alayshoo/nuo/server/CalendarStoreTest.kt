@@ -119,6 +119,34 @@ class CalendarStoreTest {
         pool.close()
     }
 
+    /** A form brought back in a new process, its event out of what's fetched: no second event, and it says so. */
+    @Test
+    fun aFormWhoseEventIsntHereMakesNoSecondOne() = runBlocking {
+        val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + pool)
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val far = CalEvent(10, "Trip", day.plusDays(200).atTime(9, 0), day.plusDays(200).atTime(10, 0), calendar = 1)
+        val inner = MemoryCalendarBackend { _, _ -> listOf(Cal(1, "Personal", EventTint.Pink)) to emptyList() }
+        val backend = object : CalendarBackend by inner {
+            override suspend fun createEvent(e: CalEvent, calendarTint: EventTint?): Long { calls += "create"; return 1 }
+            override suspend fun deleteEvent(id: Long) { calls += "delete" }
+        }
+        val store = withContext(pool) { CalendarStore(backend, scope).also { it.open(day, 0) } }
+        until("loaded") { withContext(pool) { store.loaded } }
+        withContext(pool) {
+            store.save(far.copy(title = "Trip 2"), far)
+            assertTrue(store.unsaved != null)
+            store.clearUnsaved()
+            store.delete(far)
+            assertTrue(store.unsaved != null)
+            assertTrue(store.events.isEmpty())
+        }
+        delay(200)
+        assertEquals(emptyList<String>(), calls.toList())
+        scope.cancel()
+        pool.close()
+    }
+
     /** A backend that can go away, over one in memory. */
     private class Flaky(val inner: CalendarBackend) : CalendarBackend by inner {
         @Volatile var away = false

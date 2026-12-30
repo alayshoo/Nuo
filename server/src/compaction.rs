@@ -623,11 +623,17 @@ fn files(conn: &Connection, id: i64, zone: crate::clock::Zone) -> rusqlite::Resu
 /// system prompt doesn't list.
 fn proposals_section(proposals: &[crate::proposals::Proposal]) -> String {
     let mut out = String::new();
-    if !proposals.is_empty() {
+    // Those it replaced are only older versions of others here.
+    let mut proposals = proposals
+        .iter()
+        .filter(|p| p.status != "replaced")
+        .peekable();
+    if proposals.peek().is_some() {
         out.push_str("\n\n## Your proposals in this conversation, as they stand now");
         for p in proposals {
             out.push_str(&format!(
-                "\n- \"{}\": {}",
+                "\n- {} \"{}\": {}",
+                p.id,
                 p.summary,
                 crate::proposals::standing(p)
             ));
@@ -1146,7 +1152,7 @@ mod tests {
         assert!(finish(&c, &plan, &summary("## What the user wants\nNone."), &cx).unwrap());
         let first = history(&c, id).unwrap()[0].content.clone().unwrap();
         assert!(
-            first.contains("\n- \"Add rent\": The user rejected it"),
+            first.contains(" \"Add rent\": The user rejected it"),
             "{first}"
         );
         assert!(first.contains(" Their note: wrong month"), "{first}");
