@@ -57,6 +57,9 @@ class NotesStore(
     private var pending = 0
     /** A change made here is still being written down: [reset] now would lose it. */
     val saving: Boolean get() = pending > 0
+    /** What was shown before the changes being kept, and whether one of them couldn't be. */
+    private var before: List<Note> = emptyList()
+    private var failed = false
     private val writes = Mutex()
     private var fetch: Job? = null
     private var soon: Job? = null
@@ -93,6 +96,7 @@ class NotesStore(
             notes = list
             return onKept(true)
         }
+        if (pending == 0) { before = notes; failed = false }
         notes = list
         onShown(list)
         val gen = generation
@@ -111,13 +115,17 @@ class NotesStore(
                 throw e
             } catch (e: SignedOut) {
             } catch (e: Exception) {
-                if (gen == generation) unsaved = describe(e)
+                if (gen == generation) { unsaved = describe(e); failed = true }
             } finally {
                 onKept(kept)
                 if (gen == generation) {
                     pending--
                     // Kept or not, what the phone has is what's shown.
-                    if (pending == 0) showOwn(gen)
+                    if (pending == 0 && !showOwn(gen) && failed && pending == 0 && gen == generation) {
+                        // It can't be told what it has: at least what wasn't kept doesn't look as if it was.
+                        notes = before
+                        onShown(before)
+                    }
                     sendSoon()
                 }
             }
@@ -138,12 +146,14 @@ class NotesStore(
         soon = scope.launch { delay(sendAfterMs); reload(quiet = true) }
     }
 
-    private suspend fun showOwn(gen: Int) {
-        val own = try { backend.notes() } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return
-        if (gen != generation || pending > 0) return
+    /** False if there's nothing kept to show, or it can't be read. */
+    private suspend fun showOwn(gen: Int): Boolean {
+        val own = try { backend.notes() } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return false
+        if (gen != generation || pending > 0) return true
         show(own)
         tellRefused()
         asOf = backend.savedAt
+        return true
     }
 
     /** Lines that stay the same keep their ids, so a sync moves nothing on screen. */

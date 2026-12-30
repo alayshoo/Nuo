@@ -261,6 +261,29 @@ class OfflineNotesTest {
     }
 
     @Test
+    fun aChangeNotKeptDoesntStayShownWhenWhatIsKeptCantBeRead() = runBlocking {
+        val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + pool)
+        val memory = MemoryNotesFiles()
+        var held = true
+        val files = object : NotesFiles by memory {
+            override suspend fun changes(): NoteChanges? = if (held) throw java.io.IOException("held") else memory.changes()
+        }
+        val store = NotesStore(OfflineNotes(MemoryNotesServer(), files), scope, sendAfterMs = 60_000)
+        withContext(pool) { store.open() }
+        val answers = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val n = note(-1, "Written")
+        suspend fun save() = withContext(pool) { store.save(n) { answers.add(it) } }.let { withContext(kotlinx.coroutines.Dispatchers.IO) { answers.poll(5, java.util.concurrent.TimeUnit.SECONDS) } }
+        assertEquals(false, save())
+        withContext(pool) { assertTrue(store.notes.isEmpty()) }
+        // So the same note saved again is a change still to be kept.
+        held = false
+        assertEquals(true, save())
+        assertEquals(1, memory.changes!!.list.size)
+        scope.cancel(); pool.close()
+    }
+
+    @Test
     fun storeSaysWhyItCouldNotSync() = runBlocking {
         val pool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + pool)

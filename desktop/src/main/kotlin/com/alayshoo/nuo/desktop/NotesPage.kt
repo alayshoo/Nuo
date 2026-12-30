@@ -104,7 +104,7 @@ internal class OpenNote(
     private var saving = false
     /** Asked to keep again while it was saving. */
     private var again = false
-    private var after: (() -> Unit)? = null
+    private val after = mutableListOf<() -> Unit>()
 
     /** The editor shows [n]. True if that's a change. */
     fun show(n: Note): Boolean = (n != shown).also { shown = n }
@@ -116,7 +116,7 @@ internal class OpenNote(
     }
 
     fun keep(then: (() -> Unit)? = null) {
-        if (then != null) after = then
+        if (then != null) after += then
         if (saving) again = true else step()
     }
 
@@ -132,7 +132,9 @@ internal class OpenNote(
         }
         if (next == null) {
             if (at != null) base = sent
-            after?.let { after = null; it() }
+            val then = after.toList()
+            after.clear()
+            then.forEach { it() }
             return
         }
         saving = true
@@ -142,9 +144,9 @@ internal class OpenNote(
                 base = sent
                 isNew = false
                 // With what was typed meanwhile.
-                if (again || after != null) step()
+                if (again || after.isNotEmpty()) step()
             } else {
-                again = false; after = null; leaving = null
+                again = false; after.clear(); leaving = null
             }
         }
     }
@@ -208,7 +210,7 @@ internal fun NotesPage(
         onAsked()
     }
     // A note that isn't on the shelf now shown closes.
-    LaunchedEffect(view) { open?.let { o -> if (listOf(stored(o.id) ?: o.page).shownIn(view, "").isEmpty()) close() } }
+    LaunchedEffect(view) { open?.let { o -> if (listOf(stored(o.id) ?: o.page).shownIn(view, "").isEmpty()) keep { if (open === o) open = null } } }
     LaunchedEffect(typed) { if (typed > 0) { delay(1_200); keep() } }
     // Deleted elsewhere while open: it closes, once it's been in the list.
     val there = open?.let { o -> notes.firstOrNull { it.id == o.id } }
@@ -281,7 +283,7 @@ internal fun NotesPage(
                             onOpenEvent = { close { onOpenEvent(it) } },
                             onLink = { keep { if (stored(o.id) != null) onLink(o.id) } },
                             onUnlink = { e -> stored(o.id)?.let { links.save(it.copy(events = it.events - e.id)) } },
-                            onClose = { n -> if (open === o) o.leave(n) { open = null } },
+                            onClose = { n -> if (open === o) o.leave(n) { if (open === o) open = null } },
                             onDelete = { if (stored(o.id) != null) store.delete(o.id); open = null },
                             onChange = { if (open === o && o.show(it)) typed++ },
                             newer = { shown -> if (open === o) o.newer(shown) else null },

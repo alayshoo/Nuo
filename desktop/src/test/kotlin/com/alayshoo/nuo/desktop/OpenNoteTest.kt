@@ -112,4 +112,15 @@ class OpenNoteTest {
         o.keep()
         assertEquals("From the phone", saves.single().second!!.body)
     }
+
+    @Test
+    fun allThatWaitsForItIsKeptHappensInOrder() {
+        val o = open(note("A"))
+        val done = mutableListOf<String>()
+        o.show(note("B"))
+        o.keep { done += "open the next" }
+        o.keep { done += "close" }
+        answer(true)
+        assertEquals(listOf("open the next", "close"), done)
+    }
 }

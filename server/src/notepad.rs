@@ -568,13 +568,7 @@ fn settle(n: &Note, p: &mut NotePatch) -> bool {
     fn clash<T: PartialEq>(was: &Option<T>, now: &T, new: &Option<T>) -> bool {
         matches!((was, new), (Some(was), Some(new)) if now != was && now != new)
     }
-    let body = clash(&was.body, &n.body, &p.body);
-    // Made a list there while its text was changed here: with lines left in
-    // it the text wouldn't show. The list is in the note kept beside.
-    if body && p.items.is_none() && p.body.as_ref().is_some_and(|b| !b.is_empty()) {
-        p.items = Some(Vec::new());
-    }
-    let mut keep = body || clash(&was.title, &n.title, &p.title);
+    let mut keep = clash(&was.title, &n.title, &p.title) || clash(&was.body, &n.body, &p.body);
     if clash(&was.items, &n.items, &p.items)
         && let (Some(before), Some(new)) = (&was.items, &p.items)
     {
@@ -582,6 +576,21 @@ fn settle(n: &Note, p: &mut NotePatch) -> bool {
             Some(items) => p.items = Some(items),
             None => keep = true,
         }
+    }
+    // Made a list on one device and given text on the other: with lines in it
+    // a note's text doesn't show, so it takes what this patch brings, and what
+    // it had goes in the note kept beside.
+    let text = !p.body.as_ref().unwrap_or(&n.body).is_empty();
+    let lines = !p.items.as_ref().unwrap_or(&n.items).is_empty();
+    if text && lines && (n.body.is_empty() || n.items.is_empty()) {
+        let brings_text = p.body.as_ref().is_some_and(|b| !b.is_empty());
+        let brings_lines = p.items.as_ref().is_some_and(|i| !i.is_empty());
+        match (brings_text, brings_lines) {
+            (true, false) => p.items = Some(Vec::new()),
+            (false, true) => p.body = Some(String::new()),
+            _ => return keep,
+        }
+        keep = true;
     }
     keep
 }
@@ -989,6 +998,25 @@ mod tests {
         let all = notes(&c).unwrap();
         let beside = all.iter().find(|m| m.id != n.id).unwrap();
         assert_eq!(beside.items[0].text, "Eggs");
+    }
+
+    #[test]
+    fn an_empty_note_given_text_on_one_device_and_lines_on_another_keeps_both() {
+        let text = r#"{"body":"Words","was":{"body":""}}"#;
+        let list = r#"{"items":[{"text":"Eggs","done":false}],"was":{"items":[]}}"#;
+        for (first, then) in [(text, list), (list, text)] {
+            let c = vault();
+            let n = create_once(&c, input("Trip"), None, false, 1).unwrap();
+            change(&c, n.id, patch(first), false, 2).unwrap();
+            change(&c, n.id, patch(then), false, 3).unwrap();
+            // Sent again, it keeps nothing more.
+            change(&c, n.id, patch(then), false, 4).unwrap();
+            let all = notes(&c).unwrap();
+            assert_eq!(all.len(), 2);
+            assert!(all.iter().all(|m| m.body.is_empty() != m.items.is_empty()));
+            let now = note(&c, n.id).unwrap();
+            assert_eq!(now.body.is_empty(), then == list);
+        }
     }
 
     #[test]
