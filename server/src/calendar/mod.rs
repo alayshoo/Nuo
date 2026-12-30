@@ -412,7 +412,16 @@ impl EventPatch {
             return Ok(());
         }
         if !repeats {
-            return Ok(());
+            // Its only occurrence is its own.
+            let same =
+                |s: &str| s == e.start || parse_local(s).is_some_and(|t| fmt_local(t) == e.start);
+            return match self.occurrences.iter().find(|s| !same(s)) {
+                Some(s) => Err(invalid(format!(
+                    "occurrences: {} doesn't repeat, and nothing of it starts at {s:?}",
+                    e.title
+                ))),
+                None => Ok(()),
+            };
         }
         if self.done.is_some() && self.occurrences.is_empty() {
             return Err(invalid(
@@ -2086,6 +2095,10 @@ pub(crate) mod tests {
         tick(serde_json::json!({"done": true, "occurrences": ["2027-01-05"]})).unwrap();
         let e = tick(serde_json::json!({"rule": null})).unwrap();
         assert!(e.done && e.done_on.is_empty());
+        // The only one left is its own.
+        let other = serde_json::json!({"done": true, "occurrences": ["2027-01-06"]});
+        assert!(tick(other).is_err());
+        tick(serde_json::json!({"done": true, "occurrences": ["2027-01-05"]})).unwrap();
         let e = tick(serde_json::json!({"rule": {"freq": "daily"}})).unwrap();
         assert!(!e.done && e.done_on == ["2027-01-05"]);
         // Said not to be done as it stops repeating, it isn't.

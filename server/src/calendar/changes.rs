@@ -555,11 +555,12 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 // A row for each occurrence ticked, the first with whatever else changes.
                 let mut sides = vec![(b.clone(), a.clone())];
                 if let Some(done) = set.done.filter(|_| before.rule.is_some()) {
-                    let on = set
+                    let on: std::collections::BTreeSet<String> = set
                         .occurrences
                         .iter()
-                        .filter_map(|s| before.occurrence_at(s));
-                    for (i, s) in on.enumerate() {
+                        .filter_map(|s| before.occurrence_at(s))
+                        .collect();
+                    for (i, s) in on.into_iter().enumerate() {
                         let (mut was, mut is) =
                             (b.clone(), if i == 0 { a.clone() } else { b.clone() });
                         was.insert("done".into(), before.done_on.contains(&s).into());
@@ -1713,7 +1714,11 @@ mod tests {
         let err = preview(&c, changes(tick(json!([])))).unwrap_err();
         assert!(err.contains("occurrences"), "{err}");
         // Two at once are shown each.
-        let two = tick(json!(["2027-01-18T09:00", "2027-01-25T09:00"]));
+        let two = tick(json!([
+            "2027-01-18T09:00",
+            "2027-01-25T09:00",
+            "2027-01-25T09:00:00"
+        ]));
         let (checked, view) = preview(&c, changes(two)).unwrap();
         assert_eq!(view["counts"]["update"], 2);
         // It's one event all the same, so it waits for nobody.

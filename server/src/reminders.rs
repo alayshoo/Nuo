@@ -158,9 +158,17 @@ pub fn all_past(e: &calendar::EventInput, home: chrono_tz::Tz, now: i64) -> bool
     let Some(last) = e.reminders.iter().min() else {
         return false;
     };
+    // Before something still to come, one a little late is sent all the same, saying
+    // how long is left: with time for the turn that sets it to end.
     let passed = |start: &str| {
-        starts_at(start, e.all_day, e.zone.as_deref(), home)
-            .is_some_and(|s| s - last * 60_000 < now - 60_000)
+        starts_at(start, e.all_day, e.zone.as_deref(), home).is_some_and(|s| {
+            let late = if s > now {
+                LATE_MS - 2 * 60_000
+            } else {
+                60_000
+            };
+            s - last * 60_000 < now - late
+        })
     };
     if !passed(&e.start) {
         return false;
@@ -376,6 +384,10 @@ mod tests {
         assert!(!all_past(&e(vec![]), home, now), "none to miss");
         assert!(!all_past(&e(vec![0]), home, now));
         assert!(all_past(&e(vec![30]), home, now));
+        assert!(
+            !all_past(&e(vec![25]), home, now),
+            "a little late, still sent"
+        );
         assert!(!all_past(&e(vec![0, 30]), home, now), "one still comes");
         let tokyo = EventInput {
             zone: Some("Asia/Tokyo".into()),

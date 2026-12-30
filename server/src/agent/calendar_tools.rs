@@ -430,17 +430,11 @@ fn missed_reminder(
                     return false;
                 };
                 let after = set.onto(&before);
-                // Where the reminders are what changes, or a task that was still to remind
-                // is moved: an event moved to where it was keeps its own.
-                let moved = (set.start.is_some() || set.all_day.is_some())
-                    && after.task
-                    && !after.done
-                    && !crate::reminders::all_past(
-                        &calendar::EventPatch::default().onto(&before),
-                        home,
-                        now,
-                    );
-                if set.reminders.is_none() && !moved {
+                // Where the reminders are what changes, or a task is moved: an event
+                // moved to where it was keeps its own, and one done has none to send.
+                let moved =
+                    after.task && (after.start != before.start || after.all_day != before.all_day);
+                if after.done || (after.reminders == before.reminders && !moved) {
                     return false;
                 }
                 after
@@ -711,6 +705,19 @@ mod tests {
         let to = |start: &str| json!([{"op": "update", "id": mum.id, "set": {"start": start}}]);
         assert!(says(to("2026-12-18T14:00"), Kind::Calendar).is_some());
         assert!(says(to("2026-12-18T16:00"), Kind::Calendar).is_none());
+        // Moved again after it reminded, too; anything else about it can change.
+        let e = serde_json::from_value(task("2026-12-18T09:00")).unwrap();
+        let call = calendar::create_event(&c, e, 1).unwrap();
+        let set = |set: Value| json!([{"op": "update", "id": call.id, "set": set}]);
+        for (v, refused) in [
+            (json!({"start": "2026-12-18T14:00"}), true),
+            (json!({"start": "2026-12-18T14:00", "reminders": []}), false),
+            (json!({"start": "2026-12-18T14:00", "done": true}), false),
+            (json!({"title": "Call Ana", "reminders": [0]}), false),
+        ] {
+            let said = says(set(v.clone()), Kind::Calendar);
+            assert_eq!(said.is_some(), refused, "{v}");
+        }
     }
 
     #[test]
