@@ -419,7 +419,7 @@ class DemoChats(
             """.trimIndent(),
             "Ok, let's try that." to "Good. I'll ask you on Friday how the nights went.",
             "What's on today?" to """
-                - **07:30** Gym
+                - **7:30** Gym
                 - **13:00** Lunch with Marta
                 - **20:00** Dinner at Inês's parents'
 
@@ -444,7 +444,7 @@ class DemoChats(
                     "{\"scheduled\":{\"id\":1}}", true, null, 12,
                 ),
             ),
-            "I'll look at 09:00 and tell you here.", Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            "I'll look at 9:00 and tell you here.", Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
         )
         val ran = Exchange(
             MAIN_TURN + 11, "", emptyList(),
@@ -744,7 +744,7 @@ class DemoChats(
             conversations[id] = c.copy(compactions = c.compactions + holidaySummary(c.compactions.size + 1L, c.exchanges[c.exchanges.size - 3].turnId))
         }
     }.let { conversations.getValue(id) }.let { c ->
-        c.copy(compacting = id in summarizing, exchanges = c.exchanges.map { it.copy(memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
+        c.copy(compacting = id in summarizing, exchanges = c.exchanges.map { it.copy(messageIds = listOf(it.turnId), memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })
     }
 
     override suspend fun memories(deleted: Boolean) = agent.memories(deleted)
@@ -772,7 +772,7 @@ class DemoChats(
             summaryHold?.await()
             conversation(conversationId)
         }
-        onEvent(TurnEvent.Round(1, turn = 1))
+        onEvent(TurnEvent.Round(1, turn = 1, stoppable = true))
         if (attachments.isNotEmpty()) {
             // Each file opened in turn, the last still being read while the reply is held: "Reading receipt.jpg".
             attachments.forEachIndexed { i, a ->
@@ -792,7 +792,7 @@ class DemoChats(
         onEvent(TurnEvent.Reasoning(1, "The savings rate is what was kept of what came in. Sum both for this year."))
         onEvent(TurnEvent.ToolStart(1, "demo", "run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }))
         onEvent(TurnEvent.ToolEnd("demo", true, null, "done"))
-        onEvent(TurnEvent.Round(2, turn = 1))
+        onEvent(TurnEvent.Round(2, turn = 1, stoppable = true))
         writing?.let { pieces -> for (piece in pieces) { written += piece; onEvent(TurnEvent.Text(2, piece)) } }
             ?: onEvent(TurnEvent.Text(2, "In the demo there is no model behind me, "))
         return chat(conversationId, message, attachments, dictated)
@@ -814,15 +814,36 @@ class DemoChats(
     override suspend fun makeWay(id: Long, turn: Long) { cut = true }
     override suspend fun keepGoing(id: Long, turn: Long) { cut = false }
 
+    /** The person pressed stop: the answer ends where it was. */
+    private var halted = false
+    override suspend fun stop(id: Long, turn: Long) { halted = true; hold?.complete(Unit) }
+
+    /** As the server's: the first message in each chat with the words, best matched first. */
+    override suspend fun search(query: String): List<ChatFound> = conversations.values.mapNotNull { c ->
+        c.exchanges.asReversed().firstNotNullOfOrNull { e ->
+            listOf(true to e.message, false to e.reply.orEmpty()).firstOrNull { it.second.contains(query, ignoreCase = true) }?.let { (mine, text) ->
+                val at = text.indexOf(query, ignoreCase = true)
+                val from = text.lastIndexOf(' ', (at - 40).coerceAtLeast(0)) + 1
+                val pieces = listOf(
+                    ChatFound.Piece((if (from > 0) "…" else "") + text.substring(from, at), false),
+                    ChatFound.Piece(text.substring(at, at + query.length), true),
+                    ChatFound.Piece(text.substring(at + query.length).take(90), false),
+                )
+                ChatFound(c.id, e.turnId, mine, pieces.map { it.copy(text = it.text.replace(Regex("[*#\\s]+"), " ")) }.filter { it.text.isNotEmpty() })
+            }
+        }
+    }
+
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val stopped = cut.also { cut = false }
+        val haltedNow = halted.also { halted = false }
         val id = conversationId ?: (summaries.filter { it.id != MAIN_ID }.maxOf { it.id } + 1)
         val exchange = Exchange(
             nextTurn++, message, emptyList(),
             listOf(ToolUse("run_python", buildJsonObject { put("code", JsonPrimitive("# read the ledger\n...")) }, "done", true, null, 700)),
-            written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" }.takeUnless { stopped },
-            if (stopped) Stop.Interrupted else Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
+            if (haltedNow) written.trim().ifEmpty { "In the demo there is no model behind me," }.also { written = "" } else written.trim().ifEmpty { "In the demo there is no model behind me, so this is a stand-in answer. On your server I'd read your ledger and work it out." }.also { written = "" }.takeUnless { stopped },
+            if (haltedNow) Stop.Stopped else if (stopped) Stop.Interrupted else Stop.Done, emptyList(), 0.003, "anthropic/claude-sonnet-5.5",
             uploads = attachments.mapIndexed { i, a -> a.asFile(1_000L + nextTurn * 10 + i) },
             dictated = dictated,
         )

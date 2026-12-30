@@ -329,7 +329,7 @@ private fun Form(f: EventForm, today: LocalDate, home: ZoneId, pick: (PickReques
             AnimatedVisibility(!f.task, enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()) {
                 Column {
                     Divider()
-                    Line(R.drawable.ic_pin) {
+                    Line(R.drawable.ic_place) {
                         Field(f.place, { f.place = it }, "Add a place", MaterialTheme.typography.bodyLarge, Modifier.weight(1f))
                     }
                 }

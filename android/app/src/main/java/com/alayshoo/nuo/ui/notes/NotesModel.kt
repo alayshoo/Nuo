@@ -52,6 +52,10 @@ fun Note.changedSince(base: Note, onto: Note): Note = onto.copy(
     shelf = if (shelf != base.shelf) shelf else onto.shelf,
 )
 
+/** Without the lines started and never written, which would stay on the wall as empty boxes. A list of nothing else keeps one. */
+fun Note.withoutBlankLines(): Note =
+    if (items.none { it.text.isBlank() }) this else copy(items = items.filter { it.text.isNotBlank() }.ifEmpty { items.take(1) })
+
 private val LineBreaks = Regex("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]+")
 
 /** A title is one line, though it may wrap: any line breaks, as from a paste, become spaces. */

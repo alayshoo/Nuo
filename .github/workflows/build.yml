@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       signed: ${{ steps.key.outputs.signed }}
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         working-directory: android
@@ -66,6 +67,13 @@ jobs:
           NUO_KEY_PASSWORD: ${{ secrets.NUO_KEY_PASSWORD }}
           NUO_BUILD_NUMBER: ${{ github.run_number }}
         run: ./gradlew assembleRelease assembleDebugAndroidTest
+
+      # The version the APK was built with, to name the release.
+      - name: Read the version
+        id: version
+        run: |
+          version=$(jq -er '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk "nuo-${{ github.run_number }}.apk"
@@ -140,7 +148,8 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Nuo build ${{ github.run_number }}
+          # The tag is the build's: a version can be built more than once.
+          name: Nuo ${{ needs.build.outputs.version }} (build ${{ github.run_number }})
           body: Built from ${{ github.sha }}.
           files: |
             nuo-${{ github.run_number }}.apk

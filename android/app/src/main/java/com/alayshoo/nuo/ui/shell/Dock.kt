@@ -4,6 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -20,12 +22,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -56,10 +67,13 @@ private object DockSpec {
 @Composable
 fun Dock(
     selected: Destination,
+    /** A tab tapped, the open one included: that goes back to its first page. */
     onSelect: (Destination) -> Unit,
     modifier: Modifier = Modifier,
-    /** Holding an item; Finance uses it to start arranging its widgets. */
-    onLongPress: (Destination) -> Unit = {},
+    /** Holding an item, whose middle is [Float] across the screen; Finance uses it to start arranging its widgets. */
+    onLongPress: (Destination, Float) -> Unit = { _, _ -> },
+    /** The finger holding an item moved on, to a place on screen, or (null) lifted. */
+    onHeldMove: (Destination, Offset?) -> Unit = { _, _ -> },
 ) {
     val haptics = LocalHapticFeedback.current
     Box(
@@ -77,15 +91,14 @@ fun Dock(
                     destination = destination,
                     selected = destination == selected,
                     onClick = {
-                        if (destination != selected) {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            onSelect(destination)
-                        }
+                        if (destination != selected) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onSelect(destination)
                     },
-                    onLongClick = {
+                    onLongClick = { x ->
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress(destination)
+                        onLongPress(destination, x)
                     },
+                    onHeldMove = { onHeldMove(destination, it) },
                 )
             }
         }
@@ -97,7 +110,8 @@ private fun DockItem(
     destination: Destination,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (Float) -> Unit,
+    onHeldMove: (Offset?) -> Unit,
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
@@ -133,16 +147,38 @@ private fun DockItem(
     )
 
     val label = stringResource(destination.label)
+    var place by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Held long enough: from then on the finger's moves are followed, wherever it goes.
+    val held = remember { booleanArrayOf(false) }
+    val moved by rememberUpdatedState(onHeldMove)
     Box(
         modifier = Modifier
             .width(slot)
             .fillMaxHeight()
+            .onGloballyPositioned { place = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    // A watcher only, ahead of the click below: it takes nothing from it.
+                    val finger = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id
+                    held[0] = false
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == finger } ?: break
+                        if (held[0]) moved(if (change.pressed) place?.takeIf { it.isAttached }?.localToRoot(change.position) else null)
+                        if (!change.pressed) break
+                    }
+                    held[0] = false
+                }
+            }
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick,
-                onLongClick = onLongClick,
+                onLongClickLabel = if (destination == Destination.Calendar) "Change view" else null,
+                onLongClick = {
+                    held[0] = true
+                    onLongClick(place?.takeIf { it.isAttached }?.boundsInRoot()?.center?.x ?: 0f)
+                },
             )
             .semantics {
                 contentDescription = label

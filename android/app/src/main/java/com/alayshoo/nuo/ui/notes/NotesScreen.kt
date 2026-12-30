@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
+import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
@@ -133,6 +135,8 @@ fun NotesTab(
     var opening by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     fun openNote(id: Long) { opening++; draft = null; openId = id }
     fun openDraft(kind: String) { opening++; openId = null; draft = kind }
+    // The note just put away or taken out, while that can still be undone.
+    var moved by androidx.compose.runtime.remember { mutableStateOf<Moved?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(syncProblem) { if (syncProblem == null) explaining = false }
@@ -207,6 +211,14 @@ fun NotesTab(
             )
         }
 
+        // Beside the buttons, or above them where the text is too large for both to fit.
+        val besideButtons = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.05f
+        UndoMove(moved, Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = if (besideButtons) 20.dp else 88.dp), onGone = { moved = null }) { m ->
+            moved = null
+            // As it is now: only where it was comes back, not what it said.
+            notes.firstOrNull { it.id == m.id }?.let { n -> onSave(m.back(n), n) }
+        }
+
         // Kept, and left open, when the app goes to the background: it may be locked, or its
         // process ended, before it's back.
         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -244,13 +256,18 @@ fun NotesTab(
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
-                    val edited = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
+                    val changed = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
+                    val edited = if (close) changed.withoutBlankLines() else changed
                     val isNew = edited.id == DraftId
                     var keptId: Long? = null
                     when {
                         isNew && edited.isBlank -> {}
                         isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now), null) }
                         edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now), opened.value)
+                    }
+                    if (close && edited.shelf != note.shelf && !(isNew && edited.isBlank)) {
+                        val only = !isNew && edited.copy(shelf = note.shelf, pinned = note.pinned) == note
+                        moved = Moved(keptId ?: note.id, note.shelf, edited.shelf, pinned = if (isNew) false else note.pinned, edited = note.edited.takeIf { only })
                     }
                     if (!isNew) opened.value = closed
                     if (close) { openId = null; draft = null; onPage.value = null }
@@ -302,6 +319,63 @@ const val NewNoteRequest = Long.MIN_VALUE
 /** The note being written, until it's kept under an id of its own. */
 internal const val DraftId = Long.MIN_VALUE + 1
 
+/** A note that went from one shelf to another, and what puts it back; [edited] is when it last changed, if moving it was all that did. */
+internal data class Moved(val id: Long, val from: NoteShelf, val to: NoteShelf, val pinned: Boolean, val edited: LocalDateTime?) {
+    val said: String
+        get() = when (to) {
+            NoteShelf.Archive -> "Archived"
+            NoteShelf.Trash -> "Moved to bin"
+            NoteShelf.Notes -> if (from == NoteShelf.Archive) "Unarchived" else "Put back"
+        }
+
+    /** [n] where it was before the move. */
+    fun back(n: Note) = n.copy(shelf = from, pinned = pinned, edited = edited ?: n.edited)
+}
+
+/** Says where a note went, for a few seconds, with a way back: "Archived  Undo". Beside the buttons for a new note. */
+@Composable
+internal fun UndoMove(moved: Moved?, modifier: Modifier, onGone: () -> Unit, onUndo: (Moved) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val patience = androidx.compose.ui.platform.LocalAccessibilityManager.current
+    androidx.compose.runtime.LaunchedEffect(moved) {
+        if (moved == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(patience?.calculateRecommendedTimeoutMillis(UndoMs, containsText = true, containsControls = true) ?: UndoMs)
+        onGone()
+    }
+    // Kept while it fades out, so it doesn't empty as it goes.
+    var last by androidx.compose.runtime.remember { mutableStateOf(moved) }
+    if (moved != null) last = moved
+    AnimatedVisibility(
+        moved != null, modifier,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it },
+        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.9f),
+    ) {
+        Row(
+            Modifier
+                .height(56.dp)
+                .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.18f))
+                .clip(CircleShape)
+                .background(colors.surfaceContainerHigh)
+                .padding(start = 22.dp, end = 6.dp)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
+                .testTag("note-moved"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(last?.said.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.height(44.dp).clip(CircleShape).clickable(role = Role.Button) { moved?.let(onUndo) }.padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Undo", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+            }
+        }
+    }
+}
+
+private const val UndoMs = 6_000L
+
 /** Search across titles, text and list lines. */
 @Composable
 internal fun SearchPill(query: String, onQuery: (String) -> Unit) {
@@ -342,11 +416,13 @@ internal fun SectionHead(text: String) {
 @Composable
 internal fun BinLine(onEmpty: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // The first tap turns it into the question: there's no way back from this one.
+    var armed by androidx.compose.runtime.remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Notes in the bin go for good after 7 days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
         Text(
-            "Empty bin", style = MaterialTheme.typography.labelLarge, color = colors.primary,
-            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onEmpty).padding(horizontal = 12.dp, vertical = 8.dp),
+            if (armed) "Tap again to empty" else "Empty bin", style = MaterialTheme.typography.labelLarge, color = if (armed) colors.error else colors.primary,
+            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { if (armed) onEmpty() else armed = true }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
@@ -420,14 +496,15 @@ internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, gr
 @Composable
 private fun ListLine(item: NoteItem) {
     val colors = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Tick(item.done, size = 16)
+    // The box stays by the first row of a line that runs to two.
+    Row(verticalAlignment = Alignment.Top) {
+        Tick(item.done, size = 16, modifier = Modifier.padding(top = 2.dp))
         Spacer(Modifier.width(10.dp))
         Text(
             item.text, style = MaterialTheme.typography.bodyMedium,
             color = if (item.done) colors.onSurfaceVariant else colors.onSurface,
             textDecoration = if (item.done) TextDecoration.LineThrough else null,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -507,7 +584,6 @@ private fun NewButtons(onNote: () -> Unit, onList: () -> Unit, modifier: Modifie
 
 private val DayMonth = DateTimeFormatter.ofPattern("d MMM")
 private val Weekday = DateTimeFormatter.ofPattern("EEE")
-private val Clock = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
  * The events and tasks [note] is linked to that the calendar has, soonest
@@ -533,18 +609,18 @@ internal fun dayLabel(day: java.time.LocalDate, now: LocalDateTime): String {
     }
 }
 
-/** When an event or task is, in a few words: "Tomorrow, 08:30", "Thu", or "Thu – Sat" for days on end. */
+/** When an event or task is, in a few words: "Tomorrow, 8:30", "Thu", or "Thu – Sat" for days on end. */
 internal fun whenLabel(e: CalEvent, now: LocalDateTime): String = when {
     e.allDay && e.lastDay != e.firstDay -> "${dayLabel(e.firstDay, now)} – ${dayLabel(e.lastDay, now)}"
     e.allDay -> dayLabel(e.firstDay, now)
-    else -> "${dayLabel(e.firstDay, now)}, ${e.start.format(Clock)}"
+    else -> "${dayLabel(e.firstDay, now)}, ${hm(e.start.toLocalTime())}"
 }
 
 /** "Edited 14:20", "Edited yesterday", "Edited 12 Dec". */
 internal fun editedLabel(at: LocalDateTime, now: LocalDateTime): String {
     val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate())
     return "Edited " + when (days) {
-        0L -> at.format(Clock)
+        0L -> hm(at.toLocalTime())
         1L -> "yesterday"
         else -> at.format(DayMonth)
     }

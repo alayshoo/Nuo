@@ -54,6 +54,9 @@ class AgendaPlaceTest {
 
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What changed is told to Compose here: with the clock stopped, it isn't always told by
+        // itself when many other tests ran before in the same process.
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(ms)
     }
 

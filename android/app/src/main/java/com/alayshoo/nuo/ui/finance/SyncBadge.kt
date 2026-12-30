@@ -246,10 +246,10 @@ fun SyncProblem(visible: Boolean, problem: String?, asOf: Long?, onRetry: () -> 
     }
 }
 
-/** "today at 14:05", "yesterday at 09:12", or "on 3 Dec at 18:40". */
+/** "today at 14:05", "yesterday at 9:12", or "on 3 Dec at 18:40". */
 private fun since(epochMs: Long, now: java.time.LocalDate = java.time.LocalDate.now()): String {
     val at = java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault())
-    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("H:mm"))
     return when (at.toLocalDate()) {
         now -> "today at $time"
         now.minusDays(1) -> "yesterday at $time"

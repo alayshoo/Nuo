@@ -150,6 +150,7 @@ class ChatJsonTest {
 
     @Test fun readsTheLinesOfAStreamedTurn() {
         assertEquals(ChatJson.Line.Event(TurnEvent.Round(1)), ChatJson.line("""{"type":"round","round":1}"""))
+        assertEquals(ChatJson.Line.Event(TurnEvent.Round(2, turn = 7, stoppable = true)), ChatJson.line("""{"type":"round","round":2,"turn":7,"stoppable":true}"""))
         assertEquals(ChatJson.Line.Event(TurnEvent.Text(2, "Hi ")), ChatJson.line("""{"type":"text","round":2,"text":"Hi "}"""))
         val start = ChatJson.line("""{"type":"tool_start","round":1,"call_id":"c1","tool":"run_python","arguments":{"code":"print(1)"}}""")
         assertEquals("c1", ((start as ChatJson.Line.Event).event as TurnEvent.ToolStart).callId)
@@ -212,5 +213,20 @@ class ChatJsonTest {
         val gone = ChatJson.conversation(ChatJson.parse(json.replace(Regex(""""checks": \[.*\]}""", RegexOption.DOT_MATCHES_ALL), """"checks": []}""")))
         assertEquals(4L, gone.exchanges.single().check?.id)
         assertEquals(2, ChatJson.summaries(ChatJson.parse("""[{"id": 7, "title": "Nuo", "created_at": 1, "updated_at": 2, "messages": 3, "cost_usd": 0, "unread": 2}]""")).single().unread)
+    }
+
+    /** A search's snippet, cut where it matched and without its Markdown. */
+    @Test
+    fun whatASearchFound() {
+        val found = ChatJson.found(ChatJson.parse("""[
+            {"conversation_id": 3, "title": "Trip", "hits": [
+                {"message_id": 31, "role": "assistant", "created_at": 1, "snippet": "…the **\uE000ryokan\uE001** is\n\u20ac260 a \uE000night\uE001"},
+                {"message_id": 30, "role": "user", "created_at": 1, "snippet": "x"}]},
+            {"conversation_id": 4, "title": "By date", "hits": []}]"""))
+        val f = found.single()
+        assertEquals(listOf(3L, 31L), listOf(f.conversationId, f.messageId))
+        assertEquals(false, f.mine)
+        assertEquals("…the ryokan is €260 a night", f.snippet.joinToString("") { it.text })
+        assertEquals(listOf("ryokan", "night"), f.snippet.filter { it.match }.map { it.text })
     }
 }

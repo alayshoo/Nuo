@@ -435,6 +435,15 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
         request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
     }
 
+    /** The person pressed stop: turn [turn] of conversation [id] ends there, keeping what it did and wrote. */
+    suspend fun stopTurn(id: Long, turn: Long) {
+        request("POST", "/v1/conversations/$id/stop?turn=$turn")
+    }
+
+    /** The conversations whose messages match [query], best first. */
+    suspend fun search(query: String): List<ChatFound> =
+        ChatJson.found(request("GET", "/v1/conversations/search?q=" + java.net.URLEncoder.encode(query, "UTF-8")))
+
     /** The main chat, made the first time it's asked for; null from a server from before it, which has no such route. */
     suspend fun mainConversation(): Conversation? = mainConversationJson()?.let(ChatJson::conversation)
 

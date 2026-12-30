@@ -86,6 +86,7 @@ import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import kotlin.random.Random
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -187,7 +188,8 @@ fun ChatScreen(
     // just sent to the top, and to keep the end in view when the keyboard or the typing box would cover it.
     // Never as an answer streams in or lands: the reader stays where they are.
     LaunchedEffect(chats.opened) {
-        if (groups.isEmpty() || pendingHere != null) return@LaunchedEffect
+        // Opened at a message a search found: that is where it goes (below).
+        if (groups.isEmpty() || pendingHere != null || chats.goTo != null) return@LaunchedEffect
         asked = null
         // To the very end, not the top of the last turn: a long answer (a table, say) would end up under the typing box.
         list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
@@ -195,6 +197,34 @@ fun ChatScreen(
         delay(300)
         // The server's messages may have come in since, so the end is where it is now.
         if (asked == null) list.scrollToItem(end, scrollOffset = Int.MAX_VALUE)
+    }
+    // To the message a search found, once the messages it is among are here.
+    LaunchedEffect(chats.goTo, chats.opening, chats.sync, exchanges) {
+        val target = chats.goTo ?: return@LaunchedEffect
+        if (chats.opening || groups.isEmpty()) return@LaunchedEffect
+        val turn = exchanges.firstOrNull { target in it.messageIds }?.turnId
+        if (turn == null) {
+            // Not among the ones kept on the phone: the server's are on their way, or it's gone.
+            if (chats.sync == LedgerSync.Syncing) return@LaunchedEffect
+            chats.wentTo()
+            list.scrollToItem(groups.lastIndex + head, scrollOffset = Int.MAX_VALUE)
+            return@LaunchedEffect
+        }
+        val key = "u" + (landed[turn]?.let { "p$it" } ?: "t$turn")
+        val at = groups.indexOfFirst { g -> g.any { it.key == key } }
+        asked = null
+        if (at >= 0) {
+            list.scrollToItem(at + head)
+            // Again once what is above it has its height; a finger already moving the list has the last word.
+            delay(300)
+            try {
+                list.scrollToItem(at + head)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Only the scroll was called off, or this whole wait was: then it isn't done.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
+        }
+        chats.wentTo()
     }
     // Going back to a chat Nuo is still answering in, the message is there before the rest: wait for it all.
     // Keyed by the row, which outlives the wait: a quick answer, or a failure, doesn't stop it halfway.
@@ -272,10 +302,12 @@ fun ChatScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    // Read as the microphone is tapped: a button may hold on to the first `mic` it was given.
+    val canDictate by androidx.compose.runtime.rememberUpdatedState(dictation)
     fun listen() {
         // Always at once: a message that can't go yet waits in the queue, once it is said.
         attachProblem = when {
-            dictation == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
+            canDictate == false -> "Dictation isn't set up yet. Pick a dictation model in Settings."
             voice.start() -> null
             else -> "Couldn't use the microphone. Another app may have it."
         }
@@ -286,7 +318,7 @@ fun ChatScreen(
         if (granted) listen() else attachProblem = "Nuo needs the microphone to take dictation. You can allow it in the phone's settings."
     }
     fun mic() {
-        if (dictation == false) return listen()
+        if (canDictate == false) return listen()
         val allowed = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (allowed) listen() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -313,8 +345,8 @@ fun ChatScreen(
             chats.openError != null -> Notice(NuoMood.Idle, "Couldn't open this conversation", chats.openError, ballSeed, "Try again") {
                 chats.retryOpen()
             }
-            turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true)
-            turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) })
+            turns.isEmpty() && chats.onMain -> Welcome(ballSeed, onAsk = { chats.send(it) }, main = true, below = with(density) { composerHeight.toDp() })
+            turns.isEmpty() -> Welcome(ballSeed, onAsk = { chats.send(it) }, below = with(density) { composerHeight.toDp() })
             else -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 val above = TopBarBottom + 4.dp
                 val below = with(density) { composerHeight.toDp() } + ComposerMargin * 2 + 8.dp
@@ -487,6 +519,8 @@ fun ChatScreen(
                     onMic = ::mic,
                     onCancelVoice = { voice.cancel() },
                     returned = chats.returned,
+                    onStop = if (chats.canStop) chats::stop else null,
+                    stopping = chats.stoppingHere,
                     onSendVoice = {
                         val audio = voice.stop()
                         attachProblem = if (audio == null || !chats.sendVoice(audio)) "Nothing was recorded." else null
@@ -514,10 +548,13 @@ fun ChatScreen(
  * asked. The main chat, before its first message, says what it is for.
  */
 @Composable
-private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = false) {
+private fun Welcome(ballSeed: Long?, onAsk: (String) -> Unit, main: Boolean = false, below: androidx.compose.ui.unit.Dp = 0.dp) = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
     val colors = MaterialTheme.colorScheme
+    // With the keyboard up, or on a small phone, it starts higher and scrolls, clear of the typing box ([below]).
+    val above = (maxHeight * 0.22f).coerceIn(TopBarBottom, 180.dp)
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 28.dp).padding(top = 180.dp),
+        Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .padding(start = 28.dp, end = 28.dp, top = above, bottom = below + ComposerMargin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         NuoBall(NuoMood.Idle, size = 56.dp, seed = ballSeed ?: remember { Random.nextLong() })

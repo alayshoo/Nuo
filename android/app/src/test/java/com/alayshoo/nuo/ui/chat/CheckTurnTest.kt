@@ -39,9 +39,9 @@ class CheckTurnTest {
     @Test
     fun checkTimesReadAsAPersonWouldSayThem() {
         val today = LocalDate.of(2026, 12, 23)
-        assertEquals("Today, 09:00", checkTime(today.atTime(9, 0), today))
-        assertEquals("Tomorrow, 08:30", checkTime(today.plusDays(1).atTime(8, 30), today))
-        assertEquals("Mon 28 Dec, 08:30", checkTime(LocalDate.of(2026, 12, 28).atTime(8, 30), today))
+        assertEquals("Today, 9:00", checkTime(today.atTime(9, 0), today))
+        assertEquals("Tomorrow, 8:30", checkTime(today.plusDays(1).atTime(8, 30), today))
+        assertEquals("Mon 28 Dec, 8:30", checkTime(LocalDate.of(2026, 12, 28).atTime(8, 30), today))
         assertEquals("every week", repeatLabel("weekly"))
     }
 }
