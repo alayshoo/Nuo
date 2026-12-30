@@ -211,8 +211,8 @@ impl Tool for UpdateTask {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListArgs {
-    #[serde(default)]
-    include_closed: bool,
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    include_closed: Option<bool>,
 }
 
 impl Tool for ListTasks {
@@ -241,7 +241,7 @@ impl Tool for ListTasks {
         Box::pin(async move {
             let ListArgs { include_closed } = parse_args(args)?;
             let all = with_chat(ctx.vaults.clone(), move |c| {
-                Ok(tasks::list(c, include_closed, true)?)
+                Ok(tasks::list(c, include_closed.unwrap_or_default(), true)?)
             })
             .await?;
             Ok(json!({"tasks": all.iter().map(|t| shown(t, ctx)).collect::<Vec<_>>()}))
@@ -522,5 +522,23 @@ impl Tool for GetThreadFiles {
 
     fn main_only(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_closed_is_understood_however_it_is_written() {
+        for (args, want) in [
+            (json!({}), None),
+            (json!({"include_closed": null}), None),
+            (json!({"include_closed": true}), Some(true)),
+            (json!({"include_closed": "true"}), Some(true)),
+        ] {
+            let a: ListArgs = parse_args(args.clone()).unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert_eq!(a.include_closed, want, "{args}");
+        }
     }
 }
