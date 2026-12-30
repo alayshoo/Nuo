@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.ui.chat.ActionPill
@@ -100,7 +100,7 @@ internal fun UpdateCard(updates: DeskUpdates, modifier: Modifier = Modifier) {
     ) {
         val r = last ?: return@AnimatedVisibility
         val shape = RoundedCornerShape(24.dp)
-        Column(Modifier.padding(24.dp).width(320.dp).shadow(16.dp, shape).clip(shape).background(colors.surface).padding(20.dp).testTag("update")) {
+        Column(Modifier.padding(24.dp).width(320.dp).clip(shape).background(colors.surface).border(1.dp, colors.onSurface.copy(alpha = 0.14f), shape).padding(20.dp).testTag("update")) {
             Text("An update is ready", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Spacer(Modifier.height(4.dp))
             Text("Nuo ${r.version}, build ${r.build}. Nuo closes, installs it and opens again.", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
