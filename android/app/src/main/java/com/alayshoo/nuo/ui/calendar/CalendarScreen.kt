@@ -135,10 +135,10 @@ internal fun CalEvent.ink(): Color = if (task) MaterialTheme.colorScheme.onSurfa
 
 /**
  * A task's tick: a ring while it's to do; done, the ring fills and a check
- * pops in on a bouncy spring. With [onClick] it ticks (or unticks) right there.
+ * pops in on a bouncy spring, in [check]. With [onClick] it ticks (or unticks) right there.
  */
 @Composable
-internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, check: Color = Color.White, onClick: (() -> Unit)? = null) {
     val fill by animateFloatAsState(if (done) 1f else 0f, spring(dampingRatio = 0.5f, stiffness = 600f), label = "tick")
     Box(
         modifier
@@ -156,7 +156,7 @@ internal fun TaskMark(done: Boolean, color: Color, size: androidx.compose.ui.uni
             Modifier.fillMaxSize().graphicsLayer { scaleX = fill; scaleY = fill }.clip(CircleShape).background(color),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(painterResource(R.drawable.ic_check), null, tint = Color.White, modifier = Modifier.fillMaxSize().padding(size / 6))
+            Icon(painterResource(R.drawable.ic_check), null, tint = check, modifier = Modifier.fillMaxSize().padding(size / 6))
         }
     }
 }

@@ -273,7 +273,7 @@ private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit)
 /** A task: the outlined capsule it is in the other views, one line tall, with its tick at the front. */
 @Composable
 private fun AgendaTask(e: CalEvent, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val quiet = e.ink().copy(alpha = 0.7f)
     val text = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp)
     Row(
         Modifier.fillMaxWidth().heightIn(min = TaskHeight).eventCard(e, 0.dp).clickable { onOpen(e) }.padding(end = 14.dp),
@@ -286,7 +286,7 @@ private fun AgendaTask(e: CalEvent, onOpen: (CalEvent) -> Unit, onToggle: (CalEv
                 .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Checkbox) { onToggle(e) }
                 .semantics { contentDescription = if (e.done) "Done" else "Mark as done" },
             contentAlignment = Alignment.Center,
-        ) { TaskMark(e.done, e.tint.color, TickSize) }
+        ) { TaskMark(e.done, e.tint.color, TickSize, check = e.tint.ink) }
         // The title takes what it needs; the place has what's left.
         Row(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(
