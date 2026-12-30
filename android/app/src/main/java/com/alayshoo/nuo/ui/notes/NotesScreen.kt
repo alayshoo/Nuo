@@ -257,8 +257,7 @@ fun NotesTab(
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
                     val changed = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
-                    // Lines started and never written don't stay on the wall as empty boxes.
-                    val edited = if (close && changed.items.any { it.text.isBlank() }) changed.copy(items = changed.items.filter { it.text.isNotBlank() }.ifEmpty { changed.items.take(1) }) else changed
+                    val edited = if (close) changed.withoutBlankLines() else changed
                     val isNew = edited.id == DraftId
                     var keptId: Long? = null
                     when {

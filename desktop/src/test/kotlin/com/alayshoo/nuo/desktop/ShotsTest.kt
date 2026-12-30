@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -127,6 +128,49 @@ class ShotsTest {
         // When it last changed is the store's to say.
         assertEquals(was, s.notes.notes.first { it.id == 1L }.copy(edited = was.edited))
         onNodeWithTag("note-moved").assertDoesNotExist()
+    }
+
+    /** Opened from the bin and written in, then undone: it's back with those words, and its page, which thought it binned, closed. */
+    @Test fun undoneWhileOpenFromTheBin() = page { s ->
+        fun note() = s.notes.notes.first { it.id == 1L }
+        onNodeWithTag("side-Notes").performClick()
+        onNodeWithTag("note-1").performClick()
+        onNodeWithContentDescription("Move to bin").performClick()
+        waitUntil { note().shelf == NoteShelf.Trash }
+        mainClock.autoAdvance = false
+        onNodeWithText("Bin").performClick(); mainClock.advanceTimeBy(500)
+        onNodeWithTag("note-1").performClick(); mainClock.advanceTimeBy(500)
+        onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).performTextInput("More ")
+        mainClock.advanceTimeBy(100)
+        onNodeWithText("Undo").performClick()
+        mainClock.autoAdvance = true
+        waitForIdle()
+        assertEquals(NoteShelf.Notes, note().shelf)
+        assertEquals(true, "More " in note().title)
+        onNodeWithTag("note-editor").assertDoesNotExist()
+    }
+
+    /** Enter starts the next line; one left blank goes as the page closes, however it does. */
+    @Test fun aBlankLastLineIsntKept() = page { s ->
+        fun list(title: String) = s.notes.notes.single { it.title == title }.items.map { it.text }
+        fun write(title: String) {
+            onNodeWithText("New list").performClick()
+            onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).performTextInput(title)
+            val lines = onAllNodes(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-editor")), useUnmergedTree = true)
+            lines[1].performTextInput("Milk")
+            lines[1].performImeAction()
+            waitForIdle()
+            lines[2].assertExists()
+        }
+        onNodeWithTag("side-Notes").performClick()
+        write("By Back")
+        onNodeWithContentDescription("Back").performClick()
+        waitForIdle()
+        assertEquals(listOf("Milk"), list("By Back"))
+        write("By another")
+        onNodeWithTag("note-1").performClick()
+        waitForIdle()
+        assertEquals(listOf("Milk"), list("By another"))
     }
 
     /** An event in a wide month opens; the space around it opens the day. */
