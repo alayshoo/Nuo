@@ -198,7 +198,8 @@ private const val WordBefore = """(?<![\p{L}\p{N}_])"""
 private const val WordAfter = """(?![\p{L}\p{N}_])"""
 
 // Asterisks sit against what they mark: with spaces inside them they are a sum's, as in 3 * 4 * 5.
-private val Inline = Regex("""\*\*(?!\s)(.+?)(?<!\s)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(?![\s*])(.+?)(?<!\s)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
+// Models do leave one before a closing **, as in "**Rent: **900".
+private val Inline = Regex("""\*\*(?!\s)(.+?)\*\*|${WordBefore}__(.+?)__$WordAfter|\*(?![\s*])(.+?)(?<!\s)\*|${WordBefore}_(.+?)_$WordAfter|`([^`]+)`|\[([^\]]+)]\(([^)]+)\)""")
 
 /** Inline Markdown to styled text. [code] styles `code` spans. */
 fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {

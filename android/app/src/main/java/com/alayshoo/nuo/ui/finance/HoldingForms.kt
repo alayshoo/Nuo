@@ -905,8 +905,8 @@ internal fun typedOf(value: String, units: Boolean = false) = number(value, mone
 internal fun unitsText(u: BigDecimal) = plain(u) + if (u.compareTo(BigDecimal.ONE) == 0) " unit" else " units"
 
 /** The typed value moved to the other way of counting: an amount to units at today's price, or back. */
-private fun switched(value: String, toUnits: Boolean, pricing: Pricing): String {
-    val typed = typedOf(value, units = !toUnits) ?: return ""
+private fun switched(typed: BigDecimal?, toUnits: Boolean, pricing: Pricing): String {
+    if (typed == null) return ""
     return if (toUnits) plain(pricing.units(typed)) else plain(pricing.worth(typed))
 }
 
@@ -975,8 +975,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         if (pricing.price != null) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("An amount", !inUnits) { if (inUnits) { value = switched(value, false, pricing); unitsChosen = false } }
-                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(value, true, pricing); unitsChosen = true } }
+                Chip("An amount", !inUnits) { if (inUnits) { value = switched(typed(), false, pricing); unitsChosen = false } }
+                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(typed(), true, pricing); unitsChosen = true } }
             }
         }
         Label(
@@ -1382,7 +1382,7 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
                                 if (units) "Count as an amount" else "Count in units",
                                 style = MaterialTheme.typography.labelLarge, color = colors.primary,
                                 modifier = Modifier.clip(CircleShape).clickable {
-                                    set(p.id, switched(values[p.id].orEmpty(), !units, pricing))
+                                    set(p.id, switched(typedOf(values[p.id].orEmpty(), units), !units, pricing))
                                     unitsCode = (if (units) inUnits - p.id else inUnits + p.id).joinToString(",")
                                 }.padding(horizontal = 10.dp, vertical = 6.dp),
                             )

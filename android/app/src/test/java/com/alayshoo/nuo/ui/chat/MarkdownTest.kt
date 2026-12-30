@@ -26,4 +26,11 @@ class MarkdownTest {
         assertEquals(listOf("so"), italics("That is *so*: 3 * 4."))
         assertEquals("Very much", inline("**Very** *much*").text)
     }
+
+    @Test
+    fun boldWithASpaceBeforeItsEndIsStillBold() {
+        assertEquals("Rent: 900 this month", inline("**Rent: **900 this month").text)
+        assertEquals("Total:  see below now", inline("**Total: ** see **below** now").text)
+        assertEquals(emptyList<String>(), italics("**Rent: **900 this month"))
+    }
 }

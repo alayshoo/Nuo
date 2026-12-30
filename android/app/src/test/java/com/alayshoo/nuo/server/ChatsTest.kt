@@ -1152,4 +1152,30 @@ class ChatsTest {
             scope.coroutineContext[Job]!!.cancel()
         }
     }
+
+    /** An empty chat has no old message to mistake for this one, however far apart the clocks are. */
+    @Test
+    fun theFirstMessageOfAnEmptyChatIsFoundWithAPhoneWellAhead() = runBlocking {
+        val fake = Fake()
+        val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+        val chats = Chats(fake, scope)
+        try {
+            chats.openMain(); settle()
+            val main = fake.mainId!!
+            fake.onChat = {
+                val c = fake.convos.getValue(main)
+                fake.convos[main] = c.copy(exchanges = c.exchanges.map { it.copy(startedAt = System.currentTimeMillis() - 15 * 60_000L) })
+                throw Unreachable(java.net.SocketException("Connection reset"))
+            }
+            assertTrue(chats.send("Hello")); settle()
+            assertTrue(chats.pendingHere!!.lost)
+            chats.retry(); settle()
+            assertNull(chats.pendingHere)
+            assertEquals(listOf("Hello"), chats.exchanges.map { it.message })
+            assertEquals(1, fake.chats)
+        } finally {
+            chats.reset()
+            scope.coroutineContext[Job]!!.cancel()
+        }
+    }
 }

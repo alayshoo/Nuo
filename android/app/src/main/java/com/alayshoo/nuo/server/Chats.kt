@@ -110,7 +110,7 @@ data class Pending(
      * send the message again meanwhile, which would be a second, paid answer.
      */
     val lost: Boolean = false,
-    /** The newest turn of that conversation when it was sent: an answer is a turn after it. */
+    /** The newest turn of that conversation when it was sent, 0 with none there, -1 if that isn't known: an answer is a turn after it. */
     val after: Long = -1,
     /** For a new conversation: the ones known to exist when it was sent. */
     val known: Set<Long> = emptySet(),
@@ -428,7 +428,7 @@ class Chats(
     private fun enqueue(message: String, files: List<Attachment> = emptyList(), audio: ByteArray? = null) {
         queue = queue + Queued(
             ++nextPending, openId, toMain = openId == null && blankMain, message, files,
-            dictated = audio != null, audio = audio, after = exchanges.lastOrNull()?.turnId ?: -1,
+            dictated = audio != null, audio = audio, after = newestHere() ?: -1,
         )
         pump()
     }
@@ -507,7 +507,7 @@ class Chats(
         }
         val together = if (q.problem != null) listOf(q) else together(q)
         queue = queue - together.toSet()
-        val after = maxOf(together.maxOf { it.after }, if (to == openId) exchanges.lastOrNull()?.turnId ?: -1 else -1)
+        val after = maxOf(together.maxOf { it.after }, if (to == openId) newestHere() ?: -1 else -1)
         if (q.problem != null) {
             didntGo(Pending(q.id, to, "", after = after, known = knownIds(to), dictated = true, audio = q.audio, error = q.problem, needsSetup = q.needsSetup))
         } else {
@@ -866,7 +866,7 @@ class Chats(
             enqueue(message, files)
             return true
         }
-        sendTo(openId, message, files, after = exchanges.lastOrNull()?.turnId ?: -1)
+        sendTo(openId, message, files, after = newestHere() ?: -1)
         return true
     }
 
@@ -886,7 +886,7 @@ class Chats(
             enqueue(message)
             return true
         }
-        sendTo(openId, message, emptyList(), after = exchanges.lastOrNull()?.turnId ?: -1)
+        sendTo(openId, message, emptyList(), after = newestHere() ?: -1)
         return true
     }
 
@@ -902,7 +902,7 @@ class Chats(
             return true
         }
         transcribeThen(
-            Pending(++nextPending, openId, "", after = exchanges.lastOrNull()?.turnId ?: -1, known = knownIds(openId), dictated = true, audio = audio),
+            Pending(++nextPending, openId, "", after = newestHere() ?: -1, known = knownIds(openId), dictated = true, audio = audio),
         )
         return true
     }
@@ -980,7 +980,7 @@ class Chats(
             return
         }
         pending = null
-        val after = if (p.conversationId == openId) exchanges.lastOrNull()?.turnId ?: p.after else p.after
+        val after = if (p.conversationId == openId) newestHere() ?: p.after else p.after
         // A recording that wasn't written out is tried again as it is: nothing to say twice.
         if (p.audio != null) return transcribeThen(p.copy(error = null, needsSetup = false, after = after))
         sendTo(p.conversationId, p.message, p.attachments, after = after, dictated = p.dictated)
@@ -1500,6 +1500,10 @@ class Chats(
             }
         }
     }
+
+    /** The newest turn of the conversation on screen, 0 if it has none; null for a new one, or while the server's hasn't come. */
+    private fun newestHere(): Long? =
+        exchanges.lastOrNull()?.turnId ?: 0L.takeIf { openId != null && !opening && openError == null && !unsynced }
 
     /**
      * The turn in [c] that answers [p]: newer than what was there when it was
