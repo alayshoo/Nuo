@@ -106,7 +106,7 @@ data class ComputerCode(val code: String, val until: Long) {
  * The whole of the Nuo server's HTTP API, for the phone: what every device
  * may call (see [DeviceApi]) and the rest.
  */
-class ServerApi(address: String, token: String? = null) : DeviceApi(address, token) {
+class ServerApi(address: String, token: String? = null, serverKey: ServerKey = MemoryServerKey()) : DeviceApi(address, token, serverKey) {
     /** The Argon2id parameters, or null if the server has never been set up. */
     suspend fun kdf(): KdfParams? = try {
         KdfParams.fromJson(request("GET", "/v1/kdf", auth = false).jsonObject)
@@ -116,12 +116,12 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
 
     /** Sets the server up with this key, and pairs this phone: returns the device token. */
     suspend fun setup(params: KdfParams, masterKey: ByteArray): String =
-        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", DeviceApi.b64(masterKey)) }, auth = false)
+        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", DeviceApi.b64(masterKey)) }, auth = false, secret = true)
             .jsonObject.str("device_token")
 
     /** Pairs this phone by proving it knows the passphrase; the phone paired before is signed out. */
     suspend fun pair(masterKey: ByteArray): String =
-        request("POST", "/v1/pair", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) }, auth = false).jsonObject.str("device_token")
+        request("POST", "/v1/pair", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) }, auth = false, secret = true).jsonObject.str("device_token")
 
     suspend fun unlock(masterKey: ByteArray) {
         request("POST", "/v1/unlock", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) })
@@ -473,7 +473,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
             .build()
         try {
             // Not resent behind the app's back: each try is paid for.
-            DeviceApi.slowClient.newCall(req).execute().use { res ->
+            send(req, DeviceApi.slowClient).use { res ->
                 val text = res.body.string()
                 val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                 if (!res.isSuccessful) throw ServerError(res.code, o?.strOrNull("error") ?: "http_${res.code}", o?.strOrNull("detail"))
@@ -499,7 +499,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
             .build()
         val outcome = withContext(Dispatchers.IO) {
             try {
-                streamClient.newCall(req).execute().use { res ->
+                send(req, streamClient).use { res ->
                     if (!res.isSuccessful) {
                         val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
                         val code = err?.strOrNull("error")
@@ -597,7 +597,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
             .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
         try {
-            DeviceApi.client.newCall(req).execute().use { res ->
+            send(req).use { res ->
                 if (!res.isSuccessful) {
                     val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
                     throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))

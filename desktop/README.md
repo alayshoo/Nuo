@@ -20,14 +20,18 @@ no administrator, and a newer one installs over it. It isn't signed, so Windows
 asks before running it.
 
 Then, on the phone: settings, Computers, and ask for a code. The computer has
-to reach the server, so it needs to be on the same tailnet.
+to reach the server, so it needs to be on the same tailnet. Calls to it use post-quantum
+TLS (doc 02), with nothing to set up.
 
 ## What's kept on the computer
 
 - `%LOCALAPPDATA%\NuoDesktop` has a copy of the calendar and notes, and the
   changes not sent yet, sealed under a random key made on this computer.
   The passphrase and the server's master key never come to it.
-- Windows Hello guards that key, or the Windows sign-in if you choose so.
+- Windows Hello guards that key, or the Windows sign-in if you choose so. Hello
+  only has RSA, which a quantum computer would break, so what it wraps is wrapped
+  again by the Windows sign-in (AES). If an administrator resets your Windows
+  password (changing it yourself is fine), pair again.
 - It locks with Windows, when the computer sleeps, after a while without the
   mouse or a key (settings), and with Ctrl+L. A note being written is kept,
   unless it's too long or the disk is full; an event form not saved yet isn't.

@@ -16,6 +16,10 @@ pub struct Config {
     /// only reachable through the tailnet.
     #[serde(default = "default_bind")]
     pub bind: SocketAddr,
+    /// Also answer plain HTTP on that port, for apps from before the server
+    /// had post-quantum encryption (see `secure`).
+    #[serde(default = "yes")]
+    pub plain_http: bool,
     /// Where vault files and the paired device's token hash live.
     pub data_dir: PathBuf,
     #[serde(default)]
@@ -82,6 +86,10 @@ impl Default for OpenRouterConfig {
             max_retries: 5,
         }
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_bind() -> SocketAddr {

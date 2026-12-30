@@ -81,7 +81,12 @@ The agent's `run_python` tool runs model-written code, so it is treated as untru
 
 ## In-flight encryption
 
-- **Private tunnel** (WireGuard or Tailscale): server has no public API port; phone must be on the tunnel.
+- **Private tunnel** (WireGuard or Tailscale): server has no public API port; phone must be on the tunnel. Its key agreement is Curve25519, which a large quantum computer would break, so traffic recorded today could be read then. Hence the next layer.
+- **Post-quantum TLS inside it** (`server/src/secure.rs`, the apps' `SecureLink`): TLS 1.3, keys agreed with X25519MLKEM768 and nothing else, AES-256-GCM or ChaCha20-Poly1305. Both X25519 and ML-KEM-768 have to be broken to read it.
+  - **Who the server is:** an ML-DSA-65 key it makes on first start (`tls_key.der`, readable by the server's user only; it can't be under the passphrase, as it's needed while the vaults are locked). There's no certificate authority and nothing to renew. A device keeps the key's SHA-256 the first time it meets the server and refuses any other from then on, before sending anything. Someone who stole the key could pose as the server from inside the tailnet, but not read recorded traffic.
+  - **The first meeting is taken on trust,** inside the tailnet, as every call was before this. The key is shown in the settings of the phone and of the computer, and logged by the server as it starts (`key=`), to compare.
+  - **Devices from before** go on in plain HTTP on the same port until updated; the server warns in its log. An updated device switches by the next time it is opened and never goes back. `plain_http = false` refuses plain HTTP, but for `/healthz`. The passphrase's key (setup, pairing) and a computer's code are never sent in plain HTTP by an updated app.
+  - An `https://` address (someone's own proxy) uses that proxy's certificate and whatever it agrees on; this layer doesn't apply.
 
 Either way, add an application-layer layer of device authentication so a leaked URL is useless.
 
@@ -92,6 +97,20 @@ Either way, add an application-layer layer of device authentication so a leaked 
   - **Removing** one on the phone ends its access at once; the computer deletes what it kept the next time it reaches the server, which remembers the last 50 removed (by token hash, not name) to tell them. A server that merely doesn't know a computer, as after a restore, has it delete nothing. Pairing a new phone leaves the computers paired, so after losing a phone, check that list too.
   - The server keeps each computer's name, when it was added and its token's SHA-256 in `computers.json`, beside the phone's token hash. The names aren't encrypted: tokens are checked while the vaults are locked.
   - A computer can add a calendar from a link, which the server fetches: so its token can have the server ask any address it can reach, its own network's too. What comes back is only ever read as a calendar.
+
+## Quantum computers
+
+What one would break is public-key cryptography: RSA and elliptic curves. Symmetric ciphers and hashes with 256-bit keys keep about 128 bits, which is enough.
+
+| What | With | Safe? |
+|---|---|---|
+| Vaults, copies on the devices, Keystore keys, passphrase | AES-256, HMAC, HKDF, Argon2id | Yes. A weak passphrase is still weak |
+| Devices to server | TLS 1.3 with X25519MLKEM768 and ML-DSA-65 | Yes |
+| A computer's key under Windows Hello | Hello's RSA-2048, wrapped again by the Windows sign-in (DPAPI) | Yes at rest, as far as the Windows password is strong. Hello offers nothing but RSA; a key from before is wrapped again at the next unlock |
+| Server to OpenRouter, Firebase, calendar links and web pages | TLS, X25519MLKEM768 offered first | Where the other side has it. Not forced, as those that don't would stop working |
+| Phone to OpenRouter (the public list of models) and Google (push) | Android's own TLS | Up to Android. No Nuo data in it: pushes carry no content |
+| Signing in to Firebase, and signing the APK | RSA | No, and it's not ours to choose. Forging them takes a quantum computer at the time; recording them now gains nothing |
+| Server certificates of outside services | RSA, elliptic curves | No, for the same reasons. The web has none that are post-quantum yet |
 
 ## Notifications
 

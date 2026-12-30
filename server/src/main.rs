@@ -23,6 +23,7 @@ use nuo_server::{
     gateway::{Gateway, RetryPolicy},
     hardening,
     python::Sandbox,
+    secure,
     settings::Settings,
     vault::{Domain, Secret, VaultError, Vaults},
 };
@@ -152,6 +153,7 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 }
 
 async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
+    let identity = secure::Identity::load(&config.data_dir)?;
     nuo_server::calendar::holidays::use_file(config.holidays.table.clone());
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
@@ -179,13 +181,14 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
-    tracing::info!(addr = %config.bind, "listening");
-    // Callers' addresses: pairing waits are kept per address.
-    axum::serve(
+    tracing::info!(addr = %config.bind, key = identity.fingerprint(), plain_http = config.plain_http, "listening");
+    secure::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app,
+        &identity,
+        config.plain_http,
+        shutdown_signal(),
     )
-    .with_graceful_shutdown(shutdown_signal())
     .await?;
 
     vaults.lock_all();

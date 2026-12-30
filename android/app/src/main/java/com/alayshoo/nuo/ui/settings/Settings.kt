@@ -417,6 +417,7 @@ private fun ServerPage(session: Session) {
         item {
             Card {
                 Line("Address", session.address.removePrefix("http://").removePrefix("https://"), leading = { IconBadge(R.drawable.ic_server) })
+                Line("Encryption", com.alayshoo.nuo.server.encryption(session.address, session.serverKey), leading = { IconBadge(R.drawable.ic_lock) }, subtitleLines = 2)
                 Line(
                     "Lock now", "Locks every vault on the server. Your fingerprint opens them again.",
                     leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() }, subtitleLines = 3,

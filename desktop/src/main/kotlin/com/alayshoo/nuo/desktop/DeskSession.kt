@@ -9,6 +9,7 @@ import com.alayshoo.nuo.server.CalendarCopy
 import com.alayshoo.nuo.server.CalendarFiles
 import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.DeviceApi
+import com.alayshoo.nuo.server.MemoryServerKey
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
 import com.alayshoo.nuo.server.NotesFiles
@@ -21,6 +22,7 @@ import com.alayshoo.nuo.server.Seal
 import com.alayshoo.nuo.server.SealedFile
 import com.alayshoo.nuo.server.ServerCalendarBackend
 import com.alayshoo.nuo.server.ServerError
+import com.alayshoo.nuo.server.ServerKey
 import com.alayshoo.nuo.server.ServerNotesBackend
 import com.alayshoo.nuo.server.SignedOut
 import com.alayshoo.nuo.server.describeProblem
@@ -47,10 +49,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** The server's API with the one call only a computer makes. */
-class ComputerApi(address: String, token: String? = null) : DeviceApi(address, token) {
+class ComputerApi(address: String, token: String?, serverKey: ServerKey) : DeviceApi(address, token, serverKey) {
     /** Trades a one-time code from the phone for this computer's token. */
     suspend fun pair(code: String, name: String): String =
-        request("POST", "/v1/computers/pair", buildJsonObject { put("code", code); put("name", name) }, auth = false)
+        request("POST", "/v1/computers/pair", buildJsonObject { put("code", code); put("name", name) }, auth = false, secret = true)
             .jsonObject.getValue("device_token").jsonPrimitive.content
 }
 
@@ -100,6 +102,9 @@ class DeskSession(
         private set
     var name by mutableStateOf("")
         private set
+    /** The server's key once this computer has met it over post-quantum encryption (see [com.alayshoo.nuo.server.SecureLink]); null before. */
+    var serverKey: String? by mutableStateOf(null)
+        private set
     val protection: String get() = guard?.label.orEmpty()
 
     private var guard: KeyGuard? = null
@@ -112,6 +117,16 @@ class DeskSession(
     private var generation = 0
     /** The files are read and written one at a time, in order. */
     private val disk = Dispatchers.IO.limitedParallelism(1)
+
+    /** Kept with the pairing. Learned during a call, off the main thread, by a computer paired before the server had one. */
+    private val keptServerKey = object : ServerKey {
+        override var fingerprint: String?
+            get() = serverKey
+            set(value) {
+                serverKey = value
+                scope.launch { if (guard != null && demo == null) runCatching { save() } }
+            }
+    }
 
     private val about = File(dir, "computer.json")
     private val tokenFile = file("token")
@@ -160,7 +175,7 @@ class DeskSession(
         dir.mkdirs()
         // Held by something else for now, it isn't taken for a computer never paired: Unlock tries again.
         try { readAbout() } catch (e: IOException) { phase = DeskPhase.Locked; error = e.message }
-        if (demo != null) { name = "Laptop"; address = "http://nuo-home:8740"; guard = guards.first(); phase = DeskPhase.Ready }
+        if (demo != null) { name = "Laptop"; address = "http://nuo-home:8740"; serverKey = "3f9a41c07be2d585"; guard = guards.first(); phase = DeskPhase.Ready }
     }
 
     private fun readAbout() {
@@ -168,6 +183,7 @@ class DeskSession(
         fun text(k: String) = (o?.get(k) as? JsonPrimitive)?.content
         settings = DeskSettings(text("lock_after")?.toIntOrNull() ?: 15, text("hide_from_capture") != "false")
         address = text("address").orEmpty()
+        serverKey = text("server_key")
         val by = guards.firstOrNull { it.id == text("guard") }
         val kept = text("key")?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
         if (by != null && kept != null) {
@@ -178,11 +194,14 @@ class DeskSession(
 
     /** Pairs with a one-time code from the phone, then makes this computer's key and has it guarded. */
     fun pair(address: String, code: String, name: String) = run {
-        val api = ComputerApi(address)
+        // Not paired with it yet: its key is taken as it comes.
+        val met = MemoryServerKey()
+        val api = ComputerApi(address, null, met)
         // Whatever an earlier pairing left goes, before the code is used up: its key is gone already.
         withContext(disk) { clearFiles() }
         val token = api.pair(code, name)
-        this.api = ComputerApi(api.base, token)
+        serverKey = met.fingerprint
+        this.api = ComputerApi(api.base, token, keptServerKey)
         this.address = api.base
         this.name = name
         key = ByteArray(32).also(SecureRandom()::nextBytes)
@@ -221,7 +240,9 @@ class DeskSession(
             throw KeyGuard.GuardFailed("What this computer kept can't be read. Pair it again from your phone.")
         }
         key = opened
-        api = ComputerApi(address, token.decodeToString())
+        api = ComputerApi(address, token.decodeToString(), keptServerKey)
+        // Paired before Hello's part was made safe from quantum computers: it is now, without another prompt.
+        runCatching { withContext(Dispatchers.IO) { by.renewed(wrapped!!) } }.getOrNull()?.let { wrapped = it; runCatching { save() } }
         phase = DeskPhase.Ready
     }
 
@@ -252,7 +273,7 @@ class DeskSession(
     private suspend fun wipe(note: String?) {
         close()
         val left = withContext(disk + NonCancellable) { runCatching { clearFiles() }.exceptionOrNull() }
-        guard = null; wrapped = null
+        guard = null; wrapped = null; serverKey = null
         phase = DeskPhase.Pair(if (left == null) note else "Some of what Nuo kept here couldn't be deleted. Without its key it can't be read; it goes when you pair again.")
     }
 
@@ -273,6 +294,7 @@ class DeskSession(
     private suspend fun save() {
         val o = buildJsonObject {
             put("address", address); put("name", name)
+            serverKey?.let { put("server_key", it) }
             put("guard", guard!!.id); put("key", Base64.getEncoder().encodeToString(wrapped!!))
             put("lock_after", settings.lockAfter); put("hide_from_capture", settings.hideFromCapture)
         }

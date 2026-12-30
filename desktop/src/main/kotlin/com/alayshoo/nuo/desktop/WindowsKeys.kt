@@ -13,7 +13,8 @@ import com.sun.jna.win32.StdCallLibrary
  * Windows Hello: the key is wrapped by an RSA key Windows holds, in the
  * security chip where there is one, and gives the use of only after a face,
  * fingerprint or PIN. Another program running as the user can't open it
- * without that prompt showing.
+ * without that prompt showing. RSA is all Hello offers, so it's used under
+ * [QuantumSafe], never alone.
  */
 class WindowsHello : KeyGuard {
     override val id = "hello"
@@ -29,7 +30,7 @@ class WindowsHello : KeyGuard {
         val h = PointerByReference()
         check(N.NCryptCreatePersistedKey(p, h, WString("RSA"), WString(keyName()), 0, Overwrite), "make a key")
         handle(h.value) { k ->
-            set(k, "Length", 2048)
+            set(k, "Length", QuantumSafe.HelloKeyBytes * 8)
             set(k, "Key Usage", AllowDecrypt)
             // Asks each time, rather than count on a sign-in a moment ago. Older versions of Windows know it by another name.
             if (N.NCryptSetProperty(k, WString("NgcCacheType"), dword(AuthMandatory), 4, 0) != 0) set(k, "NgcCacheTypeProperty", AuthMandatory)

@@ -25,6 +25,7 @@ pub mod python;
 pub mod readonly;
 pub mod reminders;
 pub mod search;
+pub mod secure;
 pub mod settings;
 pub mod tasks;
 pub mod user_skills;

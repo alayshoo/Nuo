@@ -152,6 +152,9 @@ class Session(
 
     val address: String get() = store.address.orEmpty()
 
+    /** The server's key once this phone has met it over post-quantum encryption (see [SecureLink]); null before. */
+    val serverKey: String? get() = store.serverKey.fingerprint
+
     /** Set when the app starts locked, so the unlock prompt shows by itself once rather than after every lock. */
     var promptOnLocked = false
 
@@ -182,7 +185,9 @@ class Session(
 
     /** Checks the address, then offers setup or pairing depending on whether the server has been set up. */
     fun connect(address: String) = run {
-        val api = ServerApi(address)
+        // Not paired with it yet: its key is taken as it comes.
+        val met = MemoryServerKey()
+        val api = ServerApi(address, serverKey = met)
         val kdf = try {
             api.healthy()
             api.kdf()
@@ -192,6 +197,7 @@ class Session(
             throw e
         }
         store.address = api.base
+        store.serverKey.fingerprint = met.fingerprint
         phase = if (kdf == null) Phase.Setup(api.base) else Phase.Pair(api.base)
     }
 
@@ -206,7 +212,7 @@ class Session(
         require(passphrase.length >= MinPassphrase)
         // Check the phone can keep the credentials before the server hands any out.
         withContext(Dispatchers.IO) { store.prepare() }
-        val api = ServerApi(address)
+        val api = ServerApi(address, serverKey = store.serverKey)
         val params = KdfParams.fresh()
         val key = withContext(Dispatchers.Default) { params.masterKey(passphrase, argon2) }
         val token = try {
@@ -233,7 +239,7 @@ class Session(
 
     /** Pairs this phone with a server that is already set up, and opens the app. */
     fun pair(passphrase: String) = run {
-        val api = ServerApi(address)
+        val api = ServerApi(address, serverKey = store.serverKey)
         val params = api.kdf()
         if (params == null) {
             // Set up from scratch since: offer setup instead.
@@ -334,7 +340,7 @@ class Session(
         }
         if (masterKey == null) return PassphraseCheck.Failed("Nuo is locked.")
         return try {
-            val params = ServerApi(address).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
+            val params = ServerApi(address, serverKey = store.serverKey).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
             // Copied only now, so a lock while the server was slow leaves no key behind: a lock wipes the original.
             val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
             try {
@@ -368,6 +374,7 @@ class Session(
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
         store.address = null
+        store.serverKey.fingerprint = null
         closeLocally()
         api = null
         error = null
@@ -895,7 +902,7 @@ class Session(
     }
 
     private suspend fun open(token: String, key: ByteArray) {
-        api = ServerApi(address, token)
+        api = ServerApi(address, token, store.serverKey)
         masterKey = key
         phase = Phase.Ready
         // In the background: the app is open already, and actions shouldn't wait on a ledger of a few MB.
