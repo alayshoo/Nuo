@@ -83,7 +83,7 @@ fun NuoField(
     )
 }
 
-/** The one main action on a screen: a full-width pill. Dimmed while it can't be pressed. */
+/** The one main action on a screen: a full-width pill. Dimmed while it can't be pressed, but still a pill on the page and on a card. */
 @Composable
 fun NuoButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
@@ -92,7 +92,7 @@ fun NuoButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
             .fillMaxWidth()
             .height(56.dp)
             .clip(CircleShape)
-            .background(if (enabled) colors.primary else colors.surfaceContainerHigh)
+            .background(if (enabled) colors.primary else colors.surfaceContainer)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

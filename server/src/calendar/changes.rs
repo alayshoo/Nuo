@@ -841,8 +841,10 @@ pub fn apply(
     for (n, ch) in changes.iter().enumerate() {
         match ch {
             Change::Create { event, note } => {
-                let e = super::check(event.clone()).map_err(|e| stale(n, e))?;
-                super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                let mut e = super::check(event.clone()).map_err(|e| stale(n, e))?;
+                e.calendar = super::own_calendar(&tx, e.calendar)
+                    .map_err(|e| stale(n, e))?
+                    .id;
                 let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                 ops.push(Op::event(
                     None,
@@ -865,12 +867,14 @@ pub fn apply(
                 let nid =
                     notepad::insert(&tx, note, None, true, now).map_err(|e| gone_note(n, e))?;
                 if let Some(t) = task {
-                    let e = super::check(EventInput {
+                    let mut e = super::check(EventInput {
                         task: true,
                         ..t.clone()
                     })
                     .map_err(|e| stale(n, e))?;
-                    super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                    e.calendar = super::own_calendar(&tx, e.calendar)
+                        .map_err(|e| stale(n, e))?
+                        .id;
                     let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
                         None,
@@ -928,12 +932,14 @@ pub fn apply(
                 };
                 // Before the note in the record, so undoing looks at the note while the task is there.
                 if let Change::UpdateNote { task: Some(t), .. } = ch {
-                    let e = super::check(EventInput {
+                    let mut e = super::check(EventInput {
                         task: true,
                         ..t.clone()
                     })
                     .map_err(|e| stale(n, e))?;
-                    super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                    e.calendar = super::own_calendar(&tx, e.calendar)
+                        .map_err(|e| stale(n, e))?
+                        .id;
                     let event = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
                         None,
@@ -963,9 +969,11 @@ pub fn apply(
                     )));
                 }
                 set.check_ticks(c, &before).map_err(|e| stale(n, e))?;
-                let e = super::check(set.onto(&before)).map_err(|e| stale(n, e))?;
+                let mut e = super::check(set.onto(&before)).map_err(|e| stale(n, e))?;
                 if e.calendar != before.calendar {
-                    super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                    e.calendar = super::own_calendar(&tx, e.calendar)
+                        .map_err(|e| stale(n, e))?
+                        .id;
                 }
                 super::update(&tx, *id, &e, now)?;
                 first_seen.entry(*id).or_insert(before.updated_at);
@@ -1174,13 +1182,17 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                     }
                 }
                 // Its calendar may have gone since, or been made again as a link's.
-                if super::calendar(&tx, before.calendar).map_or(true, |c| c.read_only) {
+                let calendar = super::merged_into(&tx, before.calendar)?;
+                if super::calendar(&tx, calendar).map_or(true, |c| c.read_only) {
                     return Err(RevertError::Conflict(format!(
                         "the calendar {} was in was removed since",
                         before.title
                     )));
                 }
-                restores.push(before.clone())
+                restores.push(Event {
+                    calendar,
+                    ..before.clone()
+                })
             }
             (None, None) => {}
         }
@@ -1263,6 +1275,32 @@ mod tests {
         assert_eq!(view["changes"][0]["after"]["colour"], Value::Null);
         revert(&c, record, 3).unwrap();
         assert_eq!(tint(), None);
+    }
+
+    /// Undone or approved after its calendar was merged, a change goes where the events went.
+    #[test]
+    fn changes_outlive_a_merge() {
+        let c = db();
+        let (club, mine) = (own(&c, "Club"), own(&c, "Mine"));
+        let e = super::super::create_event(&c, input(club, "Session", "2026-12-15T18:00"), 1)
+            .unwrap()
+            .id;
+        let (gone, _) = preview(&c, changes(json!([{"op": "delete", "id": e}]))).unwrap();
+        let record = apply(&c, 1, None, "No session", &gone, 2).unwrap();
+        let (new, _) = preview(
+            &c,
+            changes(json!([{"op": "create",
+                "event": {"calendar": club, "title": "Belay", "start": "2026-12-16T18:00"}}])),
+        )
+        .unwrap();
+        super::super::merge_calendar(&c, club, mine, 3).unwrap();
+        revert(&c, record, 4).unwrap();
+        apply(&c, 2, None, "Belay", &new, 5).unwrap();
+        let there = super::super::events_of(&c, mine).unwrap();
+        let mut titles: Vec<&str> = there.iter().map(|e| e.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["Belay", "Session"]);
+        assert!(there.iter().any(|t| t.id == e));
     }
 
     #[test]

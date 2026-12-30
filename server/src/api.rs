@@ -257,6 +257,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/conversations/{id}/make_way",
             post(make_way).delete(keep_going),
         )
+        .route("/v1/conversations/{id}/stop", post(stop_turn))
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -307,6 +308,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(cal_change).delete(cal_delete),
         )
         .route("/v1/calendar/calendars/{id}/refresh", post(cal_refresh))
+        .route("/v1/calendar/calendars/{id}/merge", post(cal_merge))
         .route("/v1/calendar/links", post(cal_subscribe))
         .route("/v1/calendar/holidays", get(cal_holidays))
         .route(
@@ -1534,6 +1536,22 @@ async fn keep_going(
     StatusCode::NO_CONTENT
 }
 
+/// The user pressed stop: the turn answering them ends there, keeping what
+/// it had done and written (see [`MakeWay::stop`]). Nothing to do if that
+/// turn is over.
+async fn stop_turn(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(which): Query<WhichTurn>,
+) -> StatusCode {
+    if let Some(w) = state.chat_answering.lock().unwrap().get(&id)
+        && w.turn == which.turn
+    {
+        w.stop();
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// Marks a conversation as being compacted while it lives.
 struct Compacting {
     set: Arc<Mutex<HashSet<i64>>>,
@@ -1864,7 +1882,7 @@ async fn start_turn_for(
             .conversation_id
             .filter(|_| wake.is_none())
             .map(|id| Answering::new(&state, id));
-        let mut cut_short = false;
+        let mut cut_short = None;
         let (mut history, mut ctx, mut taken, frozen, proposals, started) =
             match body.conversation_id {
                 None => (
@@ -1914,7 +1932,7 @@ async fn start_turn_for(
             .map(|f| (f.name.clone(), f.bytes.len()))
             .collect();
         if let Some(id) = body.conversation_id {
-            cut_short = chat_db(&state, move |c| chat::interrupted(c, id)).await?;
+            cut_short = chat_db(&state, move |c| chat::cut_short(c, id)).await?;
         }
         ctx.make_way = answering.as_ref().map(|(_, flag)| flag.clone());
         ctx.vaults = Some(state.vaults.clone());
@@ -2004,8 +2022,10 @@ async fn start_turn_for(
             }
             task_note = Some(last);
         }
-        if cut_short && wake.is_none() {
-            add_note(chat::INTERRUPTED.into());
+        if let Some(how) = cut_short
+            && wake.is_none()
+        {
+            add_note(how.into());
         }
         // What woke the turn comes last, after any note of what changed.
         let woken = wake.as_ref().map(|w| match w {
@@ -2121,7 +2141,7 @@ async fn start_turn_for(
         };
         // Stored first, so the change is never made without its card.
         // One cut short may have had more to propose, so its change waits for the user.
-        if turn.stop != StopReason::Interrupted
+        if !matches!(turn.stop, StopReason::Interrupted | StopReason::Stopped)
             && proposals::applies_itself(&turn.proposals)
             && let Some(p) = saved.proposals.iter_mut().find(|p| p.domain == "calendar")
         {
@@ -2212,6 +2232,7 @@ struct SearchQuery {
 /// Past conversations matching `q` (see `search`), matched words between
 /// U+E000 and U+E001 (private-use characters, which text doesn't hold,
 /// unlike Markdown's `**`); with only `since`/`until` (YYYY-MM-DD), those active then.
+/// The threads Nuo works in on its own are left out.
 async fn search_conversations(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
@@ -2233,6 +2254,7 @@ async fn search_conversations(
     let zone = state.agent().map(|a| a.zone()).unwrap_or_default();
     let filter = search::Filter {
         exclude: None,
+        no_threads: true,
         zone,
         since,
         until,
@@ -2521,6 +2543,7 @@ fn stopped_short(stop: &StopReason) -> Option<&'static str> {
         StopReason::Budget => Some("it reached the cost or token budget of one turn"),
         StopReason::Timeout => Some("it ran out of time for one turn"),
         StopReason::Interrupted => Some("the user wrote meanwhile"),
+        StopReason::Stopped => Some("the user stopped it"),
     }
 }
 
@@ -3471,6 +3494,28 @@ async fn cal_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeBody {
+    /// The calendar its events go to: one of Nuo's own.
+    into: i64,
+}
+
+/// Moves a calendar's events into another and removes it. The one they went to.
+async fn cal_merge(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<MergeBody>, JsonRejection>,
+) -> Result<Json<crate::calendar::Calendar>, ApiError> {
+    let (id, b) = (cal_id(id)?, cal_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    calendar_db(&state, move |c| {
+        Ok(crate::calendar::merge_calendar(c, id, b.into, now)?)
+    })
+    .await
+    .map(Json)
+}
+
 /// A calendar and what fetching or importing into it did.
 #[derive(Serialize)]
 struct CalStored {
@@ -3600,7 +3645,7 @@ async fn cal_import(
         .map_err(|e| ApiError::InvalidCalendar(e.to_string()))?;
     calendar_db(&state, move |c| {
         let (id, made) = match b.calendar {
-            Some(id) => (id, false),
+            Some(id) => (crate::calendar::merged_into(c, id)?, false),
             None => {
                 let name = b
                     .name

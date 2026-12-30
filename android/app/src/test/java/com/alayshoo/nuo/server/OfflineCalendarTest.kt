@@ -109,6 +109,12 @@ class OfflineCalendarTest {
             apply(CalendarChange.Op.ChangeCalendar, id, JsonObject(buildMap { name?.let { put("name", JsonPrimitive(it)) }; hidden?.let { put("hidden", JsonPrimitive(it)) } }))
             now.calendars.first { it.id == id }
         }
+        override suspend fun mergeCalendar(from: Long, into: Long) = up("merge $from into $into") {
+            if (now.calendars.none { it.id == from }) throw ServerError(404, "calendar_not_found", null)
+            now.events.filter { it.calendar == from }.forEach { apply(CalendarChange.Op.ChangeEvent, it.id, JsonObject(mapOf("calendar" to JsonPrimitive(into)))) }
+            apply(CalendarChange.Op.DeleteCalendar, from)
+            now.calendars.first { it.id == into }
+        }
         override suspend fun deleteCalendar(id: Long) = up("delete calendar $id") { apply(CalendarChange.Op.DeleteCalendar, id) }
     }
 
@@ -312,6 +318,30 @@ class OfflineCalendarTest {
             assertTrue(store.unsaved!!, store.unsaved!!.contains("“Dentist, Ana”: That isn't on the server any more.") && !store.unsaved!!.contains("Gym"))
             assertEquals(0, store.waiting)
         }
+    }
+
+    /** Merging needs the server, which first gets what was made here: a calendar and an event it doesn't know yet. */
+    @Test
+    fun aCalendarMadeHereMergesOnceTheServerHasIt() = phone {
+        server.away = true
+        act { create("Trips", EventTint.Sage) {} }
+        val trips = on { store.calendars.single { it.name == "Trips" } }
+        act { save(event("Train", 7, trips.id)) }
+        suspend fun merge(): String? {
+            val said = kotlinx.coroutines.CompletableDeferred<String?>()
+            on { store.merge(trips.id, 1) { said.complete(it) } }
+            return kotlinx.coroutines.withTimeout(5_000) { said.await() }.also { settle() }
+        }
+        // Away: it says so, and nothing has moved.
+        assertTrue(merge()!!.contains("reach the server"))
+        assertEquals(trips.id, event("Train").calendar)
+        server.away = false
+        assertNull(merge())
+        repeat(500) { if (on { store.calendars.size } != 2) delay(10) }
+        assertEquals(listOf("Personal", "Proton"), on { store.calendars.map { it.name } })
+        assertEquals(1L, event("Train").calendar)
+        assertEquals(1, on { store.calendars.first().count })
+        assertEquals(0, store.waiting)
     }
 
     @Test

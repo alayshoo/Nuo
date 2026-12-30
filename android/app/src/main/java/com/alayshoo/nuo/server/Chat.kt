@@ -101,7 +101,7 @@ data class Attachment(val name: String, val mediaType: String, val bytes: ByteAr
 data class ToolUse(val tool: String, val arguments: JsonElement?, val result: String?, val ok: Boolean, val error: String?, val durationMs: Long)
 
 /** How a turn ended: an answer, or a limit it ran into. */
-enum class Stop { Done, Empty, MaxRounds, Budget, Timeout, Interrupted;
+enum class Stop { Done, Empty, MaxRounds, Budget, Timeout, Interrupted, /** The person pressed stop. */ Stopped;
     companion object {
         fun of(s: String?) = when (s) {
             "empty" -> Empty
@@ -109,6 +109,7 @@ enum class Stop { Done, Empty, MaxRounds, Budget, Timeout, Interrupted;
             "budget" -> Budget
             "timeout" -> Timeout
             "interrupted" -> Interrupted
+            "stopped" -> Stopped
             else -> Done
         }
     }
@@ -157,7 +158,15 @@ data class Exchange(
     val wake: String? = null,
     /** The check's instruction, the reports, or the request. */
     val wakeText: String? = null,
+    /** The server's ids of its messages, to find the one a search found; none for a turn that has only just landed. */
+    val messageIds: List<Long> = emptyList(),
 )
+
+/** A conversation a search found, and the message that matched best: whose it is, and the words around the match. */
+data class ChatFound(val conversationId: Long, val messageId: Long, val mine: Boolean, val snippet: List<Piece>) {
+    /** Some of the snippet, and whether it is what was searched for. */
+    data class Piece(val text: String, val match: Boolean)
+}
 
 /**
  * The start of a long conversation, summarized: later turns send Nuo [summary]
@@ -207,7 +216,7 @@ data class ChatReply(val conversationId: Long, val exchange: Exchange, val compa
  */
 sealed interface TurnEvent {
     /** A model call starts; text from here on belongs to [round]. */
-    data class Round(val round: Int, /** Names the turn, to ask it to make way; null when it can't be asked. */ val turn: Long? = null) : TurnEvent
+    data class Round(val round: Int, /** Names the turn, to ask it to make way; null when it can't be asked. */ val turn: Long? = null, /** Whether that turn can be stopped outright. */ val stoppable: Boolean = false) : TurnEvent
     /** Text the model just wrote: thinking aloud if the round goes on to call tools, else the answer. */
     data class Text(val round: Int, val text: String) : TurnEvent
     /** The model's reasoning in words (or its summary), as it reasons. */
@@ -231,6 +240,25 @@ object ChatJson {
             unread = o.longOrNull("unread")?.toInt() ?: 0,
             taskId = o.longOrNull("task_id"),
         )
+    }
+
+    /** What `GET /v1/conversations/search` found, best first; one that matched by date only has no words to show. */
+    fun found(json: JsonElement): List<ChatFound> = json.jsonArray.map { it.jsonObject }.mapNotNull { f ->
+        val hit = (f["hits"] as? JsonArray)?.firstOrNull()?.jsonObject ?: return@mapNotNull null
+        ChatFound(f.long("conversation_id"), hit.long("message_id"), hit.strOrNull("role") == "user", pieces(hit.strOrNull("snippet").orEmpty()))
+    }
+
+    private val Markdown = Regex("[*_`#|]+")
+    private val Blank = Regex("\\s+")
+
+    /** A snippet cut at the marks around what matched, as one line without its Markdown. */
+    private fun pieces(snippet: String): List<ChatFound.Piece> {
+        val clean = snippet.replace(Markdown, "").replace(Blank, " ").trim()
+        return clean.split('\uE000').flatMapIndexed { i, part ->
+            if (i == 0) return@flatMapIndexed listOf(ChatFound.Piece(part, false))
+            val end = part.indexOf('\uE001').let { if (it < 0) part.length else it }
+            listOf(ChatFound.Piece(part.take(end), true), ChatFound.Piece(part.drop(end + 1), false))
+        }.filter { it.text.isNotEmpty() }
     }
 
     fun tasks(json: JsonElement): List<NuoTask> = json.jsonArray.map { task(it) }
@@ -286,6 +314,7 @@ object ChatJson {
                 startedAt = turn?.longOrNull("started_at") ?: 0L,
                 wake = turn?.strOrNull("wake"),
                 wakeText = turn?.strOrNull("wake_text"),
+                messageIds = ms.mapNotNull { it.longOrNull("id") },
             )
         }
         val turnOf = messages.mapNotNull { m -> m.longOrNull("id")?.let { it to m.long("turn_id") } }.toMap()
@@ -390,7 +419,7 @@ object ChatJson {
     fun line(text: String): Line {
         val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return Line.Nothing
         return when (o.strOrNull("type")) {
-            "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt(), o.longOrNull("turn")))
+            "round" -> Line.Event(TurnEvent.Round(o.long("round").toInt(), o.longOrNull("turn"), stoppable = o.strOrNull("stoppable")?.toBoolean() ?: false))
             "text" -> Line.Event(TurnEvent.Text(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
             "reasoning" -> Line.Event(TurnEvent.Reasoning(o.long("round").toInt(), o.strOrNull("text").orEmpty()))
             "tool_start" -> Line.Event(TurnEvent.ToolStart(o.long("round").toInt(), o.str("call_id"), o.strOrNull("tool") ?: "tool", o["arguments"]))

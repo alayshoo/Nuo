@@ -385,6 +385,7 @@ private fun note(e: Exchange): String? = when (e.stop) {
     Stop.Budget -> "Nuo stopped at the most it may spend on one answer."
     Stop.Timeout -> "Nuo ran out of time for this answer."
     Stop.Interrupted -> "Nuo paused here to read your next message."
+    Stop.Stopped -> "You stopped Nuo here."
 }
 
 /** A check an answer scheduled or cancelled, as a line under it says. */
@@ -432,9 +433,9 @@ internal fun taskChanges(tools: List<ToolUse>): List<TaskChange> = tools.filter 
     TaskChange(kind, taskId)
 }
 
-/** When a check runs, as a person reads it: "Today, 09:00", "Tomorrow, 09:00", "Thu 31 Dec, 09:00". */
+/** When a check runs, as a person reads it: "Today, 9:00", "Tomorrow, 9:00", "Thu 31 Dec, 9:00". */
 fun checkTime(local: java.time.LocalDateTime, today: java.time.LocalDate = java.time.LocalDate.now()): String {
-    val time = "%02d:%02d".format(local.hour, local.minute)
+    val time = "%d:%02d".format(local.hour, local.minute)
     val day = local.toLocalDate()
     return when (day) {
         today -> "Today, $time"

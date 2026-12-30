@@ -225,9 +225,9 @@ fn body(
     };
     let mut time = match end {
         None => "All day".to_string(),
-        Some(_) if task => format!("Due {}", start.format("%H:%M")),
-        Some(e) if e > start => format!("{}–{}", start.format("%H:%M"), e.format("%H:%M")),
-        Some(_) => start.format("%H:%M").to_string(),
+        Some(_) if task => format!("Due {}", start.format("%-H:%M")),
+        Some(e) if e > start => format!("{}–{}", start.format("%-H:%M"), e.format("%-H:%M")),
+        Some(_) => start.format("%-H:%M").to_string(),
     };
     if start.date() != now.date() {
         time = format!("{}, {time}", start.format("%a %-d %b"));
@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(
             d[0].body,
-            "In 2 days 1 hour 30 minutes · Thu 12 Mar, 09:00–11:00"
+            "In 2 days 1 hour 30 minutes · Thu 12 Mar, 9:00–11:00"
         );
         assert_eq!(d[0].day, "2026-03-12");
         // An all-day event's reminder counts back from its midnight: 9:00 the day before.

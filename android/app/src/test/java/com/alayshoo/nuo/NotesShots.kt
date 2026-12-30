@@ -112,11 +112,13 @@ class NotesShots {
         save("dark_5c_tray_closed")
         dark = false; advance(1_000)
         compose.onNodeWithContentDescription("Move to bin").performClick(); advance(1_500)
-        save("light_6_delete_tray")
-        dark = true; advance(1_500)
-        save("dark_6_delete_tray")
-        dark = false; advance(1_000)
-        compose.onAllNodesWithText("Cancel")[0].performClick(); advance(1_500)
+        save("light_6_binned")
+        dark = true; advance(500)
+        save("dark_6_binned")
+        dark = false; advance(500)
+        compose.onAllNodesWithText("Undo")[0].performClick(); advance(1_500)
+        save("light_6b_binned_undone")
+        compose.onNodeWithTag("note-3").performClick(); advance(1_500)
 
         // The link page from a note: the calendar by month.
         compose.onNodeWithContentDescription("Link").performClick(); advance(2_000)

@@ -359,6 +359,15 @@ private fun allDayBars(span: List<LocalDate>, events: List<CalEvent>): List<Trip
     }
 }
 
+/** An all-day bar's card; its end is squared off where it carries on past what is in view. */
+@Composable
+private fun Modifier.barCard(e: CalEvent, starts: Boolean, ends: Boolean): Modifier {
+    if (starts && ends) return calCard(e, 6.dp)
+    val left = if (starts) 6.dp else 0.dp
+    val right = if (ends) 6.dp else 0.dp
+    return clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = left, bottomStart = left, topEnd = right, bottomEnd = right)).background(e.tint.fill())
+}
+
 /** All-day and multi-day events, each a bar across the days it covers, stacked where they'd overlap. */
 @Composable
 private fun AllDayStrip(span: List<LocalDate>, events: List<CalEvent>, height: Dp, onOpen: (CalEvent) -> Unit) {
@@ -367,12 +376,15 @@ private fun AllDayStrip(span: List<LocalDate>, events: List<CalEvent>, height: D
         val w = maxWidth / span.size
         bars.forEach { (e, ab, row) ->
             val (a, b) = ab
+            val starts = e.firstDay >= span.first()
+            val ends = e.lastDay <= span.last()
             Row(
                 Modifier
-                    .offset(x = w * a + 1.dp, y = AllDayRow * row)
-                    .width(w * (b - a + 1) - 3.dp)
+                    .offset(x = w * a, y = AllDayRow * row)
+                    .width(w * (b - a + 1))
+                    .padding(start = if (starts) 1.dp else 0.dp, end = if (ends) 2.dp else 0.dp)
                     .height(AllDayRow - 3.dp)
-                    .calCard(e, 6.dp)
+                    .barCard(e, starts, ends)
                     .clickable { onOpen(e) }
                     .padding(start = 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -395,17 +407,13 @@ private fun DayStrip(day: LocalDate, events: List<CalEvent>, height: Dp, rows: M
         bars.forEach { e ->
             val starts = e.firstDay == day
             val ends = e.lastDay == day
-            val r = 6.dp
             Row(
                 Modifier
                     .offset(y = AllDayRow * (rows[e.id] ?: 0))
                     .padding(start = if (starts) 1.dp else 0.dp, end = if (ends) 2.dp else 0.dp)
                     .fillMaxWidth()
                     .height(AllDayRow - 3.dp)
-                    .then(
-                        if (starts && ends) Modifier.calCard(e, r)
-                        else Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = if (starts) r else 0.dp, bottomStart = if (starts) r else 0.dp, topEnd = if (ends) r else 0.dp, bottomEnd = if (ends) r else 0.dp)).background(e.tint.fill()),
-                    )
+                    .barCard(e, starts, ends)
                     .clickable { onOpen(e) }
                     .padding(start = 8.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
