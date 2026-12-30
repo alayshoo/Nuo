@@ -233,8 +233,9 @@ class ServerEndToEnd {
         assertEquals("Climbing", backend.occurrences(day.plusDays(4), day.plusDays(4)) { null }.single().event.title)
         // Merged into another, its events are there and it's gone; asked for again, there's nothing to merge.
         val spare = api.importCalendar(ics, null, "E2E spare", "sky")
+        val had = api.calendars().single { it.id == work.id }.count
         val into = api.mergeCalendar(spare.id, work.id)
-        assertEquals(work.id to 2, into.id to into.count)
+        assertEquals(work.id to had + 1, into.id to into.count)
         assertTrue(api.calendars().none { it.id == spare.id })
         assertEquals("calendar_not_found", try { api.mergeCalendar(spare.id, work.id); null } catch (e: ServerError) { e.code })
         assertTrue(api.changeCalendar(club.id, hidden = true).hidden)
