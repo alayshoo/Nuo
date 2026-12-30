@@ -48,15 +48,36 @@ pub fn system_prompt(
     )
 }
 
-/// A digest of the instructions a prompt is rendered from: the template,
-/// and what it gives with these tools and skills. The date, the memories and
-/// the user's skills don't count: their changes come as notes.
+/// A digest of the instructions a prompt is rendered from: what the
+/// template gives with these tools and skills. The date, the memories and
+/// the user's skills don't count, as their changes come as notes: samples
+/// stand in for them, so the text around them and how they are listed do.
 pub fn instructions_digest(tools: &[&str], skills: &[&Skill], main: bool) -> String {
-    // The template too: the blocks around the lists left empty here are
-    // instructions as well.
-    crate::notes::digest(&format!(
-        "{SYSTEM_PROMPT}\n{}",
-        system_prompt("", tools, skills, &[], &[], main)
+    let memory = |id, pinned| Memory {
+        id,
+        text: "text".into(),
+        summary: "summary".into(),
+        pinned,
+        created_at: 0,
+        updated_at: 0,
+        deleted_at: None,
+    };
+    let user_skill = UserSkill {
+        id: 1,
+        name: "name".into(),
+        description: "description".into(),
+        instructions: String::new(),
+        created_at: 0,
+        updated_at: 0,
+        deleted_at: None,
+    };
+    crate::notes::digest(&system_prompt(
+        "",
+        tools,
+        skills,
+        &[memory(1, true), memory(2, false)],
+        &[user_skill],
+        main,
     ))
 }
 

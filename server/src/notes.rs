@@ -65,8 +65,8 @@ pub struct Known {
     /// was kept: their prompt is rendered again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// A digest of each of Nuo's own skills as the last turn's server had
-    /// them: those the conversation loaded have been read, or told to have
+    /// A digest of each of Nuo's own skills as the last server to have it
+    /// had it: those the conversation loaded have been read, or told to have
     /// changed, up to this.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub own_skills: BTreeMap<String, String>,
@@ -215,7 +215,8 @@ impl Known {
                 ));
             }
         }
-        self.own_skills = now;
+        // One this server doesn't have keeps its digest, for when it is back.
+        self.own_skills.extend(now);
         (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")))
     }
 
@@ -454,6 +455,9 @@ mod tests {
             k.updated("a", &skills("2", "2"), &loaded).unwrap(),
             "[System: Skill finance was updated since you loaded it: load it again before working in its area.]"
         );
+        // Gone for a while and back as it was: nothing to tell.
+        assert_eq!(k.updated("a", &[], &loaded), None);
+        assert_eq!(k.updated("a", &skills("2", "2"), &loaded), None);
         let note = k.updated("b", &skills("2", "2"), &loaded).unwrap();
         assert!(!note.contains("Skill"), "{note}");
         assert_eq!(k.updated("b", &skills("2", "2"), &loaded), None);

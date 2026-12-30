@@ -3310,6 +3310,9 @@ async fn an_update_of_nuo_reaches_the_main_chat_on_its_next_turn() {
     send("a").await;
     age("json_set(known, '$.instructions', 'old', '$.own_skills.finance', 'old')");
     send("b").await;
+    let memory = json!({"text": "Vegetarian.", "summary": "Diet"});
+    let (status, _) = h.authed("POST", "/v1/memories", Some(memory)).await;
+    assert_eq!(status, StatusCode::CREATED);
     send("c").await;
     // One from before digests were kept.
     age("json_remove(known, '$.instructions', '$.own_skills')");
@@ -3324,14 +3327,21 @@ async fn an_update_of_nuo_reaches_the_main_chat_on_its_next_turn() {
     let current = text(0, false);
     assert!(current.contains("This is your main chat"), "{current}");
     assert_eq!(text(0, true), "a");
+    assert_eq!(text(2, false), current);
     for i in [2, 4] {
-        assert_eq!(text(i, false), current);
         let note = text(i, true);
         assert!(note.starts_with("[System: Your instructions"), "{note}");
         assert!(note.contains("Skill finance was updated"), "{note}");
     }
+    // Kept again after it: a new memory comes as a note, not in the prompt.
     assert_eq!(text(3, false), current);
-    assert_eq!(text(3, true), "c", "told once");
+    assert_eq!(
+        text(3, true),
+        "[System: Changed since you last saw it:\n- New memory 1: Diet]\n\nc"
+    );
+    let last = text(4, false);
+    assert!(last.contains("This is your main chat"), "{last}");
+    assert_ne!(last, current, "rendered again, with the memory");
 }
 
 /// The main chat is opened once and kept: the app finds it at `/v1/main`,
