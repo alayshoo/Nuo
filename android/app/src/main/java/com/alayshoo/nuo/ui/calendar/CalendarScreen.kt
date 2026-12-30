@@ -112,30 +112,26 @@ internal fun EventTint.onFillQuiet(): Color = onFill().copy(alpha = 0.82f)
 
 /**
  * A card for an event or task; a task that's done fades back. Events are
- * filled rounded boxes. Tasks are capsules: filled in the agenda, where they
- * wear their tick; elsewhere only outlined, so they read apart from events
- * at any size.
+ * filled rounded boxes. Tasks are capsules, only outlined, so they read apart
+ * from events at any size.
  */
 @Composable
-internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
+internal fun Modifier.eventCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
     val fade by animateFloatAsState(if (e.done) 0.45f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "done")
-    return graphicsLayer { alpha = fade }.calCard(e, corner, filled)
+    return graphicsLayer { alpha = fade }.calCard(e, corner)
 }
 
 /** The card under an event or task, as [eventCard] describes. */
 @Composable
-internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp, filled: Boolean = false): Modifier {
+internal fun Modifier.calCard(e: CalEvent, corner: androidx.compose.ui.unit.Dp): Modifier {
     val tint = e.tint.color
-    return when {
-        !e.task -> eventBox(tint, corner)
-        filled -> clip(CircleShape).background(tint)
-        else -> CircleShape.let { clip(it).background(MaterialTheme.colorScheme.surface).border(1.5.dp, tint, it) }
-    }
+    return if (!e.task) eventBox(tint, corner)
+    else CircleShape.let { clip(it).background(MaterialTheme.colorScheme.surface).border(1.5.dp, tint, it) }
 }
 
 /** Text on the card: dark on a filled one, the page's own ink on an outlined task. */
 @Composable
-internal fun CalEvent.ink(filled: Boolean = false): Color = if (task && !filled) MaterialTheme.colorScheme.onSurface else tint.onFill()
+internal fun CalEvent.ink(): Color = if (task) MaterialTheme.colorScheme.onSurface else tint.onFill()
 
 /**
  * A task's tick: a ring while it's to do; done, the ring fills and a check

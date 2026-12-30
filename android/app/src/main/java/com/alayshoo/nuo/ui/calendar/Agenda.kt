@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -216,7 +220,9 @@ private fun AgendaDay(day: LocalDate, events: List<CalEvent>, today: LocalDate, 
             }
         }
         Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // A task alone, shorter than the day beside it, sits at its middle.
+        val alone = events.singleOrNull()?.task == true
+        Column(Modifier.weight(1f).then(if (alone) Modifier.align(Alignment.CenterVertically) else Modifier), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (events.isEmpty()) {
                 Box(Modifier.heightIn(min = 52.dp).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
                     Text("Nothing planned", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
@@ -226,7 +232,7 @@ private fun AgendaDay(day: LocalDate, events: List<CalEvent>, today: LocalDate, 
             val nowAt = if (isToday) events.indexOfFirst { !it.allDay && !it.multiDay && it.start.toLocalTime() > now }.let { if (it < 0) events.size else it } else -1
             events.forEachIndexed { i, e ->
                 if (i == nowAt) NowLine()
-                AgendaEvent(e, day, onOpen, onToggle)
+                if (e.task) AgendaTask(e, onOpen, onToggle) else AgendaEvent(e, day, onOpen)
             }
             if (nowAt == events.size && events.isNotEmpty()) NowLine()
         }
@@ -243,37 +249,56 @@ private fun NowLine() {
 }
 
 @Composable
-private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
-    // A task's tick sits at the centre of its capsule's rounded end.
-    // The card's height, from its two one-line texts and padding, known before it's drawn so nothing shifts.
-    val type = MaterialTheme.typography
-    val tall = with(androidx.compose.ui.platform.LocalDensity.current) { type.bodyLarge.lineHeight.toDp() + type.labelMedium.lineHeight.toDp() } + 19.dp
-    Row(
+private fun AgendaEvent(e: CalEvent, day: LocalDate, onOpen: (CalEvent) -> Unit) {
+    Column(
         Modifier
             .fillMaxWidth()
-            .eventCard(e, 14.dp, filled = true)
+            .eventCard(e, 14.dp)
             .clickable { onOpen(e) }
-            .padding(start = if (e.task) (tall / 2 - TickSize / 2).coerceAtLeast(10.dp) else 14.dp, end = if (e.task) 20.dp else 12.dp, top = 9.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 10.dp),
     ) {
-        // A task wears its tick at the front, and can be ticked off from the list.
-        if (e.task) {
-            TaskMark(e.done, e.ink(filled = true), TickSize, onClick = { onToggle(e) })
-            Spacer(Modifier.width(12.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                e.title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, textDecoration = if (e.done) TextDecoration.LineThrough else null),
-                color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
-                style = MaterialTheme.typography.labelMedium,
-                color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            e.title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = e.tint.onFill(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            e.whenOn(day) + (e.place?.let { "  ·  $it" } ?: ""),
+            style = MaterialTheme.typography.labelMedium,
+            color = e.tint.onFillQuiet(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
-private val TickSize = 22.dp
+/** A task: the outlined capsule it is in the other views, one line tall, with its tick at the front. */
+@Composable
+private fun AgendaTask(e: CalEvent, onOpen: (CalEvent) -> Unit, onToggle: (CalEvent) -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val text = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = TaskHeight).eventCard(e, 0.dp).clickable { onOpen(e) }.padding(end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Ticked off right from the list: anywhere in the capsule's end, as the tick is small.
+        Box(
+            Modifier
+                .size(TaskHeight)
+                .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Checkbox) { onToggle(e) }
+                .semantics { contentDescription = if (e.done) "Done" else "Mark as done" },
+            contentAlignment = Alignment.Center,
+        ) { TaskMark(e.done, e.tint.color, TickSize) }
+        // The title takes what it needs; the place has what's left.
+        Row(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(
+                e.title, style = text.copy(fontWeight = FontWeight.SemiBold, textDecoration = if (e.done) TextDecoration.LineThrough else null),
+                color = e.ink(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            e.place?.let { Text(it, style = text, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp)) }
+        }
+        // All day goes without saying, and a done task wears its tick.
+        if (!e.done && !e.allDay) Text("Due ${hm(e.start.toLocalTime())}", style = text.copy(fontSize = 12.sp), color = quiet, maxLines = 1, modifier = Modifier.padding(start = 10.dp))
+    }
+}
+
+private val TaskHeight = 32.dp
+private val TickSize = 17.dp
