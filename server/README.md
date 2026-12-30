@@ -136,6 +136,10 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | DELETE | `/v1/calendar/events/{id}` | | 204 |
 | GET | `/v1/calendar/copy` | `?from=2021-12-28&to=2031-12-28`, `&have=<version>` (optional) | what the phone keeps to work offline: `version`, `calendars`, and `events`, each once with its `rule`, `exdates`, `recurrence_of` and `recurrence_id`, empty fields left out; `events` is null when they are still `have`'s |
 | POST | `/v1/calendar/records/{id}/revert` | | 204: an applied calendar proposal undone, its proposal now `reverted`; `revert_conflict` 409 if an event changed since |
+| GET | `/v1/notes` | | `notes`: every note, the bin's too, latest changed first: `id`, `title`, `body`, `items` (`text`, `done`; a list when there are any), `tint`, `pinned`, `shelf` (`notes`, `archive`, `trash`), `by_nuo`, `events` (the ids it's linked to), `created_at`, `updated_at` |
+| POST | `/v1/notes` | any of `title`, `body`, `items`, `tint`, `pinned`, `shelf`, `events`; `?key=` as for a calendar | the note; `invalid_note` 422 |
+| PATCH | `/v1/notes/{id}` | any of the same, and `was` (optional): the `title`, `body` or `items` it changes as they were on the device | the note. If its words are no longer `was`, lists are merged line by line, and a title or text it replaces is kept in a note beside it, "(other version)"; `note_not_found` 404 |
+| DELETE | `/v1/notes/{id}` | | 204, gone for good |
 
 The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 

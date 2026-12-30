@@ -108,8 +108,20 @@ object NotesJson {
         put("events", JsonArray(n.events.map { JsonPrimitive(it) }))
     }
 
-    /** What changed from [was] to [now], and only that. */
-    fun patch(was: Note, now: Note): JsonObject = buildJsonObject {
+    /**
+     * What changed from [was] to [now], and only that. Words come with what
+     * they were here (`was`), so the server can tell when another device
+     * changed them meanwhile, and lose neither.
+     */
+    fun patch(was: Note, now: Note): JsonObject {
+        val changed = changed(was, now)
+        val words = body(was).filterKeys { it in Words && it in changed }
+        return if (words.isEmpty()) changed else JsonObject(changed + ("was" to JsonObject(words)))
+    }
+
+    private val Words = setOf("title", "body", "items")
+
+    private fun changed(was: Note, now: Note): JsonObject = buildJsonObject {
         if (now.title != was.title) put("title", now.title)
         if (now.body != was.body) put("body", now.body)
         if (now.items.map { it.text to it.done } != was.items.map { it.text to it.done }) put("items", items(now.items))
@@ -140,7 +152,7 @@ object NotesJson {
         NoteChange.Op.Delete -> notes.filter { it.long("id") != c.id }
         NoteChange.Op.Change -> notes.map { n ->
             if (n.long("id") != c.id) return@map n
-            var m = n + c.body + ("updated_at" to JsonPrimitive(c.at))
+            var m = n + (c.body - "was") + ("updated_at" to JsonPrimitive(c.at))
             // As the server does: into the bin, it's unpinned; rewritten, it's no longer Nuo's words.
             if (m["shelf"]?.let { (it as? JsonPrimitive)?.content } == "trash") m = m + ("pinned" to JsonPrimitive(false))
             if (rewrites(n, c.body)) m = m + ("by_nuo" to JsonPrimitive(false))
@@ -166,7 +178,8 @@ object NotesJson {
  * change is kept here first, so the Notes tab works the same with the
  * server away; [sync] sends the changes in the order they were made and
  * takes a new copy. A change sends only the fields it touched, so what
- * changed on the server meanwhile stays unless it's the same field.
+ * changed on the server meanwhile stays unless it's the same field; a title
+ * or text changed on both is kept twice, and a list is merged, by the server.
  *
  * A note made here keeps its stand-in id for as long as the app is open,
  * and after while the server's id for it is remembered: a note open in the
@@ -344,7 +357,13 @@ class OfflineNotes(
     private suspend fun send(c: NoteChange): Long {
         when (c.op) {
             NoteChange.Op.Create -> return server.create(c.key, linked(c.body))
-            NoteChange.Op.Change -> server.change(c.id, linked(c.body))
+            NoteChange.Op.Change -> try {
+                server.change(c.id, linked(c.body))
+            } catch (x: ServerError) {
+                // A server from before it could tell what changed meanwhile: it takes the change alone.
+                if ("was" !in c.body || x.code != "invalid_note" || x.detail?.contains("unknown field `was`") != true) throw x
+                server.change(c.id, linked(JsonObject(c.body - "was")))
+            }
             NoteChange.Op.Delete -> server.delete(c.id)
         }
         return c.id

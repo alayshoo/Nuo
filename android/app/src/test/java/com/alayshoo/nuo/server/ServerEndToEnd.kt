@@ -234,6 +234,7 @@ class ServerEndToEnd {
         api.deleteEvent(id)
         api.deleteCalendar(work.id)
         assertTrue(api.calendars().none { it.id == work.id || it.id == club.id })
+        notesOnTwoDevices(api)
         calendarKeptOnThePhone(api, day)
 
         // Pairing again signs the old token out. (The wrong passphrase above set a 1 s wait first.)
@@ -458,6 +459,29 @@ class ServerEndToEnd {
         scope.cancel()
         thread.shutdown()
         api.lock()
+    }
+
+    /** A note edited on two devices, neither having seen the other's: both texts are kept, and a list's lines join. */
+    private suspend fun notesOnTwoDevices(api: ServerApi) {
+        val server = object : ServerNotesBackend() { override suspend fun <T> call(block: suspend (ServerApi) -> T): T = block(api) }
+        val phone = OfflineNotes(server, MemoryNotesFiles())
+        val laptop = OfflineNotes(server, MemoryNotesFiles())
+        val at = java.time.LocalDateTime.now()
+        phone.create(com.alayshoo.nuo.ui.notes.Note(-1, "E2E trip", "Plan", edited = at))
+        phone.create(com.alayshoo.nuo.ui.notes.Note(-2, "E2E shop", items = listOf(com.alayshoo.nuo.ui.notes.NoteItem("Milk")), edited = at))
+        phone.sync(); laptop.sync()
+        suspend fun OfflineNotes.of(title: String) = notes()!!.filter { it.title.startsWith(title) }
+        suspend fun OfflineNotes.edit(title: String, f: (com.alayshoo.nuo.ui.notes.Note) -> com.alayshoo.nuo.ui.notes.Note) = of(title).single().let { change(it, f(it)) }
+        phone.edit("E2E trip") { it.copy(body = "Plan by train") }
+        laptop.edit("E2E trip") { it.copy(body = "Plan by car") }
+        phone.edit("E2E shop") { it.copy(items = it.items + com.alayshoo.nuo.ui.notes.NoteItem("Eggs")) }
+        laptop.edit("E2E shop") { it.copy(items = it.items.map { i -> i.copy(done = true) }) }
+        phone.sync(); laptop.sync(); phone.sync()
+        for (device in listOf(phone, laptop)) {
+            assertEquals(mapOf("E2E trip" to "Plan by car", "E2E trip (other version)" to "Plan by train"), device.of("E2E trip").associate { it.title to it.body })
+            assertEquals(listOf("Milk" to true, "Eggs" to false), device.of("E2E shop").single().items.map { it.text to it.done })
+        }
+        (laptop.of("E2E trip") + laptop.of("E2E shop")).forEach { api.deleteNote(it.id) }
     }
 
     /** The same calendar kept on the phone: made and changed with the server away, sent once it's back. */

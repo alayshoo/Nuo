@@ -132,6 +132,37 @@ class OfflineNotesTest {
     }
 
     @Test
+    fun wordsAreSentWithWhatTheyWere() = runBlocking {
+        val sent = mutableListOf<JsonObject>()
+        var old = false
+        val server = MemoryNotesServer(listOf(note(1, "Trip")))
+        val watching = object : NotesServer by server {
+            override suspend fun change(id: Long, patch: JsonObject) {
+                if (old && "was" in patch) throw ServerError(422, "invalid_note", "Failed to deserialize: unknown field `was`, expected one of `title`")
+                sent += patch
+                server.change(id, patch)
+            }
+        }
+        val notes = OfflineNotes(watching, MemoryNotesFiles())
+        notes.sync()
+        val n = notes.notes()!!.single()
+        notes.change(n, n.copy(body = "First", tint = NoteTint.Sage))
+        val then = notes.notes()!!.single()
+        notes.change(then, then.copy(body = "Second"))
+        notes.sync()
+        // Each says what it replaced, so the second isn't taken for a clash with the first.
+        assertEquals(listOf("""{"body":""}""", """{"body":"First"}"""), sent.map { it["was"].toString() })
+        assertFalse("was" in server.notes().single())
+        // A server from before that still gets the change.
+        old = true
+        val now = notes.notes()!!.single()
+        notes.change(now, now.copy(title = "Porto"))
+        notes.sync()
+        assertEquals("""{"title":"Porto"}""", sent.last().toString())
+        assertTrue(notes.refused.isEmpty())
+    }
+
+    @Test
     fun linksToEventsMadeOfflineAreSentWithTheirIds() = runBlocking {
         val server = MemoryNotesServer()
         val notes = OfflineNotes(server, MemoryNotesFiles(), eventId = { if (it == -9L) 42L else it })
