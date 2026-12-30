@@ -97,6 +97,8 @@ pub const MIGRATIONS: &[&str] = &[
     crate::notepad::SCHEMA,
     // Links are read better than when these were last fetched: read every one again, changed or not.
     "UPDATE calendars SET etag = NULL WHERE kind = 'link'",
+    // The parcels linked to notes (see `parcels`).
+    crate::parcels::SCHEMA,
 ];
 
 /// The colours an event or calendar can be, as the app names them.

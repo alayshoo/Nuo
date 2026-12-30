@@ -143,11 +143,18 @@ impl Op {
 /// cut short, and a change past where it's cut is still a change.
 fn note_changes(b: &Note, a: &Note) -> Vec<&'static str> {
     let links = |n: &Note| n.events.iter().copied().collect::<HashSet<i64>>();
+    // By what was asked for, not by what the carrier says of it.
+    let parcel = |n: &Note| {
+        n.parcel
+            .as_ref()
+            .map(|p| (p.number.clone(), p.details.clone()))
+    };
     let mut out = Vec::new();
     for (field, differs) in [
         ("colour", b.tint != a.tint),
         ("linked", links(b) != links(a)),
         ("list", b.items != a.items),
+        ("parcel", parcel(b) != parcel(a)),
         ("pinned", b.pinned != a.pinned),
         ("text", b.body != a.body),
         ("title", b.title != a.title),
@@ -195,6 +202,12 @@ fn note_readable(n: &Note, title_of: &dyn Fn(i64) -> Option<String>) -> Map<Stri
     );
     m.insert("pinned".into(), n.pinned.into());
     m.insert(
+        "parcel".into(),
+        n.parcel
+            .as_ref()
+            .map_or(Value::Null, |p| p.number.clone().into()),
+    );
+    m.insert(
         "where".into(),
         match n.shelf.as_str() {
             "archive" => "Archive",
@@ -221,16 +234,19 @@ fn note_readable(n: &Note, title_of: &dyn Fn(i64) -> Option<String>) -> Map<Stri
 
 /// A new note as it will be.
 fn new_note(i: &NoteInput, shelf: String, events: Vec<i64>) -> Note {
+    // Checked by now; one that isn't sound isn't shown.
+    let parcel = notepad::new_parcel(i).ok().flatten();
     Note {
         id: 0,
         title: i.title.clone(),
         body: i.body.clone(),
         items: i.items.clone(),
         tint: i.tint.clone(),
-        pinned: i.pinned && shelf != "trash",
+        pinned: (i.pinned || parcel.is_some()) && shelf != "trash",
         shelf,
         by_nuo: true,
         events,
+        parcel,
         created_at: 0,
         updated_at: 0,
     }
@@ -1516,6 +1532,42 @@ mod tests {
         assert_eq!(
             super::super::event(&c, note.events[0]).unwrap().title,
             "Porto"
+        );
+    }
+
+    #[test]
+    fn a_parcel_tracked_and_stopped_undoes_with_the_pin() {
+        let c = db();
+        let make = json!([{"op": "create_note",
+            "note": {"title": "Shoes", "parcel": {"number": "rr123456785pt"}}}]);
+        let (checked, view) = preview(&c, changes(make)).unwrap();
+        let after = &view["changes"][0]["after"];
+        assert_eq!(
+            (&after["parcel"], &after["pinned"]),
+            (&json!("RR123456785PT"), &json!(true))
+        );
+        let made = apply(&c, 1, None, "Shoes", &checked, 5).unwrap();
+        let n = notes_now(&c).pop().unwrap();
+        assert!(n.pinned && n.parcel.is_some());
+
+        let stop = json!([{"op": "update_note", "id": n.id, "set": {"parcel": null}}]);
+        let (checked, view) = preview(&c, changes(stop.clone())).unwrap();
+        assert_eq!(view["changes"][0]["changed"], json!(["parcel", "pinned"]));
+        let stopped = apply(&c, 2, None, "Stop", &checked, 6).unwrap();
+        let now = notepad::note(&c, n.id).unwrap();
+        assert_eq!((now.pinned, now.parcel), (false, None));
+        assert!(preview(&c, changes(stop)).is_err(), "nothing to stop");
+        revert(&c, stopped, 7).unwrap();
+        let back = notepad::note(&c, n.id).unwrap();
+        assert!(back.pinned);
+        assert_eq!(back.parcel.unwrap().was_pinned, Some(false));
+        assert!(revert(&c, made, 8).is_err(), "changed since");
+
+        let bad = json!([{"op": "create_note", "note": {"parcel": {"number": "soon"}}}]);
+        assert!(
+            preview(&c, changes(bad))
+                .unwrap_err()
+                .contains("tracking number")
         );
     }
 

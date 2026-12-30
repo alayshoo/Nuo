@@ -5147,3 +5147,222 @@ async fn corrections_to_one_event_leave_one_proposal_or_none() {
     let told = body["messages"].to_string();
     assert!(told.contains("proposal 4 still stands"), "{told}");
 }
+
+/// A stand-in for the tracking service: one CTT parcel, at the stage given.
+async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
+    use axum::{Json, routing};
+    let stage = Arc::new(std::sync::Mutex::new("in_transit"));
+    let now_at = stage.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/carriers",
+            routing::get(|| async {
+                Json(json!({"ctt": {"displayName": "CTT Portugal", "tracking": {}},
+                            "gls": {"displayName": "GLS", "tracking": {"refresh": {"minMinutes": 60}}}}))
+            }),
+        )
+        .route(
+            "/v1/detect",
+            routing::post(|Json(b): Json<Value>| async move {
+                let t = b["text"].as_str().unwrap();
+                Json(if t.contains("RR123456785PT") {
+                    json!({"trackingNumber": "RR123456785PT", "carrier": "ctt", "confidence": "high", "candidates": ["ctt"]})
+                } else if t.contains("5550001") {
+                    json!({"trackingNumber": "5550001", "carrier": "unknown", "confidence": "low", "candidates": ["gls", "ctt"]})
+                } else {
+                    json!({"trackingNumber": "", "carrier": "unknown", "confidence": "none", "candidates": []})
+                })
+            }),
+        )
+        .route(
+            "/v1/recognize",
+            routing::post(|| async { Json(json!({"choices": [], "carrier": "gls"})) }),
+        )
+        .route(
+            "/v1/track",
+            routing::post(move |Json(b): Json<Value>| {
+                let stage = *now_at.lock().unwrap();
+                async move {
+                    if b["carrier"] == "gls" && b["postcode"].is_null() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": "Additional carrier input required", "field": "postcode"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"carrier": b["carrier"], "result": {
+                            "current_stage": stage, "expected_delivery": "2099-01-04", "receiver_name": "Someone",
+                            "events": [{"instant": "2026-12-28T11:30:00Z", "description": "Accepted", "location": "Madrid"}]}})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), stage)
+}
+
+#[tokio::test]
+async fn a_parcel_is_found_linked_followed_and_let_go() {
+    let (url, stage) = fake_tracker().await;
+    let tracker = nuo_server::parcels::Tracker::new(&url).unwrap();
+    let mut h = harness(true);
+    h.state = h.state.with_parcels(tracker.clone());
+    h.app = router(h.state.clone());
+    let find = |t: &'static str| Some(json!({ "text": t }));
+    let (status, _) = h
+        .authed("POST", "/v1/parcels/find", find("RR123456785PT"))
+        .await;
+    assert_eq!(status, StatusCode::LOCKED);
+    h.unlock().await;
+
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/find",
+            find("On its way: RR123456785PT"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["number"], "RR123456785PT");
+    assert_eq!(b["carrier"], json!({"id": "ctt", "name": "CTT Portugal"}));
+    let (_, b) = h.authed("POST", "/v1/parcels/find", find("5550001")).await;
+    assert_eq!(
+        (&b["carrier"], &b["candidates"][0]["name"]),
+        (&Value::Null, &json!("GLS"))
+    );
+    let (status, b) = h.authed("POST", "/v1/parcels/find", find("hello")).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_parcel"))
+    );
+
+    // Looked at before it's linked; the carrier that asks for a postcode gets it.
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "RR123456785PT", "carrier": "ctt"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &b["stage"]),
+        (StatusCode::OK, &json!("in_transit")),
+        "{b}"
+    );
+    let (_, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "5550001"})),
+        )
+        .await;
+    assert_eq!(
+        (&b["needs"], &b["carrier"]),
+        (&json!("postcode"), &json!("gls"))
+    );
+    assert_eq!(
+        b["problem"],
+        "GLS needs the delivery postcode to say where it is."
+    );
+    let (_, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "5550001", "details": {"postcode": "1000-001"}})),
+        )
+        .await;
+    assert_eq!(
+        (&b["needs"], &b["stage"]),
+        (&Value::Null, &json!("in_transit"))
+    );
+
+    // Linked, the note is pinned; asked about, it says where the parcel is.
+    let (status, n) = h
+        .authed(
+            "POST",
+            "/v1/notes?key=shoes-note-1",
+            Some(json!({"title": "Shoes", "parcel": {"number": "RR123456785PT"}})),
+        )
+        .await;
+    assert_eq!(
+        (status, &n["pinned"]),
+        (StatusCode::OK, &json!(true)),
+        "{n}"
+    );
+    let now = chrono::Utc::now().timestamp_millis();
+    assert_eq!(tracker.round(&h.vaults, now).await, 1);
+    assert_eq!(tracker.round(&h.vaults, now).await, 0, "not due yet");
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let is = &all["notes"][0];
+    assert_eq!(is["parcel"]["carrier_name"], "CTT Portugal");
+    assert_eq!(is["parcel"]["expected"], "2099-01-04");
+    assert_eq!(is["parcel"]["events"][0]["place"], "Madrid");
+    assert_eq!(
+        is["updated_at"], n["updated_at"],
+        "the note itself didn't change"
+    );
+    assert!(!all.to_string().contains("Someone"));
+
+    *stage.lock().unwrap() = "delivered";
+    let hour = 3_600_000;
+    assert_eq!(tracker.round(&h.vaults, now + 7 * hour).await, 1);
+    tracker.round(&h.vaults, now + 32 * hour).await;
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let is = &all["notes"][0];
+    assert_eq!(
+        (&is["pinned"], &is["parcel"]["stage"]),
+        (&json!(false), &json!("delivered"))
+    );
+
+    let (_, gone) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/notes/{}", n["id"]),
+            Some(json!({"parcel": null})),
+        )
+        .await;
+    assert!(gone["parcel"].is_null());
+}
+
+#[tokio::test]
+async fn without_the_tracking_service_a_parcel_waits() {
+    // Nothing listens there.
+    let tracker = nuo_server::parcels::Tracker::new("http://127.0.0.1:1").unwrap();
+    let mut h = harness(true);
+    h.state = h.state.with_parcels(tracker.clone());
+    h.app = router(h.state.clone());
+    h.unlock().await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/find",
+            Some(json!({"text": "RR123456785PT"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("parcels_away"))
+    );
+    h.authed(
+        "POST",
+        "/v1/notes",
+        Some(json!({"title": "Shoes", "parcel": {"number": "RR123456785PT"}})),
+    )
+    .await;
+    let now = chrono::Utc::now().timestamp_millis();
+    tracker.round(&h.vaults, now).await;
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let p = &all["notes"][0]["parcel"];
+    assert!(
+        p["problem"].as_str().unwrap().contains("isn't running"),
+        "{p}"
+    );
+    assert_eq!(
+        tracker.round(&h.vaults, now + 6 * 60_000).await,
+        1,
+        "asked again soon"
+    );
+}
