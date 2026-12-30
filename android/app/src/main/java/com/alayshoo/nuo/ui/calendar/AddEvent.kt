@@ -188,7 +188,7 @@ internal class EventForm(at: LocalDateTime, home: ZoneId) {
 
     // Moving the start carries the end with it; an end before the start pulls the start back.
     fun moveStart(s: LocalDateTime) { end = s.plus(Duration.between(start, end)); start = s }
-    fun moveEnd(e: LocalDateTime) { end = e; if (end <= start && !(allDay && end.toLocalDate() == start.toLocalDate())) start = end.minusHours(1) }
+    fun moveEnd(e: LocalDateTime) { end = e; if (end <= start && !(allDay && end.toLocalDate() == start.toLocalDate())) start = if (allDay) end else end.minusHours(1) }
 
     fun event(home: ZoneId) = CalEvent(
         id = System.nanoTime(), title = title.trim(),

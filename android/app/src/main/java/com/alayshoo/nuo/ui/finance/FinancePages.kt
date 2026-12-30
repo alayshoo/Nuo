@@ -64,6 +64,7 @@ import com.alayshoo.nuo.finance.shortDate
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
+import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.ui.shell.FinancePage
 import com.alayshoo.nuo.ui.theme.Poppins
 import java.time.format.DateTimeFormatter
@@ -278,12 +279,14 @@ internal fun categoryPath(top: Category?, cat: Category?): String? = when {
 
 /**
  * Every change Nuo made to the ledger, newest first, with what it touched.
- * Reverting undoes exactly that change; restoring puts it back.
+ * Reverting undoes exactly that change, on the server; it can't be put back from here.
  */
 @Composable
 private fun RecordsPage(ledger: Ledger) {
     val colors = MaterialTheme.colorScheme
-    val reverted = remember { mutableStateMapOf<Long, Boolean>().apply { ledger.records.forEach { put(it.id, it.reverted) } } }
+    val session = LocalSession.current
+    // The one last asked for: what went wrong is said on its card.
+    var asked by remember { mutableStateOf<Long?>(null) }
     val expanded = remember { mutableStateMapOf<Long, Boolean>() }
     Page {
         item { Intro("Every change Nuo has made to your finances. If one is wrong, revert it: exactly what it did is undone, and nothing else.") }
@@ -292,9 +295,9 @@ private fun RecordsPage(ledger: Ledger) {
             item(key = "d-$day") { Section(shortDate(day)) }
             items(records, key = { it.id }) { r ->
                 RecordCard(
-                    r, reverted[r.id] == true, expanded[r.id] == true,
+                    r, expanded[r.id] == true, enabled = !session.busy, error = session.error.takeIf { asked == r.id },
                     onToggle = { expanded[r.id] = expanded[r.id] != true },
-                    onRevert = { reverted[r.id] = reverted[r.id] != true },
+                    onRevert = { asked = r.id; session.revertRecord(r.id) },
                 )
             }
         }
@@ -304,7 +307,7 @@ private fun RecordsPage(ledger: Ledger) {
 private val TimeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
 
 @Composable
-private fun RecordCard(r: Record, reverted: Boolean, expanded: Boolean, onToggle: () -> Unit, onRevert: () -> Unit) {
+private fun RecordCard(r: Record, expanded: Boolean, enabled: Boolean, error: String?, onToggle: () -> Unit, onRevert: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     Column(
@@ -321,8 +324,8 @@ private fun RecordCard(r: Record, reverted: Boolean, expanded: Boolean, onToggle
             Column(Modifier.weight(1f)) {
                 Text(
                     r.summary, style = RowTitle,
-                    color = if (reverted) colors.onSurfaceVariant else colors.onSurface,
-                    textDecoration = if (reverted) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+                    color = if (r.reverted) colors.onSurfaceVariant else colors.onSurface,
+                    textDecoration = if (r.reverted) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -337,19 +340,20 @@ private fun RecordCard(r: Record, reverted: Boolean, expanded: Boolean, onToggle
                 if (r.added > 0) Tag("${r.added} added")
                 if (r.edited > 0) Tag("${r.edited} changed")
                 if (r.removed > 0) Tag("${r.removed} removed")
-                if (reverted) Tag("Reverted")
+                if (r.reverted) Tag("Reverted")
             }
-            Text(
-                if (reverted) "Restore" else "Revert",
+            if (!r.reverted) Text(
+                "Revert",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (reverted) colors.onPrimary else colors.primary,
+                color = colors.primary,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (reverted) colors.primary else colors.surfaceContainer)
-                    .clickable(onClick = onRevert)
+                    .background(colors.surfaceContainer)
+                    .clickable(enabled = enabled, onClick = onRevert)
                     .padding(horizontal = 16.dp, vertical = 9.dp),
             )
         }
+        if (error != null) Text(error, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(top = 10.dp))
         AnimatedVisibility(
             expanded,
             enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),

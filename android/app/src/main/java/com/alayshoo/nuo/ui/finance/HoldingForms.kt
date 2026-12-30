@@ -764,7 +764,8 @@ private fun GoalForm(ledger: Ledger, old: Goal?, onDone: () -> Unit) {
     var currency by rememberSaveable { mutableStateOf(old?.currency ?: ledger.currency) }
     val unused = Series.entries.firstOrNull { s -> ledger.goals.none { it.series == s } } ?: Series.Teal
     var series by rememberSaveable { mutableStateOf(old?.series ?: unused) }
-    val target = price.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+    // Untouched, the stored price: as text, its third decimal would read as thousands.
+    val target = if (old != null && price == plain(old.target)) old.target else typedOf(price)
     val ready = name.isNotBlank() && target != null &&
         (old == null || name.trim() != old.name || target.compareTo(old.target) != 0 || currency != old.currency || series != old.series)
     fun save() {
@@ -897,14 +898,15 @@ private class Share(typed: BigDecimal?, inUnits: Boolean, pricing: Pricing) {
     val exact: BigDecimal? = if (units != null) units.multiply(pricing.price!!) else amount
 }
 
-private fun typedOf(value: String) = value.replace(",", ".").toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+/** A share or a goal's price as typed, read like any other: money, or a number of [units]. */
+internal fun typedOf(value: String, units: Boolean = false) = number(value, money = !units)?.takeIf { it.signum() > 0 }
 
 /** "12 units", "1 unit", "0.5 units". */
 internal fun unitsText(u: BigDecimal) = plain(u) + if (u.compareTo(BigDecimal.ONE) == 0) " unit" else " units"
 
 /** The typed value moved to the other way of counting: an amount to units at today's price, or back. */
-private fun switched(value: String, toUnits: Boolean, pricing: Pricing): String {
-    val typed = typedOf(value) ?: return ""
+private fun switched(typed: BigDecimal?, toUnits: Boolean, pricing: Pricing): String {
+    if (typed == null) return ""
     return if (toUnits) plain(pricing.units(typed)) else plain(pricing.worth(typed))
 }
 
@@ -939,7 +941,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
     // If the price goes away while the sheet is open, it falls back to the amount.
     val inUnits = unitsChosen && pricing.price != null
     val product = ledger.products.firstOrNull { it.id == productId } ?: return
-    val share = Share(typedOf(value), inUnits, pricing)
+    fun typed() = if (!inUnits && old != null && value == plain(old.amount)) old.amount else typedOf(value, inUnits)
+    val share = Share(typed(), inUnits, pricing)
     val amount = share.amount?.takeIf { it.signum() > 0 }
     val changed = when {
         old == null -> true
@@ -972,8 +975,8 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
         if (pricing.price != null) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("An amount", !inUnits) { if (inUnits) { value = switched(value, false, pricing); unitsChosen = false } }
-                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(value, true, pricing); unitsChosen = true } }
+                Chip("An amount", !inUnits) { if (inUnits) { value = switched(typed(), false, pricing); unitsChosen = false } }
+                Chip("A number of units", inUnits) { if (!inUnits) { value = switched(typed(), true, pricing); unitsChosen = true } }
             }
         }
         Label(
@@ -1020,7 +1023,7 @@ private fun SourceAmount(ledger: Ledger, goal: Goal, productId: Long, old: GoalS
             needs != null && needs < free -> (if (inUnits && pricing.price != null) plain(pricing.unitsFor(needs, room)) else plain(needs)) to "Use the ${money(needs.toDouble(), currency = c)} it still needs"
             else -> (if (inUnits && pricing.price != null) plain(pricing.unitsIn(room)) else plain(free.setScale(2, RoundingMode.DOWN))) to "Use all that's free"
         }
-        if (fill != null && typedOf(value)?.compareTo(BigDecimal(fill.first)) != 0) {
+        if (fill != null && typed()?.compareTo(BigDecimal(fill.first)) != 0) {
             Spacer(Modifier.height(10.dp))
             Row { Chip(fill.second, false) { value = fill.first } }
         }
@@ -1309,7 +1312,7 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
     var codes by rememberSaveable { mutableStateOf(allFree().entries.joinToString(";") { "${it.key}=${it.value}" }) }
     val values = codes.split(';').mapNotNull { e -> e.split('=').takeIf { it.size == 2 }?.let { (k, v) -> k.toLongOrNull()?.let { it to v } } }.toMap()
     fun set(id: Long, v: String) { codes = (values + (id to v)).entries.joinToString(";") { "${it.key}=${it.value}" } }
-    val shares = products.associate { p -> p.id to Share(typedOf(values[p.id].orEmpty()), p.id in inUnits, pricings.getValue(p.id)) }
+    val shares = products.associate { p -> p.id to Share(typedOf(values[p.id].orEmpty(), p.id in inUnits), p.id in inUnits, pricings.getValue(p.id)) }
     val amounts = shares.mapValues { (_, s) -> s.amount?.takeIf { it.signum() > 0 } }
     val together = products.mapNotNull { p -> amounts[p.id]?.let { ledger.fx.convert(it, p.currency, goal.currency) } }.fold(BigDecimal.ZERO, BigDecimal::add)
     // New sources all: none may ask more than is free.
@@ -1379,7 +1382,7 @@ private fun SourcesAmounts(ledger: Ledger, goal: Goal, picked: List<Long>, onBac
                                 if (units) "Count as an amount" else "Count in units",
                                 style = MaterialTheme.typography.labelLarge, color = colors.primary,
                                 modifier = Modifier.clip(CircleShape).clickable {
-                                    set(p.id, switched(values[p.id].orEmpty(), !units, pricing))
+                                    set(p.id, switched(typedOf(values[p.id].orEmpty(), units), !units, pricing))
                                     unitsCode = (if (units) inUnits - p.id else inUnits + p.id).joinToString(",")
                                 }.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
