@@ -634,7 +634,7 @@ class Chats(
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Session.SignedOut) {
+        } catch (e: SignedOut) {
         } catch (e: Exception) {
             failed(e)
         }
@@ -1460,7 +1460,7 @@ class Chats(
             is Unreachable -> e.maybeSent
             // The server's own refusals mean the turn never ran; anything else in front of it (a proxy's 502 or 504) may not.
             is ServerError -> e.code == "conversation_busy" || e.code.startsWith("http_5")
-            is Session.SignedOut -> false
+            is SignedOut -> false
             // A reply that came back and couldn't be read: the turn ran.
             else -> true
         }
@@ -1531,7 +1531,7 @@ class Chats(
                         backend.conversation(id)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Session.SignedOut) {
+                    } catch (e: SignedOut) {
                         throw e
                     } catch (e: ServerError) {
                         // The conversation is gone: nothing more to watch.

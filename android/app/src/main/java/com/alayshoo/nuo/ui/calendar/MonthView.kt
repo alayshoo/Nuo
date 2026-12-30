@@ -58,13 +58,23 @@ import java.time.temporal.ChronoUnit
 
 private const val Pages = 2401
 private const val Middle = Pages / 2
-private val Chip = 17.dp
 private val ChipGap = 2.dp
 private val ChipCorner = 5.dp
 /** The day's number, with the space around it: its events start under it. */
 private val NumberHeight = 31.dp
-private val ChipText = TextStyle(fontFamily = com.alayshoo.nuo.ui.theme.Figtree, fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 12.sp)
 
+/** An event's line in a day: how tall, and its words. A [wide] cell has room for a readable one, with the time. */
+private class ChipSize(val wide: Boolean) {
+    val height = if (wide) 21.dp else 17.dp
+    val text = TextStyle(
+        fontFamily = com.alayshoo.nuo.ui.theme.Figtree, fontWeight = FontWeight.Medium,
+        fontSize = if (wide) 12.sp else 10.sp, lineHeight = if (wide) 15.sp else 12.sp,
+    )
+    /** Where [line] starts in the day. */
+    fun top(line: Int) = NumberHeight + (height + ChipGap) * line
+}
+private val Narrow = ChipSize(false)
+private val Wide = ChipSize(true)
 private val CellNumber = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 16.sp)
 
 /**
@@ -81,6 +91,10 @@ internal fun MonthView(
     jumps: Int,
     onFocus: (LocalDate) -> Unit,
     onPick: (LocalDate) -> Unit,
+    /** Opens an event tapped in a wide enough cell; without it, the tap is the day's. */
+    onOpen: ((CalEvent) -> Unit)? = null,
+    /** Room at the foot for the add button, so it never covers a day. */
+    foot: Dp = 84.dp,
 ) {
     val base = YearMonth.from(anchor)
     val pager = rememberPagerState(initialPage = Middle) { Pages }
@@ -115,7 +129,7 @@ internal fun MonthView(
         val picked by androidx.compose.runtime.rememberUpdatedState(onPick)
         val pick = remember { { d: LocalDate -> picked(d) } }
         HorizontalPager(pager, Modifier.fillMaxSize().testTag("month"), beyondViewportPageCount = 0) { page ->
-            MonthPage(month(page), events, today, pick)
+            MonthPage(month(page), events, today, foot, pick, onOpen)
         }
     }
 }
@@ -155,7 +169,7 @@ internal fun List<InWeek>.fitting(lines: Int): List<InWeek> {
 }
 
 @Composable
-private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate, onPick: (LocalDate) -> Unit) {
+private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate, foot: Dp, onPick: (LocalDate) -> Unit, onOpen: ((CalEvent) -> Unit)?) {
     val first = month.atDay(1).weekStart()
     val weeks = ((ChronoUnit.DAYS.between(first, month.atEndOfMonth()) / 7) + 1).toInt()
     val placed = remember(events, month) {
@@ -163,8 +177,7 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
         (0 until weeks).map { inWeek(first.plusDays(it * 7L), near) }
     }
     val line = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    // Room at the foot for the add button, so it never covers a day.
-    Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, bottom = 84.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, bottom = foot)) {
         for (w in 0 until weeks) {
             BoxWithConstraints(
                 Modifier
@@ -174,7 +187,8 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
             ) {
                 val monday = first.plusDays(w * 7L)
                 val day = maxWidth / 7
-                val fit = ((maxHeight - NumberHeight + ChipGap) / (Chip + ChipGap)).toInt().coerceAtLeast(0)
+                val chip = if (day >= 110.dp) Wide else Narrow
+                val fit = ((maxHeight - NumberHeight + ChipGap) / (chip.height + ChipGap)).toInt().coerceAtLeast(0)
                 val all = placed[w]
                 val shown = remember(all, fit) { all.fitting(fit) }
                 fun here(d: Int) = YearMonth.from(monday.plusDays(d.toLong())) == month
@@ -182,11 +196,11 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
                     for (i in 0 until 7) {
                         val d = monday.plusDays(i.toLong())
                         val on = all.filter { i in it.from..it.to }
-                        MonthCell(d, here(i), on, on.count { it !in shown }, (fit - 1).coerceAtLeast(0), today, Modifier.weight(1f).fillMaxHeight()) { onPick(d) }
+                        MonthCell(d, here(i), on, on.count { it !in shown }, (fit - 1).coerceAtLeast(0), chip, today, Modifier.weight(1f).fillMaxHeight()) { onPick(d) }
                     }
                 }
-                // Over the days, but not in the way of a tap on one.
-                shown.forEach { e -> MonthEvent(e, monday, day, ::here) }
+                // Over the days. In a narrow one a tap goes through to the day; a wide one's events open.
+                shown.forEach { e -> MonthEvent(e, monday, day, chip, ::here, onOpen.takeIf { chip.wide }) }
             }
         }
     }
@@ -194,7 +208,7 @@ private fun MonthPage(month: YearMonth, events: List<CalEvent>, today: LocalDate
 
 /** An event on its line: a chip on its day, or one bar over all of its days, squared off where the week cuts it. */
 @Composable
-private fun MonthEvent(e: InWeek, monday: LocalDate, day: Dp, inMonth: (Int) -> Boolean) {
+private fun MonthEvent(e: InWeek, monday: LocalDate, day: Dp, chip: ChipSize, inMonth: (Int) -> Boolean, onOpen: ((CalEvent) -> Unit)?) {
     val event = e.event
     val starts = event.firstDay >= monday
     val ends = event.lastDay <= monday.plusDays(6)
@@ -219,22 +233,27 @@ private fun MonthEvent(e: InWeek, monday: LocalDate, day: Dp, inMonth: (Int) -> 
     }
     Row(
         Modifier
-            .offset(x = day * e.from, y = NumberHeight + (Chip + ChipGap) * e.line)
+            .offset(x = day * e.from, y = chip.top(e.line))
             .width(day * days)
-            .height(Chip)
+            .height(chip.height)
             .padding(start = if (starts) 2.dp else 0.dp, end = if (ends) 2.dp else 0.dp)
             .graphicsLayer { alpha = if (event.done) 0.5f else 1f }
             .then(card)
-            .padding(horizontal = if (event.task) 5.dp else 4.dp)
-            // Said by the day it's on.
-            .clearAndSetSemantics { if (days > 1) testTag = "bar-${event.id}" },
+            .then(
+                if (onOpen != null) Modifier.clickable { onOpen(event) }.semantics { if (days > 1) testTag = "bar-${event.id}" }
+                // Said by the day it's on.
+                else Modifier.clearAndSetSemantics { if (days > 1) testTag = "bar-${event.id}" },
+            )
+            .padding(horizontal = if (chip.wide) 7.dp else if (event.task) 5.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            event.title, style = ChipText.copy(textDecoration = if (event.done) TextDecoration.LineThrough else null),
+            event.title, style = chip.text.copy(textDecoration = if (event.done) TextDecoration.LineThrough else null),
             color = event.ink().let { if (days > 1 && !inMonth(e.from)) it.copy(alpha = 0.6f) else it },
-            maxLines = 1, overflow = if (days == 1) TextOverflow.Clip else TextOverflow.Ellipsis, softWrap = false,
+            maxLines = 1, overflow = if (days == 1 && !chip.wide) TextOverflow.Clip else TextOverflow.Ellipsis, softWrap = false,
+            modifier = if (chip.wide) Modifier.weight(1f) else Modifier,
         )
+        if (chip.wide && !event.allDay && !event.multiDay) Text(hm(event.start.toLocalTime()), style = chip.text, color = event.ink().copy(alpha = 0.7f), modifier = Modifier.padding(start = 4.dp))
     }
 }
 
@@ -242,7 +261,7 @@ private fun MonthEvent(e: InWeek, monday: LocalDate, day: Dp, inMonth: (Int) -> 
 private fun MonthCell(
     day: LocalDate, inMonth: Boolean, events: List<InWeek>,
     /** How many of [events] had no room, and the line that says so. */
-    more: Int, moreLine: Int,
+    more: Int, moreLine: Int, chip: ChipSize,
     today: LocalDate, modifier: Modifier, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -266,8 +285,8 @@ private fun MonthCell(
             )
         }
         if (more > 0) Text(
-            "+$more", style = ChipText, color = colors.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopStart).padding(start = 6.dp).offset(y = NumberHeight + (Chip + ChipGap) * moreLine + 2.dp),
+            "+$more" + if (chip.wide) " more" else "", style = chip.text, color = colors.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 6.dp).offset(y = chip.top(moreLine) + 2.dp),
         )
     }
 }

@@ -36,7 +36,7 @@ The first build compiles SQLCipher and OpenSSL from source (needs a C compiler, 
 
 ## API (v1, so far)
 
-All calls except those marked "no token" need `Authorization: Bearer <device token>`. Errors are `{"error": "<code>"}`.
+All calls except those marked "no token" need `Authorization: Bearer <device token>`. The phone's token reaches everything; a computer's reaches `/v1/notes` and `/v1/calendar` (but not `/v1/calendar/records`), and gets `phone_only` 403 elsewhere. Errors are `{"error": "<code>"}`.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
@@ -44,7 +44,11 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | GET | `/v1/status` | | `initialized`, each vault's state (`absent`, `locked`, `unlocked`) for `finance`, `health`, `chat` and `settings`, and the agent's `model`, `title_model`, `search_model` (the model web searches run on, as it falls back), `compaction_model` (the model long conversations are summarized with, likewise), `tools` and `skills` (the skills the model can load; null when chat is off: locked, or no API key or chat model set) |
 | GET | `/v1/kdf` | | (no token) the Argon2id salt and costs, for the phone to derive the master key; `not_initialized` 409 before setup, which tells the app to offer setup rather than pairing |
 | POST | `/v1/setup` | (no token) `{"kdf": {"algorithm": "argon2id", "salt": "<16 to 64 bytes, base64>", "m_cost": 262144, "t_cost": 3, "p_cost": 1}, "master_key": "<32 bytes, base64>"}` | 201 `{"device_token": "..."}`: the vaults exist (locked) and this phone is paired; `already_initialized` 409, `invalid_kdf` 422 (with `detail`; 64 to 512 MiB, at least 3 passes), `bad_request` 400 |
-| POST | `/v1/pair` | (no token) `{"master_key": "<32 bytes, base64>"}` | `{"device_token": "..."}`, and the previous device is revoked and every phone registered for push is forgotten; `wrong_passphrase` 403, then `too_many_attempts` 429 (with `detail`) until a wait that doubles with each wrong key from the same address (1 s to 60 s) has passed; `not_initialized` 409 |
+| POST | `/v1/pair` | (no token) `{"master_key": "<32 bytes, base64>"}` | `{"device_token": "..."}`, and the previous phone is revoked (computers stay paired) and every phone registered for push is forgotten; `wrong_passphrase` 403, then `too_many_attempts` 429 (with `detail`) until a wait that doubles with each wrong key from the same address (1 s to 60 s) has passed; `not_initialized` 409 |
+| GET | `/v1/computers` | | the computers paired, oldest first: `id`, `name`, `added_at` (ms) |
+| POST | `/v1/computers/code` | | `{"code": "K7PM4XQD", "expires_in": 300}`: pairs one computer within five minutes; replaces the code before |
+| POST | `/v1/computers/pair` | (no token) `{"code": "K7PM-4XQD", "name": "Laptop"}` (case, spaces and dashes don't matter) | 201 `{"device_token": "...", "computer": {...}}`; `wrong_code` 403 (wrong, used, run out, or five wrong tries), `invalid_computer` 422 (with `detail`; a name of 1 to 60 characters, at most 10 computers) |
+| DELETE | `/v1/computers/{id}` | | 204, its token stops working at once; `computer_not_found` 404 |
 | POST | `/v1/unlock` | `{"passphrase": "..."}` or `{"master_key": "<32 bytes, base64>"}` | 204, every vault unlocked; `wrong_passphrase` 403, `not_initialized` 409, `bad_request` 400 |
 | POST | `/v1/lock` | | 204, every vault locked |
 | GET | `/v1/settings` | | `openrouter_api_key_set` (never the key), `firebase_project_id` (the Firebase project notifications are pushed through; null until its key is set, never the key), `chat_model`, `title_model`, `search_model`, `reading_model`, `chat_reasoning`, `title_reasoning`, `search_reasoning`, `reading_reasoning`, `transcription_model` (null if unset), `currency` (the main currency, always set: `EUR` by default), `compaction_model`, `compaction_reasoning`, `compaction_tokens` (always set: 60000 by default, 0 for never), `time_zone` (always set: the phone's, or the server's own until the phone sends one); `locked` 423 |
@@ -132,6 +136,10 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | DELETE | `/v1/calendar/events/{id}` | | 204 |
 | GET | `/v1/calendar/copy` | `?from=2021-12-28&to=2031-12-28`, `&have=<version>` (optional) | what the phone keeps to work offline: `version`, `calendars`, and `events`, each once with its `rule`, `done_on` (the starts of a repeating task's ticked occurrences), `exdates`, `recurrence_of` and `recurrence_id`, empty fields left out; `events` is null when they are still `have`'s |
 | POST | `/v1/calendar/records/{id}/revert` | | 204: an applied calendar proposal undone, its proposal now `reverted`; `revert_conflict` 409 if an event changed since |
+| GET | `/v1/notes` | | `notes`: every note, the bin's too, latest changed first: `id`, `title`, `body`, `items` (`text`, `done`; a list when there are any), `tint`, `pinned`, `shelf` (`notes`, `archive`, `trash`), `by_nuo`, `events` (the ids it's linked to), `created_at`, `updated_at` |
+| POST | `/v1/notes` | any of `title`, `body`, `items`, `tint`, `pinned`, `shelf`, `events`; `?key=` as for a calendar | the note; `invalid_note` 422 |
+| PATCH | `/v1/notes/{id}` | any of the same, and `was` (optional): the `title`, `body` or `items` it changes as they were on the device | the note. If its words are no longer `was`, lists are merged line by line, and a title or text it replaces is kept in a note beside it, "(other version)"; `note_not_found` 404 |
+| DELETE | `/v1/notes/{id}` | | 204, gone for good |
 
 The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 

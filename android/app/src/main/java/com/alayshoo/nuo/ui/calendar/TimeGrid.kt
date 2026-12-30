@@ -483,6 +483,9 @@ private fun DayColumn(
         },
     ) {
         val width = maxWidth
+        // A wide column, as a week has on a computer, reads like a single day.
+        val compact = compact && width < 90.dp
+        val roomy = roomy || width >= 130.dp
         placed.forEach { (e, col, cols) ->
             val top = hour * (e.start.hour + e.start.minute / 60f)
             val minutes = ChronoUnit.MINUTES.between(e.start, e.end).coerceAtLeast(20)
@@ -492,10 +495,10 @@ private fun DayColumn(
             // Narrow boxes keep the title on one line rather than breaking words letter by letter;
             // wider ones wrap, hyphenating long words, and leave room for the time below.
             val narrow = w < 44.dp
-            // The grid already says when; only the roomy single day repeats it, with the end, in the card.
-            val showTime = roomy && height >= 36.dp && !e.task
+            // The grid already says when; only the roomy single day repeats it, with the end, in a card wide enough for it.
+            val showTime = roomy && height >= 36.dp && !e.task && w >= 90.dp
             val lines = if (narrow) 1 else ((height - 3.dp - (if (showTime) 16.dp else 0.dp)) / 16.dp).toInt().coerceIn(1, 3)
-            val showPlace = roomy && e.place != null && height - 3.dp - 32.dp >= 16.dp * (lines + 1)
+            val showPlace = showTime && e.place != null && height - 3.dp - 32.dp >= 16.dp * (lines + 1)
             Column(
                 Modifier
                     .offset(x = w * col + 1.dp, y = top + 1.dp)
@@ -503,7 +506,8 @@ private fun DayColumn(
                     .height(height)
                     .eventCard(e, if (compact) 6.dp else 8.dp)
                     .clickable { onOpen(e) }
-                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task) 3.dp else 0.dp), end = 3.dp, top = 3.dp),
+                    // A short one has no room above its only line.
+                    .padding(start = (if (compact) 4.dp else 7.dp) + (if (e.task) 3.dp else 0.dp), end = 3.dp, top = if (height < 19.dp) 0.dp else 3.dp),
             ) {
                 val style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
                     .copy(fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph, textDecoration = if (e.done) TextDecoration.LineThrough else null)

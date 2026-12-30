@@ -107,6 +107,8 @@ internal fun NoteEditor(
     onDelete: (Note) -> Unit,
     /** The note as it stands on the page, at every change, so leaving some other way keeps it too. */
     onChange: (Note) -> Unit = {},
+    /** Asked when the note as kept changes: what the page should show instead, if it has nothing of its own to lose. */
+    newer: (Note) -> Note? = { null },
     /** How much of its colour the status bar takes: none while it's still rising into place. */
     band: Float = 1f,
     modifier: Modifier = Modifier,
@@ -132,6 +134,7 @@ internal fun NoteEditor(
     // Turning a list with ticked lines into a note asks first what becomes of them.
     var askTicked by remember(note.id) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { onChange(n) }
+    androidx.compose.runtime.LaunchedEffect(note) { newer(n)?.let { edit(it) } }
     var tray by remember(note.id) { mutableStateOf(Tray.None) }
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
