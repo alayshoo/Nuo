@@ -5,7 +5,7 @@ on:
   push:
     branches: ["**"]
     # What the apps are built from.
-    paths: ["android/**", "desktop/**", "tools/SignUpdate.java", ".github/workflows/build.yml"]
+    paths: ["android/**", "desktop/**", "tools/SignUpdate.java", "tools/check-update.sh", ".github/workflows/build.yml"]
   workflow_dispatch:
 
 # A newer push to a branch stops the run it replaces; every push to main runs to its end.
@@ -175,6 +175,7 @@ jobs:
           java tools/SignUpdate.java update.json nuo-app "$VERSION" ${{ github.run_number }} \
             apk=nuo-${{ github.run_number }}.apk msi=nuo-${{ github.run_number }}.msi
           rm "$NUO_KEYSTORE"
+          tools/check-update.sh update.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: update

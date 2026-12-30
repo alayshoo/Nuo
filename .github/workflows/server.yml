@@ -4,7 +4,7 @@ name: Server
 on:
   push:
     branches: ["**"]
-    paths: ["server/**", "tools/SignUpdate.java", ".github/workflows/server.yml"]
+    paths: ["server/**", "tools/SignUpdate.java", "tools/check-update.sh", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 # A newer push to a branch stops the run it replaces; every push to main runs to its end.
@@ -114,6 +114,7 @@ jobs:
           java tools/SignUpdate.java update.json nuo-server "$VERSION" ${{ github.run_number }} \
             "linux-x86_64=nuo-server-$VERSION-linux-x86_64"
           rm "$NUO_KEYSTORE"
+          tools/check-update.sh update.json
       - if: steps.key.outputs.signed
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
