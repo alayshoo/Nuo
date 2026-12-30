@@ -1,7 +1,7 @@
 //! `replaces`: how a proposing tool corrects a proposal that is still
 //! waiting. The new one takes its place, so the user has one card to decide
-//! on rather than one per attempt. The model names proposals by their
-//! summary, as its own calls, the notes and the checkpoints all do.
+//! on rather than one per attempt. The model names proposals by their id,
+//! which its own calls' results, the notes and the checkpoints all give.
 
 use serde_json::{Value, json};
 
@@ -15,40 +15,36 @@ use crate::{
 pub fn schema() -> Value {
     json!({
         "type": "array",
-        "items": {"type": "string"},
+        "items": {"type": "integer"},
         "description": "To correct a proposal of yours that is still waiting for the user: its \
-                        summary, exactly. This one takes its place in the chat, so send \
-                        everything it should do, not only what differs."
+                        id (proposal in its call's result). This one takes its place in the \
+                        chat, so send everything it should do, not only what differs."
     })
 }
 
 /// The waiting proposals a new one takes the place of.
 #[derive(Debug, Default)]
 pub struct Replaces {
-    /// Stored by earlier turns.
+    /// All of them, as the model named them.
     ids: Vec<i64>,
-    /// Made earlier in this turn: places in `TurnContext::proposals`, ascending.
-    in_turn: Vec<usize>,
-    pub summaries: Vec<String>,
-    /// From earlier turns, still waiting and not replaced.
+    /// From earlier turns, still waiting and not replaced: `12 "Add rent"`.
     others: Vec<String>,
 }
 
-fn same(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+fn listed(id: i64, summary: &str) -> String {
+    format!("{id} \"{summary}\"")
 }
 
-fn quoted(names: &[String]) -> String {
-    let q: Vec<String> = names.iter().map(|s| format!("\"{s}\"")).collect();
-    q.join(", ")
+fn failed() -> ToolError {
+    ToolError::Failed("your proposals can't be read now".into())
 }
 
-/// Finds the waiting proposals for `domain` that `names` call for: every one
-/// with that summary. An error says which are waiting, if a name isn't.
+/// Checks that the proposals `ids` for `domain` are waiting. If one isn't,
+/// the error says what became of it, and which are.
 pub async fn find(
     ctx: &TurnContext,
     domain: &'static str,
-    names: &[String],
+    ids: Vec<i64>,
 ) -> Result<Replaces, ToolError> {
     let stored: Vec<Proposal> = match (ctx.conversation_id, ctx.vaults.clone()) {
         (Some(id), Some(vaults)) => tokio::task::spawn_blocking(move || {
@@ -57,99 +53,92 @@ pub async fn find(
         .await
         .ok()
         .and_then(Result::ok)
-        .ok_or_else(|| ToolError::Failed("your earlier proposals can't be read now".into()))?
+        .ok_or_else(failed)?
         .into_iter()
         .filter(|p| p.domain == domain)
         .collect(),
         _ => Vec::new(),
     };
     // One this turn already replaced is no longer waiting.
-    let waiting = |p: &&Proposal| {
-        p.status == "pending" && !ctx.proposals.iter().any(|n| n.replaces.contains(&p.id))
-    };
-    let mine = || {
-        let all = ctx.proposals.iter().enumerate();
-        all.filter(|(_, p)| p.changes.domain() == domain)
-    };
-    let mut out = Replaces::default();
-    for name in names {
-        let ids: Vec<&Proposal> = stored
-            .iter()
-            .filter(waiting)
-            .filter(|p| same(&p.summary, name))
-            .collect();
-        let in_turn: Vec<usize> = mine()
-            .filter(|(_, p)| same(&p.summary, name))
-            .map(|(i, _)| i)
-            .collect();
-        if ids.is_empty() && in_turn.is_empty() {
-            let mut why = format!("replaces: no proposal \"{name}\" is waiting for the user.");
-            if let Some(p) = stored
-                .iter()
-                .rev()
-                .find(|p| p.status != "pending" && same(&p.summary, name))
-            {
-                why.push(' ');
-                why.push_str(proposals::meaning(&p.status, p.auto));
-            }
-            let left: Vec<String> = stored
-                .iter()
-                .filter(waiting)
-                .map(|p| p.summary.clone())
-                .chain(mine().map(|(_, p)| p.summary.clone()))
-                .collect();
-            why.push_str(&if left.is_empty() {
-                " None is waiting: leave replaces out, and propose from the data as it is.".into()
-            } else {
-                format!(" Waiting: {}.", quoted(&left))
-            });
-            return Err(ToolError::InvalidArguments(why));
-        }
-        let found = ids.iter().map(|p| &p.summary);
-        let found = found.chain(in_turn.iter().map(|i| &ctx.proposals[*i].summary));
-        for s in found {
-            if !out.summaries.contains(s) {
-                out.summaries.push(s.clone());
-            }
-        }
-        out.ids.extend(ids.iter().map(|p| p.id));
-        out.in_turn.extend(in_turn);
-    }
-    out.ids.sort_unstable();
-    out.ids.dedup();
-    out.in_turn.sort_unstable();
-    out.in_turn.dedup();
-    out.others = stored
+    let earlier: Vec<&Proposal> = stored
         .iter()
-        .filter(waiting)
-        .filter(|p| !out.ids.contains(&p.id))
-        .map(|p| p.summary.clone())
+        .filter(|p| p.status == "pending")
+        .filter(|p| !ctx.proposals.iter().any(|n| n.replaces.contains(&p.id)))
         .collect();
-    Ok(out)
+    let in_turn = || {
+        let all = ctx.proposals.iter();
+        all.filter(|p| p.changes.domain() == domain)
+    };
+    for id in &ids {
+        if earlier.iter().any(|p| p.id == *id) || in_turn().any(|p| p.id == *id) {
+            continue;
+        }
+        let mut why = format!("replaces: proposal {id} isn't waiting for the user.");
+        if let Some(p) = stored.iter().find(|p| p.id == *id && p.status != "pending") {
+            why.push(' ');
+            why.push_str(proposals::meaning(&p.status, p.auto));
+        }
+        let left: Vec<String> = earlier
+            .iter()
+            .map(|p| listed(p.id, &p.summary))
+            .chain(in_turn().map(|p| listed(p.id, &p.summary)))
+            .collect();
+        why.push_str(&if left.is_empty() {
+            " None is waiting: leave replaces out, and propose from the data as it is.".into()
+        } else {
+            format!(" Waiting: {}.", left.join(", "))
+        });
+        return Err(ToolError::InvalidArguments(why));
+    }
+    let others = earlier
+        .iter()
+        .filter(|p| !ids.contains(&p.id))
+        .map(|p| listed(p.id, &p.summary))
+        .collect();
+    Ok(Replaces { ids, others })
+}
+
+/// An id for a proposal being made, which it is stored with as the turn ends.
+pub async fn reserve_id(ctx: &TurnContext) -> Result<i64, ToolError> {
+    let vaults = ctx.vaults.clone().ok_or_else(failed)?;
+    tokio::task::spawn_blocking(move || vaults.with_conn(Domain::Chat, proposals::reserve_id))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|e| {
+            tracing::error!(error = %e, "reserving a proposal's id");
+            failed()
+        })
 }
 
 impl Replaces {
     /// Once the new proposal is known to be good: drops those made in this
     /// turn, and gives the stored ones it replaces, theirs included.
-    pub fn settle(&mut self, ctx: &mut TurnContext) -> Vec<i64> {
-        let mut ids = std::mem::take(&mut self.ids);
-        for i in std::mem::take(&mut self.in_turn).into_iter().rev() {
-            ids.extend(ctx.proposals.remove(i).replaces);
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+    pub fn settle(&self, ctx: &mut TurnContext) -> Vec<i64> {
+        let mut stored = self.ids.clone();
+        ctx.proposals.retain(|p| {
+            let dropped = self.ids.contains(&p.id);
+            if dropped {
+                stored.retain(|id| *id != p.id);
+                stored.extend(&p.replaces);
+            }
+            !dropped
+        });
+        stored.sort_unstable();
+        stored.dedup();
+        stored
     }
 
-    /// Says in a call's result what was replaced, or else what may have been meant to be.
-    pub fn tell(&self, result: &mut Value) {
-        if !self.summaries.is_empty() {
-            result["replaces"] = json!(self.summaries);
-        } else if !self.others.is_empty() {
+    /// Says in the result of the call that made proposal `id` what it
+    /// replaced, or else what it may have been meant to.
+    pub fn tell(&self, id: i64, result: &mut Value) {
+        if !self.ids.is_empty() {
+            result["replaces"] = json!(self.ids);
+        } else if let Some(other) = self.others.first() {
+            let other = other.split(' ').next().unwrap_or_default();
             result["also_waiting"] = format!(
                 "{}. If this corrects one of them, the user now has both: call again with the \
-                 whole proposal and replaces naming the old one and this one.",
-                quoted(&self.others)
+                 whole proposal and both ids, as in \"replaces\": [{other}, {id}].",
+                self.others.join(", ")
             )
             .into();
         }

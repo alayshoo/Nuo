@@ -1510,6 +1510,7 @@ mod tests {
                 save_turn(&c, id, "hi", false, &[], None, "m", 0, t, &plain(), None).unwrap()
             };
             let proposed = |replaces| crate::proposals::Proposed {
+                id: crate::proposals::reserve_id(&c).unwrap(),
                 call_id: "c1".into(),
                 summary: "Add rent".into(),
                 changes: crate::proposals::Batch::Finance(vec![]),
@@ -1539,6 +1540,7 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
@@ -1592,6 +1594,7 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),
@@ -1668,6 +1671,7 @@ mod tests {
         let c = db();
         let mut t = turn("ok", vec![]);
         t.proposals = vec![crate::proposals::Proposed {
+            id: crate::proposals::reserve_id(&c).unwrap(),
             call_id: "c1".into(),
             summary: "s".into(),
             changes: crate::proposals::Batch::Finance(vec![]),

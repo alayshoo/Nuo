@@ -265,8 +265,8 @@ struct ProposeArgs {
     #[serde(deserialize_with = "lenient::text")]
     summary: String,
     changes: Value,
-    #[serde(default, deserialize_with = "lenient::texts")]
-    replaces: Vec<String>,
+    #[serde(default, deserialize_with = "lenient::ints")]
+    replaces: Vec<i64>,
 }
 
 impl Tool for ProposeCalendarChanges {
@@ -411,7 +411,7 @@ pub(super) async fn propose(
     let ProposeArgs {
         summary,
         changes: raw,
-        replaces: names,
+        replaces: corrected,
     } = parse_args(args)?;
     let summary = summary
         .split(|c: char| c.is_control())
@@ -437,12 +437,13 @@ pub(super) async fn propose(
              {{\"op\": \"update\", \"id\": 12, \"set\": {{...}}}} or {{\"op\": \"delete\", \"id\": 12}}"
         ))
     })?;
-    let mut replaces = replaces::find(ctx, "calendar", &names).await?;
+    let corrects = !corrected.is_empty();
+    let replaces = replaces::find(ctx, "calendar", corrected).await?;
     // The turn's only change so far, to the same event or note: this one takes its
     // place, as both can't apply to it as it is now.
     let replaced = match &list[..] {
         [only]
-            if names.is_empty()
+            if !corrects
                 && only.target().is_some()
                 && proposals::applies_itself(&ctx.proposals) =>
         {
@@ -477,9 +478,11 @@ pub(super) async fn propose(
         }));
     };
     let counts = view["counts"].clone();
+    let id = replaces::reserve_id(ctx).await?;
     let corrected = replaces.settle(ctx);
     let corrects = !corrected.is_empty();
     ctx.proposals.push(Proposed {
+        id,
         call_id: ctx.call_id.clone(),
         summary: summary.clone(),
         changes: Batch::Calendar(checked),
@@ -518,12 +521,13 @@ pub(super) async fn propose(
         )
     };
     let mut out = json!({
+        "proposal": id,
         "status": status,
         "summary": summary,
         "counts": counts,
         "meaning": meaning,
     });
-    replaces.tell(&mut out);
+    replaces.tell(id, &mut out);
     if let Some(earlier) = replaced {
         out["replaces"] = format!(
             "Your earlier change to this {what} in this turn, \"{earlier}\", is dropped: \

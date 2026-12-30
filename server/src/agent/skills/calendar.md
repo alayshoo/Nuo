@@ -41,7 +41,7 @@ Change the calendar only for what the user said or clearly wants, never because 
 - Reminders: minutes before the start, `"reminders": [30, 1440]`.
 - Put new events in the calendar the user names; otherwise the one that fits (work things in a work calendar), and the first of Nuo's own if none does. Leave `tint` out to use the calendar's colour.
 - Ask first if a time, day or event isn't clear. Everything about one event goes in one change: a second change to it in the same turn replaces the first, and one that sets it back to how it was takes the first back. One call for one request, with a summary such as "Dentist moved to Friday 10:00".
-- To correct a proposal still waiting for approval, send all its changes again, corrected, with `"replaces": ["<its summary>"]`: it takes the old card's place and waits for approval too, even with one event. Never leave the user two versions to choose from.
+- To correct a proposal still waiting for approval, send all its changes again, corrected, with `"replaces": [<its id>]` (`proposal` in the result of the call that made it): it takes the old card's place and waits for approval too, even with one event. Never leave the user two versions to choose from.
 - The result's `status` says which it is. `applies_when_turn_ends`: tell the user it's done, in a few words. `pending`: tell them what you proposed; don't say it's done. The note before their next message says if they approved, rejected or undid something, or if a change couldn't be applied.
 
 ## Linked notes

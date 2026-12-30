@@ -630,7 +630,8 @@ fn proposals_section(proposals: &[crate::proposals::Proposal]) -> String {
         out.push_str("\n\n## Your proposals in this conversation, as they stand now");
         for p in proposals {
             out.push_str(&format!(
-                "\n- \"{}\": {}",
+                "\n- {} \"{}\": {}",
+                p.id,
                 p.summary,
                 crate::proposals::meaning(&p.status, p.auto)
             ));

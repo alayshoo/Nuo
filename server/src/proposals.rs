@@ -86,6 +86,8 @@ impl Batch {
 /// A proposal made during a turn, stored with it.
 #[derive(Debug, Clone)]
 pub struct Proposed {
+    /// Its own already, so the model can name it (see [`reserve_id`]).
+    pub id: i64,
     pub call_id: String,
     pub summary: String,
     pub changes: Batch,
@@ -149,6 +151,29 @@ pub const MAX_NOTE_CHARS: usize = 2000;
 const APPROVED_FIRST: &str =
     "The version it corrects was approved first, while this one was being made.";
 
+/// An id no proposal has or will be given, for one made before its turn is stored.
+pub fn reserve_id(conn: &Connection) -> rusqlite::Result<i64> {
+    let tx = conn.unchecked_transaction()?;
+    // Where AUTOINCREMENT keeps the last id given; no row until the first.
+    let raised = tx.execute(
+        "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'proposals'",
+        [],
+    )?;
+    if raised == 0 {
+        tx.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES ('proposals', 1)",
+            [],
+        )?;
+    }
+    let id = tx.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'proposals'",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
 /// Store a turn's proposals, inside the turn's transaction. Those they
 /// replace stop waiting; if the user approved one of them meanwhile, the new
 /// one is stored as failed instead.
@@ -173,8 +198,8 @@ pub fn insert(
         };
         let decided_at = approved.then_some(now);
         conn.execute(
-            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at, domain, note, decided_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, ?7, ?8, ?10, ?11)",
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at, domain, note, decided_at, id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, ?7, ?8, ?10, ?11, ?12)",
             params![
                 conversation_id,
                 turn_id,
@@ -186,10 +211,11 @@ pub fn insert(
                 p.changes.domain(),
                 status,
                 note,
-                decided_at
+                decided_at,
+                p.id
             ],
         )?;
-        let id = conn.last_insert_rowid();
+        let id = p.id;
         let mut replaces = Vec::new();
         for old in p.replaces.iter().filter(|_| !approved) {
             // Only if it still waits: one rejected meanwhile stays so.
@@ -431,6 +457,7 @@ mod tests {
     fn only_a_turns_single_calendar_change_applies_itself() {
         use crate::calendar::changes::Change as Cal;
         let calendar = |n: i64| Proposed {
+            id: n,
             call_id: "c".into(),
             summary: "s".into(),
             changes: Batch::Calendar((1..=n).map(|id| Cal::Delete { id, seen: None }).collect()),

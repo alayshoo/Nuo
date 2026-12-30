@@ -146,8 +146,8 @@ struct ProposeArgs {
     changes: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "lenient::opt_text")]
     file: Option<String>,
-    #[serde(default, deserialize_with = "lenient::texts")]
-    replaces: Vec<String>,
+    #[serde(default, deserialize_with = "lenient::ints")]
+    replaces: Vec<i64>,
 }
 
 impl Tool for ProposeChanges {
@@ -211,7 +211,7 @@ impl Tool for ProposeChanges {
                 summary,
                 changes: inline,
                 file,
-                replaces: names,
+                replaces: corrected,
             } = parse_args(args)?;
             // One line: line breaks and tabs become spaces.
             let summary = summary
@@ -261,7 +261,7 @@ impl Tool for ProposeChanges {
             let input = ChangeInput::list(raw).map_err(ToolError::InvalidArguments)?;
             let parsed = changes::parse(input).map_err(ToolError::InvalidArguments)?;
             let vaults = ctx.vaults.clone().ok_or_else(unavailable)?;
-            let mut replaces = replaces::find(ctx, "finance", &names).await?;
+            let replaces = replaces::find(ctx, "finance", corrected).await?;
             let title = summary.clone();
             let previewed = tokio::task::spawn_blocking(move || {
                 vaults.with_conn_try(Domain::Finance, |c| {
@@ -286,8 +286,10 @@ impl Tool for ProposeChanges {
                 Err(e) => return Err(ToolError::Failed(e.to_string())),
             };
             let counts = view["counts"].clone();
+            let id = replaces::reserve_id(ctx).await?;
             let replaced = replaces.settle(ctx);
             ctx.proposals.push(Proposed {
+                id,
                 call_id: ctx.call_id.clone(),
                 summary: summary.clone(),
                 changes: crate::proposals::Batch::Finance(checked),
@@ -295,13 +297,14 @@ impl Tool for ProposeChanges {
                 replaces: replaced,
             });
             let mut out = json!({
+                "proposal": id,
                 "status": "pending",
                 "summary": summary,
                 "counts": counts,
                 "meaning": "Checked and waiting for the user's review: nothing is applied yet. \
                             Tell the user what you proposed; don't assume it was applied.",
             });
-            replaces.tell(&mut out);
+            replaces.tell(id, &mut out);
             Ok(out)
         })
     }

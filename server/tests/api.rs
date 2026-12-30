@@ -2002,7 +2002,7 @@ async fn proposed_changes_wait_for_approval_and_can_be_reverted() {
 /// version can't be approved any more.
 #[tokio::test]
 async fn a_corrected_proposal_takes_the_old_ones_place() {
-    let account = |summary: &str, name: &str, replaces: Option<&str>| {
+    let account = |summary: &str, name: &str, replaces: Option<i64>| {
         let mut args = new_account();
         args["summary"] = summary.into();
         args["changes"][0]["fields"]["name"] = name.into();
@@ -2020,27 +2020,19 @@ async fn a_corrected_proposal_takes_the_old_ones_place() {
         ),
         answer("Proposed."),
         // Not a name that is waiting: the error says which are.
-        tool_call(
-            "c3",
-            "propose_changes",
-            account("Add it", "Bank", Some("My bank")),
-        ),
+        tool_call("c3", "propose_changes", account("Add it", "Bank", Some(99))),
         // Without replaces it is told of the other one, then puts both right.
         tool_call("c4", "propose_changes", account("Add it", "Bank", None)),
         tool_call(
             "c5",
             "propose_changes",
-            json!({"summary": "Add the bank", "replaces": ["add my bank", "Add it"],
+            json!({"summary": "Add the bank", "replaces": [1, 2],
                    "changes": account("", "Bank", None)["changes"]}),
         ),
         answer("Corrected."),
         answer("Done."),
         // Too late to correct it: it is applied.
-        tool_call(
-            "c6",
-            "propose_changes",
-            account("Again", "Bank", Some("Add the bank")),
-        ),
+        tool_call("c6", "propose_changes", account("Again", "Bank", Some(3))),
         answer("It's applied already."),
     ]);
     let h = harness_with(true, Some(agent_with(model.clone(), finance_tools())));
@@ -2061,6 +2053,8 @@ async fn a_corrected_proposal_takes_the_old_ones_place() {
         (&json!("pending"), &json!([old]))
     );
     let new = made[0]["id"].as_i64().unwrap();
+    // The ids its calls were told: 2 was given to the one dropped in the turn.
+    assert_eq!((old, new), (1, 3));
     let results: Vec<&str> = body["messages"]
         .as_array()
         .unwrap()
@@ -2068,9 +2062,14 @@ async fn a_corrected_proposal_takes_the_old_ones_place() {
         .filter(|m| m["role"] == "tool")
         .map(|m| m["content"].as_str().unwrap())
         .collect();
-    assert!(results[0].contains("Waiting:"), "{}", results[0]);
-    assert!(results[1].contains("also_waiting"), "{}", results[1]);
-    assert!(results[2].contains("replaces"), "{}", results[2]);
+    assert!(
+        results[0].contains("Waiting: 1 \\\"Add my bank\\\"")
+            || results[0].contains("Waiting: 1 \"Add my bank\""),
+        "{}",
+        results[0]
+    );
+    assert!(results[1].contains("[1, 2]"), "{}", results[1]);
+    assert!(results[2].contains("\"proposal\":3"), "{}", results[2]);
 
     // Only the new one is there to decide on.
     let (_, waiting) = h.authed("GET", "/v1/proposals", None).await;
