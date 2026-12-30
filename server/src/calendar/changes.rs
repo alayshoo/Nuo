@@ -12,8 +12,8 @@
 //! Notes live here too, as they link to events: `{"op": "create_note",
 //! "note": {...}, "task": {...}}` (the task, if any, made with it and
 //! linked), `{"op": "update_note", "id": 3, "set": {...}, "link": [12],
-//! "unlink": [9]}` and `{"op": "delete_note", "id": 3}`, which puts it in
-//! the bin. A new event can bring a linked note: `{"op": "create", "event":
+//! "unlink": [9], "task": {...}}` (the task made and linked too) and `{"op":
+//! "delete_note", "id": 3}`, which puts it in the bin. A new event can bring a linked note: `{"op": "create", "event":
 //! {...}, "note": {...}}`. What's made alongside counts as one change.
 
 use std::collections::HashSet;
@@ -67,6 +67,9 @@ pub enum Change {
         link: Vec<i64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unlink: Vec<i64>,
+        /// A task made with the change, linked to the note.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<EventInput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<i64>,
     },
@@ -444,6 +447,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 set,
                 link,
                 unlink,
+                task,
                 ..
             } => {
                 if !touched_notes.insert(id) {
@@ -452,11 +456,37 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                         n + 1
                     ));
                 }
-                if set.is_empty() && link.is_empty() && unlink.is_empty() {
+                if set.is_empty() && link.is_empty() && unlink.is_empty() && task.is_none() {
                     return Err(format!("change {}: set holds nothing to change", n + 1));
                 }
-                let (before, set, after) = note_update(c, n, id, &set, &link, &unlink)?;
-                let title_of = |e| event_title(c, e);
+                let (before, set, mut after) = note_update(c, n, id, &set, &link, &unlink)?;
+                let task = task.map(|t| EventInput { task: true, ..t });
+                let mut task_title = None;
+                let mut task_row = None;
+                if let Some(t) = &task {
+                    if before.shelf == "trash" {
+                        return Err(format!(
+                            "change {}: note {id} is in the bin: take it out before giving it a task",
+                            n + 1
+                        ));
+                    }
+                    let checked = super::check(t.clone()).map_err(at)?;
+                    super::own_calendar(c, checked.calendar).map_err(at)?;
+                    check_new_note(n, &after.shelf, &after.events, true)?;
+                    task_title = Some(checked.title.clone());
+                    after.events.push(0);
+                    task_row = Some(
+                        json!({"op": "create", "entity": "event", "id": null, "before": null,
+                        "after": readable(&checked_view(&checked), &names), "changed": [], "linked": true}),
+                    );
+                }
+                let title_of = |e| {
+                    if e == 0 {
+                        task_title.clone()
+                    } else {
+                        event_title(c, e)
+                    }
+                };
                 let (b, a) = (
                     note_readable(&before, &title_of),
                     note_readable(&after, &title_of),
@@ -467,6 +497,10 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                 }
                 updates += 1;
                 rows.push(json!({"op": "update", "entity": "note", "id": id, "before": b, "after": a, "changed": changed}));
+                if let Some(row) = task_row {
+                    creates += 1;
+                    rows.push(row);
+                }
                 // Links kept as asked, worked out again when applied: a link made or
                 // put back meanwhile (as by an undo) isn't dropped.
                 let asked = !link.is_empty() || !unlink.is_empty();
@@ -478,6 +512,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     },
                     link,
                     unlink,
+                    task,
                     seen: Some(before.updated_at),
                 });
             }
@@ -580,11 +615,13 @@ pub fn changes_nothing(c: &Connection, change: &Change) -> bool {
         set,
         link,
         unlink,
+        task,
         ..
     } = change
     {
-        return note_update(c, 0, *id, set, link, unlink)
-            .is_ok_and(|(b, _, a)| note_changes(&b, &a).is_empty());
+        return task.is_none()
+            && note_update(c, 0, *id, set, link, unlink)
+                .is_ok_and(|(b, _, a)| note_changes(&b, &a).is_empty());
     }
     let Change::Update { id, set, .. } = change else {
         return false;
@@ -800,7 +837,7 @@ pub fn apply(
                         note_name(&before)
                     )));
                 }
-                let set = match ch {
+                let mut set = match ch {
                     Change::UpdateNote {
                         set, link, unlink, ..
                     } if !link.is_empty() || !unlink.is_empty() => {
@@ -834,6 +871,23 @@ pub fn apply(
                         ..Default::default()
                     },
                 };
+                // Before the note in the record, so undoing looks at the note while the task is there.
+                if let Change::UpdateNote { task: Some(t), .. } = ch {
+                    let e = super::check(EventInput {
+                        task: true,
+                        ..t.clone()
+                    })
+                    .map_err(|e| stale(n, e))?;
+                    super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
+                    let event = super::insert(&tx, &e, &super::new_uid(), None, now)?;
+                    ops.push(Op::event(
+                        None,
+                        Some(super::event(&tx, event).map_err(|e| stale(n, e))?),
+                    ));
+                    set.events
+                        .get_or_insert_with(|| before.events.clone())
+                        .push(event);
+                }
                 notepad::update(&tx, *id, &set, true, now).map_err(|e| gone_note(n, e))?;
                 ops.push(Op::note(
                     Some(before),
@@ -1460,6 +1514,84 @@ mod tests {
         revert(&c, record, 6).unwrap();
         assert!(notes_now(&c).is_empty());
         assert!(super::super::event(&c, note.events[0]).is_err());
+    }
+
+    #[test]
+    fn a_task_for_a_note_there_already_is_one_change_and_undoes_as_one() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(&c, input(cal, "Gym", "2026-12-15T07:30"), 1).unwrap();
+        let n = notepad::create_once(
+            &c,
+            NoteInput {
+                title: "Packing".into(),
+                body: "Charger".into(),
+                events: vec![gym.id],
+                ..Default::default()
+            },
+            None,
+            false,
+            1,
+        )
+        .unwrap();
+        let task = json!({"calendar": cal, "title": "Pack", "start": "2026-12-18T19:00", "reminders": [0]});
+        let batch = changes(json!([{"op": "update_note", "id": n.id, "task": task}]));
+        // Never taken for a change that changes nothing.
+        assert!(!changes_nothing(&c, &batch[0]));
+        let (checked, view) = preview(&c, batch).unwrap();
+        let rows = view["changes"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["changed"], json!(["linked"]));
+        assert_eq!(rows[0]["after"]["linked"], "Gym, Pack");
+        assert_eq!(
+            (&rows[1]["linked"], &rows[1]["after"]["kind"]),
+            (&json!(true), &json!("task"))
+        );
+        // Kept as JSON until it's applied, and one change as the turn counts them.
+        let checked: Vec<Change> = changes(serde_json::to_value(&checked).unwrap());
+        assert!(crate::proposals::applies_itself(&[
+            crate::proposals::Proposed {
+                id: 1,
+                call_id: "c".into(),
+                summary: "s".into(),
+                changes: crate::proposals::Batch::Calendar(checked.clone()),
+                replaces: vec![],
+                view: view.clone(),
+            }
+        ]));
+        let record = apply(&c, 1, None, "Pack", &checked, 5).unwrap();
+        let now = notepad::note(&c, n.id).unwrap();
+        assert_eq!((now.events.len(), now.events[0]), (2, gym.id));
+        let made = super::super::event(&c, now.events[1]).unwrap();
+        assert!(made.task && made.reminders == [0]);
+        revert(&c, record, 6).unwrap();
+        assert_eq!(notepad::note(&c, n.id).unwrap().events, [gym.id]);
+        assert!(super::super::event(&c, made.id).is_err());
+
+        // Along with a change to the note and its links.
+        let (checked, _) = preview(
+            &c,
+            changes(
+                json!([{"op": "update_note", "id": n.id, "set": {"body": "Charger, socks"},
+                "unlink": [gym.id], "task": task}]),
+            ),
+        )
+        .unwrap();
+        apply(&c, 2, None, "Pack", &checked, 7).unwrap();
+        let now = notepad::note(&c, n.id).unwrap();
+        assert_eq!((now.body.as_str(), now.events.len()), ("Charger, socks", 1));
+        assert_ne!(now.events[0], gym.id);
+
+        // Not for a note in the bin.
+        let (checked, _) =
+            preview(&c, changes(json!([{"op": "delete_note", "id": n.id}]))).unwrap();
+        apply(&c, 3, None, "Bin it", &checked, 8).unwrap();
+        let err = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "task": task}])),
+        )
+        .unwrap_err();
+        assert!(err.contains("in the bin"), "{err}");
     }
 
     #[test]

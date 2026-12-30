@@ -302,20 +302,7 @@ impl Tool for ProposeCalendarChanges {
                 "place": {"type": ["string", "null"]},
                 "description": {"type": ["string", "null"]},
                 "reminders": {"type": "array", "items": {"type": "integer"}, "description": "Minutes before the start to remind."},
-                "rule": {
-                    "type": ["object", "null"],
-                    "description": "Repeats.",
-                    "properties": {
-                        "freq": {"type": "string", "enum": ["daily", "weekly", "monthly", "yearly"]},
-                        "interval": {"type": "integer"},
-                        "by_day": {"type": "array", "items": {"type": "string"}, "description": "MO..SU; in a monthly rule also 2TU (second Tuesday), -1FR (last Friday)."},
-                        "by_month_day": {"type": "array", "items": {"type": "integer"}, "description": "Monthly only: 1 to 31, -1 for the last day."},
-                        "count": {"type": "integer"},
-                        "until": {"type": "string", "description": "Last day, YYYY-MM-DD."}
-                    },
-                    "required": ["freq"],
-                    "additionalProperties": false
-                }
+                "rule": rule_schema()
             },
             "additionalProperties": false
         });
@@ -354,6 +341,24 @@ impl Tool for ProposeCalendarChanges {
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(propose(ctx, args, Kind::Calendar))
     }
+}
+
+/// How an event or task repeats.
+pub(super) fn rule_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": "Repeats.",
+        "properties": {
+            "freq": {"type": "string", "enum": ["daily", "weekly", "monthly", "yearly"]},
+            "interval": {"type": "integer"},
+            "by_day": {"type": "array", "items": {"type": "string"}, "description": "MO..SU; in a monthly rule also 2TU (second Tuesday), -1FR (last Friday)."},
+            "by_month_day": {"type": "array", "items": {"type": "integer"}, "description": "Monthly only: 1 to 31, -1 for the last day."},
+            "count": {"type": "integer"},
+            "until": {"type": "string", "description": "Last day, YYYY-MM-DD."}
+        },
+        "required": ["freq"],
+        "additionalProperties": false
+    })
 }
 
 /// Which tool proposes: they share one way of checking, counting and applying.

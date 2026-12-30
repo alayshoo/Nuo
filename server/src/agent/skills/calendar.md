@@ -36,6 +36,7 @@ When the user asks to be reminded of something, create a task with a reminder: t
 - "Every Monday": add a `rule`. Ticking off a repeating task silences all its occurrences, so do it only when they're finished with it for good.
 - Not in a calendar with `hidden_in_app`: those don't notify.
 - To move or cancel a reminder, update or delete its task.
+- About a note they have ("remind me of my packing list"): make the task with the notes skill, which links the two in one change.
 
 A check (`schedule_check`, in the main chat) is only for when you must find something out at that time: "tell me if the flight gets cheaper", not "remind me to book the flight".
 
@@ -60,4 +61,6 @@ Change the calendar only for what the user said or clearly wants, never because 
 
 ## Linked notes
 
-The user also keeps notes, in the Notes tab, which can be linked to events and tasks: an event's `linked_notes` lists them by id and title. They're apart from the event's own `description`. To read or change a note, load the notes skill. To make an event with a new note linked to it in one step, add `linked_note` to its create: `{"op": "create", "event": {...}, "linked_note": {"title": "Porto", "body": "Bridge at sunset"}}`. That is one change.
+The user also keeps notes, in the Notes tab, which can be linked to events and tasks: an event's `linked_notes` lists them by id and title. They're apart from the event's own `description`. To read or change a note, load the notes skill. To make an event with a new note linked to it in one step, add `linked_note` to its create: `{"op": "create", "event": {...}, "linked_note": {"title": "Porto", "body": "Bridge at sunset"}}`. That is one change. For a new task or reminder about a note that's already there, use the notes skill: an update with a `task`.
+
+A linked note is for a list, or more than a line to keep with the event; a short detail goes in its `description`. Something with no date is a note on its own, not a task with a made-up one.

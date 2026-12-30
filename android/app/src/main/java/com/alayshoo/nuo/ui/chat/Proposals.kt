@@ -134,7 +134,7 @@ internal fun Proposal.calendarWords(): String? {
     val with = view.changes.firstOrNull { it.linked }?.let { ", with a ${kind(it)}" }.orEmpty()
     return when (change.op) {
         ProposedChange.Op.Create -> "$what added$with"
-        ProposedChange.Op.Update -> "$what updated"
+        ProposedChange.Op.Update -> "$what updated$with"
         ProposedChange.Op.Delete -> if (change.entity == "note") "Note moved to the bin" else "$what removed"
     }
 }
