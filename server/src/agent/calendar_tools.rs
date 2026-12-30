@@ -352,7 +352,7 @@ pub(super) fn rule_schema() -> Value {
             "freq": {"type": "string", "enum": ["daily", "weekly", "monthly", "yearly"]},
             "interval": {"type": "integer"},
             "by_day": {"type": "array", "items": {"type": "string"}, "description": "MO..SU; in a monthly rule also 2TU (second Tuesday), -1FR (last Friday)."},
-            "by_month_day": {"type": "array", "items": {"type": "integer"}, "description": "Monthly only: 1 to 31, -1 for the last day."},
+            "by_month_day": {"type": "array", "items": {"type": "integer"}, "description": "Monthly only: 1 to 31, -1 for the last day. With by_day too, only days that are both: FR and 13 is Friday the 13th."},
             "count": {"type": "integer"},
             "until": {"type": "string", "description": "Last day, YYYY-MM-DD."}
         },

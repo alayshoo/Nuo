@@ -1103,28 +1103,17 @@ pub fn revert(c: &Connection, record: i64, now: i64) -> Result<Option<i64>, Reve
                 // A series moved back takes its moved occurrences back with it.
                 if let Some(after) = after
                     && before.rule.is_some()
-                    && before.all_day == after.all_day
                     && before.start != after.start
                 {
-                    super::shift_overrides(
-                        &tx,
-                        after.id,
-                        &after.start,
-                        &before.start,
-                        before.all_day,
-                    )?;
+                    super::shift_overrides(&tx, after.id, &after.start, &before.start)?;
                     // And those already waiting to come back, deleted by this same proposal.
                     for r in restores
                         .iter_mut()
                         .filter(|r: &&mut Event| r.recurrence_of == Some(after.id))
                     {
                         if let Some(rid) = &r.recurrence_id {
-                            r.recurrence_id = Some(super::shifted(
-                                rid,
-                                &after.start,
-                                &before.start,
-                                before.all_day,
-                            ));
+                            r.recurrence_id =
+                                Some(super::shifted(rid, &after.start, &before.start));
                         }
                     }
                 }
@@ -1343,6 +1332,54 @@ mod tests {
         revert(&c, record, 3).unwrap();
         assert_eq!(shown(&c), ["2026-12-15T19:00"]);
         assert!(super::super::event(&c, gym.id).unwrap().exdates.is_empty());
+    }
+
+    #[test]
+    fn a_series_made_all_day_keeps_its_skipped_and_moved_days_and_is_undone_whole() {
+        let c = db();
+        let cal = own(&c, "Personal");
+        let gym = super::super::create_event(
+            &c,
+            crate::calendar::EventInput {
+                rule: Some(serde_json::from_value(json!({"freq": "daily", "count": 4})).unwrap()),
+                ..input(cal, "Gym", "2026-12-14T07:30")
+            },
+            1,
+        )
+        .unwrap();
+        let moved =
+            super::super::create_event(&c, input(cal, "Gym", "2026-12-16T19:00"), 1).unwrap();
+        c.execute(
+            "UPDATE events SET recurrence_of = ?1, recurrence_id = '2026-12-16T07:30' WHERE id = ?2",
+            params![gym.id, moved.id],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE events SET exdates = '[\"2026-12-15T07:30\"]' WHERE id = ?1",
+            [gym.id],
+        )
+        .unwrap();
+        let shown = || -> Vec<String> {
+            let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+            crate::calendar::occurrences(&c, day(1), day(31), chrono_tz::Europe::Lisbon, &[])
+                .unwrap()
+                .into_iter()
+                .map(|o| o.start)
+                .collect()
+        };
+        let before = ["2026-12-14T07:30", "2026-12-16T19:00", "2026-12-17T07:30"];
+        assert_eq!(shown(), before);
+        // A day later too: the skipped and the moved one go with it.
+        let (batch, _) = preview(
+            &c,
+            changes(json!([{"op": "update", "id": gym.id,
+                "set": {"all_day": true, "start": "2026-12-15", "end": "2026-12-15"}}])),
+        )
+        .unwrap();
+        let record = apply(&c, 1, Some(1), "x", &batch, 2).unwrap();
+        assert_eq!(shown(), ["2026-12-15", "2026-12-16T19:00", "2026-12-18"]);
+        revert(&c, record, 3).unwrap();
+        assert_eq!(shown(), before);
     }
 
     #[test]

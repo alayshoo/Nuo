@@ -287,23 +287,12 @@ impl Known {
             if told.as_deref().unwrap_or("pending") == p.status {
                 continue;
             }
-            let mut line = format!(
+            changes.push(format!(
                 "- Your proposal {} \"{}\": {}",
                 p.id,
                 p.summary,
-                crate::proposals::meaning(&p.status, p.auto)
-            );
-            if let Some(n) = &p.note {
-                line.push_str(&if p.status == "rejected" {
-                    format!(" Their note: {n}")
-                } else {
-                    format!(" Reason: {n}")
-                });
-            }
-            if let Some(r) = p.record_id {
-                line.push_str(&format!(" Record {r}."));
-            }
-            changes.push(line);
+                crate::proposals::standing(p)
+            ));
         }
 
         let mut lines = Vec::new();

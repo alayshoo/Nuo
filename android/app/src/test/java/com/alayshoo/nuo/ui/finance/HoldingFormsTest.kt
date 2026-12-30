@@ -40,4 +40,16 @@ class HoldingFormsTest {
         }
         assertNull(Form.of("zz1"))
     }
+
+    /** A goal's price and what goes towards it are money too: written as the app shows them, thousands are thousands. */
+    @Test
+    fun goalAmountsAreReadLikeAnyOther() {
+        assertEquals(BigDecimal("25000"), typedOf("25,000"))
+        assertEquals(BigDecimal("1250"), typedOf("1.250"))
+        assertEquals(BigDecimal("1250.50"), typedOf("1,250.50"))
+        assertEquals(BigDecimal("12.5"), typedOf("12,5"))
+        assertEquals(BigDecimal("1.250"), typedOf("1.250", units = true))
+        assertNull(typedOf("0"))
+        assertNull(typedOf(""))
+    }
 }

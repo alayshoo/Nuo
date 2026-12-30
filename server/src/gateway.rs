@@ -727,8 +727,9 @@ pub struct StreamAssembler {
     /// The reasoning in words, as it streamed.
     thinking: String,
     calls: std::collections::BTreeMap<u64, ToolCall>,
-    /// Reasoning entries, by their index, rebuilt from their pieces.
-    reasoning: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>>,
+    /// Reasoning entries as they came, each with its index, rebuilt from
+    /// their pieces. Two of different types can share an index.
+    reasoning: Vec<(u64, serde_json::Map<String, serde_json::Value>)>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
     chunks: usize,
@@ -855,7 +856,16 @@ impl StreamAssembler {
                     .get("index")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(n as u64);
-                let entry = self.reasoning.entry(index).or_default();
+                // A piece that doesn't say its type goes on with the last one.
+                let kind = piece.get("type").filter(|t| !t.is_null());
+                let at = self.reasoning.iter().rposition(|(i, e)| {
+                    *i == index && (kind.is_none() || e.get("type").is_none_or(|t| Some(t) == kind))
+                });
+                let at = at.unwrap_or_else(|| {
+                    self.reasoning.push((index, serde_json::Map::new()));
+                    self.reasoning.len() - 1
+                });
+                let entry = &mut self.reasoning[at].1;
                 for (k, v) in piece {
                     // Text arrives in pieces; everything else (type, id,
                     // format, signature) whole, whenever it comes.
@@ -930,8 +940,8 @@ impl StreamAssembler {
                     reasoning_details: (!self.reasoning.is_empty()).then(|| {
                         serde_json::Value::Array(
                             self.reasoning
-                                .into_values()
-                                .map(serde_json::Value::Object)
+                                .into_iter()
+                                .map(|(_, e)| serde_json::Value::Object(e))
                                 .collect(),
                         )
                     }),
@@ -1298,6 +1308,29 @@ data: [DONE]\n\n";
         assert_eq!(m.content.as_deref(), Some("Hi"));
         // In words: the text pieces, never the encrypted data.
         assert_eq!(m.reasoning.as_deref(), Some("First think."));
+    }
+
+    /// Some models number a summary and its encrypted form the same: they
+    /// stay two entries, or the model gets neither back as it sent it.
+    #[test]
+    fn reasoning_of_two_kinds_under_one_index_stays_apart() {
+        let mut a = StreamAssembler::default();
+        for line in [
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Sum "}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"the rows."}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":1,"summary":"Then more."}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","index":0,"id":"rs_1","data":"abc"}]}}]}"#,
+        ] {
+            a.line(line).unwrap();
+        }
+        assert_eq!(
+            a.finish().unwrap().choices[0].message.reasoning_details,
+            Some(json!([
+                {"type": "reasoning.summary", "index": 0, "summary": "Sum the rows."},
+                {"type": "reasoning.summary", "index": 1, "summary": "Then more."},
+                {"type": "reasoning.encrypted", "index": 0, "id": "rs_1", "data": "abc"}
+            ]))
+        );
     }
 
     #[test]

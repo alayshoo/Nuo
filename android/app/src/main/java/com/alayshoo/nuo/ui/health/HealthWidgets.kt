@@ -310,7 +310,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.StatBody(widget: Heal
     val data = range.data
     val latest = headline(data, metric)!!
     val small = widget.w == 1
-    val caption = if (metric == HealthMetric.Sleep) "Last night" else dayLabel(latest.date, data.today)
+    val caption = if (metric == HealthMetric.Sleep && latest.date == data.today) "Last night" else dayLabel(latest.date, data.today)
     // One row high there's room for the title and the figure only: when it was goes beside the title.
     AreaTitle(metric.area, if (widget.w <= 2) metric.shortLabel else metric.label, trailing = if (widget.h == 1 && !small) caption else null)
     if (widget.h == 1) Spacer(Modifier.weight(1f)) else Spacer(Modifier.height(4.dp))

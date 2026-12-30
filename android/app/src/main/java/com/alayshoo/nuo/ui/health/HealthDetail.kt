@@ -152,7 +152,7 @@ private fun ColumnScope.metricDetail(metric: HealthMetric, range: HealthRange, t
     val data = range.data
     val latest = data.latest(metric) ?: return
     Figure(metric.figure(latest.value), metric.unitAfter(latest.value), FigureLarge)
-    Quiet(if (metric == HealthMetric.Sleep) "Last night" else dayLabel(latest.date, data.today))
+    Quiet(if (metric == HealthMetric.Sleep && latest.date == data.today) "Last night" else dayLabel(latest.date, data.today))
     Spacer(Modifier.height(16.dp))
     toggle()
     Spacer(Modifier.height(14.dp))
