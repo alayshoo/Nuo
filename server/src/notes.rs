@@ -20,8 +20,15 @@
 //! and description, so a new, renamed or redescribed skill gets a note, and
 //! one whose instructions changed gets a note only if the model loaded it
 //! in this conversation.
+//!
+//! An update of Nuo itself is the exception to the frozen prompt: a
+//! conversation may go on for good, so when the instructions this server
+//! has aren't those its prompt was rendered from, the prompt is rendered
+//! again on its next turn (the cache is lost once per update), and a note
+//! says so, and which of Nuo's own skills it loaded read differently now
+//! ([`Known::updated`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,6 +60,16 @@ pub struct Known {
     /// user's changes after it are told in a note. The main chat's only.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub task_note: i64,
+    /// A digest of the instructions its system prompt was rendered from
+    /// (`Agent::instructions_digest`). None in conversations from before it
+    /// was kept: their prompt is rendered again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// A digest of each of Nuo's own skills as the last turn's server had
+    /// them: those the conversation loaded have been read, or told to have
+    /// changed, up to this.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own_skills: BTreeMap<String, String>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -163,7 +180,43 @@ impl Known {
             proposal_results: statuses.clone(),
             proposals: statuses,
             task_note: 0,
+            instructions: None,
+            own_skills: BTreeMap::new(),
         }
+    }
+
+    /// Bring it up to this server's `instructions` (their digest) and own
+    /// `skills` (name and instructions): the note telling the model what an
+    /// update changed under it, if anything. The caller renders the system
+    /// prompt again when `instructions` changed.
+    pub fn updated(
+        &mut self,
+        instructions: &str,
+        skills: &[(String, String)],
+        loaded: &BTreeSet<String>,
+    ) -> Option<String> {
+        let mut lines = Vec::new();
+        if self.instructions.as_deref() != Some(instructions) {
+            lines.push(
+                "Your instructions (the system prompt) were updated. Follow them as they read \
+                 now, even where you did things differently earlier in this conversation."
+                    .to_string(),
+            );
+            self.instructions = Some(instructions.into());
+        }
+        let now: BTreeMap<String, String> = skills
+            .iter()
+            .map(|(name, text)| (name.clone(), digest(text)))
+            .collect();
+        for (name, d) in &now {
+            if loaded.contains(name) && self.own_skills.get(name) != Some(d) {
+                lines.push(format!(
+                    "Skill {name} was updated since you loaded it: load it again before working in its area."
+                ));
+            }
+        }
+        self.own_skills = now;
+        (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")))
     }
 
     /// The note to send before the next message, if anything the model
@@ -377,6 +430,34 @@ fn indent(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_told_once_and_only_for_loaded_skills() {
+        let skills = |finance: &str, web: &str| {
+            vec![
+                ("finance".to_string(), finance.to_string()),
+                ("web".to_string(), web.to_string()),
+            ]
+        };
+        let loaded = BTreeSet::from(["finance".to_string()]);
+        // From before digests were kept: what it saw is unknown, so all is told.
+        let mut k: Known = serde_json::from_str(r#"{"date": "Monday 2026-12-14"}"#).unwrap();
+        let note = k.updated("a", &skills("1", "1"), &loaded).unwrap();
+        assert!(note.contains("instructions (the system prompt) were updated"));
+        assert!(note.contains("Skill finance was updated"));
+        assert!(!note.contains("web"), "{note}");
+        let mut k: Known = serde_json::from_str(&serde_json::to_string(&k).unwrap()).unwrap();
+        assert_eq!(k.updated("a", &skills("1", "1"), &loaded), None);
+        // A skill it never loaded is read as it is when loaded.
+        assert_eq!(k.updated("a", &skills("1", "2"), &loaded), None);
+        assert_eq!(
+            k.updated("a", &skills("2", "2"), &loaded).unwrap(),
+            "[System: Skill finance was updated since you loaded it: load it again before working in its area.]"
+        );
+        let note = k.updated("b", &skills("2", "2"), &loaded).unwrap();
+        assert!(!note.contains("Skill"), "{note}");
+        assert_eq!(k.updated("b", &skills("2", "2"), &loaded), None);
+    }
 
     fn mem(id: i64, summary: &str, text: &str, pinned: bool) -> Memory {
         Memory {

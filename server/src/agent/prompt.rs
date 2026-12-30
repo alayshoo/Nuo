@@ -2,7 +2,8 @@
 //! `prompts/systemPrompt.md`, compiled into the binary; it is filled in on a
 //! conversation's first turn with the date, the tools actually available and
 //! the memories, then kept with the conversation and replayed as it was:
-//! later changes reach the model as notes (see `notes`).
+//! later changes reach the model as notes (see `notes`). It is rendered again
+//! when these instructions change (an update of the server) or by a compaction.
 //!
 //! The template knows these markers, the blocks and `{{skills}}` each on a
 //! line of its own:
@@ -45,6 +46,18 @@ pub fn system_prompt(
         user_skills,
         main,
     )
+}
+
+/// A digest of the instructions a prompt is rendered from: the template,
+/// and what it gives with these tools and skills. The date, the memories and
+/// the user's skills don't count: their changes come as notes.
+pub fn instructions_digest(tools: &[&str], skills: &[&Skill], main: bool) -> String {
+    // The template too: the blocks around the lists left empty here are
+    // instructions as well.
+    crate::notes::digest(&format!(
+        "{SYSTEM_PROMPT}\n{}",
+        system_prompt("", tools, skills, &[], &[], main)
+    ))
 }
 
 /// Today in the user's time zone, as the system prompt and Nuo's notes

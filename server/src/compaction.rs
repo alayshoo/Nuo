@@ -10,11 +10,11 @@
 //! What the model sees after a compaction, in order:
 //!
 //! 1. The system prompt, rendered again: a conversation's is otherwise
-//!    frozen at its first turn, and the main chat never ends, so this is
-//!    how instructions changed since, today's date and the current lists of
-//!    memories and skills reach it. A compaction resets most of what is
+//!    frozen (until an update changes its instructions, see `notes`), so
+//!    this is how today's date and the current lists of memories and skills
+//!    get into it. A compaction resets most of what is
 //!    sent anyway, so this costs the cache little; the new prompt is then
-//!    frozen until the next compaction.
+//!    frozen again.
 //! 2. The checkpoint, before the first message kept:
 //!    - a summary under fixed headings, written by a model ([`plan`] gives
 //!      it the messages to fold in, and the previous summary to update);
