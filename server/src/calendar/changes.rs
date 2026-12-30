@@ -260,6 +260,18 @@ fn note_name(n: &Note) -> String {
     }
 }
 
+/// What a note's `task` makes: a task, or, repeating, an event. A series has one
+/// tick for all of it, so ticking a repeating task off would silence its reminders.
+fn beside_note(t: EventInput) -> EventInput {
+    let task = t.rule.is_none();
+    EventInput {
+        task,
+        // A moment, as a task is, rather than an hour.
+        end: t.end.or_else(|| (!task).then(|| t.start.clone())),
+        ..t
+    }
+}
+
 fn event_title(c: &Connection, id: i64) -> Option<String> {
     super::event(c, id).ok().map(|e| e.title)
 }
@@ -411,7 +423,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     notepad::check_input(&note).map_err(|e| note_err(n, e))?;
                 check_new_note(n, &shelf, &events, task.is_some())?;
                 check_links(c, n, &events)?;
-                let task = task.map(|t| EventInput { task: true, ..t });
+                let task = task.map(beside_note);
                 let mut task_title = None;
                 let mut task_row = None;
                 if let Some(t) = &task {
@@ -460,7 +472,7 @@ pub fn preview(c: &Connection, changes: Vec<Change>) -> Result<(Vec<Change>, Val
                     return Err(format!("change {}: set holds nothing to change", n + 1));
                 }
                 let (before, set, mut after) = note_update(c, n, id, &set, &link, &unlink)?;
-                let task = task.map(|t| EventInput { task: true, ..t });
+                let task = task.map(beside_note);
                 let mut task_title = None;
                 let mut task_row = None;
                 if let Some(t) = &task {
@@ -810,11 +822,7 @@ pub fn apply(
                 let nid =
                     notepad::insert(&tx, note, None, true, now).map_err(|e| gone_note(n, e))?;
                 if let Some(t) = task {
-                    let e = super::check(EventInput {
-                        task: true,
-                        ..t.clone()
-                    })
-                    .map_err(|e| stale(n, e))?;
+                    let e = super::check(beside_note(t.clone())).map_err(|e| stale(n, e))?;
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                     let id = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
@@ -873,11 +881,7 @@ pub fn apply(
                 };
                 // Before the note in the record, so undoing looks at the note while the task is there.
                 if let Change::UpdateNote { task: Some(t), .. } = ch {
-                    let e = super::check(EventInput {
-                        task: true,
-                        ..t.clone()
-                    })
-                    .map_err(|e| stale(n, e))?;
+                    let e = super::check(beside_note(t.clone())).map_err(|e| stale(n, e))?;
                     super::own_calendar(&tx, e.calendar).map_err(|e| stale(n, e))?;
                     let event = super::insert(&tx, &e, &super::new_uid(), None, now)?;
                     ops.push(Op::event(
@@ -1619,10 +1623,24 @@ mod tests {
         assert_eq!((now.body.as_str(), now.events.len()), ("Charger, socks", 1));
         assert_ne!(now.events[0], gym.id);
 
+        // A repeating one is an event, which has nothing to tick off for good.
+        let weekly = json!({"calendar": cal, "title": "Repack", "start": "2026-12-18T19:00",
+            "reminders": [0], "rule": {"freq": "weekly"}});
+        let (checked, view) = preview(
+            &c,
+            changes(json!([{"op": "update_note", "id": n.id, "task": weekly}])),
+        )
+        .unwrap();
+        assert_eq!(view["changes"][1]["after"]["kind"], "event");
+        apply(&c, 4, None, "Repack", &checked, 8).unwrap();
+        let events = notepad::note(&c, n.id).unwrap().events;
+        let made = super::super::event(&c, *events.last().unwrap()).unwrap();
+        assert!(!made.task && made.rule.is_some() && made.end == made.start);
+
         // Not for a note in the bin.
         let (checked, _) =
             preview(&c, changes(json!([{"op": "delete_note", "id": n.id}]))).unwrap();
-        apply(&c, 3, None, "Bin it", &checked, 8).unwrap();
+        apply(&c, 3, None, "Bin it", &checked, 9).unwrap();
         let err = preview(
             &c,
             changes(json!([{"op": "update_note", "id": n.id, "task": task}])),

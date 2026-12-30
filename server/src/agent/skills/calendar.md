@@ -29,11 +29,12 @@ You can read the user's calendars with `calendar_query` and change them with `pr
 When the user asks to be reminded of something, create a task with a reminder: their phone notifies them when it falls due, without you. Don't schedule a check to notify them.
 
 - `{"op": "create", "event": {"calendar": 1, "title": "Call the bank", "task": true, "start": "2026-12-18T17:00", "reminders": [0]}}`. The `start` is when they want to be reminded, and `[0]` notifies them right then. Without `reminders` there is no notification.
-- The title is what the notification says: write what they have to do, not "Reminder". Details go in `notes`.
-- For a time relative to now ("in two hours"), call `get_time` first.
+- The title is what the notification says: write what they have to do, not "Reminder". Details go in `description`.
+- For a reminder today, or a time relative to now ("in two hours"), call `get_time` first: a time already past is refused. "At 5" said at 18:00 is most likely tomorrow: say which day you chose.
 - A day without a time: choose a sensible hour (9:00, or one that fits the thing) and tell them which. Don't make it all-day: its reminder would come at midnight.
-- About an event already in the calendar ("remind me an hour before the dentist"): add to that event's `reminders`, keeping those it has, instead of creating a task. If it's in a link's calendar, create a task at that time instead.
-- "Every Monday": add a `rule`. Ticking off a repeating task silences all its occurrences, so do it only when they're finished with it for good.
+- About an event already in the calendar ("remind me an hour before the dentist"): add to that event's `reminders`, keeping those it has, instead of creating a task. If it's in a link's calendar, create a task at that time instead. An all-day event (a birthday) counts back from its midnight: 900 is 9:00 the day before; for the day itself, create a task at a sensible hour.
+- "Every Monday": create an event, not a task, with a `rule`, `"reminders": [0]` and its `end` the same as its `start`. A repeating task has one tick for all of it: once it's ticked off, here or in the app, it never reminds again. If they want a repeating task all the same, tell them that.
+- Several reminders at once are several changes: none is set until they approve, so tell them that plainly.
 - Not in a calendar with `hidden_in_app`: those don't notify.
 - To move or cancel a reminder, update or delete its task.
 - About a note they have ("remind me of my packing list"): make the task with the notes skill, which links the two in one change.

@@ -131,7 +131,7 @@ internal fun Proposal.calendarWords(): String? {
         else -> "event"
     }
     val what = kind(change).replaceFirstChar { it.uppercase() }
-    val with = view.changes.firstOrNull { it.linked }?.let { ", with a ${kind(it)}" }.orEmpty()
+    val with = view.changes.firstOrNull { it.linked }?.let { ", with ${if (kind(it) == "event") "an event" else "a ${kind(it)}"}" }.orEmpty()
     return when (change.op) {
         ProposedChange.Op.Create -> "$what added$with"
         ProposedChange.Op.Update -> "$what updated$with"

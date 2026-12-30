@@ -407,6 +407,41 @@ fn changes_of(raw: Value, kind: Kind) -> Result<Vec<changes::Change>, String> {
     serde_json::from_value(Value::Array(items)).map_err(|e| e.to_string())
 }
 
+/// Says which change sets reminders whose time has all passed: nobody would be
+/// reminded, and the user would be told they will.
+fn missed_reminder(
+    c: &rusqlite::Connection,
+    list: &[changes::Change],
+    home: chrono_tz::Tz,
+    now: i64,
+) -> Option<String> {
+    use changes::Change;
+    let n = list.iter().position(|ch| {
+        let e = match ch {
+            Change::Create { event, .. } => event.clone(),
+            Change::CreateNote { task: Some(t), .. } | Change::UpdateNote { task: Some(t), .. } => {
+                t.clone()
+            }
+            // Only where the reminders are what changes: moving an event keeps its own.
+            Change::Update { id, set, .. } if set.reminders.is_some() => {
+                match calendar::event(c, *id) {
+                    Ok(before) => set.onto(&before),
+                    Err(_) => return false,
+                }
+            }
+            _ => return false,
+        };
+        crate::reminders::all_past(&e, home, now)
+    })?;
+    let time = chrono::DateTime::from_timestamp_millis(now)?.with_timezone(&home);
+    Some(format!(
+        "change {}: the time to remind has passed (it is {}): choose a later one, or leave \
+         reminders out",
+        n + 1,
+        time.format("%A %Y-%m-%d %H:%M")
+    ))
+}
+
 /// Checks a proposal and adds it to the turn, saying whether it applies itself.
 pub(super) async fn propose(
     ctx: &mut TurnContext,
@@ -463,22 +498,25 @@ pub(super) async fn propose(
     stand.extend(replaced.as_ref().map(|(id, ..)| *id));
     stand.sort_unstable();
     stand.dedup();
-    let checked = with_calendar(ctx.vaults.clone(), move |c, _| {
+    let checked = with_calendar(ctx.vaults.clone(), move |c, home| {
         // Back to how it is: the earlier change is taken back.
         if can_withdraw && changes::changes_nothing(c, &list[0]) {
             return Ok(None);
         }
-        changes::preview(c, list).map(Some).map_err(|e| {
-            ToolError::InvalidArguments(if stand.is_empty() {
-                e
-            } else {
-                let ids: Vec<String> = stand.iter().map(i64::to_string).collect();
-                format!(
-                    "{e}. Nothing was replaced: proposal {} still stands as it was",
-                    ids.join(" and ")
-                )
+        let past = missed_reminder(c, &list, home, chrono::Utc::now().timestamp_millis());
+        past.map_or_else(|| changes::preview(c, list), Err)
+            .map(Some)
+            .map_err(|e| {
+                ToolError::InvalidArguments(if stand.is_empty() {
+                    e
+                } else {
+                    let ids: Vec<String> = stand.iter().map(i64::to_string).collect();
+                    format!(
+                        "{e}. Nothing was replaced: proposal {} still stands as it was",
+                        ids.join(" and ")
+                    )
+                })
             })
-        })
     })
     .await?;
     let Some((checked, view)) = checked else {
@@ -619,6 +657,38 @@ mod tests {
         assert!(
             matches!(&got[..], [Change::Update { set, .. }] if set.notes == Some(Some("Bring the book".into())))
         );
+    }
+
+    #[test]
+    fn a_reminder_already_past_is_refused_with_the_time() {
+        use crate::calendar::tests::{db, input, own};
+        let c = db();
+        let cal = own(&c, "Personal");
+        let home = chrono_tz::Europe::Lisbon;
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T15:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let says = |v: Value, kind| missed_reminder(&c, &changes_of(v, kind).unwrap(), home, now);
+        let task = |start: &str| json!({"calendar": cal, "title": "Call mum", "task": true, "start": start, "reminders": [0]});
+        let e = says(
+            json!([{"op": "create", "event": task("2026-12-18T09:00")}]),
+            Kind::Calendar,
+        )
+        .unwrap();
+        assert!(
+            e.contains("change 1") && e.contains("2026-12-18 15:00"),
+            "{e}"
+        );
+        let later = json!([{"op": "create", "event": task("2026-12-18T17:00")}]);
+        assert!(says(later, Kind::Calendar).is_none());
+        let noted = json!([{"op": "update", "id": 3, "task": task("2026-12-18T09:00")}]);
+        assert!(says(noted, Kind::Notes).is_some());
+        // An event moved keeps its reminders; new ones it can't give are refused.
+        let gym = calendar::create_event(&c, input(cal, "Gym", "2026-12-18T07:30"), 1).unwrap();
+        let set = |set: Value| json!([{"op": "update", "id": gym.id, "set": set}]);
+        assert!(says(set(json!({"start": "2026-12-18T08:00"})), Kind::Calendar).is_none());
+        assert!(says(set(json!({"reminders": [0]})), Kind::Calendar).is_some());
+        assert!(says(set(json!({"reminders": []})), Kind::Calendar).is_none());
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl Tool for ProposeNoteChanges {
         set["description"] = "Only what changes.".into();
         let task = json!({
             "type": "object",
-            "description": "A new task to link the note to.",
+            "description": "A new task to link the note to. With a rule it repeats, and is made an event instead: ticking off a repeating task ends all of it.",
             "properties": {
                 "calendar": {"type": "integer", "description": "One of Nuo's own calendars (not read_only)."},
                 "title": {"type": "string"},

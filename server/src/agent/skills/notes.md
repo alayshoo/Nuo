@@ -16,7 +16,7 @@ You can read the user's notes with `notes_query` and change them with `propose_n
 ## A note, a task, or both
 
 - **A note** is for what has no date: lists, ideas, things to look up again, to-dos for someday. Search first: "add milk", "another idea for the garden" belong in the note that's already there. A note never notifies.
-- **A task** (the calendar skill) is for what's to be done by a day or time, and for every reminder. "Call the bank tomorrow" needs no note.
+- **A task** (the calendar skill) is for what's to be done by a day or time, and for every reminder that doesn't repeat. "Call the bank tomorrow" needs no note.
 - **A note linked to a task** is for something to do by a day that has a list or more than a line to keep: "pack for Porto on Friday: charger, passport, boots". The task says what and when, the note holds the rest: don't repeat one in the other.
 - **A note linked to an event** is for what they'll want at hand then: questions for the doctor, points for a meeting. Look for the event first and link to it, rather than making a task beside it.
 - Link only what clearly belongs together, not whatever shares a word. If a link is only a guess, leave it out or offer it.
@@ -33,7 +33,7 @@ You can read the user's notes with `notes_query` and change them with `propose_n
 
 - **Create**: `{"op": "create", "note": {"title": "Groceries", "items": [{"text": "Eggs"}, {"text": "Oat milk"}]}}`, or `"body"` for a plain note. Add `"events": [12]` to link it to events you found with `calendar_query`.
 - **With a new task**: add `"task": {"calendar": 1, "title": "Prepare the review", "start": "2026-12-18", "all_day": true}` to a create to make a task linked to the note, or to an update for a note that's already there: `{"op": "update", "id": 3, "task": {...}}`. That is one change. The calendar's id comes from `calendar_query` (the calendar skill): one of Nuo's own, not hidden.
-- **To remind them of a note** ("remind me of my packing list on Friday at 7"): a task with a time and `"reminders": [0]`, which notifies their phone then: `{"op": "update", "id": 3, "task": {"calendar": 1, "title": "Pack for Porto", "start": "2026-12-18T19:00", "reminders": [0]}}`. If they give no time, choose a sensible one and tell them. A `"rule"` makes it repeat, as in the calendar.
+- **To remind them of a note** ("remind me of my packing list on Friday at 7"): a task with a time and `"reminders": [0]`, which notifies their phone then: `{"op": "update", "id": 3, "task": {"calendar": 1, "title": "Pack for Porto", "start": "2026-12-18T19:00", "reminders": [0]}}`. If they give no time, choose a sensible one and tell them. A `"rule"` makes it repeat, as in the calendar; it is then an event, not a task, so tell them so.
 - **Update**: `{"op": "update", "id": 3, "set": {...}}` with only what changes. A list is sent whole: every line, in order, with the ticked ones `"done": true`. `"tint"` (`null` for none), `"pinned"`, `"shelf": "archive"` or `"notes"`.
 - **Link and unlink**: `{"op": "update", "id": 3, "link": [12], "unlink": [9]}`.
 - **Delete**: `{"op": "delete", "id": 3}` puts it in the bin, where the user can take it back for a week. You can't empty the bin.
