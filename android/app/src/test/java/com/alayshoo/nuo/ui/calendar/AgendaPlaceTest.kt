@@ -149,6 +149,48 @@ class AgendaPlaceTest {
         assertEquals(monday.plusDays(1), focus)
     }
 
+    /** The form stays by its event's day, so what it changes is fetched. */
+    @Test
+    fun aFormOpenUntilAnotherDay() {
+        compose.mainClock.autoAdvance = false
+        val tester = StateRestorationTester(compose)
+        var gone by mutableStateOf(monday)
+        tester.setContent { val opened = remember { gone }; today = opened; Tab() }
+        advance(1_500)
+        scroll()
+        val was = left()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("New event")).performTouchInput { down(center); up() }
+        advance(1_500)
+        compose.onNodeWithTag("event-title").assertExists()
+        gone = monday.plusDays(3)
+        compose.mainClock.autoAdvance = true
+        tester.emulateSavedInstanceStateRestore()
+        compose.mainClock.autoAdvance = false
+        advance(1_500)
+        compose.onNodeWithTag("event-title").assertExists()
+        assertEquals(was.first, focus)
+    }
+
+    /** The menu left open is open on coming back, not away with its catch-all still over the page. */
+    @Test
+    fun theMenuLeftOpen() {
+        val clock = Clock.fixed(monday.atTime(9, 41).toInstant(ZoneOffset.UTC), ZoneOffset.UTC)
+        compose.mainClock.autoAdvance = false
+        val tester = StateRestorationTester(compose)
+        tester.setContent { NuoTheme(dark = false) { NuoShell(remember { Session.demo(DemoLedger.ledger) }, initial = Destination.Calendar, clock = clock) } }
+        advance(1_500)
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Menu")).performTouchInput { down(center); up() }
+        advance(1_500)
+        fun x() = compose.onNode(hasText("3 days")).fetchSemanticsNode().positionInRoot.x
+        val was = x()
+        assertTrue("$was", was >= 0)
+        compose.mainClock.autoAdvance = true
+        tester.emulateSavedInstanceStateRestore()
+        compose.mainClock.autoAdvance = false
+        advance(1_500)
+        assertEquals(was, x(), 1f)
+    }
+
     @Test
     fun anotherTabAndBack() {
         val clock = Clock.fixed(monday.atTime(9, 41).toInstant(ZoneOffset.UTC), ZoneOffset.UTC)

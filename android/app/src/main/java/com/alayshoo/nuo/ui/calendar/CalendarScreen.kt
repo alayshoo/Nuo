@@ -244,10 +244,10 @@ fun CalendarTab(
         onRequestShown()
     }
     // Back to the tab, or to the app after Android closed it, the views are where they were left; on another day than
-    // that, they're on today instead.
+    // that, they're on today instead, unless a form is open: they stay by its event, so it's there to be saved.
     var leftToday by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     remember {
-        if (leftToday != today.toEpochDay()) { anchor = today.toEpochDay(); focus = anchor; openings++ }
+        if (leftToday != today.toEpochDay() && draft == null) { opened = null; anchor = today.toEpochDay(); focus = anchor; openings++ }
         true
     }
     // Only as the views move: left on yesterday's today past midnight, they're on the new one next time.

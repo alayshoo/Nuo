@@ -360,12 +360,12 @@ private fun Shell(
     val saved = rememberSaveableStateHolder()
     // Counts openings of pages and widgets, so each starts from the top rather than where it was left.
     var openCount by rememberSaveable { mutableIntStateOf(0) }
-    val menu = remember { Animatable(if (initialMenuOpen) 1f else 0f) }
+    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
+    val menu = remember { Animatable(if (menuOpen) 1f else 0f) }
     // Nuo's own side, on the right: the menu's mirror.
     var sideOpen by rememberSaveable { mutableStateOf(false) }
     // Open after a rotation if it was open before.
     val side = remember { Animatable(if (sideOpen) 1f else 0f) }
-    var menuOpen by rememberSaveable { mutableStateOf(initialMenuOpen) }
     val scope = rememberCoroutineScope()
     val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     // Closing lands softly, without the spring's bounce, on the same curve as the pages,
