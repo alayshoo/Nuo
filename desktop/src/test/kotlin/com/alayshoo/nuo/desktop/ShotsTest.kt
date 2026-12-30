@@ -285,4 +285,35 @@ class ShotsTest {
         onNodeWithText("Save or close the event first.").assertIsDisplayed()
         onNodeWithTag("notes").assertDoesNotExist()
     }
+
+    /** A note opening or closing beside the wall moves its cards once, not at every frame on the way. */
+    @Test fun theWallIsLaidOutOnceAsANoteOpens() = page {
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        fun wall() = onNodeWithTag("notes-wall").fetchSemanticsNode().size.width to onNodeWithTag("note-2").fetchSemanticsNode().size
+        /** Each way the wall was laid out in the second after [act]. */
+        fun after(act: () -> Unit): List<Any> {
+            val seen = mutableListOf<Any>(wall())
+            act()
+            repeat(60) { mainClock.advanceTimeByFrame(); wall().let { if (it != seen.last()) seen += it } }
+            return seen
+        }
+        mainClock.autoAdvance = false
+        val opened = after { onNodeWithTag("note-1").performClick() }
+        assertEquals("$opened", 2, opened.size)
+        val other = after { onNodeWithTag("note-2").performClick() }
+        assertEquals("$other", 1, other.size)
+        val closed = after { onNodeWithContentDescription("Back").performClick() }
+        assertEquals(opened.reversed(), closed)
+    }
+
+    /** Partway through opening and closing. */
+    @Test fun aNoteOnItsWay() = page {
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        mainClock.autoAdvance = false
+        onNodeWithTag("note-1").performClick(); mainClock.advanceTimeBy(112); shot("note-opening")
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithContentDescription("Back").performClick(); mainClock.advanceTimeBy(96); shot("note-closing")
+    }
 }

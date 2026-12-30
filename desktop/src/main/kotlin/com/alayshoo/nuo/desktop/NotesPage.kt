@@ -2,10 +2,8 @@ package com.alayshoo.nuo.desktop
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -238,8 +236,11 @@ internal fun NotesPage(
     BoxWithConstraints(Modifier.fillMaxSize().testTag("notes")) {
         // The note takes a little over half, and leaves at least a column of the wall.
         val pane = (maxWidth * 0.52f).coerceIn(380.dp, 720.dp).coerceAtMost(maxWidth - 260.dp)
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+        // The wall takes its new width at once, and the note slides over what's beside it: following
+        // the note as it moves would lay every card out again, in other columns, at each frame.
+        val wall = if (open == null) maxWidth else maxWidth - pane
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.width(wall).fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().height(ToolRow).padding(start = 16.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).focusRequester(search)) { SearchPill(query) { query = it } }
                     Spacer(Modifier.width(12.dp))
@@ -278,8 +279,9 @@ internal fun NotesPage(
             }
             AnimatedVisibility(
                 open != null,
-                enter = expandHorizontally(spring(dampingRatio = 0.9f, stiffness = 500f), Alignment.Start) + fadeIn(),
-                exit = shrinkHorizontally(spring(dampingRatio = 1f, stiffness = 700f), Alignment.Start) + fadeOut(),
+                Modifier.align(Alignment.CenterEnd),
+                enter = slideInHorizontally(spring(dampingRatio = 1f, stiffness = 500f)) { it },
+                exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 700f)) { it },
             ) {
                 // Kept while it closes, so the page doesn't empty as it goes.
                 var last by remember { mutableStateOf(open) }
