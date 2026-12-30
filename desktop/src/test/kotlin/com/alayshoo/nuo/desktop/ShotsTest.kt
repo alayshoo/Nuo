@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -125,4 +126,35 @@ class ShotsTest {
     }
 
     @Test fun pairing() = page(session = DeskSession(Files.createTempDirectory("nuo").toFile(), CoroutineScope(Dispatchers.Unconfined), listOf(NoGuard))) { shot("pair") }
+
+    /** What the store won't take stays on the page, there to be made shorter. */
+    @Test fun aNoteTooLongToKeepStaysOpen() {
+        lateinit var session: DeskSession
+        page(session = demo().also { session = it }) {
+            onNodeWithText("Notes").performClick()
+            onNodeWithTag("new-note").performClick()
+            waitForIdle()
+            onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-body")), useUnmergedTree = true).performTextInput("x".repeat(20_001))
+            mainClock.advanceTimeBy(2_000)
+            waitForIdle()
+            onNodeWithText("That change wasn't saved").assertIsDisplayed()
+            onNodeWithTag("note-editor").assertExists()
+            assertEquals(0, session.notes.notes.count { it.body.startsWith("xxx") })
+        }
+    }
+
+    /** Changed elsewhere, a note open with nothing of its own typed shows it. */
+    @Test fun aNoteLeftOpenShowsWhatChangedElsewhere() {
+        lateinit var session: DeskSession
+        page(session = demo().also { session = it }) {
+            onNodeWithText("Notes").performClick()
+            waitForIdle()
+            val n = session.notes.notes.first { it.body.isNotBlank() && it.title.isNotBlank() && !it.isList && it.shelf == com.alayshoo.nuo.ui.notes.NoteShelf.Notes }
+            onAllNodesWithText(n.title).onFirst().performClick()
+            waitForIdle()
+            session.notes.save(n.copy(body = "Written on the phone"))
+            waitForIdle()
+            onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-body")), useUnmergedTree = true).assertTextContains("Written on the phone")
+        }
+    }
 }

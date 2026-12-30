@@ -77,9 +77,13 @@ class NotesStore(
     /** The id the app knows the server's note [real] by. */
     fun shownId(real: Long): Long = backend.shown(real)
 
-    /** Takes [list] as the notes now: what differs from what's shown is kept, then sent. */
-    fun update(list: List<Note>) {
-        if (!opened) return
+    /**
+     * Takes [list] as the notes now: what differs from what's shown is kept,
+     * then sent. [base] is the note as the page that changed it had it, when
+     * it's one note written on a page. [onKept] hears whether it was kept.
+     */
+    fun update(list: List<Note>, base: Note? = null, onKept: (Boolean) -> Unit = {}) {
+        if (!opened) return onKept(false)
         val was = notes.associateBy { it.id }
         val now = list.associateBy { it.id }
         val made = list.filter { it.id !in was }
@@ -87,19 +91,21 @@ class NotesStore(
         val gone = notes.filter { it.id !in now }
         if (made.isEmpty() && changed.isEmpty() && gone.isEmpty()) {
             notes = list
-            return
+            return onKept(true)
         }
         notes = list
         onShown(list)
         val gen = generation
         pending++
         scope.launch {
+            var kept = false
             try {
                 writes.withLock {
                     if (gen != generation) return@withLock
                     made.forEach { backend.create(it) }
-                    changed.forEach { (a, b) -> backend.change(a, b) }
+                    changed.forEach { (a, b) -> backend.change(a, b, base ?: a) }
                     gone.forEach { backend.delete(it) }
+                    kept = true
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -107,6 +113,7 @@ class NotesStore(
             } catch (e: Exception) {
                 if (gen == generation) unsaved = describe(e)
             } finally {
+                onKept(kept)
                 if (gen == generation) {
                     pending--
                     // Kept or not, what the phone has is what's shown.
@@ -117,7 +124,8 @@ class NotesStore(
         }
     }
 
-    fun save(n: Note) = update(if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n)
+    fun save(n: Note, base: Note? = null, onKept: (Boolean) -> Unit = {}) =
+        update(if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n, base, onKept)
     fun delete(id: Long) = update(notes.filter { it.id != id })
     fun emptyBin() = update(notes.filter { it.shelf != NoteShelf.Trash })
 

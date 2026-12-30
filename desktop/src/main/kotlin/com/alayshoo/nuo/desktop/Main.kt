@@ -76,7 +76,11 @@ fun main(args: Array<String>) {
         val keys = remember { Shortcuts() }
         var shown by remember { mutableStateOf(true) }
         // What was just written is on the disk before the app is gone.
-        val quit = { if (shown) { keys.keep(); shown = false; scope.launch { session.written(); exitApplication() } } }
+        fun end() { if (shown) { shown = false; scope.launch { session.written(); exitApplication() } } }
+        // A note that can't be kept holds the window open, once: closing it again goes without.
+        var held by remember { mutableStateOf(false) }
+        LaunchedEffect(held) { if (held) { delay(60_000); held = false } }
+        val quit = { if (held) { keys.keep(null); end() } else { held = true; keys.keep { end() } } }
         // When the user last did anything, for the idle lock.
         var active by remember { mutableStateOf(System.currentTimeMillis()) }
         remember {
@@ -124,7 +128,7 @@ fun main(args: Array<String>) {
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
                     override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale() } }
-                    override fun windowLostFocus(e: WindowEvent) = keys.keep()
+                    override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }
             NuoTheme(dark) {
@@ -150,6 +154,6 @@ fun main(args: Array<String>) {
 
 /** Locks, once the note being written is kept. */
 private fun leave(session: DeskSession, keys: Shortcuts) {
-    keys.keep()
+    keys.keep(null)
     session.lock()
 }

@@ -674,7 +674,7 @@ private fun Shell(
                             notes = notesShown,
                             view = notesView,
                             onView = { notesView = it },
-                            onSave = links::save,
+                            onSave = { n, base -> links.save(n, base) },
                             onDelete = { n -> notesStore.delete(n.id) },
                             onEmptyBin = notesStore::emptyBin,
                             onOpenMenu = { setMenu(true) },

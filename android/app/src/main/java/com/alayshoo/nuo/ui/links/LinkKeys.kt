@@ -31,7 +31,8 @@ class LinkKeys(private val calendars: CalendarStore, private val store: NotesSto
         return n.copy(events = (old.events.filter { calendars.settled(it) !in gone } + added).distinctBy(calendars::settled))
     }
 
-    fun save(n: Note) = store.save(kept(n))
+    /** Keeps [n], written on a page that had it as [base]. */
+    fun save(n: Note, base: Note? = null, onKept: (Boolean) -> Unit = {}) = store.save(kept(n), base, onKept)
 
     /**
      * Only the notes the link page changed or made, laid over each as it is

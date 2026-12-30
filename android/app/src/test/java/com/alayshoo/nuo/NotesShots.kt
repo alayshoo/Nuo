@@ -255,7 +255,7 @@ class NotesShots {
             NuoTheme {
                 if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
                     notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
-                    onSave = { n -> notes = notes.map { if (it.id == n.id) n else it } },
+                    onSave = { n, _ -> notes = notes.map { if (it.id == n.id) n else it } },
                     onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
                     openRequest = request, onOpenRequestShown = { request = null },
                 )
@@ -297,7 +297,7 @@ class NotesShots {
             NuoTheme {
                 if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
                     notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
-                    onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                    onSave = { n, _ -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
                     onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
                     openRequest = request, onOpenRequestShown = { request = null },
                     newId = { --ids },
@@ -333,7 +333,7 @@ class NotesShots {
                 NuoTheme {
                     if (onTab) com.alayshoo.nuo.ui.notes.NotesTab(
                         notes = notes, view = com.alayshoo.nuo.ui.notes.NotesView.All, onView = {},
-                        onSave = { n -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
+                        onSave = { n, _ -> notes = if (notes.any { it.id == n.id }) notes.map { if (it.id == n.id) n else it } else notes + n },
                         onDelete = {}, onEmptyBin = {}, onOpenMenu = {}, now = at,
                         newId = { --ids },
                     )

@@ -76,27 +76,64 @@ internal sealed interface NoteAsk {
  * The note on the page. What's written there is laid over the note as it is
  * now in the store, counted from [base], the note as last kept or opened: so
  * what synced in meanwhile isn't undone.
+ *
+ * What couldn't be kept, as when the disk is full, is only here: it counts as
+ * not kept, and [keep]'s `then`, such as closing the page, doesn't happen.
  */
-private class OpenNote(val id: Long, start: Note, private val save: (Note) -> Unit, private val now: () -> LocalDateTime) {
+internal class OpenNote(
+    val id: Long,
+    start: Note,
+    private val save: (note: Note, base: Note?, onKept: (Boolean) -> Unit) -> Unit,
+    private val now: () -> LocalDateTime = LocalDateTime::now,
+) {
     /** Until it's first kept, a new note is only here. */
     val draft: Note = start
     var isNew by mutableStateOf(false)
     var base: Note = start
+        private set
     var page: Note = start
 
-    fun keep(stored: Note?) {
-        if (stored == null) {
-            // Gone from the list while open, it isn't brought back; a new one is kept once there's something in it.
-            if (!isNew || page.isBlank) return
-            isNew = false
-            save(page.copy(edited = now()))
-        } else {
+    /** Saves not answered yet, and what to do once they have been. */
+    private var pending = 0
+    private var after: (() -> Unit)? = null
+
+    fun keep(stored: Note?, then: (() -> Unit)? = null) {
+        if (then != null) after = then
+        val was = base
+        val new = isNew
+        // Gone from the list while open, it isn't brought back; a new one is kept once there's something in it.
+        val next = when {
+            stored == null -> page.takeIf { new && !it.isBlank }
             // Links are made and unmade against the note as saved.
-            val edited = page.changedSince(base, onto = stored)
-            if (edited.copy(edited = stored.edited) != stored) save(edited.copy(edited = now()))
+            else -> page.changedSince(was, onto = stored).takeIf { it.copy(edited = stored.edited) != stored }
+        }
+        if (next == null) {
+            if (stored != null) base = page
+            return settle()
         }
         base = page
+        isNew = false
+        pending++
+        save(next.copy(edited = now()), was.takeIf { !new }) { kept ->
+            pending--
+            if (!kept) { base = was; isNew = new; after = null }
+            settle()
+        }
     }
+
+    private fun settle() {
+        if (pending == 0) after?.let { after = null; it() }
+    }
+
+    /** What the page should show now that the note is [stored]: nothing new if there's something on it not kept yet. */
+    fun newer(shown: Note, stored: Note?): Note? {
+        if (stored == null || isNew || pending > 0 || !sameWords(shown, base) || sameWords(shown, stored)) return null
+        base = stored
+        page = stored
+        return stored
+    }
+
+    private fun sameWords(a: Note, b: Note) = a.changedSince(b, onto = b) == b
 }
 
 /** The notes: a wall of them, and the one being read or written open beside it. */
@@ -122,13 +159,14 @@ internal fun NotesPage(
     var openings by remember { mutableIntStateOf(0) }
     // Goes up as the page changes, so it's kept a moment after the typing stops.
     var typed by remember { mutableIntStateOf(0) }
-    fun stored(id: Long) = notes.firstOrNull { it.id == id }
-    fun keep() { open?.let { it.keep(stored(it.id)) } }
-    fun close() { keep(); open = null }
-    fun show(n: Note, new: Boolean = false) {
-        keep()
+    // From the store itself: what's called later than it was drawn, as after a pause in the typing, finds the note as it is by then.
+    fun stored(id: Long) = store.notes.firstOrNull { it.id == id }?.let(links::shown)
+    /** Keeps what's on the page, [then] goes on. What can't be kept stays on the page, with why. */
+    fun keep(then: (() -> Unit)? = null) { open.let { if (it == null) then?.invoke() else it.keep(stored(it.id), then) } }
+    fun close(then: () -> Unit = {}) = keep { open = null; then() }
+    fun show(n: Note, new: Boolean = false) = keep {
         openings++
-        open = OpenNote(n.id, n, links::save, { LocalDateTime.now() }).also { it.isNew = new }
+        open = OpenNote(n.id, n, links::save).also { it.isNew = new }
     }
     fun start(list: Boolean) = show(Note(store.newId(), items = if (list) listOf(NoteItem("")) else emptyList(), edited = now), new = true)
 
@@ -144,15 +182,17 @@ internal fun NotesPage(
         }
         onAsked()
     }
-    LaunchedEffect(view) { if (open != null && ask == null) close() }
+    // A note that isn't on the shelf now shown closes.
+    LaunchedEffect(view) { open?.let { o -> if (listOf(stored(o.id) ?: o.page).shownIn(view, "").isEmpty()) close() } }
     LaunchedEffect(typed) { if (typed > 0) { delay(1_200); keep() } }
     // Deleted elsewhere while open: it closes, once it's been in the list.
-    val there = open?.let { stored(it.id) }
+    val there = open?.let { o -> notes.firstOrNull { it.id == o.id } }
     var seen by remember { mutableStateOf<OpenNote?>(null) }
     SideEffect { if (there != null) seen = open }
-    LaunchedEffect(there == null, open) { if (there == null && open != null && seen === open) open = null }
+    // Not one that has just gone because it couldn't be kept: its words are only on the page.
+    LaunchedEffect(there == null, open) { if (there == null && open?.isNew == false && seen === open) open = null }
     SideEffect { keys.keep = ::keep }
-    DisposableEffect(Unit) { onDispose { keys.keep(); keys.keep = {} } }
+    DisposableEffect(Unit) { onDispose { keep(); keys.nothingOpen() } }
 
     var explaining by remember { mutableStateOf(false) }
     LaunchedEffect(store.syncProblem) { if (store.syncProblem == null) explaining = false }
@@ -213,12 +253,13 @@ internal fun NotesPage(
                             note = stored(o.id) ?: o.draft,
                             now = now,
                             events = events,
-                            onOpenEvent = { close(); onOpenEvent(it) },
-                            onLink = { keep(); if (stored(o.id) != null || !o.isNew) onLink(o.id) },
+                            onOpenEvent = { close { onOpenEvent(it) } },
+                            onLink = { keep { if (stored(o.id) != null) onLink(o.id) } },
                             onUnlink = { e -> stored(o.id)?.let { links.save(it.copy(events = it.events - e.id)) } },
                             onClose = { o.page = it; close() },
                             onDelete = { if (stored(o.id) != null) store.delete(o.id); open = null },
                             onChange = { if (open === o && it != o.page) { o.page = it; typed++ } },
+                            newer = { shown -> if (open === o) o.newer(shown, stored(o.id)) else null },
                             modifier = Modifier.requiredWidth(pane).fillMaxHeight().padding(top = 8.dp, end = 8.dp, bottom = 8.dp).clip(RoundedCornerShape(16.dp)),
                         )
                     }

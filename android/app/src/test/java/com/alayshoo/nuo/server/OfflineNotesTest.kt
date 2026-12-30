@@ -163,6 +163,16 @@ class OfflineNotesTest {
     }
 
     @Test
+    fun wordsWrittenOnAPageSayWhatThePageHadNotWhatSyncedInUnderIt() {
+        val opened = note(1, "Groceries", "Eggs").copy(body = "A")
+        // The phone wrote more while the page was open, and it has synced in here.
+        val here = opened.copy(body = "A, and more", items = opened.items + NoteItem("Milk"))
+        val page = opened.copy(body = "A!")
+        val patch = NotesJson.patch(here, page.changedSince(opened, onto = here), base = opened)
+        assertEquals("""{"body":"A!","was":{"body":"A"}}""", patch.toString())
+    }
+
+    @Test
     fun linksToEventsMadeOfflineAreSentWithTheirIds() = runBlocking {
         val server = MemoryNotesServer()
         val notes = OfflineNotes(server, MemoryNotesFiles(), eventId = { if (it == -9L) 42L else it })

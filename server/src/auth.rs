@@ -116,19 +116,22 @@ impl DeviceAuth {
         std::fs::read_to_string(&self.hash_file).is_ok_and(|stored| matches(stored.trim(), token))
     }
 
-    /// Whose token this is; None if no paired device has it.
-    pub fn device(&self, token: &str) -> Option<Device> {
-        if self.verify(token) {
-            return Some(Device::Phone);
+    /// Whose token this is; None if no paired device has it. An error if that
+    /// can't be told: a computer deletes what it keeps when it's told that it
+    /// isn't paired, so a file that can't be read must not look like that.
+    pub fn device(&self, token: &str) -> anyhow::Result<Option<Device>> {
+        match std::fs::read_to_string(&self.hash_file) {
+            Ok(stored) if matches(stored.trim(), token) => return Ok(Some(Device::Phone)),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).context(TOKEN_FILE);
+            }
+            _ => {}
         }
-        let computers = self.stored().unwrap_or_else(|e| {
-            tracing::error!(error = %e, "reading the paired computers");
-            Vec::new()
-        });
-        computers
+        Ok(self
+            .stored()?
             .iter()
             .any(|c| matches(&c.token_sha256, token))
-            .then_some(Device::Computer)
+            .then_some(Device::Computer))
     }
 
     /// The paired computers, in the order they were added.
@@ -331,8 +334,9 @@ mod tests {
         let (_, token) = auth.pair_computer(&code, "Laptop", 0).unwrap();
         let file = dir.path().join(COMPUTERS_FILE);
         std::fs::write(&file, "[{").unwrap();
-        assert_eq!(auth.device(&token), None);
-        assert_eq!(auth.device(&phone), Some(Device::Phone));
+        // Not "no such computer", which would have it delete what it keeps.
+        assert!(auth.device(&token).is_err());
+        assert_eq!(auth.device(&phone).unwrap(), Some(Device::Phone));
         let code = auth.new_code().unwrap();
         assert!(auth.pair_computer(&code, "Laptop", 0).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"[{");

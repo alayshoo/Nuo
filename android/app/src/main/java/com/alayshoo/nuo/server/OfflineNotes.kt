@@ -112,11 +112,13 @@ object NotesJson {
     /**
      * What changed from [was] to [now], and only that. Words come with what
      * they were here (`was`), so the server can tell when another device
-     * changed them meanwhile, and lose neither.
+     * changed them meanwhile, and lose neither. Written on a page, they come
+     * with what the page had, [base]: the note here may since have changed by
+     * a sync the page never showed.
      */
-    fun patch(was: Note, now: Note): JsonObject {
+    fun patch(was: Note, now: Note, base: Note = was): JsonObject {
         val changed = changed(was, now)
-        val words = body(was).filterKeys { it in Words && it in changed }
+        val words = body(base).filterKeys { it in Words && it in changed }
         return if (words.isEmpty()) changed else JsonObject(changed + ("was" to JsonObject(words)))
     }
 
@@ -286,9 +288,9 @@ class OfflineNotes(
         add(NoteChange.Op.Create, n.id, NotesJson.label(n), NotesJson.body(n))
     }
 
-    suspend fun change(was: Note, now: Note) {
+    suspend fun change(was: Note, now: Note, base: Note = was) {
         check(now)
-        val patch = NotesJson.patch(was, now)
+        val patch = NotesJson.patch(was, now, base)
         if (patch.isNotEmpty()) add(NoteChange.Op.Change, now.id, NotesJson.label(now), patch)
     }
 

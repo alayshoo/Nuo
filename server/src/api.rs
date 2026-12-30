@@ -355,24 +355,31 @@ fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
     value.strip_prefix("Bearer ")
 }
 
-fn device(state: &AppState, req: &Request) -> Option<PairedDevice> {
-    state.auth.device(bearer(req.headers())?)
+fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
+    let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
+    match state.auth.device(token) {
+        Ok(d) => d.ok_or(ApiError::Unauthorized),
+        Err(e) => {
+            tracing::error!(error = %e, "reading the paired devices");
+            Err(ApiError::Internal)
+        }
+    }
 }
 
 /// Lets the phone through, and no computer.
 async fn require_phone(State(state): State<AppState>, req: Request, next: Next) -> Response {
     match device(&state, &req) {
-        Some(PairedDevice::Phone) => next.run(req).await,
-        Some(PairedDevice::Computer) => ApiError::PhoneOnly.into_response(),
-        None => ApiError::Unauthorized.into_response(),
+        Ok(PairedDevice::Phone) => next.run(req).await,
+        Ok(PairedDevice::Computer) => ApiError::PhoneOnly.into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
 /// Lets any paired device through.
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
     match device(&state, &req) {
-        Some(_) => next.run(req).await,
-        None => ApiError::Unauthorized.into_response(),
+        Ok(_) => next.run(req).await,
+        Err(e) => e.into_response(),
     }
 }
 

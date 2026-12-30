@@ -9,7 +9,6 @@ import com.alayshoo.nuo.server.CalendarCopy
 import com.alayshoo.nuo.server.CalendarFiles
 import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.DeviceApi
-import com.alayshoo.nuo.server.DiskSealedFile
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
 import com.alayshoo.nuo.server.NotesFiles
@@ -120,7 +119,7 @@ class DeskSession(
     private val notesCopy = file("notes")
     private val notesChanges = file("notes-changes")
 
-    private fun file(name: String): SealedFile = DiskSealedFile(File(dir, "$name.sealed"))
+    private fun file(name: String): SealedFile = DiskFile(File(dir, "$name.sealed"))
 
     val calendar: CalendarStore = demo?.first ?: CalendarStore(
         OfflineCalendar(
@@ -158,7 +157,7 @@ class DeskSession(
 
     init {
         dir.mkdirs()
-        val o = runCatching { Json.parseToJsonElement(about.readText()).jsonObject }.getOrNull()
+        val o = DiskFile(about).read()?.let { runCatching { Json.parseToJsonElement(it.decodeToString()).jsonObject }.getOrNull() }
         fun text(k: String) = (o?.get(k) as? JsonPrimitive)?.content
         settings = DeskSettings(text("lock_after")?.toIntOrNull() ?: 15, text("hide_from_capture") != "false")
         address = text("address").orEmpty()
@@ -245,20 +244,23 @@ class DeskSession(
 
     private suspend fun wipe(note: String?) {
         close()
-        withContext(disk + NonCancellable) { clearFiles() }
+        val left = withContext(disk + NonCancellable) { runCatching { clearFiles() }.exceptionOrNull() }
         guard = null; wrapped = null
-        phase = DeskPhase.Pair(note)
+        phase = DeskPhase.Pair(if (left == null) note else "Some of what Nuo kept here couldn't be deleted. Without its key it can't be read; it goes when you pair again.")
     }
 
     private fun clearFiles() {
-        listOf(tokenFile, calendarCopy, calendarChanges, notesCopy, notesChanges).forEach { it.clear() }
+        // The demo may share its folder with the real thing.
+        if (demo != null) return
+        // All of them tried: one that's held doesn't leave the others behind.
+        val left = listOf(tokenFile, calendarCopy, calendarChanges, notesCopy, notesChanges, DiskFile(about)).mapNotNull { runCatching { it.clear() }.exceptionOrNull() }
         guard?.forget()
-        about.delete()
+        left.firstOrNull()?.let { throw it }
     }
 
     fun change(settings: DeskSettings) {
         this.settings = settings
-        if (guard != null) scope.launch { runCatching { save() } }
+        if (guard != null && demo == null) scope.launch { runCatching { save() } }
     }
 
     private suspend fun save() {
@@ -267,7 +269,7 @@ class DeskSession(
             put("guard", guard!!.id); put("key", Base64.getEncoder().encodeToString(wrapped!!))
             put("lock_after", settings.lockAfter); put("hide_from_capture", settings.hideFromCapture)
         }
-        withContext(disk) { DiskSealedFile(about).write(o.toString().toByteArray()) }
+        withContext(disk) { DiskFile(about).write(o.toString().toByteArray()) }
     }
 
     /** Calls the server. A token it no longer takes means this computer was removed on the phone: what it kept is deleted. */
@@ -288,7 +290,9 @@ class DeskSession(
         val k = key?.copyOf() ?: throw SignedOut()
         return withContext(disk) {
             try {
-                runCatching { file.read()?.let { seal.open(k, it) }?.let { parse(Json.parseToJsonElement(it.decodeToString()).jsonObject) } }.getOrNull()
+                // One that can't be read now is an error; one that makes no sense is as good as none.
+                val blob = file.read()
+                runCatching { blob?.let { seal.open(k, it) }?.let { parse(Json.parseToJsonElement(it.decodeToString()).jsonObject) } }.getOrNull()
             } finally {
                 k.fill(0)
             }

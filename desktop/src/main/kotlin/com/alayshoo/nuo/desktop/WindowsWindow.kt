@@ -20,7 +20,10 @@ import java.awt.desktop.UserSessionListener
 object WindowsWindow {
     /** Leaves the window out of screenshots, recordings and shared screens. True if Windows does. */
     fun hideFromCapture(window: Long, hide: Boolean): Boolean = onWindows && runCatching {
-        User.lib.SetWindowDisplayAffinity(HWND(Pointer(window)), if (hide) ExcludeFromCapture else 0)
+        val w = HWND(Pointer(window))
+        if (!hide) User.lib.SetWindowDisplayAffinity(w, 0)
+        // Before Windows 10 2004 it can't be left out, only drawn as a black box.
+        else User.lib.SetWindowDisplayAffinity(w, ExcludeFromCapture) || User.lib.SetWindowDisplayAffinity(w, BlackInCapture)
     }.getOrDefault(false)
 
     /** The window's thin edge in the app's own colour, with round corners (Windows 11; on 10 it has neither). */
@@ -145,6 +148,7 @@ object WindowsWindow {
     }
 
     private const val ExcludeFromCapture = 0x11
+    private const val BlackInCapture = 0x1
     private const val DarkMode = 20
     private const val Corners = 33
     private const val RoundCorners = 2

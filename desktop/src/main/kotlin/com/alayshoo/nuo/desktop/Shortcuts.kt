@@ -17,8 +17,18 @@ class Shortcuts {
     val withControl = mutableMapOf<Pair<Key, Boolean>, () -> Unit>()
     /** A key alone, when nothing is being typed. */
     val alone = mutableMapOf<Key, () -> Unit>()
-    /** Keeps the note being written, before the app locks, closes or loses the front. */
-    var keep: () -> Unit = {}
+    /**
+     * Keeps the note being written, before the app locks, closes or loses the
+     * front, then does what it's given. If the note can't be kept it doesn't:
+     * the page says why, with the words still on it.
+     */
+    var keep: (then: (() -> Unit)?) -> Unit = Nothing
+
+    fun nothingOpen() { keep = Nothing }
+
+    private companion object {
+        val Nothing: ((() -> Unit)?) -> Unit = { it?.invoke() }
+    }
 
     fun control(e: KeyEvent): Boolean {
         if (!e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return false

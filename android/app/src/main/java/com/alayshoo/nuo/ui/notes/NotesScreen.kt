@@ -96,8 +96,8 @@ fun NotesTab(
     notes: List<Note>,
     view: NotesView,
     onView: (NotesView) -> Unit,
-    /** A note saved: a new one joins the wall, a changed one takes its old place. */
-    onSave: (Note) -> Unit,
+    /** A note saved: a new one joins the wall, a changed one takes its old place. With it, the note as the page had it before. */
+    onSave: (Note, base: Note?) -> Unit,
     /** Gone for good, from the bin. */
     onDelete: (Note) -> Unit,
     onEmptyBin: () -> Unit,
@@ -249,8 +249,8 @@ fun NotesTab(
                     var keptId: Long? = null
                     when {
                         isNew && edited.isBlank -> {}
-                        isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now)) }
-                        edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now))
+                        isNew -> { val id = newId(); keptId = id; onSave(edited.copy(id = id, edited = now), null) }
+                        edited.copy(edited = note.edited) != note -> onSave(edited.copy(edited = now), opened.value)
                     }
                     if (!isNew) opened.value = closed
                     if (close) { openId = null; draft = null; onPage.value = null }
@@ -277,13 +277,13 @@ fun NotesTab(
                         if (edited.id == DraftId && draft == null) return@onLink
                         // A new note is kept first, so there's something to link.
                         val kept = if (edited.id == DraftId) edited.copy(id = newId(), edited = now) else edited.changedSince(opened.value, onto = note)
-                        if (edited.id == DraftId) onSave(kept) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now))
+                        if (edited.id == DraftId) onSave(kept, null) else if (kept.copy(edited = note.edited) != note) onSave(kept.copy(edited = now), opened.value)
                         // What's on the page is saved now: later changes are counted from it.
                         opened.value = edited.copy(id = kept.id)
                         openId = kept.id; draft = null
                         onLink(kept.id)
                     },
-                    onUnlink = { e -> onSave(note.copy(events = note.events - e.id)) },
+                    onUnlink = { e -> onSave(note.copy(events = note.events - e.id), null) },
                     onClose = { keep(it, true) },
                     onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
