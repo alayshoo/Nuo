@@ -409,9 +409,9 @@ pub fn finish(
     let files = files(&tx, id, cx.zone)?;
     if !files.is_empty() {
         text.push_str(
-            // A computer's chat has no tool to open them with.
+            // A computer's chat has no Python.
             match kind {
-                Kind::Computer => "\n\n## Files in this conversation\n",
+                Kind::Computer => "\n\n## Files in this conversation\nOpen one with read_file.\n",
                 _ => {
                     "\n\n## Files in this conversation\nPython finds them in /work/data; open one \
                      with read_file.\n"
@@ -495,6 +495,7 @@ pub fn finish(
     // plus what it read in the turns kept: notes from here on say what
     // changed since.
     let mut next = known.clone();
+    next.stale = false;
     next.date = cx.today.to_string();
     next.memories = memories
         .iter()

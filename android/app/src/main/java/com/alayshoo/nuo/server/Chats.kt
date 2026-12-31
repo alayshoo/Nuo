@@ -1664,6 +1664,9 @@ class Chats(
         if (openId == to && !(to == null && opening) && exchanges.none { it.turnId == reply.exchange.turnId }) {
             openId = reply.conversationId
             exchanges = withoutReplaced(exchanges + reply.exchange)
+            // Earlier cards of the same ones too: forgotten, no computer has it any more.
+            reply.exchange.memoryChanges.forEach { markMemory(it.memoryId, it.computers) }
+            reply.exchange.skillChanges.forEach { markSkill(it.skillId, it.computers) }
             if (sync == LedgerSync.Synced) asOf = System.currentTimeMillis()
         }
         // Nuo is done here, and there is more to summarize: whatever was in the way may not be any more.

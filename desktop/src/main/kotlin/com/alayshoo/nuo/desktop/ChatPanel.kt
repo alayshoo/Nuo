@@ -23,8 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,10 +109,11 @@ private val Side = 18.dp
 /**
  * A chat with Nuo about the calendar and the notes, beside whatever page is
  * up. It shows the chats started on a computer and starts more of them; the
- * phone has them too. [asked] goes up each time it's opened.
+ * phone has them too. [asked] goes up each time it's opened, and
+ * [over] is whether it's over the page rather than beside it.
  */
 @Composable
-internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, onClose: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     var listing by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf<Proposal?>(null) }
@@ -122,6 +123,8 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, onClose: () ->
     LaunchedEffect(chats) { chats.refreshList() }
     LaunchedEffect(chats.openId) { reviewing = null }
     DisposableEffect(keys) { onDispose { keys.typing = false } }
+    // First, so it goes last: Escape closes the chat, not something on the page that can't be seen under it.
+    BackHandler(over, onClose)
     BackHandler(listing) { listing = false }
     BackHandler(review != null) { reviewing = null }
 
@@ -271,6 +274,8 @@ private class Reading {
     val list = LazyListState()
     /** The end stays in view as an answer is written, until the reader scrolls away from it. */
     var follow by mutableStateOf(true)
+    /** The message last sent, which brought the end into view. */
+    var sent: Any? = null
 }
 
 @Composable
@@ -286,7 +291,10 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
         turns.isEmpty() -> return Welcome(onAsk = { chats.send(it) })
     }
     val list = place.list
-    LaunchedEffect(chats.pendingHere?.id) { if (chats.pendingHere != null) place.follow = true }
+    LaunchedEffect(chats.pendingHere?.id) {
+        // Once for each message, not again as the chat comes back from under a review.
+        chats.pendingHere?.id?.let { if (it != place.sent) { place.sent = it; place.follow = true } }
+    }
     LaunchedEffect(place) { snapshotFlow { list.isScrollInProgress }.collect { if (!it) place.follow = !list.canScrollForward || place.follow && !list.lastScrolledBackward } }
     LaunchedEffect(place, turns, place.follow) {
         if (place.follow) snapshotFlow { list.canScrollForward && !list.isScrollInProgress }.collect { behind ->

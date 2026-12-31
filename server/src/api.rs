@@ -2213,11 +2213,12 @@ async fn start_turn_for(
                 // memory they have, leaves the prompt too, or the chat could
                 // still be asked for it.
                 let taken_back = kind == Kind::Computer && known.outdated(&memories, &user_skills);
-                let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
+                let (note, mut known) = known.note(&today, &memories, &user_skills, &proposals);
                 let system_prompt =
                     if known.instructions.as_ref() == Some(&instructions) && !taken_back {
                         system_prompt
                     } else {
+                        known.stale = false;
                         agent.system_prompt(&today, &memories, &user_skills, kind)
                     };
                 chat::Frozen {

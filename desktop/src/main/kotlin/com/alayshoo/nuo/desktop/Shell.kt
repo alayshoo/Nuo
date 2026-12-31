@@ -140,7 +140,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     /** Out of the way of the page asked for, if it's over it. */
     fun uncover() { if (chatOver) chatting = false }
 
-    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { uncover(); place = p; then() } }
+    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { uncover(); place = p; then() } else uncover() }
     calendars.chooser = { picked -> picked(chooseIcs()) }
     SideEffect {
         keys.withControl.clear()
@@ -219,7 +219,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             }
             SlidIn(chatting, Modifier.align(Alignment.CenterEnd)) {
                 ChatPanel(
-                    session.chats, keys, asked = chatAsked, onClose = { chat(false) },
+                    session.chats, keys, asked = chatAsked, over = !beside, onClose = { chat(false) },
                     Modifier.width(chatWidth).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(colors.surface),
                 )
             }

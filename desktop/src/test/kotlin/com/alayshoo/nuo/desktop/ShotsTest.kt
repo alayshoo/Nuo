@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.activity.compose.BackStack
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -154,6 +155,23 @@ class ShotsTest {
         onNodeWithTag("new-event").assertIsDisplayed()
         onNodeWithTag("side-Notes").performClick(); step(null)
         onNodeWithTag("notes").assertIsDisplayed()
+    }
+
+    /** What's half written on the page under it is safe from Escape, and back in view when asked for. */
+    @Test fun aChatOverAnEventBeingWritten() = page(width = 900, height = 560) { _ ->
+        mainClock.autoAdvance = false
+        val step = { mainClock.advanceTimeBy(1_000) }
+        onNodeWithTag("new-event").performClick(); step()
+        val chat = onNodeWithTag("chat")
+        onNodeWithTag("side-Chat").performClick(); step()
+        chat.assertIsDisplayed()
+        BackStack.back(); step()
+        chat.assertDoesNotExist()
+        assertTrue(BackStack.busy)
+        onNodeWithTag("side-Chat").performClick(); step()
+        onNodeWithTag("side-Calendar").performClick(); step()
+        chat.assertDoesNotExist()
+        assertTrue(BackStack.busy)
     }
 
     /** Scrolled up, it stays there, each time, and after a look at something else. */
