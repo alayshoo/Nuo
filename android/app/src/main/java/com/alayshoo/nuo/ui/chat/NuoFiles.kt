@@ -53,22 +53,35 @@ import kotlinx.coroutines.withContext
 /*
  * Files Nuo made: a picture shown as itself, anything else as its name (a
  * table too: Nuo puts the rows worth reading into its answer). Tapped, a
- * file opens in an app that reads it; beside it, save puts a copy where the
- * person picks and share hands it on.
+ * picture fills the screen (PictureViewer), and any other file opens in an
+ * app that reads it; beside it, save puts a copy where the person picks and
+ * share hands it on.
  */
 
 private val CardShape = RoundedCornerShape(24.dp)
 
 /** One file Nuo made, as a card in its answer. */
 @Composable
-internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?, onView: (ChatFile) -> Unit) {
     // A picture is fetched and decoded off the main thread to show; its bytes
     // aren't kept: opening, saving or sharing fetches them again.
     val image by produceState<ImageBitmap?>(null, file.id, file.name) {
         if (file.isImage) value = bytes(file)?.let { b -> withContext(Dispatchers.Default) { decode(b)?.asImageBitmap() } }
     }
+
+    val actions = rememberFileActions(file, bytes)
+
+    when (val shown = image) {
+        null -> FileRow(file, actions)
+        else -> PictureCard(file, shown, actions, onView = { onView(file) })
+    }
+}
+
+/** What can be done with [file]; its bytes are fetched as each is asked for. */
+@Composable
+internal fun rememberFileActions(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?): FileActions {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     fun withBytes(act: suspend (ByteArray) -> Unit) {
         scope.launch {
@@ -90,23 +103,18 @@ internal fun NuoFile(file: ChatFile, bytes: suspend (ChatFile) -> ByteArray?) {
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(file.mediaType.ifEmpty { "application/octet-stream" })) { uri ->
         if (uri != null) withBytes { b -> saveTo(context, uri, b, file.name) }
     }
-    val actions = FileActions(
+    return FileActions(
         open = { withBytes { b -> open(context, file, b) } },
         save = { save.launch(file.name) },
         share = { withBytes { b -> share(context, file, b) } },
     )
-
-    when (val shown = image) {
-        null -> FileRow(file, actions)
-        else -> PictureCard(file, shown, actions)
-    }
 }
 
-private class FileActions(val open: () -> Unit, val save: () -> Unit, val share: () -> Unit)
+internal class FileActions(val open: () -> Unit, val save: () -> Unit, val share: () -> Unit)
 
 /** A chart or photo: the picture, then its name with save and share. */
 @Composable
-private fun PictureCard(file: ChatFile, image: ImageBitmap, actions: FileActions) {
+private fun PictureCard(file: ChatFile, image: ImageBitmap, actions: FileActions, onView: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer).testTag("nuo-file")) {
         Image(
@@ -115,7 +123,7 @@ private fun PictureCard(file: ChatFile, image: ImageBitmap, actions: FileActions
                 .fillMaxWidth()
                 .aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
                 .background(Color.White)
-                .clickable(onClickLabel = "Open", role = Role.Image, onClick = actions.open),
+                .clickable(onClickLabel = "View", role = Role.Image, onClick = onView),
         )
         Header(file, actions, subtitle = fileLine(file.name, file.mediaType, file.size), icon = R.drawable.ic_image)
     }

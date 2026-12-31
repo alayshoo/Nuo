@@ -100,6 +100,9 @@ sealed interface ChatListState {
     data class Failed(val message: String) : ChatListState
 }
 
+/** A picture opened from a chat, and the conversation it is in (null: not on the server yet). */
+data class Viewing(val conversationId: Long?, val file: ChatFile)
+
 /** A message sent and not yet answered, or one that didn't go through. */
 data class Pending(
     /** Which send this is: two sends of the same words are still two. */
@@ -320,6 +323,14 @@ class Chats(
 
     /** What is typed, kept across conversations and rotation. */
     var draft by mutableStateOf("")
+
+    /** The picture filling the screen, kept across rotation: turning the phone is how a wide one is looked at. */
+    var viewing: Viewing? by mutableStateOf(null)
+        private set
+
+    fun view(file: ChatFile) { viewing = Viewing(openId, file) }
+
+    fun closeView() { viewing = null }
 
     /** Files waiting in the typing box, to go with the next message. */
     var attachments: List<Attachment> by mutableStateOf(emptyList())
@@ -772,6 +783,7 @@ class Chats(
         openJob?.cancel()
         dropFailed()
         openId = id
+        viewing = null
         goTo = null
         blankMain = false
         this.title = title
@@ -1459,6 +1471,7 @@ class Chats(
         list = ChatListState.Loading
         listShown = listAsked
         openId = null
+        viewing = null
         goTo = null
         stopping = null
         mainId = null
