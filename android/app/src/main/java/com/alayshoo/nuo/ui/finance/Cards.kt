@@ -39,3 +39,7 @@ internal fun Intro(text: String) {
 internal fun Section(text: String, modifier: Modifier = Modifier) {
     Text(text, style = SectionStyle, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(start = 4.dp, top = 8.dp))
 }
+
+internal val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
+
+internal val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)

@@ -17,6 +17,8 @@ data class Memory(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    /** The chats started on a computer have it too. The person's to say: Nuo isn't told. */
+    val computers: Boolean = false,
 )
 
 /** One state a memory has been in. */
@@ -49,6 +51,8 @@ data class MemoryChange(
     val conversationId: Long?,
     val turnId: Long?,
     val at: Long,
+    /** Whether computers' chats have it, as the switch is now. */
+    val computers: Boolean = false,
 ) {
     enum class Action { Created, Updated, Deleted }
 }
@@ -67,6 +71,8 @@ data class UserSkill(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    /** The chats started on a computer have it too. The person's to say: Nuo isn't told. */
+    val computers: Boolean = false,
 )
 
 /** One state a skill has been in. */
@@ -100,6 +106,8 @@ data class SkillChange(
     val conversationId: Long?,
     val turnId: Long?,
     val at: Long,
+    /** Whether computers' chats have it, as the switch is now. */
+    val computers: Boolean = false,
 )
 
 /** A batch of ledger or calendar changes Nuo proposed, and where it stands. */
@@ -180,6 +188,7 @@ object AgentJson {
     fun memory(o: JsonObject) = Memory(
         o.long("id"), o.str("text"), o.str("summary"), o.strOrNull("pinned")?.toBoolean() ?: false,
         o.longOrNull("created_at") ?: 0, o.longOrNull("updated_at") ?: 0, o.longOrNull("deleted_at"),
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun memories(json: JsonElement): List<Memory> = json.jsonArray.map { memory(it.jsonObject) }
@@ -204,6 +213,7 @@ object AgentJson {
         },
         o.strOrNull("summary").orEmpty(), o.strOrNull("author") ?: "agent",
         o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun memoryChanges(json: JsonElement?): List<MemoryChange> =
@@ -212,6 +222,7 @@ object AgentJson {
     fun skill(o: JsonObject) = UserSkill(
         o.long("id"), o.str("name"), o.strOrNull("description").orEmpty(), o.strOrNull("instructions").orEmpty(),
         o.longOrNull("created_at") ?: 0, o.longOrNull("updated_at") ?: 0, o.longOrNull("deleted_at"),
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun skills(json: JsonElement): List<UserSkill> = json.jsonArray.map { skill(it.jsonObject) }
@@ -236,6 +247,7 @@ object AgentJson {
         },
         o.strOrNull("name").orEmpty(), o.strOrNull("description").orEmpty(), o.strOrNull("author") ?: "agent",
         o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     /** Changes to skills; a server from before skills sends none. */

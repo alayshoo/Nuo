@@ -27,6 +27,10 @@
 //! again on its next turn (the cache is lost once per update), and a note
 //! says so, and which of Nuo's own skills it loaded read differently now
 //! ([`Known::updated`]).
+//!
+//! So is a computer's chat when the user takes a memory or a skill back from
+//! the computers, or words out of one ([`Known::outdated`]): its prompt is
+//! rendered as they are now, so it can't be asked for what was there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,6 +74,10 @@ pub struct Known {
     /// changed, up to this.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub own_skills: BTreeMap<String, String>,
+    /// It changed or deleted, itself, something the system prompt may show as
+    /// it was: the prompt is out of date without anything to tell it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -182,6 +190,7 @@ impl Known {
             task_note: 0,
             instructions: None,
             own_skills: BTreeMap::new(),
+            stale: false,
         }
     }
 
@@ -218,6 +227,23 @@ impl Known {
         // One this server doesn't have keeps its digest, for when it is back.
         self.own_skills.extend(now);
         (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")))
+    }
+
+    /// Whether its prompt may say what these no longer do: a memory or a
+    /// skill that isn't among them, or that reads differently now.
+    pub fn outdated(&self, memories: &[Memory], skills: &[UserSkill]) -> bool {
+        self.stale
+            || self.memories.iter().any(|(id, k)| {
+                memories.iter().find(|m| m.id == *id).is_none_or(|m| {
+                    k.summary != m.summary || k.text.as_ref().is_some_and(|t| *t != digest(&m.text))
+                })
+            })
+            || self.skills.iter().any(|(id, k)| {
+                skills
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .is_none_or(|s| k.name != s.name || k.description != s.description)
+            })
     }
 
     /// The note to send before the next message, if anything the model
@@ -275,6 +301,7 @@ impl Known {
                 }
             }
         }
+        // Deleted, or no longer this chat's to have, which it isn't told.
         let gone: Vec<i64> = next
             .memories
             .keys()
@@ -283,7 +310,10 @@ impl Known {
             .collect();
         for id in gone {
             let k = next.memories.remove(&id).unwrap_or_default();
-            changes.push(format!("- Memory {id} ({}) was deleted.", k.summary));
+            changes.push(format!(
+                "- Memory {id} ({}) is gone: don't rely on it.",
+                k.summary
+            ));
         }
         // Deletions first: a skill deleted and made again under its name
         // is told as gone, then new.
@@ -295,7 +325,7 @@ impl Known {
             .collect();
         for id in gone {
             let k = next.skills.remove(&id).unwrap_or_default();
-            changes.push(format!("- Skill {} was deleted.", k.name));
+            changes.push(format!("- Skill {} is gone: don't follow it.", k.name));
         }
         for s in skills {
             match next.skills.get_mut(&s.id) {
@@ -376,6 +406,7 @@ impl Known {
                     );
                 }
                 Seen::Wrote { id, summary, text } => {
+                    self.stale |= self.memories.contains_key(id);
                     let k = self.memories.entry(*id).or_default();
                     k.summary = summary.clone();
                     if text.is_some() {
@@ -383,7 +414,7 @@ impl Known {
                     }
                 }
                 Seen::Deleted { id } => {
-                    self.memories.remove(id);
+                    self.stale |= self.memories.remove(id).is_some();
                 }
                 Seen::SkillLoaded {
                     id,
@@ -406,6 +437,7 @@ impl Known {
                     description,
                     instructions,
                 } => {
+                    self.stale |= self.skills.contains_key(id);
                     let k = self.skills.entry(*id).or_default();
                     k.name = name.clone();
                     k.description = description.clone();
@@ -414,7 +446,7 @@ impl Known {
                     }
                 }
                 Seen::SkillDeleted { id } => {
-                    self.skills.remove(id);
+                    self.stale |= self.skills.remove(id).is_some();
                 }
             }
         }
@@ -465,6 +497,7 @@ mod tests {
 
     fn mem(id: i64, summary: &str, text: &str, pinned: bool) -> Memory {
         Memory {
+            computers: false,
             id,
             text: text.into(),
             summary: summary.into(),
@@ -496,6 +529,7 @@ mod tests {
 
     fn skill(id: i64, name: &str, description: &str, instructions: &str) -> UserSkill {
         UserSkill {
+            computers: false,
             id,
             name: name.into(),
             description: description.into(),
@@ -561,7 +595,7 @@ mod tests {
              - Memory 3 changed since you read it: read it again before relying on it.\n\
              - Memory 4 is now: Gym days\n\
              - New memory 6: Car\n\
-             - Memory 5 (Old) was deleted.]"
+             - Memory 5 (Old) is gone: don't rely on it.]"
         );
         assert_eq!(next.note(DAY, &after, &[], &[]).0, None);
         assert_eq!(next.memories[&3].text, None);
@@ -675,7 +709,7 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             "[System: Changed since you last saw it:\n\
-             - Skill old was deleted.\n\
+             - Skill old is gone: don't follow it.\n\
              - Skill payslip changed since you loaded it: load it again before following it.\n\
              - Skill trips is now holidays: Use when planning a trip.\n\
              - New skill gym: Use when logging a workout.]"
@@ -729,8 +763,36 @@ mod tests {
         assert_eq!(
             k.note(DAY, &[], &now, &[]).0.unwrap(),
             "[System: Changed since you last saw it:\n\
-             - Skill review was deleted.\n\
+             - Skill review is gone: don't follow it.\n\
              - New skill review: Use when reviewing.]"
         );
+    }
+
+    #[test]
+    fn a_prompt_is_outdated_by_what_was_taken_out_of_it() {
+        let m = |text: &str, pinned| mem(1, "Door", text, pinned);
+        let known = Known::at_start("Monday", &[m("The code is 4471.", true)], &[], &[]);
+        assert!(!known.outdated(&[m("The code is 4471.", true)], &[]));
+        assert!(known.outdated(&[m("There is a code.", true)], &[]));
+        assert!(known.outdated(&[], &[]));
+        // Rewritten or deleted by itself, too, though it knows; not one it made.
+        let wrote = |id| Seen::Wrote {
+            id,
+            summary: "Door".into(),
+            text: Some(digest("There is a code.")),
+        };
+        let now = [m("There is a code.", true)];
+        let mut told = known.clone();
+        told.learn(&[wrote(1)]);
+        assert!(told.outdated(&now, &[]));
+        let mut told = known.clone();
+        told.learn(&[Seen::Deleted { id: 1 }]);
+        assert!(told.outdated(&[], &[]));
+        let mut new = Known::default();
+        new.learn(&[wrote(1)]);
+        assert!(!new.outdated(&now, &[]));
+        // One it only knows by its summary isn't in the prompt in full.
+        let known = Known::at_start("Monday", &[m("The code is 4471.", false)], &[], &[]);
+        assert!(!known.outdated(&[m("There is a code.", false)], &[]));
     }
 }

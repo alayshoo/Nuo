@@ -151,8 +151,6 @@ private fun fillHeight(share: Double): Float {
     return ((lo + hi) / 2).toFloat()
 }
 
-internal val SheetTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp)
-
 // The Goals page.
 
 /** Opens a goal's own page; provided where there is one to open. */

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
@@ -1608,8 +1609,16 @@ class Shots {
         compose.onNodeWithTag("memory").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
         advance(1_500)
         save("memories_history")
+        // Let the computers have it: saved with the rest, and said in the list.
+        compose.onNodeWithText("On your computers").performScrollTo().performClick()
+        advance(500)
+        save("memories_computers")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        advance(1_500)
+        org.junit.Assert.assertEquals(2, (session.chats.memories as com.alayshoo.nuo.server.MemoriesState.Loaded).live.count { it.computers })
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
+        save("memories_list_computers")
         compose.onNodeWithContentDescription("New memory").performClick()
         advance(1_500)
         // Set, not typed: with the clock held, typing goes to whichever field had focus first.
@@ -1628,6 +1637,8 @@ class Shots {
         openConversation()
         findUp("memory-change")
         save("chat_memory_updated")
+        // Switched on for the computers above, so its card says so.
+        compose.onAllNodesWithTag("on-computers", useUnmergedTree = true).onFirst().assertExists()
         compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
         advance(2_000)
         save("memory_change_updated")

@@ -1,5 +1,10 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,7 +94,7 @@ private val Label = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.Semi
 
 /** The app itself: a sidebar that's always there, and the calendar or the notes beside it. */
 @Composable
-internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: Place = Place.Calendar, startView: CalendarView = CalendarView.Week) {
+internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: Place = Place.Calendar, startView: CalendarView = CalendarView.Week, startChat: Boolean = false) {
     val calendars = session.calendar
     val store = session.notes
     var now by remember(clock) { mutableStateOf(LocalDateTime.now(clock)) }
@@ -97,7 +103,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             delay(60_000L - now.second * 1_000L)
             now = LocalDateTime.now(clock)
             // Left open all day, it goes on showing what's changed elsewhere.
-            calendars.refreshIfStale(); store.refreshIfStale()
+            calendars.refreshIfStale(); store.refreshIfStale(); session.chats.refreshIfStale()
         }
     }
     val today = now.toLocalDate()
@@ -125,17 +131,27 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     var searches by remember { mutableIntStateOf(0) }
     var linking by remember { mutableStateOf<LinkFrom?>(null) }
 
-    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { place = p; then() } }
+    // The chat stays beside whatever fills the window, or over it where there's no room for both.
+    var chatting by remember { mutableStateOf(startChat) }
+    var chatAsked by remember { mutableIntStateOf(0) }
+    fun chat(open: Boolean) { chatting = open; if (open) chatAsked++ }
+
+    var chatOver by remember { mutableStateOf(false) }
+    /** Out of the way of the page asked for, if it's over it. */
+    fun uncover() { if (chatOver) chatting = false }
+
+    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { uncover(); place = p; then() } else uncover() }
     calendars.chooser = { picked -> picked(chooseIcs()) }
     SideEffect {
         keys.withControl.clear()
         keys.withControl[Key.One to false] = { go(Place.Calendar) }
         keys.withControl[Key.Two to false] = { go(Place.Notes) }
+        keys.withControl[Key.Three to false] = { chat(!chatting) }
         keys.withControl[Key.Comma to false] = { go(Place.Settings) }
         keys.withControl[Key.L to false] = { keys.leaving(session::lock) }
-        keys.withControl[Key.R to false] = { calendars.reload(); store.reload() }
+        keys.withControl[Key.R to false] = { calendars.reload(); store.reload(); if (chatting) { session.chats.resync(); session.chats.refreshList() } }
         keys.withControl[Key.F to false] = { go(Place.Notes) { searches++ } }
-        keys.withControl[Key.N to false] = { if (place == Place.Notes) noteToOpen = NoteAsk.New(list = false) else go(Place.Calendar) { newEvents++ } }
+        keys.withControl[Key.N to false] = { if (place == Place.Notes) { uncover(); noteToOpen = NoteAsk.New(list = false) } else go(Place.Calendar) { newEvents++ } }
         keys.withControl[Key.N to true] = { go(Place.Notes) { noteToOpen = NoteAsk.New(list = true) } }
         if (place != Place.Calendar) keys.alone.clear()
     }
@@ -152,12 +168,13 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 }
                 SideRow(R.drawable.ic_tab_calendar, "Calendar", place == Place.Calendar || place == Place.Calendars) { go(Place.Calendar) }
                 SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
+                SideRow(R.drawable.ic_tab_nuo, "Chat", chatting) { chat(!chatting) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     if (place == Place.Notes) {
                         SideLabel("Shelves")
-                        SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { shelf = NotesView.All } }
-                        SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive) { keys.keep { shelf = NotesView.Archive } }
-                        SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { shelf = NotesView.Trash } }
+                        SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { uncover(); shelf = NotesView.All } }
+                        SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive) { keys.keep { uncover(); shelf = NotesView.Archive } }
+                        SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { uncover(); shelf = NotesView.Trash } }
                     } else {
                         Spacer(Modifier.height(14.dp))
                         MiniMonth(day, today) { d -> go(Place.Calendar) { goTo = GoTo(d) } }
@@ -176,7 +193,12 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
             WindowBar()
-            Box(Modifier.weight(1f).fillMaxWidth().padding(end = 8.dp, bottom = 8.dp).clip(RoundedCornerShape(20.dp)).background(colors.surface)) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(end = 8.dp, bottom = 8.dp)) {
+            val beside = maxWidth >= BesideFrom
+            SideEffect { chatOver = !beside }
+            val chatWidth = if (beside) ChatWidth else maxWidth
+            val panel by animateDpAsState(if (chatting && beside) ChatWidth + PanelGap else 0.dp, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chat")
+            Box(Modifier.fillMaxSize().padding(end = panel.coerceAtLeast(0.dp)).clip(RoundedCornerShape(20.dp)).background(colors.surface)) {
                 when (place) {
                     Place.Calendar -> CalendarPage(
                         calendars, events, links, view, { view = it }, today, now.toLocalTime(), clock.zone, keys,
@@ -194,6 +216,13 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                     Place.Calendars -> Centred { CalendarsScreen(calendars.calendars, calendars, clock.millis(), onBack = { place = Place.Calendar }) }
                     Place.Settings -> Centred { SettingsPage(session, calendars.waiting + store.waiting) }
                 }
+            }
+            SlidIn(chatting, Modifier.align(Alignment.CenterEnd)) {
+                ChatPanel(
+                    session.chats, keys, asked = chatAsked, over = !beside, onClose = { chat(false) },
+                    Modifier.width(chatWidth).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(colors.surface),
+                )
+            }
             }
             }
         }
@@ -215,6 +244,22 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
         }
     }
 }
+
+/** [content], coming in from the right while it's [shown]. */
+@Composable
+private fun SlidIn(shown: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        shown, modifier,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInHorizontally(motion.defaultSpatialSpec()) { it / 4 },
+        exit = fadeOut(motion.fastEffectsSpec()),
+    ) { content() }
+}
+
+/** The chat's width beside a page, the space between them, and how wide the two have to be to fit. */
+private val ChatWidth = 380.dp
+private val PanelGap = 8.dp
+private val BesideFrom = 860.dp
 
 /** A day asked for from the sidebar. */
 internal class GoTo(val day: LocalDate)

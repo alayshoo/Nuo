@@ -1,12 +1,19 @@
 # Nuo for Windows
 
-The calendar and the notes, on a computer. No chat, finances or health: a
-computer is paired for these two alone, and the server refuses it the rest.
+The calendar and the notes, on a computer, and chats with Nuo about them. No
+finances or health: a computer is paired for these alone, and the server
+refuses it the rest.
+
+A chat started here has the calendar, the notes, and those of Nuo's memories
+and skills you switched on for computers on the phone. It stays that way.
+It opens beside any page (Ctrl+3), on every computer you paired, and on
+the phone, where it's listed with the others. The phone's own chats never
+show here.
 
 ## Stack
 
-Kotlin and Compose Multiplatform. The calendar and notes are the phone's own
-code, compiled from `../android` (see `shared` in `build.gradle.kts`), so a
+Kotlin and Compose Multiplatform. The calendar, the notes and how chats work
+are the phone's own code, compiled from `../android` (see `shared` in `build.gradle.kts`), so a
 change there shows up in both. Android calls that code makes are answered by
 the stand-ins in `src/main/kotlin/shims`. What's here is the window, the
 sidebar and pages laid out for a wide screen, and pairing and locking.
@@ -33,6 +40,8 @@ TLS (doc 02), with nothing to set up.
 - `%LOCALAPPDATA%\NuoDesktop` has a copy of the calendar and notes, and the
   changes not sent yet, sealed under a random key made on this computer.
   The passphrase and the server's master key never come to it.
+- Chats aren't kept here: they are read from the server each time, and are gone
+  from memory when it locks.
 - Windows Hello guards that key, or the Windows sign-in if you choose so. Hello
   only has RSA, which a quantum computer would break, so what it wraps is wrapped
   again by the Windows sign-in (AES; on a computer in a company's domain,

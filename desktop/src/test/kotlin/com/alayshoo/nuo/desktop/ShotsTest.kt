@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.activity.compose.BackStack
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,9 +27,14 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import com.alayshoo.nuo.server.CalendarStore
+import com.alayshoo.nuo.server.ChatListState
+import com.alayshoo.nuo.server.Proposal
 import com.alayshoo.nuo.server.MemoryCalendarBackend
 import com.alayshoo.nuo.server.MemoryNotesFiles
 import com.alayshoo.nuo.server.MemoryNotesServer
@@ -64,6 +71,7 @@ class ShotsTest {
             Files.createTempDirectory("nuo").toFile(), scope, listOf(object : KeyGuard by NoGuard { override val label = "Windows Hello" }),
             demo = CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
                 NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+            demoChats = DemoChats(pace = 0),
         )
     }
 
@@ -87,6 +95,158 @@ class ShotsTest {
         onNodeWithText("Agenda").performClick(); shot("calendar-agenda")
         onNodeWithText("3 days").performClick(); shot("calendar-3days")
         onNodeWithTag("new-event").performClick(); shot("new-event")
+    }
+
+    /** With a chat up. Nuo never sits still, so the clock is moved by hand: waiting for it to settle would take forever. */
+    private fun chatPage(dark: Boolean = false, width: Int = 1280, height: Int = 820, test: DesktopComposeUiTest.(DeskSession, step: (String?) -> Unit) -> Unit) = page(dark, width, height) { s ->
+        mainClock.autoAdvance = false
+        val step = { name: String? -> mainClock.advanceTimeBy(1_000); if (name != null) shot(name) }
+        onNodeWithTag("side-Chat").performClick()
+        step(null)
+        onNodeWithTag("chat").assertIsDisplayed()
+        test(s, step)
+    }
+
+    private fun DesktopComposeUiTest.type(text: String) = onNodeWithTag("chat-text", useUnmergedTree = true).performTextInput(text)
+
+    @Test fun chat() = chatPage { s, step ->
+        step("chat-new")
+        onNodeWithContentDescription("Your chats").performClick(); step("chat-list")
+        onNodeWithTag("chat-1").performClick(); step("chat-open")
+        onNodeWithTag("proposal-card").performClick(); step("chat-review")
+        onNodeWithText("Approve", substring = true).performClick(); step("chat-approved")
+        assertEquals(Proposal.Status.Applied, s.chats.exchanges.last().proposals.single().status)
+        onNodeWithContentDescription("Back to the chat").performClick(); step(null)
+        // It stays while the page beside it changes.
+        onNodeWithTag("side-Notes").performClick(); step("chat-beside-notes")
+        type("Add oat milk to the list"); step(null)
+        onNodeWithTag("chat-send").performClick(); step("chat-answered")
+        assertEquals("Add oat milk to the list", s.chats.exchanges[2].message)
+        assertEquals("", s.chats.draft)
+    }
+
+    @Test fun chatInTheDark() = chatPage(dark = true) { s, step ->
+        s.chats.open(1); step(null)
+        onNodeWithTag("conversation").assertIsDisplayed()
+        step("chat-dark")
+    }
+
+    /** With no room beside the page, it goes over it. */
+    @Test fun chatInASmallWindow() = chatPage(width = 900, height = 560) { s, step ->
+        s.chats.open(1); step("chat-small")
+        onNodeWithTag("conversation").assertIsDisplayed()
+        onNodeWithContentDescription("Close the chat").performClick(); step(null)
+        onNodeWithTag("chat").assertDoesNotExist()
+        // Asked for a page, it goes out of its way.
+        onNodeWithTag("side-Chat").performClick(); step(null)
+        onNodeWithTag("side-Notes").performClick(); step(null)
+        onNodeWithTag("chat").assertDoesNotExist()
+    }
+
+    /** Over the page, a click on nothing in it doesn't reach the calendar beneath. */
+    @Test fun aClickOnTheChatStaysThere() = chatPage(width = 900, height = 560) { s, step ->
+        listOf(1L, 2L, 3L).forEach { id -> s.chats.delete(id) }
+        onNodeWithContentDescription("Your chats").performClick(); step(null)
+        for (x in listOf(0.3f, 0.6f)) for (y in listOf(0.4f, 0.7f)) {
+            onNodeWithTag("chat").performMouseInput { moveTo(percentOffset(x, y)); press(); release() }
+            step(null)
+        }
+        onNodeWithContentDescription("Close the chat").performClick(); step(null)
+        onNodeWithTag("new-event").assertIsDisplayed()
+        onNodeWithTag("side-Notes").performClick(); step(null)
+        onNodeWithTag("notes").assertIsDisplayed()
+    }
+
+    /** What's half written on the page under it is safe from Escape, and back in view when asked for. */
+    @Test fun aChatOverAnEventBeingWritten() = page(width = 900, height = 560) { _ ->
+        mainClock.autoAdvance = false
+        val step = { mainClock.advanceTimeBy(1_000) }
+        onNodeWithTag("new-event").performClick(); step()
+        val chat = onNodeWithTag("chat")
+        onNodeWithTag("side-Chat").performClick(); step()
+        chat.assertIsDisplayed()
+        BackStack.back(); step()
+        chat.assertDoesNotExist()
+        assertTrue(BackStack.busy)
+        onNodeWithTag("side-Chat").performClick(); step()
+        onNodeWithTag("side-Calendar").performClick(); step()
+        chat.assertDoesNotExist()
+        assertTrue(BackStack.busy)
+    }
+
+    /** Scrolled up, it stays there, each time, and after a look at something else. */
+    @Test fun aChatStaysWhereItIsScrolledTo() = chatPage(width = 900, height = 560) { s, step ->
+        s.chats.open(1); step(null); step(null)
+        fun at() = onNodeWithTag("conversation").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].let { it.value() to it.maxValue() }
+        fun roll(by: Float) { onNodeWithTag("conversation").performMouseInput { moveTo(center); repeat(5) { scroll(by) } }; repeat(3) { step(null) } }
+        val end = at().first
+        repeat(2) {
+            roll(-1f)
+            val up = at().first
+            assertTrue("$up of $end", up < end - 10)
+            onNodeWithContentDescription("Your chats").performClick(); step(null)
+            onNodeWithContentDescription("Back to the chat").performClick(); step(null)
+            assertEquals(up, at().first, 1f)
+            roll(5f)
+            assertEquals(end, at().first, 1f)
+        }
+    }
+
+    /** What Nuo remembered there is said, and looked into on the phone. */
+    @Test fun aChatSaysWhatItRemembered() = chatPage { s, step ->
+        s.chats.open(2); step("chat-remembered")
+        onNodeWithTag("memory-change", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("on-computers", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun enterSendsAndShiftEnterStartsALine() = chatPage { s, step ->
+        type("One")
+        onNodeWithTag("chat-text", useUnmergedTree = true).performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Enter) } }
+        step(null)
+        assertEquals("One\n", s.chats.draft)
+        type("two"); step(null)
+        onNodeWithTag("chat-text", useUnmergedTree = true).performKeyInput { pressKey(Key.Enter) }
+        step(null); step(null)
+        assertEquals("One\ntwo", s.chats.exchanges.single().message)
+        assertEquals("", s.chats.draft)
+    }
+
+    @Test fun aSlashListsWhatElseTheBoxDoes() = chatPage { s, step ->
+        type("/"); step("chat-commands")
+        onNodeWithTag("command-/compact").performClick(); step(null)
+        assertEquals("/compact", s.chats.draft)
+        onNodeWithTag("chat-send").performClick(); step(null)
+        // A new chat: said so, and nothing sent.
+        assertEquals("There's nothing to summarize yet: the latest answer always stays as it is.", s.chats.compactProblem)
+        assertEquals(emptyList<Any>(), s.chats.exchanges)
+    }
+
+    @Test fun aChatIsRenamedAndDeleted() = chatPage { s, step ->
+        fun titles() = (s.chats.list as ChatListState.Loaded).chats.map { it.title }
+        onNodeWithContentDescription("Your chats").performClick(); step(null)
+        onNodeWithContentDescription("Rename or delete Packing for Porto").performClick(); step("chat-menu")
+        onNodeWithText("Rename").performClick(); step(null)
+        onNodeWithTag("chat-rename", useUnmergedTree = true).performTextReplacement("Porto")
+        onNodeWithTag("chat-rename", useUnmergedTree = true).performKeyInput { pressKey(Key.Enter) }
+        step(null)
+        assertEquals(true, "Porto" in titles())
+        onNodeWithContentDescription("Rename or delete Porto").performClick(); step(null)
+        onNodeWithText("Delete").performClick(); step(null)
+        onNodeWithText("Delete it").performClick(); step(null)
+        assertEquals(listOf("A free evening for dinner", "The design review"), titles())
+    }
+
+    /** Locked, nothing of a chat stays in the app. */
+    @Test fun aChatIsGoneOnceLocked() = page { s ->
+        s.chats.open(1)
+        s.chats.draft = "Half a thought"
+        waitForIdle()
+        assertEquals(2, s.chats.exchanges.size)
+        s.lock()
+        waitUntil { s.chats.openId == null }
+        assertEquals(emptyList<Any>(), s.chats.exchanges)
+        assertEquals("", s.chats.draft)
+        assertEquals(ChatListState.Loading, s.chats.list)
     }
 
     /** A trackpad's pinch, which comes as the wheel with Ctrl held, zooms the hours about the pointer; the wheel alone scrolls. */

@@ -214,7 +214,7 @@ object OpenRouter {
 }
 
 /** OpenRouter couldn't be reached, so there is no list to pick from. */
-class ModelsUnavailable(cause: Throwable) : Exception(cause.message, cause)
+class ModelsUnavailable(cause: Throwable) : Exception("Couldn't reach OpenRouter for its list of models.", cause)
 
 /** "$3 in · $15 out" per million tokens, "$0.0035 a minute" for audio, "Free", or null when the price varies. */
 fun AiModel.priceLabel(): String? {
