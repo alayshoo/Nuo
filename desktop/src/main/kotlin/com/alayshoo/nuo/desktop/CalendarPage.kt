@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.desktop
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -13,11 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -55,6 +57,7 @@ import com.alayshoo.nuo.ui.calendar.Follow
 import com.alayshoo.nuo.ui.calendar.LocalCalendars
 import com.alayshoo.nuo.ui.calendar.MonthView
 import com.alayshoo.nuo.ui.calendar.TimeGridView
+import com.alayshoo.nuo.ui.calendar.ViewMenu
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.monthName
 import com.alayshoo.nuo.ui.finance.SyncBadge
@@ -106,6 +109,7 @@ internal fun CalendarPage(
     // The event or task the form is changing, when it isn't a new one.
     var editing by remember { mutableStateOf<CalEvent?>(null) }
     var explaining by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     LaunchedEffect(calendars.syncProblem) { if (calendars.syncProblem == null) explaining = false }
 
     fun go(to: LocalDate) {
@@ -149,7 +153,8 @@ internal fun CalendarPage(
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints(Modifier.fillMaxSize().testTag("calendar")) {
-        val narrow = maxWidth < 800.dp
+        // Beside a chat, there may be little over half a small window.
+        val narrow = maxWidth < 620.dp
         // The views leave a phone's bar over themselves, a little shorter than the row here.
         Box(Modifier.fillMaxSize().padding(top = 16.dp), contentAlignment = Alignment.TopCenter) {
             AnimatedContent(
@@ -170,24 +175,24 @@ internal fun CalendarPage(
             }
         }
         Row(Modifier.fillMaxWidth().height(ToolRow).background(colors.surface).padding(start = if (narrow) 16.dp else 24.dp, end = if (narrow) 10.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (narrow) monthName(day).take(3) + " ${day.year}" else monthName(day) + " ${day.year}", style = if (narrow) Heading.copy(fontSize = 18.sp) else Heading, color = colors.onSurface, maxLines = 1)
-            Spacer(Modifier.width(if (narrow) 2.dp else 10.dp))
+            // The views are in a menu under the title, as on the phone.
+            Box {
+                Row(
+                    Modifier.offset(x = (-8).dp).clip(CircleShape).clickable(onClickLabel = "Change view", role = Role.Button) { choosing = true }
+                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).testTag("views"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (narrow) monthName(day).take(3) + " ${day.year}" else monthName(day) + " ${day.year}", style = if (narrow) Heading.copy(fontSize = 18.sp) else Heading, color = colors.onSurface, maxLines = 1)
+                    val turned by animateFloatAsState(if (choosing) 270f else 90f, motion.fastSpatialSpec(), label = "arrow")
+                    Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp).size(18.dp).graphicsLayer { rotationZ = turned })
+                }
+                ViewMenu(choosing, view, onView = { choosing = false; show(it) }, onDismiss = { choosing = false })
+            }
             Turn(-1, 36.dp) { turn(-1) }
             Turn(1, 36.dp) { turn(1) }
             Pill("Today") { jumps++ }
             Spacer(Modifier.weight(1f))
             SyncBadge(calendars.sync, { if (calendars.sync == LedgerSync.Failed && calendars.syncProblem != null) explaining = true else calendars.reload() })
-            Spacer(Modifier.width(if (narrow) 6.dp else 12.dp))
-            Row(Modifier.clip(CircleShape).background(colors.surfaceContainer).padding(3.dp)) {
-                listOf(CalendarView.Day, CalendarView.ThreeDays, CalendarView.Week, CalendarView.Month, CalendarView.Agenda).forEach { v ->
-                    Text(
-                        v.label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        color = if (v == view) colors.onSurface else colors.onSurfaceVariant,
-                        modifier = Modifier.clip(CircleShape).background(if (v == view) colors.secondaryContainer else colors.surfaceContainer)
-                            .selectable(v == view, role = Role.Tab) { show(v) }.padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
             Spacer(Modifier.width(if (narrow) 6.dp else 12.dp))
             NewButton(if (narrow) null else "New event", "new-event", ::add)
         }
