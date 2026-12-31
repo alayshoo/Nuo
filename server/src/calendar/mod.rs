@@ -108,6 +108,8 @@ pub const MIGRATIONS: &[&str] = &[
         into_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE
     );
     CREATE INDEX merged_into ON merged (into_id)",
+    // The parcels linked to notes (see `parcels`).
+    crate::parcels::SCHEMA,
 ];
 
 /// The colours an event or calendar can be, as the app names them.

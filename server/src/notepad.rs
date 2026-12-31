@@ -20,6 +20,7 @@
 //! line by line, and of a title or text, the one arriving takes the note and
 //! the one it would have replaced becomes a note of its own beside it.
 
+use crate::parcels::{self, Parcel, ParcelInput};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -92,6 +93,9 @@ pub struct Note {
     pub by_nuo: bool,
     /// The events it's linked to, by id, in the order they were linked.
     pub events: Vec<i64>,
+    /// The parcel it follows, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parcel: Option<Parcel>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -113,9 +117,11 @@ pub struct NoteInput {
     pub shelf: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parcel: Option<ParcelInput>,
 }
 
-/// What changes: a field left out stays as it is; `tint: null` takes the colour off.
+/// What changes: a field left out stays as it is; `tint: null` takes the colour off, `parcel: null` stops tracking it.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotePatch {
@@ -141,6 +147,12 @@ pub struct NotePatch {
     pub shelf: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<i64>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parcel: Option<Option<ParcelInput>>,
     /// What the words it changes were before, on the device that changed
     /// them. Read by [`change`]; without it, the change just replaces them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +248,45 @@ fn check_shelf(s: &str) -> Result<(), NoteError> {
     }
 }
 
+/// Whether note `was` is pinned once changed by `p` onto `shelf`, and its parcel then.
+///
+/// Tracking a parcel pins a note on the wall, and stopping puts back how it
+/// was. Once the user pins or unpins it meanwhile, the parcel leaves the pin
+/// alone for good. One back on the wall with its parcel, from the archive or
+/// the bin, is pinned for it again.
+fn followed(was: &Note, p: &NotePatch, shelf: &str) -> Result<(bool, Option<Parcel>), NoteError> {
+    let live = was.parcel.as_ref().and_then(|x| x.was_pinned);
+    let (pinned, parcel) = match &p.parcel {
+        Some(Some(i)) => {
+            let mut i = i.check().map_err(invalid)?;
+            // The note as it is here says how it was, not a device that may not have heard.
+            i.was_pinned = None;
+            let x = i.onto(was.parcel.as_ref(), was.pinned);
+            // The same one again, as with its postcode added, leaves the pin as it is.
+            let new = was.parcel.as_ref().is_none_or(|w| w.number != x.number);
+            let pin = new && shelf == "notes";
+            (p.pinned.unwrap_or(pin || was.pinned), Some(x))
+        }
+        Some(None) => {
+            let before = live.filter(|_| shelf == "notes");
+            (p.pinned.or(before).unwrap_or(was.pinned), None)
+        }
+        None => {
+            let mut x = was.parcel.clone();
+            // With a move (into the bin and back) it's not the user's own pinning. Pinned
+            // already, for the parcel, it's still theirs: a device that hadn't heard sent it.
+            if let (Some(_), Some(x), true) = (p.pinned, &mut x, shelf == was.shelf) {
+                x.was_pinned = None;
+            }
+            let back = was.shelf != "notes" && shelf == "notes" && live.is_some();
+            // Off the wall, it isn't pinned for its parcel.
+            let left = was.shelf == "notes" && shelf != "notes" && live.is_some();
+            (p.pinned.unwrap_or((was.pinned && !left) || back), x)
+        }
+    };
+    Ok((pinned && shelf != "trash", parcel))
+}
+
 /// The links as kept: each once, in order.
 fn check_events(events: &[i64]) -> Result<Vec<i64>, NoteError> {
     let mut out: Vec<i64> = Vec::new();
@@ -273,6 +324,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         shelf: r.get(6)?,
         by_nuo: r.get(7)?,
         events: Vec::new(),
+        parcel: None,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
     })
@@ -303,6 +355,7 @@ pub fn note(c: &Connection, id: i64) -> Result<Note, NoteError> {
         .optional()?
         .ok_or(NoteError::NotFound)?;
     n.events = links_of(c, id)?;
+    n.parcel = parcels::of_note(c, id)?;
     Ok(n)
 }
 
@@ -324,8 +377,10 @@ pub fn notes(c: &Connection) -> rusqlite::Result<Vec<Note>> {
         let (n, e) = r?;
         by.entry(n).or_default().push(e);
     }
+    let mut parcels = parcels::all(c)?;
     for n in &mut all {
         n.events = by.remove(&n.id).unwrap_or_default();
+        n.parcel = parcels.remove(&n.id);
     }
     Ok(all)
 }
@@ -377,6 +432,7 @@ pub fn insert(
     now: i64,
 ) -> Result<i64, NoteError> {
     let (shelf, events) = check_input(i)?;
+    let parcel = new_parcel(i)?;
     tx.execute(
         "INSERT INTO notes (key, title, body, items, tint, pinned, shelf, by_nuo, trashed_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
@@ -386,7 +442,7 @@ pub fn insert(
             i.body,
             serde_json::to_string(&i.items).expect("items serialize"),
             i.tint,
-            i.pinned && shelf != "trash",
+            (i.pinned || (parcel.is_some() && shelf == "notes")) && shelf != "trash",
             shelf,
             by_nuo,
             (shelf == "trash").then_some(now),
@@ -395,7 +451,16 @@ pub fn insert(
     )?;
     let id = tx.last_insert_rowid();
     set_links(tx, id, &events)?;
+    if parcel.is_some() {
+        parcels::put(tx, id, parcel.as_ref(), now)?;
+    }
     Ok(id)
+}
+
+/// The parcel a new note comes with, checked.
+pub fn new_parcel(i: &NoteInput) -> Result<Option<Parcel>, NoteError> {
+    let Some(p) = &i.parcel else { return Ok(None) };
+    Ok(Some(p.check().map_err(invalid)?.onto(None, i.pinned)))
 }
 
 /// Checks a new note: where it goes, and its links as kept.
@@ -406,6 +471,7 @@ pub fn check_input(i: &NoteInput) -> Result<(String, Vec<i64>), NoteError> {
     check_tint(&i.tint)?;
     let shelf = i.shelf.clone().unwrap_or_else(|| "notes".into());
     check_shelf(&shelf)?;
+    new_parcel(i)?;
     Ok((shelf, check_events(&i.events)?))
 }
 
@@ -427,12 +493,14 @@ pub fn patched(n: &Note, p: &NotePatch) -> Result<Note, NoteError> {
         check_shelf(s)?;
     }
     let shelf = p.shelf.clone().unwrap_or_else(|| n.shelf.clone());
+    let (pinned, parcel) = followed(n, p, &shelf)?;
     Ok(Note {
         title: p.title.clone().unwrap_or_else(|| n.title.clone()),
         body: p.body.clone().unwrap_or_else(|| n.body.clone()),
         items: p.items.clone().unwrap_or_else(|| n.items.clone()),
         tint: p.tint.clone().unwrap_or_else(|| n.tint.clone()),
-        pinned: p.pinned.unwrap_or(n.pinned) && shelf != "trash",
+        pinned,
+        parcel,
         events: match &p.events {
             Some(e) => check_events(e)?,
             None => n.events.clone(),
@@ -465,6 +533,7 @@ pub fn restore(c: &Connection, n: &Note, now: i64) -> rusqlite::Result<()> {
             now,
         ],
     )?;
+    parcels::restore(c, n.id, n.parcel.as_ref(), now)?;
     set_links(c, n.id, &n.events)
 }
 
@@ -612,6 +681,8 @@ fn keep_beside(c: &Connection, n: &Note, now: i64) -> Result<(), NoteError> {
         pinned: false,
         shelf: Some(n.shelf.clone()),
         events: n.events.clone(),
+        // Its parcel stays with the note itself: it's followed once.
+        parcel: None,
     };
     insert(c, &copy, None, n.by_nuo, now)?;
     Ok(())
@@ -674,7 +745,7 @@ pub fn update(
     } else {
         None
     };
-    let pinned = p.pinned.unwrap_or(was.pinned) && shelf != "trash";
+    let (pinned, parcel) = followed(&was, p, &shelf)?;
     c.execute(
         "UPDATE notes SET title = ?2, body = ?3, items = ?4, tint = ?5, pinned = ?6, shelf = ?7, trashed_at = ?8,
             by_nuo = ?9, updated_at = ?10 WHERE id = ?1",
@@ -693,6 +764,9 @@ pub fn update(
     )?;
     if let Some(e) = &events {
         set_links(c, id, e)?;
+    }
+    if parcel != was.parcel || p.parcel.is_some() {
+        parcels::put(c, id, parcel.as_ref(), now)?;
     }
     Ok(())
 }

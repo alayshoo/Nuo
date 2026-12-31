@@ -81,6 +81,8 @@ pub struct AppState {
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
     links: Option<Arc<crate::calendar::links::Links>>,
+    /// Follows parcels; None where it's turned off (and in most tests).
+    parcels: Option<Arc<crate::parcels::Tracker>>,
     /// Pushes notifications to the phone (see `push`).
     pub push: Arc<crate::push::Pusher>,
     /// Wakes the background loop (see [`run_background`]) before its next
@@ -122,6 +124,7 @@ impl AppState {
             chat_answering: Arc::default(),
             fx: None,
             links: None,
+            parcels: None,
             push: Arc::default(),
             background: Arc::default(),
             threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
@@ -137,6 +140,12 @@ impl AppState {
     /// Calendar links are fetched by `links`, woken at every unlock.
     pub fn with_links(mut self, links: Arc<crate::calendar::links::Links>) -> Self {
         self.links = Some(links);
+        self
+    }
+
+    /// Parcels are followed by `parcels`, woken at every unlock and when one is added.
+    pub fn with_parcels(mut self, parcels: Arc<crate::parcels::Tracker>) -> Self {
+        self.parcels = Some(parcels);
         self
     }
 
@@ -291,7 +300,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/skills/{id}/restore", post(restore_skill))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_phone));
 
-    // What a computer reaches too: the calendar and the notes, nothing else.
+    // What a computer reaches too: the calendar and the notes (with their parcels), nothing else.
     // A route added here is open to every paired computer.
     let shared = Router::new()
         .route("/v1/calendar/calendars", get(cal_list).post(cal_create))
@@ -332,6 +341,8 @@ pub fn router(state: AppState) -> Router {
                 .delete(note_delete)
                 .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
+        .route("/v1/parcels/find", post(parcel_find))
+        .route("/v1/parcels/look", post(parcel_look))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -732,6 +743,9 @@ async fn unlock(
     }
     if let Some(links) = &state.links {
         links.wake();
+    }
+    if let Some(parcels) = &state.parcels {
+        parcels.wake();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -3310,7 +3324,8 @@ async fn note_create(
         .map_err(|e| ApiError::InvalidNote(e.body_text()))?;
     let i = note_body(body)?;
     let now = chrono::Utc::now().timestamp_millis();
-    calendar_db(&state, move |c| {
+    let parcel = i.parcel.is_some();
+    let made = calendar_db(&state, move |c| {
         Ok(crate::notepad::create_once(
             c,
             i,
@@ -3319,8 +3334,11 @@ async fn note_create(
             now,
         )?)
     })
-    .await
-    .map(Json)
+    .await?;
+    if parcel {
+        ask_about_parcels(&state);
+    }
+    Ok(Json(made))
 }
 
 /// Changes a note: a field left out stays as it is.
@@ -3331,11 +3349,96 @@ async fn note_change(
 ) -> Result<Json<crate::notepad::Note>, ApiError> {
     let (id, p) = (note_id(id)?, note_body(body)?);
     let now = chrono::Utc::now().timestamp_millis();
-    calendar_db(&state, move |c| {
+    let parcel = matches!(p.parcel, Some(Some(_)));
+    let changed = calendar_db(&state, move |c| {
         Ok(crate::notepad::change(c, id, p, false, now)?)
     })
-    .await
-    .map(Json)
+    .await?;
+    if parcel {
+        ask_about_parcels(&state);
+    }
+    Ok(Json(changed))
+}
+
+/// A parcel was just added: its carrier is asked now, not at the next look.
+fn ask_about_parcels(state: &AppState) {
+    if let Some(p) = &state.parcels {
+        p.wake();
+    }
+}
+
+fn parcels(state: &AppState) -> Result<Arc<crate::parcels::Tracker>, ApiError> {
+    // Only for an unlocked Nuo, as everything about the user's things.
+    if state.vaults.state(Domain::Calendar) != VaultState::Unlocked {
+        return Err(VaultError::Locked.into());
+    }
+    state.parcels.clone().ok_or(ApiError::ParcelsAway)
+}
+
+fn parcel_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidParcel(e.body_text()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindBody {
+    text: String,
+}
+
+/// The tracking number in what was pasted (a number, a link, a whole message), and its carrier.
+async fn parcel_find(
+    State(state): State<AppState>,
+    body: Result<Json<FindBody>, JsonRejection>,
+) -> Result<Json<crate::parcels::Found>, ApiError> {
+    let b = parcel_body(body)?;
+    match parcels(&state)?.find(&b.text).await {
+        Ok(f) => Ok(Json(f)),
+        Err(e @ crate::parcels::TrackError::NoNumber) => {
+            Err(ApiError::InvalidParcel(e.to_string()))
+        }
+        Err(_) => Err(ApiError::ParcelsAway),
+    }
+}
+
+/// Where a parcel is, before it's linked to a note. Nothing is kept.
+async fn parcel_look(
+    State(state): State<AppState>,
+    body: Result<Json<crate::parcels::ParcelInput>, JsonRejection>,
+) -> Result<Json<crate::parcels::Parcel>, ApiError> {
+    use crate::parcels::{Answer, State as Said};
+    let p = parcel_body(body)?
+        .check()
+        .map_err(ApiError::InvalidParcel)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let answer = parcels(&state)?.look(&p, &Said::default(), now).await;
+    let mut out = p.onto(None, false);
+    out.was_pinned = None;
+    match answer {
+        Answer::Said {
+            carrier,
+            carrier_name,
+            state,
+        } => {
+            out.carrier = carrier;
+            out.carrier_name = carrier_name;
+            out.state = state;
+        }
+        Answer::Nothing {
+            why,
+            needs,
+            carrier,
+            carrier_name,
+            ..
+        } => {
+            out.carrier = carrier.or(out.carrier);
+            out.carrier_name = carrier_name.or(out.carrier_name);
+            out.state.problem = Some(why);
+            out.state.needs = needs;
+        }
+        Answer::Away | Answer::Busy => return Err(ApiError::ParcelsAway),
+    }
+    Ok(Json(out))
 }
 
 /// Deletes a note for good. 204 when done.
@@ -4144,6 +4247,10 @@ pub enum ApiError {
     NoteNotFound,
     /// A note that doesn't make sense: why.
     InvalidNote(String),
+    /// No tracking number, or not a sound one: why.
+    InvalidParcel(String),
+    /// The tracking service is off or can't be reached.
+    ParcelsAway,
     Internal,
 }
 
@@ -4271,6 +4378,14 @@ impl ApiError {
             ApiError::InvalidNote(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note")
+            }
+            ApiError::InvalidParcel(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_parcel")
+            }
+            ApiError::ParcelsAway => {
+                detail = Some(crate::parcels::AWAY.into());
+                (StatusCode::SERVICE_UNAVAILABLE, "parcels_away")
             }
             ApiError::InvalidCalendar(why) => {
                 detail = Some(why.clone());

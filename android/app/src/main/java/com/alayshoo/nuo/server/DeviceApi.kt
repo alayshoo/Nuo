@@ -143,6 +143,16 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
         request("PATCH", "/v1/notes/$id", patch).jsonObject.long("id")
     }
 
+    /** The tracking number in what was pasted, and its carrier. */
+    suspend fun findParcel(text: String): com.alayshoo.nuo.ui.parcels.FoundParcel {
+        val o = request("POST", "/v1/parcels/find", buildJsonObject { put("text", text.take(8_000)) }).jsonObject
+        val carrier = o["carrier"] as? JsonObject
+        return com.alayshoo.nuo.ui.parcels.FoundParcel(o.str("number"), carrier?.strOrNull("id"), carrier?.strOrNull("name"), o.strOrNull("url"))
+    }
+
+    /** Where a parcel is. The carrier can take a minute to answer. */
+    suspend fun lookAtParcel(asked: JsonObject): JsonObject = request("POST", "/v1/parcels/look", asked, slow = true).jsonObject
+
     suspend fun deleteNote(id: Long) {
         done(request("DELETE", "/v1/notes/$id"))
     }

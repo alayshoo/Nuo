@@ -13,6 +13,7 @@ internal fun describeProblem(e: Throwable): String = when (e) {
         "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
         "calendar_not_found" -> "That isn't on the server any more."
         "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+        "invalid_parcel", "parcels_away" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server couldn't look that up."
         "note_not_found" -> "That note isn't on the server any more."
         "secure_only" -> "The server takes encrypted connections only. Update this app; behind a proxy of your own, set plain_http = true on the server."
         "locked" -> "The server is locked."

@@ -67,6 +67,7 @@ import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoTopBar
 import com.alayshoo.nuo.ui.components.TopBarBottom
+import com.alayshoo.nuo.ui.parcels.untracked
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -250,13 +251,15 @@ fun NotesTab(
                 // what synced in meanwhile isn't undone. Closed, it's what was kept, which is what
                 // the editor still holds if the note is opened again as it slides away.
                 val opened = androidx.compose.runtime.remember(note.id) { mutableStateOf(note) }
+                // Tracking a parcel, or its arriving, pins the note or puts that back: not a change made on the page.
+                androidx.compose.runtime.LaunchedEffect(note.pinned) { opened.value = opened.value.copy(pinned = note.pinned) }
                 // Keeps what's on the page and closes it, however it's left; or, with [close]
                 // false, keeps it and leaves it open, counting later changes from it.
                 fun keep(closed: Note, close: Boolean) {
                     // Once only: a second Back as it fades out would keep a new note twice.
                     if (openId == null && draft == null) return
                     // Links were made and unmade on the link page, against the note as saved.
-                    val changed = if (closed.id == DraftId) closed.copy(events = note.events) else closed.changedSince(opened.value, onto = note)
+                    val changed = if (closed.id == DraftId) closed.copy(events = note.events, parcel = note.parcel) else closed.changedSince(opened.value, onto = note)
                     val edited = if (close) changed.withoutBlankLines() else changed
                     val isNew = edited.id == DraftId
                     var keptId: Long? = null
@@ -301,6 +304,7 @@ fun NotesTab(
                         onLink(kept.id)
                     },
                     onUnlink = { e -> onSave(note.copy(events = note.events - e.id), null) },
+                    onStopTracking = { onSave(note.untracked(), null) },
                     onClose = { keep(it, true) },
                     onDelete = { if ((openId != null || draft != null) && it.id != DraftId) onDelete(it); openId = null; draft = null; onPage.value = null },
                 )
@@ -448,15 +452,29 @@ internal fun Empty(view: NotesView, query: String) {
 /** One note on the wall: its title, a taste of its text or its first lines, and what's attached. */
 @Composable
 internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
     Column(
         Modifier
             .fillMaxWidth()
             .clip(CardShape)
             .background(note.cardColor())
             .clickable(onClick = onOpen)
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)
             .testTag("note-${note.id}"),
+    ) {
+        NoteCardWords(note, events, now, grid)
+        // Its parcel, in a box of its own set in the card.
+        note.parcel?.let { com.alayshoo.nuo.ui.parcels.ParcelBox(it, now, Modifier.padding(start = 8.dp, end = 8.dp, top = if (note.isBare) 8.dp else 0.dp, bottom = 8.dp)) }
+    }
+}
+
+/** Nothing on its card but its parcel. */
+private val Note.isBare: Boolean get() = title.isBlank() && body.isBlank() && items.isEmpty() && !byNuo && events.isEmpty()
+
+@Composable
+private fun NoteCardWords(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean) {
+    if (note.isBare && note.parcel != null) return
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (note.parcel != null) 12.dp else 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (note.title.isNotBlank()) {

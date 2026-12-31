@@ -9,6 +9,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import com.alayshoo.nuo.ui.parcels.tracking
+import com.alayshoo.nuo.ui.parcels.untracked
 import java.math.BigDecimal
 
 /**
@@ -499,6 +501,13 @@ class ServerEndToEnd {
             assertEquals(mapOf("E2E trip" to "Plan by car", "E2E trip (other version)" to "Plan by train"), device.of("E2E trip").associate { it.title to it.body })
             assertEquals(listOf("Milk" to true, "Eggs" to false), device.of("E2E shop").single().items.map { it.text to it.done })
         }
+        // A parcel tracked on one shows on the other, pinned; stopped there, it's gone from both.
+        phone.edit("E2E shop") { it.tracking(com.alayshoo.nuo.ui.parcels.Parcel("RR123456785PT")) }
+        phone.sync(); laptop.sync()
+        assertEquals("RR123456785PT" to true, laptop.of("E2E shop").single().let { it.parcel?.number to it.pinned })
+        laptop.edit("E2E shop") { it.untracked() }
+        laptop.sync(); phone.sync()
+        assertEquals(null to false, phone.of("E2E shop").single().let { it.parcel to it.pinned })
         (laptop.of("E2E trip") + laptop.of("E2E shop")).forEach { api.deleteNote(it.id) }
     }
 

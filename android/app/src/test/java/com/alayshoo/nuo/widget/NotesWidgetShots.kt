@@ -17,6 +17,8 @@ import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteItem
 import com.alayshoo.nuo.ui.notes.NoteTint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -80,13 +82,17 @@ class NotesWidgetShots {
     fun wall() {
         val notes = WidgetNotes.parse(WidgetNotes.of(wall).json())!!
         // Pinned first, then the latest; nothing from the archive or the bin.
-        assertEquals(listOf(1L, 2L), notes.notes.take(2).map { it.id })
-        assertEquals(9, notes.notes.size)
-        assertEquals(18, notes.notes.first().ticked)
+        assertEquals(setOf(1L, 2L, 12L, 13L, 14L), notes.notes.take(5).map { it.id }.toSet())
+        assertEquals(12, notes.notes.size)
+        assertEquals(18, notes.notes.first { it.id == 1L }.ticked)
+        // Parcels aren't in what the widget is given, nor a note that is only that.
+        val kept = WidgetNotes.of(wall).json().decodeToString()
+        for (p in wall.mapNotNull { it.parcel }) assertFalse(p.number in kept)
+        assertTrue(WidgetNotes.of(wall.filter { it.parcel != null }.map { it.copy(title = "", body = "") }).notes.isEmpty())
         for (dark in listOf(false, true)) {
             val theme = if (dark) "dark" else "light"
             val host = shot("${theme}_1_tall", 200, 440, dark, views = widget(notes))
-            assertEquals(9, host.findViewById<android.widget.ListView>(R.id.notes_list).adapter.count)
+            assertEquals(12, host.findViewById<android.widget.ListView>(R.id.notes_list).adapter.count)
             shot("${theme}_2_wide", 340, 320, dark, views = widget(notes))
         }
     }

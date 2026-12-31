@@ -631,7 +631,8 @@ private fun subtitle(entity: String, r: Map<String, kotlinx.serialization.json.J
             r.text("list")?.lines()?.let { l -> l.count { !it.startsWith("✓ ") }.let { open -> if (open == l.size) "${l.size} to do" else "$open to do, ${l.size - open} done" } }
                 ?: r.text("text")?.takeIf { r.text("title") != null }?.lineSequence()?.firstOrNull()?.take(60),
             r.text("where")?.takeIf { it != "Notes" },
-            if (truthy(r.text("pinned"))) "Pinned" else null,
+            r.text("parcel")?.let { "Tracking $it" },
+            if (truthy(r.text("pinned")) && r.text("parcel") == null) "Pinned" else null,
             r.text("colour")?.let(::plainWord),
             r.text("linked")?.let { "Linked to $it" },
         )
@@ -667,7 +668,7 @@ private fun edits(c: ProposedChange): List<Triple<String, String, String>> {
             "list" -> r.text(f)?.replace("\n", ", ") ?: "None"
             else -> r.text(f) ?: "None"
         }
-        Triple(when (f) { "linked" -> "Linked to"; "where" -> "Where"; else -> fieldName(f) }, v(b), v(a))
+        Triple(when (f) { "linked" -> "Linked to"; "where" -> "Where"; "parcel" -> "Parcel"; else -> fieldName(f) }, v(b), v(a))
     }
     return buildList {
         if ("category" in fields || "parent_category" in fields) {
