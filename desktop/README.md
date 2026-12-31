@@ -32,6 +32,8 @@ TLS (doc 02), with nothing to set up.
   only has RSA, which a quantum computer would break, so what it wraps is wrapped
   again by the Windows sign-in (AES). If an administrator resets your Windows
   password (changing it yourself is fine), pair again.
+- Opening the app unlocks it right away, once Windows Hello has its answer. The
+  Windows sign-in asks nothing.
 - It locks with Windows, when the computer sleeps, after a while without the
   mouse or a key (settings), and with Ctrl+L. A note being written is kept,
   unless it's too long or the disk is full; an event form not saved yet isn't.

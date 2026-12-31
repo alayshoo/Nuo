@@ -430,6 +430,10 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         request("POST", "/v1/conversations/$id/make_way?turn=$turn")
     }
 
+    /** Summarizes the start of conversation [id] now; false when there is nothing to summarize yet. The summary is written after the answer. */
+    suspend fun compact(id: Long): Boolean =
+        ChatJson.compacting(request("POST", "/v1/conversations/$id/compact"))
+
     /** That message was taken back: Nuo goes on. */
     suspend fun keepGoing(id: Long, turn: Long) {
         request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
