@@ -1184,12 +1184,15 @@ private fun summary(turn: Turn.Nuo): String {
         .replaceFirstChar { it.uppercase() }
 }
 
-/** An image, scaled down on the way in so a large chart can't run the phone out of memory. */
-internal fun decode(bytes: ByteArray, max: Int = 2048): android.graphics.Bitmap? {
+/** An image, scaled down on the way in (to [max] on a side, and [pixels] in all) so a large chart can't run the phone out of memory. */
+internal fun decode(bytes: ByteArray, max: Int = 2048, pixels: Long = Long.MAX_VALUE): android.graphics.Bitmap? {
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (bounds.outWidth / sample > max || bounds.outHeight / sample > max) sample *= 2
+    while (
+        bounds.outWidth / sample > max || bounds.outHeight / sample > max ||
+        (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > pixels
+    ) sample *= 2
     return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
 }

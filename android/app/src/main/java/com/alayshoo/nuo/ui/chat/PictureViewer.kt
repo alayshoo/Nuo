@@ -66,8 +66,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Sharper than in the chat, as it is looked at up close. */
-private const val MaxSide = 4096
+/**
+ * Sharper than in the chat, as it is looked at up close: held to what a phone
+ * can draw by its size in all, so a long screenshot keeps its width.
+ */
+private const val MaxSide = 8192
+private const val MaxPixels = 4096L * 4096
 
 private sealed interface Picture {
     data object Loading : Picture
@@ -162,7 +166,7 @@ private fun Zoomable(image: ImageBitmap, name: String, onTap: () -> Unit) = BoxW
             .pointerInput(zoom) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); moving?.cancel() } }
             .pointerInput(zoom) { detectTransformGestures { at, pan, by, _ -> zoom.transform(at, pan, by) } }
             .pointerInput(zoom) { detectTapGestures(onDoubleTap = { toggle(it) }, onTap = { onTap() }) }
-            .semantics { onClick("Show or hide the bar") { onTap(); true } }
+            .semantics(mergeDescendants = true) { onClick("Show or hide the bar") { onTap(); true } }
             .testTag("picture-zoom"),
         contentAlignment = Alignment.Center,
     ) {
@@ -181,8 +185,8 @@ private fun Zoomable(image: ImageBitmap, name: String, onTap: () -> Unit) = BoxW
 }
 
 /** As sharp as the phone's memory allows. */
-private fun sharp(bytes: ByteArray) = try {
-    decode(bytes, MaxSide)
+internal fun sharp(bytes: ByteArray) = try {
+    decode(bytes, MaxSide, MaxPixels)
 } catch (_: OutOfMemoryError) {
-    try { decode(bytes, MaxSide / 4) } catch (_: OutOfMemoryError) { null }
+    try { decode(bytes) } catch (_: OutOfMemoryError) { null }
 }

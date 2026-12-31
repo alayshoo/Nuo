@@ -1,6 +1,9 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
@@ -47,11 +50,26 @@ class PictureShots {
     private val demo = DemoChats()
     private val session = Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger, chats = demo)
 
+    private var there by mutableStateOf(true)
+    private var note by mutableStateOf<Long?>(null)
+
     private fun advance(ms: Long) = repeat((ms / 50).toInt()) {
         shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(50)
         shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
         Thread.sleep(2) // The picture is decoded on another thread.
+    }
+
+    /** Until the picture is there: how long decoding takes depends on the machine. */
+    private fun await(tag: String) {
+        val until = System.nanoTime() + 20_000_000_000
+        while (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() && System.nanoTime() < until) { Thread.sleep(10); advance(50) }
+    }
+
+    /** The thumbnail once it is made: until then the tile is only a name, and takes no tap. */
+    private fun awaitThumbnail() {
+        val until = System.nanoTime() + 20_000_000_000
+        while (compose.onAllNodesWithContentDescription("receipt.jpg").fetchSemanticsNodes().isEmpty() && System.nanoTime() < until) { Thread.sleep(10); advance(50) }
     }
 
     private fun viewer(): Bitmap = compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
@@ -64,7 +82,7 @@ class PictureShots {
 
     private fun start() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { NuoTheme { NuoShell(session, initial = Destination.Nuo) } }
+        compose.setContent { NuoTheme { if (there) NuoShell(session, initial = Destination.Nuo, openNote = note, onNoteShown = { note = null }) } }
         advance(2_000)
     }
 
@@ -83,6 +101,7 @@ class PictureShots {
         compose.onNodeWithContentDescription("receipt.jpg").performClick()
         advance(1_500)
         assertTrue(shown())
+        await("picture-zoom")
         val whole = save("whole")
         // Black above and below the picture, which is as wide as the screen.
         assertEquals(0xFF000000.toInt(), whole.getPixel(whole.width / 2, whole.height - 20))
@@ -118,10 +137,59 @@ class PictureShots {
     }
 
     @Test
+    fun theCrossOnAWaitingPhotoHasTheWholeCorner() {
+        start()
+        // The edge of the drawn circle and beyond it, from the tile's top right corner.
+        for ((x, y) in listOf(6f to 6f, 25f to 15f, 15f to 25f, 28f to 28f)) {
+            session.chats.attach(demo.picked().take(1))
+            advance(1_000)
+            awaitThumbnail()
+            compose.onNodeWithTag("file-tile").performTouchInput { click(Offset(right - x * density, top + y * density)) }
+            advance(1_000)
+            assertFalse("opened at $x, $y", shown())
+            assertTrue("kept at $x, $y", session.chats.attachments.isEmpty())
+        }
+    }
+
+    @Test
+    fun leavingTheChatClosesThePicture() {
+        start()
+        session.chats.attach(demo.picked().take(1))
+        advance(1_000)
+        awaitThumbnail()
+        compose.onNodeWithContentDescription("receipt.jpg").performClick()
+        advance(1_000)
+        assertTrue(shown())
+        // As the notes widget does.
+        note = com.alayshoo.nuo.widget.NoteRequest.Tab
+        advance(1_500)
+        assertFalse(shown())
+        assertNull(session.chats.viewing)
+    }
+
+    @Test
+    fun aRecreatedScreenStillShowsThePicture() {
+        start()
+        session.chats.attach(demo.picked().take(1))
+        advance(1_000)
+        awaitThumbnail()
+        compose.onNodeWithContentDescription("receipt.jpg").performClick()
+        advance(1_000)
+        // As a rotation does: all of the screen goes, and the session stays.
+        there = false
+        advance(500)
+        assertFalse(shown())
+        there = true
+        advance(2_000)
+        assertTrue(shown())
+    }
+
+    @Test
     fun aPhotoWaitingInTheBoxOpensAndGoesWithTheLock() {
         start()
         session.chats.attach(demo.picked())
         advance(1_000)
+        awaitThumbnail()
         compose.onNodeWithContentDescription("receipt.jpg").performClick()
         advance(1_500)
         assertTrue(shown())

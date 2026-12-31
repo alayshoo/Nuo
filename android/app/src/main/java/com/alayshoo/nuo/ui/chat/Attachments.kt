@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.Attachment
 import com.alayshoo.nuo.server.ChatFile
-import com.alayshoo.nuo.ui.components.NuoIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -115,17 +114,24 @@ internal fun FileTile(
             }
         }
         if (onRemove != null) {
-            NuoIconButton(
-                R.drawable.ic_close, "Remove $name", onRemove,
-                tint = colors.onSurface,
-                modifier = Modifier
+            // The corner around the cross takes the tap too, or the photo would open instead; not the middle, which is the photo.
+            Box(
+                Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceContainerLowest.copy(alpha = 0.9f))
+                    .size(30.dp)
+                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onRemove)
                     .padding(4.dp),
-            )
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_close), "Remove $name", tint = colors.onSurface,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainerLowest.copy(alpha = 0.9f))
+                        .padding(4.dp),
+                )
+            }
         }
     }
 }

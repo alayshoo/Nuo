@@ -52,4 +52,14 @@ class ReadAttachmentTest {
         val channels = listOf(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel), android.graphics.Color.blue(pixel))
         assertTrue("$channels", channels.all { it >= 245 })
     }
+
+    /** Looked at up close, a long screenshot keeps its width; a huge picture is still made smaller. */
+    @Test
+    fun aLongPictureStaysSharpInTheViewer() {
+        fun png(w: Int, h: Int) = java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        assertEquals(1080, sharp(png(1080, 5000))!!.width)
+        assertEquals(2500, sharp(png(5000, 5000))!!.width)
+    }
 }
