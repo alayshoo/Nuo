@@ -1,6 +1,7 @@
 package com.alayshoo.nuo
 
 import android.view.View
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -37,6 +38,8 @@ class KeyboardAndDockTest {
 
     private fun advance(ms: Long) = repeat((ms / 50).toInt()) {
         shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What a test changes reaches the screen: Compose's own notice can be lost as Robolectric resets the main thread between tests.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(50)
         shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
     }
