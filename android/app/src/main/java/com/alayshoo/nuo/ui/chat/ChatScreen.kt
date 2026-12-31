@@ -330,7 +330,7 @@ fun ChatScreen(
     LaunchedEffect(dictate) {
         if (!dictate) return@LaunchedEffect
         // Nothing may cover the recording.
-        memoryShown = null; skillShown = null; summaryShown = null; explaining = false
+        memoryShown = null; skillShown = null; summaryShown = null; explaining = false; chats.closeView()
         onDictated()
         mic()
     }
@@ -384,12 +384,13 @@ fun ChatScreen(
                                     when (turn) {
                                     is Turn.Check -> CheckLine(turn.check, turn.at)
                                     is Turn.Wake -> WakeLine(turn.report, turn.text, turn.at)
-                                    is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
+                                    is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing, onView = chats::view) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
                                     is Turn.Nuo -> NuoMessage(
                                         turn = turn,
                                         isLatest = turn === lastTurn,
                                         ballSeed = ballSeed,
                                         files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
+                                        onView = chats::view,
                                         onMemory = { memoryShown = it },
                                         onSkill = { skillShown = it },
                                         onProposal = onReview,
@@ -525,6 +526,7 @@ fun ChatScreen(
                     },
                     files = chats.attachments,
                     onRemove = { attachProblem = null; chats.detach(it) },
+                    onView = { chats.view(it.asFile(-1)) },
                     onPickPhotos = {
                         photos.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
@@ -552,6 +554,10 @@ fun ChatScreen(
         // A skill change, the same way.
         SheetLayer(skillShown, onDismiss = { skillShown = null }) { change ->
             SkillChangeDetails(change, chats, onDone = { skillShown = null })
+        }
+        // A picture tapped, over everything.
+        chats.viewing?.let { v ->
+            PictureViewer(v.file, bytes = { f -> v.conversationId?.let { chats.bytes(it, f) } ?: f.data }, onClose = chats::closeView)
         }
         SyncProblem(explaining && chats.syncProblem != null, chats.syncProblem, chats.asOf, onRetry = chats::resync, onDismiss = { explaining = false })
     }
@@ -699,10 +705,11 @@ private fun UserMessage(
     files: List<ChatFile>,
     dictated: Boolean = false,
     transcribing: Boolean = false,
+    onView: (ChatFile) -> Unit,
     bytes: suspend (ChatFile) -> ByteArray?,
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (files.isNotEmpty()) SentFiles(files, bytes)
+        if (files.isNotEmpty()) SentFiles(files, bytes, onView)
         // Several that went together show as they were sent: a box each.
         remember(text, dictated) { com.alayshoo.nuo.server.Bubbles.split(text, dictated) }.forEach { b ->
             if (b.dictated) Copyable(b.text.takeUnless { transcribing }) { held, hold -> VoiceBubble(b.text, transcribing, held, hold) }
@@ -882,6 +889,7 @@ private fun NuoMessage(
     isLatest: Boolean,
     ballSeed: Long?,
     files: suspend (ChatFile) -> ByteArray?,
+    onView: (ChatFile) -> Unit,
     onMemory: (com.alayshoo.nuo.server.MemoryChange) -> Unit = {},
     onSkill: (com.alayshoo.nuo.server.SkillChange) -> Unit = {},
     onProposal: (com.alayshoo.nuo.server.Proposal) -> Unit = {},
@@ -933,7 +941,7 @@ private fun NuoMessage(
         }
         turn.files.forEach { f ->
             Spacer(Modifier.height(12.dp))
-            NuoFile(f, files)
+            NuoFile(f, files, onView)
         }
         // Once the turn is done: while Nuo still writes, they aren't open yet.
         if (turn.questions.isNotEmpty() && !turn.working) {

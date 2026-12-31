@@ -440,6 +440,8 @@ private fun Shell(
     }
     androidx.compose.runtime.LaunchedEffect(current) {
         session.chats.visible = current == Destination.Nuo
+        // Taken elsewhere by a widget, say: the picture isn't there on coming back.
+        if (current != Destination.Nuo) session.chats.closeView()
         // Back on the chat: what a check wrote meanwhile shows, and is read.
         if (current == Destination.Nuo && session.chats.mainId != null) session.chats.refreshList()
     }
@@ -453,6 +455,7 @@ private fun Shell(
         if (menuOpen) setMenu(false)
         if (sideOpen) setSide(false)
         current = Destination.Nuo
+        session.chats.closeView()
         session.chats.open(tapped)
         onConversationShown()
     }
