@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import com.alayshoo.nuo.server.ChatListState
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.ui.notes.Note
@@ -70,6 +71,12 @@ class SessionTest {
         until({ "paired: ${s.error}" }) { s.phase == DeskPhase.Ready }
         open(s)
         until({ "synced: ${s.notes.sync} ${s.notes.syncProblem} ${s.calendar.sync} ${s.calendar.syncProblem} ${s.phase}" }) { s.notes.sync == LedgerSync.Synced && s.calendar.sync == LedgerSync.Synced }
+
+        // Its chats: none yet, and the server has no key to ask a model with.
+        ui { s.chats.refreshList() }
+        until({ "the chats listed: ${s.chats.list}" }) { (s.chats.list as? ChatListState.Loaded)?.chats?.isEmpty() == true }
+        ui { s.chats.send("What's on today?") }
+        until({ "told that chat isn't set up: ${s.chats.pendingHere}" }) { s.chats.pendingHere?.needsSetup == true }
 
         // Locked in the same breath as it was written: it's still kept.
         val id = ui { s.notes.newId().also { s.notes.save(Note(it, "Desk secret", "Kept", edited = LocalDateTime.now())); s.lock() } }

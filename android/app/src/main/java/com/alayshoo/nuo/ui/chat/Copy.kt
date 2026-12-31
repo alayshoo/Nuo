@@ -24,7 +24,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
@@ -96,5 +95,3 @@ internal fun CopyAnswer(answer: String) {
     )
 }
 
-/** The size of the icons under an answer. */
-internal val AnswerIcon = 18.dp

@@ -139,7 +139,7 @@ fun main(args: Array<String>) {
             // Back from another window: what changed elsewhere meanwhile is fetched.
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale() } }
+                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.chats.refreshIfStale() } }
                     override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }

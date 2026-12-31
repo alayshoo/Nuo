@@ -24,11 +24,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.math.BigDecimal
-import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.Base64
 /** Each vault's state, and whether the server has been set up. */
 data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?, /** Null from a server too old to say. */ val version: String? = null) {
     val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
@@ -364,38 +362,6 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         return request("POST", "/v1/health/upload", body, slow = true).jsonObject.long("stored").toInt()
     }
 
-    /** A chat request: the message, its conversation, and the files sent with it, their bytes in base64. */
-    private fun chatBody(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean = false) = buildJsonObject {
-        put("message", message)
-        conversationId?.let { put("conversation_id", it) }
-        // Only when true: a server from before dictation refuses fields it doesn't know.
-        if (dictated) put("dictated", true)
-        if (attachments.isNotEmpty()) {
-            put(
-                "attachments",
-                JsonArray(
-                    attachments.map { a ->
-                        buildJsonObject {
-                            put("name", a.name)
-                            put("media_type", a.mediaType)
-                            put("data", java.util.Base64.getEncoder().encodeToString(a.bytes))
-                        }
-                    },
-                ),
-            )
-        }
-    }
-
-    suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(conversationsJson())
-
-    /** The list as the server sends it, for the phone's copy (see [ChatCache]). */
-    suspend fun conversationsJson(): JsonElement = request("GET", "/v1/conversations")
-
-    suspend fun conversation(id: Long): Conversation = ChatJson.conversation(conversationJson(id))
-
-    /** A conversation as the server sends it, for the phone's copy. */
-    suspend fun conversationJson(id: Long): JsonElement = request("GET", "/v1/conversations/$id")
-
     /** The checks Nuo scheduled that are waiting, soonest first. */
     suspend fun checks(): List<Check> = ChatJson.checks(request("GET", "/v1/checks"))
 
@@ -426,25 +392,6 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         request("POST", "/v1/conversations/$id/read" + (through?.let { "?through=$it" } ?: ""))
     }
 
-    /** Another message waits for conversation [id]: Nuo stops after the step it is on, keeping what it did. */
-    suspend fun makeWay(id: Long, turn: Long) {
-        request("POST", "/v1/conversations/$id/make_way?turn=$turn")
-    }
-
-    /** Summarizes the start of conversation [id] now; false when there is nothing to summarize yet. The summary is written after the answer. */
-    suspend fun compact(id: Long): Boolean =
-        ChatJson.compacting(request("POST", "/v1/conversations/$id/compact"))
-
-    /** That message was taken back: Nuo goes on. */
-    suspend fun keepGoing(id: Long, turn: Long) {
-        request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
-    }
-
-    /** The person pressed stop: turn [turn] of conversation [id] ends there, keeping what it did and wrote. */
-    suspend fun stopTurn(id: Long, turn: Long) {
-        request("POST", "/v1/conversations/$id/stop?turn=$turn")
-    }
-
     /** The conversations whose messages match [query], best first. */
     suspend fun search(query: String): List<ChatFound> =
         ChatJson.found(request("GET", "/v1/conversations/search?q=" + java.net.URLEncoder.encode(query, "UTF-8")))
@@ -457,12 +404,6 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         request("GET", "/v1/main")
     } catch (e: ServerError) {
         if (e.status == 404) null else throw e
-    }
-
-    /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
-    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply {
-        val body = chatBody(conversationId, message, attachments, dictated)
-        return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message, dictated)
     }
 
     /**
@@ -489,68 +430,25 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         }
     }
 
-    /**
-     * The same turn as [chat], streamed: [onEvent] hears what Nuo does as it
-     * does it, on a background thread. A server from before streaming gets
-     * the plain call instead. A stream that breaks off is [Unreachable]:
-     * the turn may still finish, and is stored if it does.
-     */
-    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false, onEvent: (TurnEvent) -> Unit): ChatReply {
-        val body = chatBody(conversationId, message, attachments, dictated)
-        val req = Request.Builder().url("$base/v1/chat/stream")
-            .header("Accept", "application/x-ndjson")
-            .apply { token?.let { header("Authorization", "Bearer $it") } }
-            .post(body.toString().toRequestBody(DeviceApi.JsonType))
-            .build()
-        val outcome = withContext(Dispatchers.IO) {
-            try {
-                send(req, streamClient).use { res ->
-                    if (!res.isSuccessful) {
-                        val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
-                        val code = err?.strOrNull("error")
-                        // No such route: a server from before streaming. Nothing ran, so the plain call is safe.
-                        if (res.code == 404 && code == null) return@withContext null
-                        throw ServerError(res.code, code ?: "http_${res.code}", err?.strOrNull("detail"))
-                    }
-                    val source = res.body.source()
-                    while (true) {
-                        val text = source.readUtf8Line() ?: break
-                        when (val line = ChatJson.line(text)) {
-                            is ChatJson.Line.Event -> onEvent(line.event)
-                            is ChatJson.Line.Done -> return@withContext ChatJson.reply(line.turn, message, dictated)
-                            is ChatJson.Line.Failed -> throw line.error
-                            ChatJson.Line.Nothing -> {}
-                        }
-                    }
-                    throw IOException("the stream ended before the turn did")
-                }
-            } catch (e: IOException) {
-                throw Unreachable(e)
-            }
-        }
-        return outcome ?: chat(conversationId, message, dictated = dictated)
-    }
-
-    suspend fun renameConversation(id: Long, title: String) {
-        request("PATCH", "/v1/conversations/$id", buildJsonObject { put("title", title) })
-    }
-
-    suspend fun deleteConversation(id: Long) {
-        request("DELETE", "/v1/conversations/$id")
-    }
-
     suspend fun memories(deleted: Boolean = false): List<Memory> =
         AgentJson.memories(request("GET", if (deleted) "/v1/memories?deleted=true" else "/v1/memories"))
 
     suspend fun memory(id: Long): MemoryHistory = AgentJson.history(request("GET", "/v1/memories/$id"))
 
-    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
-        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
-    )
+    /** A server from before the switch refuses the field: what it lacks is an update, as for a route it doesn't have. */
+    private inline fun <T> withSwitch(computers: Boolean?, call: () -> T): T = try {
+        call()
+    } catch (e: ServerError) {
+        throw if (computers != null && e.detail?.contains("unknown field `computers`") == true) ServerError(404, "http_404", null) else e
+    }
 
-    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
-        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
-    )
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = withSwitch(computers) {
+        AgentJson.memory(request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject)
+    }
+
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = withSwitch(computers) {
+        AgentJson.memory(request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject)
+    }
 
     suspend fun deleteMemory(id: Long) {
         request("DELETE", "/v1/memories/$id")
@@ -565,14 +463,14 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
 
     suspend fun skill(id: Long): SkillHistory = AgentJson.skillHistory(request("GET", "/v1/skills/$id"))
 
-    private fun skillBody(name: String, description: String, instructions: String) =
-        buildJsonObject { put("name", name); put("description", description); put("instructions", instructions) }
+    private fun skillBody(name: String, description: String, instructions: String, computers: Boolean?) =
+        buildJsonObject { put("name", name); put("description", description); put("instructions", instructions); if (computers != null) put("computers", computers) }
 
-    suspend fun createSkill(name: String, description: String, instructions: String): UserSkill =
-        AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions)).jsonObject)
+    suspend fun createSkill(name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
+        withSwitch(computers) { AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions, computers)).jsonObject) }
 
-    suspend fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill =
-        AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions)).jsonObject)
+    suspend fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
+        withSwitch(computers) { AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions, computers)).jsonObject) }
 
     suspend fun deleteSkill(id: Long) {
         request("DELETE", "/v1/skills/$id")
@@ -582,19 +480,8 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         request("POST", "/v1/skills/$id/restore", buildJsonObject { put("version_id", versionId) }).jsonObject,
     )
 
-    suspend fun proposal(id: Long): Proposal = AgentJson.proposal(request("GET", "/v1/proposals/$id"))
-
-    suspend fun approveProposal(id: Long): Proposal = AgentJson.proposal(request("POST", "/v1/proposals/$id/approve", slow = true))
-
-    suspend fun rejectProposal(id: Long, note: String?): Proposal =
-        AgentJson.proposal(request("POST", "/v1/proposals/$id/reject", buildJsonObject { note?.let { put("note", it) } }))
-
     suspend fun revertRecord(id: Long) {
         request("POST", "/v1/finance/records/$id/revert", slow = true)
-    }
-
-    suspend fun revertCalendarRecord(id: Long) {
-        request("POST", "/v1/calendar/records/$id/revert", slow = true)
     }
 
     /** A file's bytes, such as a chart from an earlier turn. */
@@ -633,10 +520,4 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         firebaseProjectId = o.strOrNull("firebase_project_id"),
         pushSupported = "firebase_project_id" in o,
     )
-
-    private companion object {
-        /** For a streamed turn: the server writes at least every 15 s, so a minute of silence means the line is gone. */
-        private val streamClient = DeviceApi.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
-    }
 }
-

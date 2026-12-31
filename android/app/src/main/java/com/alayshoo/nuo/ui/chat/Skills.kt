@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,17 +40,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
@@ -79,10 +73,6 @@ private const val MaxSkills = 30
 private const val MaxName = 40
 private const val MaxDescription = 200
 private const val MaxInstructions = 6000
-
-/** "monthly_review" as a person reads it: "Monthly review". */
-internal fun skillTitle(name: String): String =
-    name.replace('_', ' ').trim().replaceFirstChar { it.uppercase() }.ifEmpty { name }
 
 /** The first [n] characters as the server counts them (code points), never half an emoji. */
 private fun String.upTo(n: Int): String =
@@ -181,7 +171,7 @@ private fun SkillRow(s: UserSkill, onClick: () -> Unit) {
             Text(s.description, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(
-                if (gone) "Deleted ${moment(s.deletedAt!!)}" else "Changed ${moment(s.updatedAt)}",
+                if (gone) "Deleted ${moment(s.deletedAt!!)}" else "Changed ${moment(s.updatedAt)}" + if (s.computers && !gone) " · On your computers" else "",
                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
             )
         }
@@ -247,16 +237,17 @@ private fun SkillPage(chats: Chats, id: Long?, onDone: () -> Unit) {
     var name by rememberSaveable(id) { mutableStateOf("") }
     var description by rememberSaveable(id) { mutableStateOf("") }
     var instructions by rememberSaveable(id) { mutableStateOf("") }
+    var computers by rememberSaveable(id) { mutableStateOf(false) }
     // The fields take the skill as it loads, and again after each save; an edit in progress survives rotation.
     var seeded by rememberSaveable(id) { mutableStateOf<Long?>(null) }
     if (s != null && seeded != s.updatedAt) {
         seeded = s.updatedAt
-        name = s.name; description = s.description; instructions = s.instructions
+        name = s.name; description = s.description; instructions = s.instructions; computers = s.computers
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val gone = s?.deletedAt != null
-    val dirty = id == null || s != null && (name.trim() != s.name || description.trim() != s.description || instructions.trim() != s.instructions)
+    val dirty = id == null || s != null && (name.trim() != s.name || description.trim() != s.description || instructions.trim() != s.instructions || computers != s.computers)
     val ready = !busy && name.isNotBlank() && description.isNotBlank() && instructions.isNotBlank() && dirty && !gone && (id == null || s != null)
 
     fun act(block: suspend () -> Result<*>, after: () -> Unit = { reloads++ }) {
@@ -281,6 +272,8 @@ private fun SkillPage(chats: Chats, id: Long?, onDone: () -> Unit) {
             Spacer(Modifier.height(4.dp))
         }
         SkillFields(name, { name = it }, description, { description = it }, instructions, { instructions = it }, enabled = !gone)
+        Spacer(Modifier.height(12.dp))
+        ComputersRow(computers, enabled = !gone) { computers = it }
         if (error != null) {
             Spacer(Modifier.height(12.dp))
             Text(error!!, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp))
@@ -293,7 +286,7 @@ private fun SkillPage(chats: Chats, id: Long?, onDone: () -> Unit) {
             }
         } else {
             ActionPill(if (busy) "Saving…" else if (id == null) "Add skill" else "Save", primary = true, enabled = ready) {
-                act({ chats.saveSkill(id, name.trim(), description.trim(), instructions.trim()) }, after = { if (id == null) onDone() else reloads++ })
+                act({ chats.saveSkill(id, name.trim(), description.trim(), instructions.trim(), computers.takeIf { it != (s?.computers ?: false) }) }, after = { if (id == null) onDone() else reloads++ })
             }
             if (id != null) {
                 Spacer(Modifier.height(8.dp))
@@ -369,45 +362,11 @@ private fun verb(v: SkillVersion, before: SkillVersion?): String = when {
 
 // In the chat.
 
-/** "Learned a skill", "Updated skill", "Deleted skill": what a turn did to a skill, in a word or two. */
-private fun SkillChange.label(): String = when (action) {
-    MemoryChange.Action.Created -> "Learned a skill"
-    MemoryChange.Action.Updated -> "Updated skill"
-    MemoryChange.Action.Deleted -> "Deleted skill"
-}
-
 private fun SkillChange.byline(): String = when (action) {
     MemoryChange.Action.Created -> "Written"
     MemoryChange.Action.Updated -> "Updated"
     MemoryChange.Action.Deleted -> "Deleted"
 } + " by " + (if (author == "agent") "Nuo" else "you")
-
-/** A quiet line in Nuo's answer: the book, what happened, and to which skill. Opens the details. */
-@Composable
-internal fun SkillChip(change: SkillChange, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(colors.surfaceContainer.copy(alpha = 0.7f))
-            .clickable(role = Role.Button, onClickLabel = "Show the skill", onClick = onClick)
-            .padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp)
-            .testTag("skill-change"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_skill), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) { append(change.label()) }
-                withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  ") }
-                withStyle(SpanStyle(color = colors.onSurfaceVariant, textDecoration = if (change.action == MemoryChange.Action.Deleted) TextDecoration.LineThrough else null)) { append(skillTitle(change.name)) }
-            },
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 /**
  * What a skill change was: the skill Nuo wrote, what it changed (the earlier
@@ -441,7 +400,7 @@ internal fun SkillChangeDetails(change: SkillChange, chats: Chats, onDone: () ->
         Column(Modifier.weight(1f)) {
             Text(skillTitle(change.name), style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.byline()} · ${moment(change.at)}",
+                "${change.byline()} · ${moment(change.at)}" + if (skill?.let { it.computers && it.deletedAt == null } ?: change.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }

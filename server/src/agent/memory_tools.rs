@@ -62,6 +62,7 @@ fn by(ctx: &TurnContext) -> By {
     By {
         author: Author::Agent,
         conversation_id: ctx.conversation_id,
+        reach: ctx.kind.reach(),
     }
 }
 
@@ -101,8 +102,9 @@ impl Tool for ReadMemory {
     ) -> BoxFuture<'a, Result<serde_json::Value, ToolError>> {
         Box::pin(async move {
             let IdArgs { id } = parse_args(args)?;
+            let reach = ctx.kind.reach();
             let m = with_chat(ctx.vaults.clone(), move |c| {
-                memory::get_live(c, id)?.ok_or(MemoryError::NotFound)
+                memory::get_live(c, id, reach)?.ok_or(MemoryError::NotFound)
             })
             .await?;
             ctx.seen.push(Seen::Read {
@@ -181,6 +183,7 @@ impl Tool for WriteMemory {
                         text: a.text,
                         summary: a.summary,
                         pinned: a.pinned,
+                        computers: None,
                     },
                     by,
                     now(),
