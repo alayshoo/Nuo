@@ -11,26 +11,31 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.alayshoo.nuo.ui.theme.NuoPalette
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,6 +48,13 @@ enum class NuoMood {
     /** Thinking or using tools: hops on an imaginary floor. */
     Working,
 }
+
+/**
+ * Whether nobody has been around for a while: a resting Nuo dozes off, and
+ * asleep it doesn't move at all. The computer's app says so; a phone turns
+ * its screen off instead.
+ */
+val LocalNuoAsleep = compositionLocalOf { false }
 
 /**
  * Nuo, alive.
@@ -62,6 +74,12 @@ enum class NuoMood {
  *
  * The ball rests on the composable's bottom edge (the floor). Only a little
  * headroom is reserved; hops are drawn above the bounds.
+ *
+ * On a computer a frame of Nuo draws the whole window again, so it asks for
+ * no more of them than can be seen: resting, only a few a second. It holds
+ * still while nobody is looking: at rest while another window is in use, and
+ * at work too while this one can't be seen. Left alone it falls asleep (see
+ * [LocalNuoAsleep]), and then it asks for none.
  */
 @Composable
 fun NuoBall(
@@ -74,22 +92,33 @@ fun NuoBall(
     val pose = remember { NuoPose() }
     val random = remember(seed) { Random(seed) }
 
-    LaunchedEffect(mood) {
-        when (mood) {
-            NuoMood.Idle -> pose.idle(random)
-            NuoMood.Working -> pose.work(random)
-        }
-    }
-    // Breathing runs in both moods, on its own clock.
-    LaunchedEffect(Unit) {
-        val start = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                val seconds = (now - start) / 1_000_000_000f
-                pose.breath = sin(seconds * 2f * PI.toFloat() / 3.7f) * 0.016f
+    val seen by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val awake = seen.isAtLeast(if (mood == NuoMood.Idle) Lifecycle.State.RESUMED else Lifecycle.State.STARTED)
+
+    val asleep = LocalNuoAsleep.current && mood == NuoMood.Idle
+
+    val breathStep = breathStepMs(with(LocalDensity.current) { size.toPx() })
+
+    LaunchedEffect(mood, awake, asleep) {
+        when {
+            asleep -> {
+                // Not straight from work: whoever asked may be reading the answer. In another window, they aren't.
+                if (awake && pose.worked) {
+                    val up = launch { launch { pose.breathe(breathStep) }; pose.idle(random) }
+                    delay(AfterWorkMs)
+                    up.cancelAndJoin()
+                }
+                pose.doze()
             }
+            // Wherever it was, mid-blink or in the air, it comes to rest.
+            !awake -> pose.settle()
+            mood == NuoMood.Idle -> pose.idle(random)
+            else -> pose.work(random)
         }
     }
+    // Breathing runs in both moods, on its own clock. It moves the top of the ball by a pixel or two over seconds,
+    // so it takes a step as often as one can be seen, not with every frame of the screen.
+    if (awake && !asleep) LaunchedEffect(breathStep) { pose.breathe(breathStep) }
 
     val clickModifier = if (onClick != null) {
         Modifier.clickable(
@@ -123,8 +152,8 @@ fun NuoBall(
             roll = pose.roll.value.rad,
         )
         for (eye in Eyes) {
-            body.eyePath(eye, head, pose.blink.value)?.let {
-                drawPath(it, NuoPalette.Teal, style = Stroke(body.eyeStroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            body.eyePath(eye, head, pose.blink.value, pose.lids.value)?.let {
+                drawPath(it, NuoPalette.Teal, style = Stroke(body.eyeStroke * (1f - 0.5f * pose.lids.value), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }
@@ -156,6 +185,21 @@ private const val EyeStroke = 0.253f
  * eye hooks a little to the right. Degrees of offset at the very top.
  */
 private const val EyeBend = 2.5f
+
+/** Asleep, an eye is a lid instead: a thinner line across, hanging down in the middle. Half its length, and how far it hangs, in degrees. */
+private const val LidHalfLength = 9f
+private const val LidSag = 4.5f
+
+/** How long Nuo stays up after an answer, with nobody around. */
+private const val AfterWorkMs = 30_000L
+
+/** How long one breath takes, and how much taller it makes the ball at most. */
+private const val BreathMs = 3_700f
+private const val BreathDepth = 0.016f
+
+/** The time between two steps of the breath of a ball [height] pixels tall: at its fastest, it moves a fifth of a pixel in it. */
+private fun breathStepMs(height: Float): Long =
+    (0.2f * BreathMs / (2f * PI.toFloat() * BreathDepth * height.coerceAtLeast(1f))).toLong().coerceIn(16, 200)
 
 private val Float.rad get() = this * PI.toFloat() / 180f
 
@@ -237,8 +281,9 @@ private class Body(
      * round-capped stroke of constant width, so it reads as the brainstorm's
      * pen stroke; only its path follows the sphere. Points round the back are
      * dropped, so the eye slides off the rim. Null when nothing is visible.
+     * With [lids] at 1 it's the lid of a sleeping eye, which a shut one (a dot) widens into.
      */
-    fun eyePath(eye: Eye, head: Head, blink: Float): Path? {
+    fun eyePath(eye: Eye, head: Head, blink: Float, lids: Float): Path? {
         val v = FloatArray(3)
         val path = Path()
         var started = false
@@ -252,7 +297,10 @@ private class Body(
             // The hand-drawn hook: the top of the stroke bends to the right.
             val up = 1f - t
             val bend = EyeBend * up * up * open
-            head.project((eye.yaw + bend).rad, (eye.pitch - w).rad, v)
+            val across = 2f * t - 1f
+            val lidYaw = across * LidHalfLength * lids
+            val lidPitch = (across * across - 0.5f) * LidSag * lids
+            head.project((eye.yaw + bend + lidYaw).rad, (eye.pitch - w + lidPitch).rad, v)
             if (v[2] < 0.02f) continue
             val x = mapX(v[0])
             val y = mapY(v[1])
@@ -303,11 +351,38 @@ private class NuoPose {
     /** 1 = open, 0 = shut. */
     val blink = Animatable(1f)
 
+    /** 1 = the lids of a sleeper, for eyes already shut. */
+    val lids = Animatable(0f)
+
+    /** It has worked since it last slept. */
+    var worked = false
+        private set
+
+    /** On its way to sleep, or there: it has to wake up before anything else. */
+    private var drowsy = false
+
+    /** All the way asleep, and still. */
+    private var asleep = false
+
     var breath by mutableFloatStateOf(0f)
+        private set
+
+    /** Where it is in a breath, from 0 to 1. */
+    private var breathing = 0f
+
+    /** Breathes for as long as it's let, with a step every [ms]. */
+    suspend fun breathe(ms: Long) {
+        while (true) {
+            delay(ms)
+            breathing = (breathing + ms / BreathMs) % 1f
+            breath = sin(breathing * 2f * PI.toFloat()) * BreathDepth
+        }
+    }
 
     // -- Idle ----------------------------------------------------------------
 
     suspend fun idle(random: Random) = coroutineScope {
+        if (drowsy) wake()
         launch { settle() }
         launch { glanceAround(random) }
         launch { blinkNaturally(random) }
@@ -315,7 +390,10 @@ private class NuoPose {
         launch { every(random, 40_000, 100_000) { spin(random) } }
     }
 
-    private suspend fun settle() = coroutineScope {
+    suspend fun settle() = coroutineScope {
+        asleep = false
+        // Only once they're open: work that starts before has to wake it first.
+        launch { lids.animateTo(0f, tween(120)); drowsy = false }
         launch { lift.animateTo(0f, Gravity.fall(160)) }
         launch { press.animateTo(0f, Jelly) }
         launch { squash.animateTo(1f, Jelly) }
@@ -370,9 +448,58 @@ private class NuoPose {
         yaw.snapTo(start)
     }
 
+    // -- Asleep --------------------------------------------------------------
+
+    /** Grows drowsy, nods, catches itself, and gives in. Once this returns nothing moves. */
+    suspend fun doze() = coroutineScope {
+        if (asleep) return@coroutineScope
+        // Its eyes are shut for good if it was stopped on its way down: it goes on from there.
+        if (lids.value < 1f) nod()
+        launch { lids.animateTo(1f, tween(500, easing = EaseInOut)) }
+        // One deep breath, and out with it: the ball sinks into the floor, its head to one side.
+        squash.animateTo(1.06f, tween(1_000, easing = EaseInOut))
+        launch { roll.animateTo(9f, Sinking) }
+        launch { pitch.animateTo(-16f, Sinking) }
+        launch { press.animateTo(0.07f, Sinking) }
+        squash.animateTo(0.92f, Sinking)
+        worked = false
+    }.also { asleep = true }
+
+    /** The eyes grow heavy and the head sinks, it catches itself, and they shut. */
+    private suspend fun nod() = coroutineScope {
+        settle()
+        drowsy = true
+        launch { blink.animateTo(0.4f, tween(900, easing = EaseInOut)) }
+        look(Rest.YAW + 4f, -12f, Sinking)
+        delay(350)
+        // Still awake!
+        launch { blink.animateTo(1f, tween(110, easing = EaseOut)) }
+        look(Rest.YAW, 5f, Snappy)
+        delay(700)
+        // Not for long.
+        launch { blink.animateTo(0f, tween(1_300, easing = EaseInOut)) }
+        look(Rest.YAW + 6f, -10f, Sinking)
+    }
+
+    /** Opens its eyes with a start, and stretches. */
+    private suspend fun wake() = coroutineScope {
+        asleep = false
+        launch {
+            lids.animateTo(0f, tween(110, easing = EaseIn))
+            blink.animateTo(1f, tween(160, easing = EaseOut))
+        }
+        launch { press.animateTo(0f, tween(180, easing = EaseOut)) }
+        launch { look(Rest.YAW, 14f, Snappy) }
+        squash.animateTo(1.14f, tween(260, easing = EaseOut))
+        delay(120)
+        drowsy = false
+    }
+
     // -- Working -------------------------------------------------------------
 
     suspend fun work(random: Random) = coroutineScope {
+        worked = true
+        if (drowsy) wake()
         launch { blinkNaturally(random) }
         var hops = 0
         while (true) {
@@ -451,10 +578,13 @@ private class NuoPose {
 
 // Motion: springs for spatial settling (the M3 Expressive approach), tweens
 // with gravity-shaped curves for the airborne part of a hop.
-private val Glance = spring<Float>(dampingRatio = 0.75f, stiffness = 220f)
-private val Snappy = spring<Float>(dampingRatio = 0.7f, stiffness = 500f)
+// A turn ends once what's left of it, a tenth of a degree, can't be seen.
+private val Glance = spring(dampingRatio = 0.75f, stiffness = 220f, visibilityThreshold = 0.1f)
+private val Snappy = spring(dampingRatio = 0.7f, stiffness = 500f, visibilityThreshold = 0.1f)
 private val Jelly = spring<Float>(dampingRatio = 0.3f, stiffness = 420f)
 private val EaseOut = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+private val EaseInOut = CubicBezierEasing(0.4f, 0f, 0.4f, 1f)
+private val Sinking = tween<Float>(1_400, easing = EaseInOut)
 private val EaseIn = CubicBezierEasing(0.4f, 0f, 1f, 1f)
 private val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
