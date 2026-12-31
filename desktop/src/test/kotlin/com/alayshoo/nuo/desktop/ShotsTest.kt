@@ -3,6 +3,7 @@ package com.alayshoo.nuo.desktop
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -19,7 +20,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -39,10 +43,12 @@ import java.time.Clock
 import java.time.LocalDateTime
 import java.time.ZoneId
 import javax.imageio.ImageIO
+import kotlin.math.exp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Every page drawn with made-up data, as pictures in build/shots, and clicked through. */
@@ -81,6 +87,67 @@ class ShotsTest {
         onNodeWithText("Agenda").performClick(); shot("calendar-agenda")
         onNodeWithText("3 days").performClick(); shot("calendar-3days")
         onNodeWithTag("new-event").performClick(); shot("new-event")
+    }
+
+    /** A trackpad's pinch, which comes as the wheel with Ctrl held, zooms the hours about the pointer; the wheel alone scrolls. */
+    @Test fun aTrackpadPinchZoomsTheHours() = page {
+        // An hour's line, which its label starts 8 dp above.
+        fun top(hour: Int) = onNodeWithText("$hour:00").fetchSemanticsNode().positionInRoot.y + 8 * 2
+        // Over many hours, as each label is on a whole pixel.
+        fun tall() = (top(23) - top(1)) / 22
+        for (view in listOf("Day", "3 days", "Week")) {
+            onNodeWithText(view).performClick()
+            waitForIdle()
+            val grid = onNodeWithTag("grid")
+            val y = grid.fetchSemanticsNode().let { it.positionInRoot.y + it.size.height / 2f }
+            // The hour at the pointer, and a fraction of it.
+            fun under() = 10 + (y - top(10)) / tall()
+            fun pinch(by: Float, times: Int) {
+                onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+                // Several come between one frame and the next.
+                grid.performMouseInput { moveTo(center); repeat(times) { scroll(by) } }
+                onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+                waitForIdle()
+            }
+            val was = tall()
+            val at = under()
+            pinch(-0.1f, 20)
+            assertEquals(view, was * exp(0.4f), tall(), 4f)
+            assertEquals(view, at, under(), 0.05f)
+            if (view == "Week") shot("calendar-week-zoomed")
+            pinch(0.1f, 20)
+            assertEquals(view, was, tall(), 4f)
+            assertEquals(view, at, under(), 0.05f)
+            val before = top(10)
+            grid.performMouseInput { moveTo(center); scroll(1f) }
+            waitForIdle()
+            assertEquals(view, was, tall(), 4f)
+            assertTrue(view, top(10) < before)
+            pinch(-1f, 30)
+            assertEquals(view, 160f * 2, tall(), 4f)
+            pinch(1f, 30)
+            assertEquals(view, 28f * 2, tall(), 4f)
+            // At the end of the day too, where the hours have to grow before they can scroll on.
+            pinch(-1f, 3)
+            grid.performMouseInput { moveTo(center); scroll(100f) }
+            waitForIdle()
+            val late = under()
+            pinch(-1f, 1)
+            assertEquals(view, late, under(), 0.05f)
+            pinch(-0.1f, 20)
+            assertEquals(view, late, under(), 0.05f)
+            // And while the wheel's scroll is still gliding: it carries on, but the zoom isn't lost.
+            grid.performMouseInput { scroll(-100f) }
+            waitForIdle()
+            val early = under()
+            mainClock.autoAdvance = false
+            grid.performMouseInput { scroll(0.1f) }
+            mainClock.advanceTimeByFrame()
+            pinch(-1f, 1)
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals(view, early, under(), 0.3f)
+        }
     }
 
     @Test fun eventOpened() = page {
