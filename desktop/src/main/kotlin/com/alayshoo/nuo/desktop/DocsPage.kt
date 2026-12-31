@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -191,9 +192,14 @@ internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val
         // Not into itself.
         if (to == folder || into == folder || into.startsWith("$folder/")) return
         if (desk.inside(folder).any { (to + it.folder.removePrefix(folder)).let { f -> Doc.tidyFolder(f) != f } }) { keys.notice = "That's too many folders inside each other."; return }
-        if (desk.inside(to).any { it.folder != folder && !it.folder.startsWith("$folder/") }) { ask(Asked.JoinFolder(folder, to)); return }
-        if (shared.covers(into) && !shared.covers(folder)) keys.notice = "Moved to “${into.substringAfterLast('/')}”, which is shared on this computer."
+        if (putFolder(folder, to) && shared.covers(into) && !shared.covers(folder)) keys.notice = "Moved to “${into.substringAfterLast('/')}”, which is shared on this computer."
+    }
+
+    /** [folder] becomes [to]; false if it asks first, as there's one already. */
+    fun putFolder(folder: String, to: String): Boolean {
+        if (desk.inside(to).any { it.folder != folder && !it.folder.startsWith("$folder/") }) { ask(Asked.JoinFolder(folder, to)); return false }
         renameFolder(folder, to)
+        return true
     }
 
     fun bin(key: String) { desk.toBin(key); keys.notice = "Moved to the bin." }
@@ -490,7 +496,7 @@ internal fun DocsPage(acts: DocActs, keys: Shortcuts, zone: ZoneId, search: Focu
     LaunchedEffect(store.notes, open) {
         val o = open ?: return@LaunchedEffect
         val at = desk.note(o.key)
-        if (at?.trashed == true) desk.close() else o.follow()
+        if (at?.trashed == true) desk.leave(o) else o.follow()
     }
     LaunchedEffect(open?.key) { finding = false }
     LaunchedEffect(store.syncProblem) { if (store.syncProblem == null) explaining = false }
@@ -569,7 +575,7 @@ private fun Card(acts: DocActs, a: Asked, close: () -> Unit) {
         }
         is Asked.RenameFolder -> {
             val above = a.folder.substringBeforeLast('/', "")
-            FolderCard("Rename the folder", a.folder.substringAfterLast('/'), emptyList(), "Rename", hint = "Its name") { f -> close(); if (f.isNotEmpty()) acts.renameFolder(a.folder, Doc.tidyFolder("$above/$f")) }
+            FolderCard("Rename the folder", a.folder.substringAfterLast('/'), emptyList(), "Rename", hint = "Its name") { f -> close(); if (f.isNotEmpty()) acts.putFolder(a.folder, Doc.tidyFolder("$above/$f")) }
         }
         is Asked.Share -> {
             SmallTitle("Share on this computer?")
@@ -668,7 +674,8 @@ private fun NotePage(desk: DocsDesk, open: OpenDoc, keys: Shortcuts, files: Desk
         }
     }
     fun key(e: KeyEvent): Boolean {
-        if (!e.isCtrlPressed) return false
+        // Ctrl with Alt is AltGr, which types letters.
+        if (!e.isCtrlPressed || e.isAltPressed) return false
         return when (e.key) {
             Key.Z -> { if (if (e.isShiftPressed) open.redo() else open.undo()) desk.typed++; true }
             Key.Y -> { if (open.redo()) desk.typed++; true }

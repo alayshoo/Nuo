@@ -91,11 +91,11 @@ internal class OpenDoc(
 
     fun attach(f: NoteFile) { if (files.none { it.name == f.name }) files = files + f }
 
-    /** Keeps the note as its page closes: named by its first line if it has no name, and without the files it doesn't show any more. */
+    /** Keeps the note as its page closes: named by its first line if it has no name, and without the files it doesn't speak of any more (one in a stretch of code left open is still its own). */
     fun done(then: (() -> Unit)? = null) {
         if (value.text != base.body || files != base.files) {
             if (name.isBlank()) name = firstWords(value.text)
-            filesIn(value.text).let { used -> files = files.filter { it.name in used } }
+            filesIn(value.text).let { used -> files = files.filter { it.name in used || it.name.substringAfterLast('/') in value.text } }
         }
         keep(then)
     }
@@ -178,6 +178,9 @@ internal class DocsDesk(val store: DocsStore) {
     }
 
     fun close() { open = null }
+
+    /** Closes [o], gone or binned elsewhere, once what was typed in it is kept. */
+    fun leave(o: OpenDoc) = o.done { if (open === o) open = null }
     fun closeBin() { bin = false }
     fun showBin() = done { open = null; bin = true }
 

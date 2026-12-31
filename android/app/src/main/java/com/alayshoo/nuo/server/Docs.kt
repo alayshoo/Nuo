@@ -333,14 +333,21 @@ class OfflineDocs(
     /** Not to be cut short: an answer dropped would only have its change sent again. */
     private suspend fun sendAll() = withContext(NonCancellable) {
         val s = signedOut
+        var refusal: ServerError? = null
         for (key in kept.values.filter { it.waiting }.map { it.key }) {
             // Twice at most again: once for a file the server lacks, once for a note deleted there.
             for (attempt in 0..3) {
                 val k = kept[key]?.takeIf { it.waiting } ?: break
-                if (send(k, s)) break
+                // One the server fails at doesn't hold up the others.
+                val sent = try { send(k, s) } catch (e: ServerError) { if (e.status !in OnlyThisOne) throw e; refusal = e; true }
+                if (sent) break
             }
         }
+        refusal?.let { throw it }
     }
+
+    /** Answers that are about the one doc sent, not about the server or this device. */
+    private val OnlyThisOne = setOf(400, 404, 409, 413, 422, 500)
 
     /** False if there's more to do before it's sent. */
     private suspend fun send(k: KeptNote, s: Int): Boolean {

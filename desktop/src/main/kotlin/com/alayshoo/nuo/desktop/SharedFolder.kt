@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.alayshoo.nuo.server.Doc
 import com.alayshoo.nuo.server.DocsStore
+import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.bool
 import com.alayshoo.nuo.server.sha256
@@ -57,8 +58,8 @@ internal class SharedFolder(
     private val load: suspend () -> JsonObject?,
     private val save: suspend (JsonObject) -> Unit,
 ) {
-    /** [digest]: of the text both had last. [files]: what stands beside it, by path from the root, with its hash and what it looked like. [own]: shared by itself, not only for the folder it's in. */
-    private data class Shared(val key: String, val path: String, val digest: String, val name: String, val folder: String, val crlf: Boolean, val files: Map<String, Pair<String, String>>, val own: Boolean = true)
+    /** [digest]: of the text both had last. [files]: what stands beside it, by path from the root, with its hash and what it looked like. [own]: shared by itself, not only for the folder it's in. [theirs]: those of [files] that were there before Nuo had them, which it never deletes. */
+    private data class Shared(val key: String, val path: String, val digest: String, val name: String, val folder: String, val crlf: Boolean, val files: Map<String, Pair<String, String>>, val own: Boolean = true, val theirs: Set<String> = emptySet())
 
     /** The shared notes, with where each one's file is. */
     var paths: Map<String, File> by mutableStateOf(emptyMap())
@@ -175,11 +176,11 @@ internal class SharedFolder(
         pass()
         one.withLock {
             val e = entries[key] ?: return
-            if (!remove(e)) { problem = "The file is in use by another app. Close it there and try again."; return }
+            if (!runCatching { remove(e) }.getOrDefault(false)) { problem = "The file is in use by another app. Close it there and try again."; return }
             entries.remove(key)
             if (covers(e.folder)) out = out + key
             keep()
-            tidy(e.files)
+            tidy(e)
         }
     }
 
@@ -188,7 +189,7 @@ internal class SharedFolder(
         val all = entries.values.toList()
         all.forEach { runCatching { remove(it) } }
         entries = LinkedHashMap(); rules = emptyMap(); out = emptySet()
-        all.forEach { runCatching { tidy(it.files) } }
+        all.forEach { runCatching { tidy(it) } }
         withContext(Dispatchers.IO) { root.delete() }
         paths = emptyMap()
     }
@@ -200,7 +201,7 @@ internal class SharedFolder(
         on = o?.bool("on") ?: false
         (o?.get("shared") as? JsonArray).orEmpty().map { it.jsonObject }.forEach { s ->
             val files = (s["files"] as? JsonObject).orEmpty().mapValues { (_, v) -> (v as JsonArray).let { it[0].jsonPrimitive.content to it[1].jsonPrimitive.content } }
-            entries[s.str("key")] = Shared(s.str("key"), s.str("path"), s.str("digest"), s.str("name"), s.str("folder"), (s["crlf"] as? JsonPrimitive)?.contentOrNull == "true", files, own = (s["own"] as? JsonPrimitive)?.contentOrNull != "false")
+            entries[s.str("key")] = Shared(s.str("key"), s.str("path"), s.str("digest"), s.str("name"), s.str("folder"), (s["crlf"] as? JsonPrimitive)?.contentOrNull == "true", files, theirs = (s["theirs"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.toSet(), own = (s["own"] as? JsonPrimitive)?.contentOrNull != "false")
         }
         rules = (o?.get("folders") as? JsonObject).orEmpty().mapValues { (_, v) -> v.jsonPrimitive.content == "true" }
         out = (o?.get("out") as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.toSet()
@@ -219,6 +220,7 @@ internal class SharedFolder(
             put("shared", JsonArray(entries.values.map { e ->
                 buildJsonObject {
                     put("key", e.key); put("path", e.path); put("digest", e.digest); put("name", e.name); put("folder", e.folder); put("crlf", e.crlf); put("own", e.own)
+                    put("theirs", JsonArray(e.theirs.map(::JsonPrimitive)))
                     put("files", JsonObject(e.files.mapValues { (_, v) -> JsonArray(listOf(JsonPrimitive(v.first), JsonPrimitive(v.second))) }))
                 }
             }))
@@ -252,26 +254,31 @@ internal class SharedFolder(
         val was = Triple(entries.values.toList(), rules, out)
         // A folder with nothing in it any more is gone, and isn't shared if there's one by its name again.
         val here = store.notes.filter { !it.trashed }
-        rules = rules.filter { (f, yes) -> if (yes) here.any { within(it.folder, f) } else covers(above(f)) }
-        out = out.filter { k -> here.any { it.key == k && covers(it.folder) } }.toSet()
+        // Until the server has answered, one that couldn't be read here isn't one that's gone.
+        val all = store.sync == LedgerSync.Synced
+        if (all) rules = rules.filter { (f, yes) -> if (yes) here.any { within(it.folder, f) } else covers(above(f)) }
+        if (all) out = out.filter { k -> here.any { it.key == k && covers(it.folder) } }.toSet()
         for (n in here) if (n.key !in entries && n.key !in out && covers(n.folder)) begin(n)
         val before = entries.values.toList()
         val found = if (there) withContext(Dispatchers.IO) { NoteFiles.notesIn(root).associateBy { it.relativeTo(root).invariantSeparatorsPath } } else emptyMap()
         val known = entries.values.map { it.path.lowercase() }.toSet()
-        val new = found.filterKeys { it.lowercase() !in known }.toMutableMap()
+        // A Markdown file attached to a doc is its attachment, not a doc.
+        val attached = entries.values.flatMap { it.files.keys }.map { it.lowercase() }.toSet()
+        val new = found.filterKeys { it.lowercase() !in known && it.lowercase() !in attached }.toMutableMap()
         val gone = mutableSetOf<String>()
 
         for (e in before) try {
             val n = store.notes.firstOrNull { it.key == e.key }
+            if (n == null && !all) continue
             if (n == null || n.trashed) {
-                if (e.digest.isEmpty() || remove(e)) { entries.remove(e.key); tidy(e.files) }
+                if (e.digest.isEmpty() || remove(e)) { entries.remove(e.key); tidy(e) }
                 // Changed by another app since: it isn't deleted, and comes back as a new note.
                 else entries.remove(e.key)
                 continue
             }
             if (!e.own && !covers(n.folder)) {
                 if (e.digest.isEmpty() || remove(e)) {
-                    entries.remove(e.key); tidy(e.files)
+                    entries.remove(e.key); tidy(e)
                     if (n.folder != e.folder) notice = "“${n.title}” isn't shared any more: it was moved out of a shared folder."
                     continue
                 }
@@ -285,7 +292,7 @@ internal class SharedFolder(
                 // Moved or renamed there, if a new file says just what it said.
                 val to = new.entries.firstOrNull { (_, file) -> text(file)?.digest == e.digest }
                 if (to == null) {
-                    entries.remove(e.key); tidy(e.files)
+                    entries.remove(e.key); tidy(e)
                     if (covers(n.folder)) out = out + e.key
                     notice = "“${n.title}” isn't shared any more: its file was deleted. The doc is still here."
                 } else {
@@ -299,7 +306,8 @@ internal class SharedFolder(
             if (said == null) { trouble = "“${e.path}” can't be read as text, so it isn't kept the same as its doc."; continue }
             val mine = sha256(n.body.toByteArray())
             when {
-                said.digest == mine -> {}
+                // One it shows may have come after the text did.
+                said.digest == mine -> { val more = collect(f, said.text, n.files); if (more != n.files && !kept(n.copy(files = more), n)) continue }
                 said.digest == e.digest -> {}
                 mine == e.digest -> {
                     val now = n.copy(body = said.text, files = collect(f, said.text, n.files))
@@ -354,7 +362,9 @@ internal class SharedFolder(
         // Its pictures first, so whoever reads it finds them.
         val used = filesIn(n.body)
         val beside = LinkedHashMap<String, Pair<String, String>>()
-        for (x in n.files) if (x.name in used) {
+        val theirs = mutableSetOf<String>()
+        // One the text doesn't show for now stays where it is as long as it's the doc's.
+        for (x in n.files) if (x.name in used || e.files.values.any { it.first == x.hash }) {
             val to = NoteFiles.inside(root, f.parentFile, x.name) ?: continue
             val rel = to.relativeTo(root).invariantSeparatorsPath
             val had = e.files[rel]
@@ -366,6 +376,7 @@ internal class SharedFolder(
                 if (had == null && withContext(Dispatchers.IO) { to.exists() }) continue
                 withContext(Dispatchers.IO) { NoteFiles.write(to, bytes) }
             }
+            if (rel in e.theirs || same && had == null) theirs += rel
             beside[rel] = x.hash to (if (same && had != null) had.second else withContext(Dispatchers.IO) { NoteFiles.stamp(to) })
         }
         if (said?.digest != digest || moved) withContext(Dispatchers.IO) {
@@ -379,8 +390,10 @@ internal class SharedFolder(
                 if (old.exists() && Files.isSameFile(old.toPath(), f.toPath())) old.renameTo(f) else old.delete()
             }
         }
-        entries[e.key] = e.copy(path = path, digest = digest, name = n.name, folder = n.folder, files = beside)
-        tidy(e.files)
+        entries[e.key] = e.copy(path = path, digest = digest, name = n.name, folder = n.folder, files = beside, theirs = theirs)
+        // Moved along with the doc, one isn't left behind.
+        val along = if (moved) beside.values.map { it.first }.toSet() else emptySet()
+        tidy(e.copy(theirs = e.theirs.filter { e.files[it]?.first !in along }.toSet()))
         // The folder it was in, if that's empty now.
         if (moved && e.digest.isNotEmpty()) tidyFolders(File(root, e.path).parentFile)
     }
@@ -406,18 +419,23 @@ internal class SharedFolder(
         if (beside != e.files) entries[e.key] = e.copy(files = beside)
     }
 
-    /** The files [text] shows, from beside [md]; those it had already stay as they are. */
+    /**
+     * The files of a doc that says [text], from beside [md]. Those it had stay, shown or not: a
+     * link cut in another app may be pasted back a moment later. They go once it's changed in Nuo without them.
+     */
     private suspend fun collect(md: File, text: String, had: List<NoteFile>): List<NoteFile> {
         val used = filesIn(text)
-        val out = had.filter { it.name in used }.toMutableList()
+        val out = had.toMutableList()
         for (path in used) {
-            if (out.any { it.name == path } || path.startsWith("#") || out.size >= Doc.MaxFiles) continue
+            if (out.any { it.name == path } || path.startsWith("#")) continue
             // Another note isn't an attachment.
             if (path.endsWith(".md", true) || path.length > 300) continue
             val f = NoteFiles.inside(root, md.parentFile, path) ?: continue
             // The server keeps files below their note only.
             if (path.split('/').any { it == ".." || it == "." || it.isEmpty() }) continue
-            add(f)?.let { out += NoteFile(path, it) }
+            val hash = add(f) ?: continue
+            if (out.size >= Doc.MaxFiles) { val spare = out.firstOrNull { it.name !in used } ?: break; out -= spare }
+            out += NoteFile(path, hash)
         }
         return out
     }
@@ -427,18 +445,19 @@ internal class SharedFolder(
         return store.addFile(bytes)
     }
 
-    /** Deletes the file of [e] unless another app changed it. False if it's still there. */
+    /** Deletes the file of [e]. False if another app changed it; one that is in use throws. */
     private suspend fun remove(e: Shared): Boolean = withContext(Dispatchers.IO) {
         val f = File(root, e.path)
         if (!f.exists()) return@withContext true
         if (NoteFiles.text(f.readBytes())?.let { sha256(it.toByteArray()) } != e.digest) return@withContext false
-        f.delete()
+        if (!f.delete() && f.exists()) throw IOException("in use")
+        true
     }.also { if (it) tidyFolders(File(root, e.path).parentFile) }
 
-    /** Deletes those of [files] no shared note has any more, if they're still what was put there. */
-    private suspend fun tidy(files: Map<String, Pair<String, String>>) {
+    /** Deletes the files put there for [e] that no shared note has any more, if they're still what was put there. */
+    private suspend fun tidy(e: Shared) {
         val used = entries.values.flatMap { it.files.keys }.map { it.lowercase() }.toSet()
-        for ((path, was) in files) if (path.lowercase() !in used) {
+        for ((path, was) in e.files) if (path.lowercase() !in used && path !in e.theirs) {
             val f = NoteFiles.inside(root, root, path) ?: continue
             withContext(Dispatchers.IO) { runCatching { if (f.isFile && sha256(f.readBytes()) == was.first) f.delete() } }
             tidyFolders(f.parentFile)

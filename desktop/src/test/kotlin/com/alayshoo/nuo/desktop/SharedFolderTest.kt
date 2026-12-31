@@ -79,10 +79,65 @@ class SharedFolderTest {
         // Drawn on in another app.
         File(root, "B/attachments/cat.png").writeText("a better cat"); look()
         assertEquals("a better cat", runBlocking { store.file(note(k).files.single().hash)!!.decodeToString() })
-        // One added there, and one no longer shown.
+        // One added there, and one not shown for now, which stays the doc's until it's changed in Nuo without it.
         File(root, "B/dog.png").writeText("dog"); File(root, "B/My cats.md").writeText("![](dog.png) ![](../../secret.png)"); File(dir, "secret.png").writeText("secret"); look()
-        assertEquals(listOf("dog.png"), note(k).files.map { it.name })
+        assertEquals(listOf("attachments/cat.png", "dog.png"), note(k).files.map { it.name })
+        assertEquals(listOf("B/My cats.md", "B/attachments/cat.png", "B/dog.png"), files())
+        edit(k) { it.copy(files = it.files.drop(1)) }; look()
         assertEquals(listOf("B/My cats.md", "B/dog.png"), files())
+        // What was there before Nuo is never deleted by it, but moves with its doc.
+        edit(k) { it.copy(folder = "C") }; look()
+        assertEquals(listOf("C/My cats.md", "C/dog.png"), files())
+    }
+
+    @Test fun aPictureCutAndPastedInAnotherAppIsKept() {
+        val cat = NoteFile("attachments/cat.png", picture("cat"))
+        val k = add("Cats", "![](attachments/cat.png)", "", listOf(cat)); share(k)
+        val f = File(root, "Cats.md")
+        f.writeText("words"); look(3)
+        assertEquals(listOf("Cats.md", "attachments/cat.png"), files())
+        f.writeText("words ![](attachments/cat.png)"); look(2)
+        assertEquals(listOf(cat), note(k).files)
+        f.writeText("```\n![](attachments/cat.png)"); look(2)
+        assertEquals(listOf(cat), note(k).files)
+    }
+
+    @Test fun aPictureOfTheUsersOwnIsNeverDeleted() {
+        val k = add("Trip", "words"); share(k)
+        File(root, "holiday.jpg").writeText("holiday"); File(root, "Trip.md").writeText("![](holiday.jpg)"); look(2)
+        shared = folder()
+        edit(k) { it.copy(body = "words", files = emptyList()) }; look(2)
+        assertEquals(listOf("Trip.md", "holiday.jpg"), files())
+    }
+
+    @Test fun aPictureThatComesAfterItsLinkIsTaken() {
+        val k = add("Trip", "words"); share(k)
+        File(root, "Trip.md").writeText("![](late.jpg)"); look(2)
+        assertEquals(emptyList<NoteFile>(), note(k).files)
+        File(root, "late.jpg").writeText("late"); look()
+        assertEquals(listOf("late.jpg"), note(k).files.map { it.name })
+    }
+
+    @Test fun anAttachedMarkdownFileIsNotAnotherDoc() {
+        val k = add("Plan", "[more](attachments/more.md)", "", listOf(NoteFile("attachments/more.md", picture("more")))); share(k); look(4)
+        assertEquals(1, store.notes.size); assertEquals(listOf("Plan.md", "attachments/more.md"), files())
+    }
+
+    /** One that can't be read when the app opens isn't one that was deleted. */
+    @Test fun docsThatCannotBeReadLeaveTheFolderAlone() {
+        val server = MemoryDocsServer(); val kept = MemoryDocsFiles()
+        val broken = object : com.alayshoo.nuo.server.DocsFiles by kept { var fails = false; override suspend fun notes() = if (fails) throw java.io.IOException("held") else kept.notes() }
+        fun opened() = DocsStore(OfflineDocs(server, broken), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply { open() }
+        val first = opened(); val k = Doc.newKey(); first.save(Doc(k, "A", "Work", "a"), null)
+        val one = SharedFolder(root, first, CoroutineScope(Dispatchers.Unconfined), { state }, { state = it })
+        runBlocking { one.shareFolder("Work") }
+        assertEquals(listOf("Work/A.md"), files())
+        broken.fails = true; server.away = true
+        val again = opened(); val two = SharedFolder(root, again, CoroutineScope(Dispatchers.Unconfined), { state }, { state = it })
+        runBlocking { repeat(3) { two.pass() } }
+        assertFalse(again.loaded); assertEquals(listOf("Work/A.md"), files())
+        broken.fails = false; server.away = false; again.reload(); runBlocking { repeat(2) { two.pass() } }
+        assertTrue(two.covers("Work")); assertNotNull(two.paths[k])
     }
 
     @Test fun aFileDeletedLeavesTheNoteAndOneMovedTakesItAlong() {

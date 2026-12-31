@@ -162,7 +162,6 @@ class DocsStore(
                 backend.sync()
                 if (gen != generation) return@launch
                 showOwn(gen)
-                loaded = true
                 sync = LedgerSync.Synced
                 syncProblem = null
                 retries = 0
@@ -171,8 +170,8 @@ class DocsStore(
             } catch (e: SignedOut) {
             } catch (e: Exception) {
                 if (gen == generation) {
+                    // Loaded only once they could be read: none at hand isn't the same as there being none.
                     showOwn(gen)
-                    loaded = true
                     sync = LedgerSync.Failed
                     val n = backend.waiting
                     syncProblem = describe(e) + when (n) {
@@ -180,7 +179,7 @@ class DocsStore(
                         1 -> " 1 doc you changed is kept on $ThisDevice, and is sent once it can be."
                         else -> " $n docs you changed are kept on $ThisDevice, and are sent once they can be."
                     }
-                    if (n > 0) retry = scope.launch {
+                    if (n > 0 || !loaded) retry = scope.launch {
                         delay(minOf(30_000L shl minOf(retries, 5), 600_000L))
                         retries++
                         reload(quiet = true)

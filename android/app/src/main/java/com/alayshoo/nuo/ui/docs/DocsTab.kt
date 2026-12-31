@@ -138,7 +138,7 @@ fun DocsTab(store: DocsStore, onOpenMenu: () -> Unit, modifier: Modifier = Modif
     LaunchedEffect(store.notes, open) {
         val o = open ?: return@LaunchedEffect
         val at = desk.note(o.key)
-        if (at?.trashed == true || at == null && !o.isNew && store.loaded) desk.close() else o.follow()
+        if (at?.trashed == true || at == null && !o.isNew && store.loaded) desk.leave(o) else o.follow()
     }
     // Kept when the app goes to the background, where it may be locked or ended, and when the tab is left.
     val lifecycle = LocalLifecycleOwner.current.lifecycle

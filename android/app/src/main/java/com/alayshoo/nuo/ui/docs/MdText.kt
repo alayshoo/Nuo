@@ -35,8 +35,8 @@ private val HeadingMark = Regex("^(#{1,6})\\s+")
 private val BulletMark = Regex("^(\\s*)[-*+]\\s+(\\[([ xX])]\\s)?")
 private val NumberMark = Regex("^(\\s*)(\\d{1,9})[.)]\\s+")
 private val QuoteMark = Regex("^\\s*>\\s?")
-private val RuleLine = Regex("^\\s*([-*_])\\s*(\\1\\s*){2,}$")
-private val ImageLine = Regex("^\\s*!\\[([^\\]\\n]*)]\\(((?:[^()\\n]|\\([^()\\n]*\\))+)\\)\\s*$")
+private val RuleLine = Regex("^\\s*([-*_])\\s*(?:\\1\\s*+){2,}+$")
+private val ImageLine = Regex("^\\s*!\\[([^\\]\\n]*)]\\(((?:[^()\\n]++|\\([^()\\n]*+\\))++)\\)\\s*$")
 
 /** What [line] is, by itself; [code] when it's between ``` fences. The place is the line's own, from 0. */
 fun mdLine(line: String, code: Boolean = false): MdLine {
@@ -97,7 +97,8 @@ enum class MdMark { Escape, Code, Image, Link, Bold, Strike, Highlight, Italic, 
 /** [mark] from [start] to [end], of which the first [open] and last [close] characters are the mark's own. [target]: a link's. */
 data class MdSpan(val mark: MdMark, val start: Int, val end: Int, val open: Int, val close: Int, val target: String = "")
 
-private const val Path = """((?:[^()\n]|\([^()\n]*\))+)"""
+// Possessive: a picture written into the text itself, hundreds of thousands of characters, would overflow the stack otherwise.
+private const val Path = """((?:[^()\n]++|\([^()\n]*+\))++)"""
 private const val Before = """(?<![\p{L}\p{N}_])"""
 private const val After = """(?![\p{L}\p{N}_])"""
 private val Inline = Regex(

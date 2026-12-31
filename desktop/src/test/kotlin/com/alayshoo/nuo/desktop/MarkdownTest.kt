@@ -78,4 +78,12 @@ class MarkdownTest {
         assertEquals("x\n- [x] a", MdEdit.tick("x\n- [ ] a", 2)); assertEquals("- [ ] a", MdEdit.tick("- [x] a", 0)); assertEquals("words", MdEdit.tick("words", 0))
         assertEquals("a\n![](x.png)\n|b", said(MdEdit.block(at("a|b"), "![](x.png)"))); assertEquals("![](x.png)\n|b", said(MdEdit.block(at("|\nb"), "![](x.png)")))
     }
+
+    /** A picture written into the text itself, as some apps export them. */
+    @Test fun aVeryLongLinkIsRead() {
+        val data = "data:image/png;base64," + "iVBORw0KGgo/".repeat(25_000)
+        for (t in listOf("![]($data)", "words [x]($data) ![](b.png)", "![](" + "(a)".repeat(50_000) + ")", "- ".repeat(50_000), "[x]($data")) { mdLines(t); mdSpans(t); filesIn(t) }
+        assertEquals(setOf(data, "b.png"), filesIn("words [x]($data) ![](b.png)"))
+        assertEquals(setOf("a (1).png"), filesIn("![](a (1).png)"))
+    }
 }
