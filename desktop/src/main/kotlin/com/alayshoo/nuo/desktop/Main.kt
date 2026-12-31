@@ -23,6 +23,7 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.ui.nuo.LocalNuoAsleep
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.MemoryCalendarBackend
@@ -67,6 +68,9 @@ private fun demo(scope: CoroutineScope) =
     CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
         NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(LocalDateTime.now())), MemoryNotesFiles()), scope)
 
+/** How long without the mouse or a key before Nuo falls asleep. */
+private const val DozeAfterMs = 60_000L
+
 fun main(args: Array<String>) {
     val dir = home()
     val one = OnlyOne(dir)
@@ -85,18 +89,21 @@ fun main(args: Array<String>) {
                 keys.leaving { end { WindowsInstaller.exe?.let { WindowsInstaller.start(msi, it) } } }
             }.apply { look() }
         }
-        // When the user last did anything, for the idle lock.
+        // When the user last did anything, for the idle lock and for Nuo, who dozes off.
         var active by remember { mutableStateOf(System.currentTimeMillis()) }
+        var dozing by remember { mutableStateOf(false) }
+        fun here() { active = System.currentTimeMillis(); dozing = false }
         remember {
-            Toolkit.getDefaultToolkit().addAWTEventListener({ active = System.currentTimeMillis() }, AWTEvent.KEY_EVENT_MASK or AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.MOUSE_WHEEL_EVENT_MASK)
+            Toolkit.getDefaultToolkit().addAWTEventListener({ here() }, AWTEvent.KEY_EVENT_MASK or AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.MOUSE_WHEEL_EVENT_MASK)
             // It comes on AWT's own thread, which is where the interface runs.
             WindowsWindow.onAway { java.awt.EventQueue.invokeLater { leave(session, keys) } }
         }
         // Unlocking counts as being here: the answer to Windows Hello isn't a key or the mouse in this window.
-        LaunchedEffect(session.phase) { if (session.phase == DeskPhase.Ready) active = System.currentTimeMillis() }
+        LaunchedEffect(session.phase) { if (session.phase == DeskPhase.Ready) here() }
         LaunchedEffect(Unit) {
             while (true) {
                 delay(5_000)
+                if (System.currentTimeMillis() - active > DozeAfterMs) dozing = true
                 val after = session.settings.lockAfter * 60_000L
                 if (after > 0 && System.currentTimeMillis() - active > after) leave(session, keys)
             }
@@ -139,7 +146,7 @@ fun main(args: Array<String>) {
             // Back from another window: what changed elsewhere meanwhile is fetched.
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.chats.refreshIfStale() } }
+                    override fun windowGainedFocus(e: WindowEvent) { here(); if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.chats.refreshIfStale() } }
                     override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }
@@ -162,7 +169,7 @@ fun main(args: Array<String>) {
                         drag = { frame?.drag() },
                     )
                 }
-                CompositionLocalProvider(LocalWindow provides controls) { DeskApp(session, keys, updates = updates) }
+                CompositionLocalProvider(LocalWindow provides controls, LocalNuoAsleep provides dozing) { DeskApp(session, keys, updates = updates) }
             }
         }
     }
