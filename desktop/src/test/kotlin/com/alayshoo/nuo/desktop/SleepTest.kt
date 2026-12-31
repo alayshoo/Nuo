@@ -36,6 +36,7 @@ class SleepTest {
     private val shown = object : LifecycleOwner {
         override val lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
     }
+
     private val scene = ImageComposeScene(240, 240, Density(4f), StandardTestDispatcher(clock)) {
         CompositionLocalProvider(LocalNuoAsleep provides asleep, LocalLifecycleOwner provides shown) {
             Box(Modifier.background(Color.White).padding(12.dp)) { NuoBall(mood, size = 34.dp, seed = 4) }
@@ -76,5 +77,52 @@ class SleepTest {
         assertTrue(play(20_000) > 0)
         play(25_000)
         assertEquals(0, play(60_000))
+    }
+
+    /** The picture as it is now. */
+    private fun look() = scene.render(clock.currentTime * 1_000_000).peekPixels()!!.buffer.bytes
+
+    @Test fun losingTheWindowOnTheWayItStillSettles() {
+        asleep = true
+        play(12_000)
+        val sleeping = look()
+        asleep = false
+        play(3_000)
+        // Every part of the way down.
+        for (at in 400..8_000 step 400) {
+            shown.lifecycle.currentState = Lifecycle.State.RESUMED
+            asleep = false
+            play(2_000)
+            asleep = true
+            play(at)
+            shown.lifecycle.currentState = Lifecycle.State.STARTED
+            play(12_000)
+            assertEquals(0, play(1_000))
+            // The breath stops wherever it was, so not every pixel at the rim is the same.
+            val now = look()
+            val off = now.indices.count { kotlin.math.abs((now[it].toInt() and 0xff) - (sleeping[it].toInt() and 0xff)) > 40 }
+            assertTrue("$at: $off", off < now.size / 100)
+        }
+    }
+
+    @Test fun wokenStraightIntoWorkItsEyesAreOpen() {
+        /** How much of it is eyes, at the most, over a few seconds of work. */
+        fun eyes() = (0 until 60).maxOf { play(48); look().let { p -> (p.indices step 4).count { i -> (0..2).all { p[i + it].toInt() and 0xff < 140 } } } }
+        mood = NuoMood.Working
+        val open = eyes()
+        mood = NuoMood.Idle
+        play(3_000)
+        asleep = true
+        play(45_000)
+        assertEquals(0, play(1_000))
+        shown.lifecycle.currentState = Lifecycle.State.STARTED
+        play(1_000)
+        // The mouse goes by, and before its eyes are open there's something to do.
+        asleep = false
+        play(48)
+        mood = NuoMood.Working
+        play(1_000)
+        val now = eyes()
+        assertTrue("$now of $open", now > open * 0.9f)
     }
 }

@@ -97,12 +97,14 @@ fun NuoBall(
 
     val asleep = LocalNuoAsleep.current && mood == NuoMood.Idle
 
+    val breathStep = breathStepMs(with(LocalDensity.current) { size.toPx() })
+
     LaunchedEffect(mood, awake, asleep) {
         when {
             asleep -> {
-                // Not straight from work: whoever asked may be reading the answer.
+                // Not straight from work: whoever asked may be reading the answer. In another window, they aren't.
                 if (awake && pose.worked) {
-                    val up = launch { pose.idle(random) }
+                    val up = launch { launch { pose.breathe(breathStep) }; pose.idle(random) }
                     delay(AfterWorkMs)
                     up.cancelAndJoin()
                 }
@@ -116,14 +118,7 @@ fun NuoBall(
     }
     // Breathing runs in both moods, on its own clock. It moves the top of the ball by a pixel or two over seconds,
     // so it takes a step as often as one can be seen, not with every frame of the screen.
-    val height = with(LocalDensity.current) { size.toPx() }
-    if (awake && !asleep) LaunchedEffect(height) {
-        val step = breathStepMs(height)
-        while (true) {
-            delay(step)
-            pose.breathe(step)
-        }
-    }
+    if (awake && !asleep) LaunchedEffect(breathStep) { pose.breathe(breathStep) }
 
     val clickModifier = if (onClick != null) {
         Modifier.clickable(
@@ -366,15 +361,22 @@ private class NuoPose {
     /** On its way to sleep, or there: it has to wake up before anything else. */
     private var drowsy = false
 
+    /** All the way asleep, and still. */
+    private var asleep = false
+
     var breath by mutableFloatStateOf(0f)
         private set
 
     /** Where it is in a breath, from 0 to 1. */
     private var breathing = 0f
 
-    fun breathe(ms: Long) {
-        breathing = (breathing + ms / BreathMs) % 1f
-        breath = sin(breathing * 2f * PI.toFloat()) * BreathDepth
+    /** Breathes for as long as it's let, with a step every [ms]. */
+    suspend fun breathe(ms: Long) {
+        while (true) {
+            delay(ms)
+            breathing = (breathing + ms / BreathMs) % 1f
+            breath = sin(breathing * 2f * PI.toFloat()) * BreathDepth
+        }
     }
 
     // -- Idle ----------------------------------------------------------------
@@ -389,8 +391,9 @@ private class NuoPose {
     }
 
     suspend fun settle() = coroutineScope {
-        drowsy = false
-        launch { lids.animateTo(0f, tween(120)) }
+        asleep = false
+        // Only once they're open: work that starts before has to wake it first.
+        launch { lids.animateTo(0f, tween(120)); drowsy = false }
         launch { lift.animateTo(0f, Gravity.fall(160)) }
         launch { press.animateTo(0f, Jelly) }
         launch { squash.animateTo(1f, Jelly) }
@@ -449,11 +452,23 @@ private class NuoPose {
 
     /** Grows drowsy, nods, catches itself, and gives in. Once this returns nothing moves. */
     suspend fun doze() = coroutineScope {
-        // Asleep already.
-        if (lids.value == 1f) return@coroutineScope
+        if (asleep) return@coroutineScope
+        // Its eyes are shut for good if it was stopped on its way down: it goes on from there.
+        if (lids.value < 1f) nod()
+        launch { lids.animateTo(1f, tween(500, easing = EaseInOut)) }
+        // One deep breath, and out with it: the ball sinks into the floor, its head to one side.
+        squash.animateTo(1.06f, tween(1_000, easing = EaseInOut))
+        launch { roll.animateTo(9f, Sinking) }
+        launch { pitch.animateTo(-16f, Sinking) }
+        launch { press.animateTo(0.07f, Sinking) }
+        squash.animateTo(0.92f, Sinking)
+        worked = false
+    }.also { asleep = true }
+
+    /** The eyes grow heavy and the head sinks, it catches itself, and they shut. */
+    private suspend fun nod() = coroutineScope {
         settle()
         drowsy = true
-        // The eyes grow heavy, and the head sinks with them.
         launch { blink.animateTo(0.4f, tween(900, easing = EaseInOut)) }
         look(Rest.YAW + 4f, -12f, Sinking)
         delay(350)
@@ -464,18 +479,11 @@ private class NuoPose {
         // Not for long.
         launch { blink.animateTo(0f, tween(1_300, easing = EaseInOut)) }
         look(Rest.YAW + 6f, -10f, Sinking)
-        launch { lids.animateTo(1f, tween(500, easing = EaseInOut)) }
-        // One deep breath, and out with it: the ball sinks into the floor, its head to one side.
-        squash.animateTo(1.06f, tween(1_000, easing = EaseInOut))
-        launch { roll.animateTo(9f, Sinking) }
-        launch { pitch.animateTo(-16f, Sinking) }
-        launch { press.animateTo(0.07f, Sinking) }
-        squash.animateTo(0.92f, Sinking)
-        worked = false
     }
 
     /** Opens its eyes with a start, and stretches. */
     private suspend fun wake() = coroutineScope {
+        asleep = false
         launch {
             lids.animateTo(0f, tween(110, easing = EaseIn))
             blink.animateTo(1f, tween(160, easing = EaseOut))
