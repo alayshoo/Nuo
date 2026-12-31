@@ -91,8 +91,10 @@ class ShotsTest {
 
     /** A trackpad's pinch, which comes as the wheel with Ctrl held, zooms the hours about the pointer; the wheel alone scrolls. */
     @Test fun aTrackpadPinchZoomsTheHours() = page {
-        fun top(hour: Int) = onNodeWithText("$hour:00").fetchSemanticsNode().positionInRoot.y
-        fun tall() = top(11) - top(10)
+        // An hour's line, which its label starts 8 dp above.
+        fun top(hour: Int) = onNodeWithText("$hour:00").fetchSemanticsNode().positionInRoot.y + 8 * 2
+        // Over many hours, as each label is on a whole pixel.
+        fun tall() = (top(23) - top(1)) / 22
         for (view in listOf("Day", "3 days", "Week")) {
             onNodeWithText(view).performClick()
             waitForIdle()
@@ -125,6 +127,26 @@ class ShotsTest {
             assertEquals(view, 160f * 2, tall(), 4f)
             pinch(1f, 30)
             assertEquals(view, 28f * 2, tall(), 4f)
+            // At the end of the day too, where the hours have to grow before they can scroll on.
+            pinch(-1f, 3)
+            grid.performMouseInput { moveTo(center); scroll(100f) }
+            waitForIdle()
+            val late = under()
+            pinch(-1f, 1)
+            assertEquals(view, late, under(), 0.05f)
+            pinch(-0.1f, 20)
+            assertEquals(view, late, under(), 0.05f)
+            // And while the wheel's scroll is still gliding: it carries on, but the zoom isn't lost.
+            grid.performMouseInput { scroll(-100f) }
+            waitForIdle()
+            val early = under()
+            mainClock.autoAdvance = false
+            grid.performMouseInput { scroll(0.1f) }
+            mainClock.advanceTimeByFrame()
+            pinch(-1f, 1)
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals(view, early, under(), 0.3f)
         }
     }
 
