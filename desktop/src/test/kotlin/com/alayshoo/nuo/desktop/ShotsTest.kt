@@ -767,4 +767,16 @@ class ShotsTest {
             assertEquals("the columns changed there and back", 2, hops)
         }
     }
+
+    /** Closed, the chat takes no more of what's typed, though it's still on its way out. */
+    @Test fun aChatClosingLetsGoOfTheKeyboard() = chatPage { s, step ->
+        onNodeWithTag("chat-text", useUnmergedTree = true).performClick(); step(null)
+        onNodeWithTag("chat-text", useUnmergedTree = true).assertIsFocused()
+        onNodeWithTag("side-Chat").performClick()
+        repeat(3) { mainClock.advanceTimeByFrame() }
+        onNodeWithTag("chat").assertExists()
+        assertEquals(false, onNodeWithTag("chat-text", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Focused])
+        step(null)
+        onNodeWithTag("chat").assertDoesNotExist()
+    }
 }

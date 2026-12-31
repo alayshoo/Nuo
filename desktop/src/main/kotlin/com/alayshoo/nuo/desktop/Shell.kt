@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -148,6 +149,10 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     var chatting by remember { mutableStateOf(startChat) }
     var chatAsked by remember { mutableIntStateOf(0) }
     fun chat(open: Boolean) { chatting = open; if (open) chatAsked++ }
+
+    // Closed, it gives the keyboard back at once, not when it's out of sight.
+    val focus = LocalFocusManager.current
+    LaunchedEffect(chatting) { if (!chatting && keys.typing) { focus.clearFocus(); keys.typing = false } }
 
     var chatOver by remember { mutableStateOf(false) }
     /** Out of the way of the page asked for, if it's over it. */
@@ -240,7 +245,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             }
             SlidIn(chatting, Modifier.align(Alignment.CenterEnd)) {
                 ChatPanel(
-                    session.chats, keys, asked = chatAsked, over = !beside, onClose = { chat(false) },
+                    session.chats, keys, asked = chatAsked, over = !beside, up = chatting, onClose = { chat(false) },
                     Modifier.width(chatWidth).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(colors.surface),
                 )
             }

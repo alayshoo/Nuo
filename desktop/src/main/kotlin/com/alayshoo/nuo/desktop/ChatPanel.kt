@@ -114,10 +114,10 @@ private val Side = 18.dp
  * A chat with Nuo about the calendar and the notes, beside whatever page is
  * up. It shows the chats started on a computer and starts more of them; the
  * phone has them too. [asked] goes up each time it's opened, and
- * [over] is whether it's over the page rather than beside it.
+ * [over] is whether it's over the page rather than beside it. [up] is false while it slides away: then it takes no keys.
  */
 @Composable
-internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean, up: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     var listing by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf<Proposal?>(null) }
@@ -128,9 +128,9 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean,
     LaunchedEffect(chats.openId) { reviewing = null }
     DisposableEffect(keys) { onDispose { keys.typing = false } }
     // First, so it goes last: Escape closes the chat, not something on the page that can't be seen under it.
-    BackHandler(over, onClose)
-    BackHandler(listing) { listing = false }
-    BackHandler(review != null) { reviewing = null }
+    BackHandler(up && over, onClose)
+    BackHandler(up && listing) { listing = false }
+    BackHandler(up && review != null) { reviewing = null }
 
     // Over a page, a click on it isn't one on what's under it.
     val motion = MaterialTheme.motionScheme
@@ -138,9 +138,9 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean,
         review, modifier.pointerInput(Unit) {}.onFocusChanged { keys.typing = it.hasFocus }.testTag("chat"),
         transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using null },
         contentKey = { it?.id }, label = "review",
-    ) { up -> Column(Modifier.fillMaxSize()) {
-        if (up != null) {
-            ProposalReview(up, chats, ledger = null, onClose = { reviewing = null }, beside = false)
+    ) { reviewed -> Column(Modifier.fillMaxSize()) {
+        if (reviewed != null) {
+            ProposalReview(reviewed, chats, ledger = null, onClose = { reviewing = null }, beside = false)
             return@Column
         }
         Row(Modifier.toolRow(start = Side, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {

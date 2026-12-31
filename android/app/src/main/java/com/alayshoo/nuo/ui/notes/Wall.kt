@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -96,6 +97,9 @@ internal class WallMotion(val state: LazyStaggeredGridState, private val scope: 
             past = (past - seconds / FadeSeconds).coerceAtLeast(0f)
         }
 
+        /** In its place at once. */
+        fun rest() { x = 0f; y = 0f; w = 0f; h = 0f; alpha = 1f; past = 0f; speed.fill(0f) }
+
         /** Where a critically damped spring has [from] after so long: worked out exactly, so a slow frame doesn't throw it off. */
         private fun spring(i: Int, from: Float, seconds: Float): Float {
             if (from == 0f && speed[i] == 0f) return 0f
@@ -120,7 +124,7 @@ internal class WallMotion(val state: LazyStaggeredGridState, private val scope: 
 
     fun piece(key: Any): Piece = pieces.getOrPut(key) { Piece() }
 
-    /** The grid went from [before] to [after]; [showing] is what's on it, in order. In pixels, [width] is how wide its content is now, [start] where that starts, and [leap] what [Leap] is. */
+    /** The grid went from [before] to [after]; [showing] is what's on it, in order. In pixels, [width] is how wide its content is now (whole, so that rounding doesn't read as a change), [start] where that starts, and [leap] what [Leap] is. */
     fun settle(before: LazyStaggeredGridLayoutInfo, after: LazyStaggeredGridLayoutInfo, showing: Any, width: Float, start: Float, leap: Float) {
         val other = shown != showing
         val grew = width - wide
@@ -137,6 +141,8 @@ internal class WallMotion(val state: LazyStaggeredGridState, private val scope: 
         for (b in was.values) if (b.key !in now) {
             val p = pieces.remove(b.key) ?: continue
             if (animate && p.said != null) gone += Gone(p.drawnAt(b, start, before.beforeContentPadding), p).also { it.alpha = p.alpha } else release(p)
+            // Out of view with the focus on it, a card stays up, drawn by this one: left partway, it would come back there.
+            p.rest()
         }
         if (!animate) return
         for (n in now.values) if (n.key !in was) pieces[n.key]?.alpha = 0f
@@ -252,7 +258,7 @@ internal fun Modifier.wall(wall: WallMotion, showing: Any, start: Dp, end: Dp): 
         // Read apart: this looks at how the grid was laid out, and mustn't have it laid out again for that.
         val before = Snapshot.withoutReadObservation { wall.state.layoutInfo }
         val placeable = grid.measure(constraints)
-        if (!isLookingAhead) Snapshot.withoutReadObservation { wall.settle(before, wall.state.layoutInfo, showing, placeable.width - (start + end).toPx(), start.toPx(), Leap.toPx()) }
+        if (!isLookingAhead) Snapshot.withoutReadObservation { wall.settle(before, wall.state.layoutInfo, showing, (placeable.width - (start + end).toPx()).roundToInt().toFloat(), start.toPx(), Leap.toPx()) }
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 

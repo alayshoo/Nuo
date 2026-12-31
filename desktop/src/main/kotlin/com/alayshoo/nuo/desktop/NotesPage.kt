@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -261,10 +262,16 @@ internal fun NotesPage(
         // them: following those as they move would lay every card out again, in other columns, at each frame.
         val wall = if (open == null) room else room - pane(room)
         // The row over it goes with the note's edge.
-        val out by animateFloatAsState(if (open == null) 0f else 1f, wallSpring(), label = "note")
+        val out = animateFloatAsState(if (open == null) 0f else 1f, wallSpring(), label = "note")
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                Row(Modifier.width(across - pane * out).toolRow(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    // Read as it's laid out: the page isn't gone through again for each step of the way.
+                    Modifier.layout { row, c ->
+                        val w = (across - pane * out.value).roundToPx()
+                        val placed = row.measure(c.copy(minWidth = w, maxWidth = w))
+                        layout(w, placed.height) { placed.place(0, 0) }
+                    }.toolRow(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, ToolHeight, small = true) { query = it } }
                     Spacer(Modifier.width(12.dp))
                     SyncBadge(store.sync, { if (store.sync == LedgerSync.Failed && store.syncProblem != null) explaining = true else store.reload() })
@@ -281,9 +288,9 @@ internal fun NotesPage(
                         }
                     }
                 }
-                val shown = notes.shownIn(view, query)
-                val pinned = if (view == NotesView.All) shown.filter { it.pinned } else emptyList()
-                val others = shown - pinned.toSet()
+                val shown = remember(notes, view, query) { notes.shownIn(view, query) }
+                val pinned = remember(shown, view) { if (view == NotesView.All) shown.filter { it.pinned } else emptyList() }
+                val others = remember(shown, pinned) { shown - pinned.toSet() }
                 val full = StaggeredGridItemSpan.FullLine
                 // Under the note and as far as a chat is still to go, so cards on their way aren't cut off.
                 val whole = max(room, across)
