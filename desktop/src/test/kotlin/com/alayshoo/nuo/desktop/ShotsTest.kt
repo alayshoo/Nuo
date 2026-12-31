@@ -127,6 +127,21 @@ class ShotsTest {
             assertEquals(view, 160f * 2, tall(), 4f)
             pinch(1f, 30)
             assertEquals(view, 28f * 2, tall(), 4f)
+            // A step glides there: never far at once, always onwards, and the hour at the pointer stays put all the way.
+            val low = tall()
+            val held = under()
+            mainClock.autoAdvance = false
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            grid.performMouseInput { moveTo(center); scroll(-3f) }
+            onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+            val steps = List(40) { mainClock.advanceTimeByFrame(); assertEquals("$view, frame $it", held, under(), 0.05f); tall() }
+            mainClock.autoAdvance = true
+            waitForIdle()
+            val whole = tall() - low
+            assertEquals(view, low * (exp(0.6f) - 1), whole, 1f)
+            val moves = (listOf(low) + steps).zipWithNext { a, b -> b - a }
+            assertTrue("$view $moves", moves.all { it >= -0.1f && it < whole * 0.35f } && moves.count { it > 0.1f } >= 8)
+            pinch(1f, 3)
             // At the end of the day too, where the hours have to grow before they can scroll on.
             pinch(-1f, 3)
             grid.performMouseInput { moveTo(center); scroll(100f) }
@@ -147,6 +162,60 @@ class ShotsTest {
             mainClock.autoAdvance = true
             waitForIdle()
             assertEquals(view, early, under(), 0.3f)
+        }
+    }
+
+    /** While a zoom is still gliding, a scroll goes as far as it would, and Today lands where it would. */
+    @Test fun aZoomOnItsWayLosesNothing() = page {
+        fun top(hour: Int) = onNodeWithText("$hour:00").fetchSemanticsNode().positionInRoot.y + 8 * 2
+        val grid = onNodeWithTag("grid")
+        fun zoom(by: Float) {
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            grid.performMouseInput { moveTo(center); scroll(by) }
+            onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+        }
+        fun scrolled(frames: Int): Float {
+            zoom(-2f)
+            waitForIdle()
+            val still = top(12)
+            zoom(2f)
+            waitForIdle()
+            mainClock.autoAdvance = false
+            zoom(-2f)
+            repeat(frames) { mainClock.advanceTimeByFrame() }
+            grid.performMouseInput { scroll(3f) }
+            mainClock.autoAdvance = true
+            waitForIdle()
+            val moved = still - top(12)
+            grid.performMouseInput { scroll(-3f) }
+            zoom(2f)
+            waitForIdle()
+            return moved
+        }
+        waitForIdle()
+        val was = top(12)
+        grid.performMouseInput { moveTo(center); scroll(3f) }
+        waitForIdle()
+        val whole = was - top(12)
+        grid.performMouseInput { scroll(-3f) }
+        waitForIdle()
+        for (frames in listOf(1, 6)) scrolled(frames).let { assertTrue("$it of $whole after $frames frames", it > whole * 0.9f && it < whole * 1.5f) }
+
+        zoom(-2f)
+        waitForIdle()
+        onNodeWithText("Today").performClick()
+        waitForIdle()
+        val lands = top(10)
+        for (frames in listOf(0, 4)) {
+            zoom(2f)
+            waitForIdle()
+            mainClock.autoAdvance = false
+            zoom(-2f)
+            repeat(frames) { mainClock.advanceTimeByFrame() }
+            onNodeWithText("Today").performClick()
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals("after $frames frames", lands, top(10), 1.5f)
         }
     }
 
