@@ -81,6 +81,8 @@ pub struct AppState {
     fx: Option<Arc<FxSync>>,
     /// Fetches calendar links; None where the client couldn't start (and in tests).
     links: Option<Arc<crate::calendar::links::Links>>,
+    /// Follows parcels; None where it's turned off (and in most tests).
+    parcels: Option<Arc<crate::parcels::Tracker>>,
     /// Pushes notifications to the phone (see `push`).
     pub push: Arc<crate::push::Pusher>,
     /// Wakes the background loop (see [`run_background`]) before its next
@@ -122,6 +124,7 @@ impl AppState {
             chat_answering: Arc::default(),
             fx: None,
             links: None,
+            parcels: None,
             push: Arc::default(),
             background: Arc::default(),
             threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
@@ -137,6 +140,12 @@ impl AppState {
     /// Calendar links are fetched by `links`, woken at every unlock.
     pub fn with_links(mut self, links: Arc<crate::calendar::links::Links>) -> Self {
         self.links = Some(links);
+        self
+    }
+
+    /// Parcels are followed by `parcels`, woken at every unlock and when one is added.
+    pub fn with_parcels(mut self, parcels: Arc<crate::parcels::Tracker>) -> Self {
+        self.parcels = Some(parcels);
         self
     }
 
@@ -282,6 +291,7 @@ pub fn router(state: AppState) -> Router {
             post(make_way).delete(keep_going),
         )
         .route("/v1/conversations/{id}/stop", post(stop_turn))
+        .route("/v1/conversations/{id}/compact", post(compact_now))
         .route_layer(guard(ChatOf::Conversation));
     let proposed = Router::new()
         .route("/v1/proposals/{id}", get(get_proposal))
@@ -292,8 +302,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/calendar/records/{id}/revert", post(cal_revert))
         .route_layer(guard(ChatOf::CalendarRecord));
 
-    // What a computer reaches too: the calendar, the notes, and its chats,
-    // nothing else. A route added here is open to every paired computer.
+    // What a computer reaches too: the calendar, the notes (with their
+    // parcels) and its chats, nothing else. A route added here is open to every paired computer.
     let shared = Router::new()
         // These two know which device asks: see `ChatBody::from` and the list.
         .route(
@@ -343,6 +353,8 @@ pub fn router(state: AppState) -> Router {
                 .delete(note_delete)
                 .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
+        .route("/v1/parcels/find", post(parcel_find))
+        .route("/v1/parcels/look", post(parcel_look))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_device,
@@ -809,6 +821,9 @@ async fn unlock(
     }
     if let Some(links) = &state.links {
         links.wake();
+    }
+    if let Some(parcels) = &state.parcels {
+        parcels.wake();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1711,7 +1726,11 @@ async fn compact(
     busy: Busy,
 ) {
     let _busy = busy;
-    let threshold = agent.compaction_tokens();
+    let threshold = match agent.compaction_tokens() {
+        // Never by itself, but the user asked for this one.
+        0 => crate::settings::DEFAULT_COMPACTION_TOKENS,
+        n => n,
+    };
     let summary = match agent
         .summarize(plan.previous_summary.as_deref(), &plan.transcript)
         .await
@@ -1752,6 +1771,52 @@ async fn compact(
         Ok(false) => tracing::info!(conversation = id, "compaction: conversation changed"),
         Err(e) => tracing::warn!(conversation = id, error = ?e, "compaction: not stored"),
     }
+}
+
+#[derive(Serialize)]
+struct CompactResponse {
+    /// Its start is being summarized now; false when there is nothing to
+    /// fold in, as only its last turn isn't summarized yet.
+    compacting: bool,
+}
+
+/// The user asked to summarize conversation `id` now, however long it is
+/// (`/compact` in the app): all but its last turn. The answer doesn't wait
+/// for the summary; `compacting` in the conversation says when it is done.
+/// One already being compacted goes on as it was.
+async fn compact_now(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<CompactResponse>, ApiError> {
+    let agent = ready_agent(&state).await?;
+    let busy = match Busy::acquire(&state, id) {
+        Err(ApiError::ConversationBusy) if state.chat_compacting.lock().unwrap().contains(&id) => {
+            return Ok(Json(CompactResponse { compacting: true }));
+        }
+        other => other?,
+    };
+    // Dropped in reverse if it stops here: free before unmarked, so a
+    // message waiting on it goes.
+    let marked = Compacting::mark(&state, id);
+    let busy = busy;
+    let zone = agent.zone();
+    let plan = chat_db(&state, move |c| {
+        if !chat::exists(c, id)? {
+            return Ok(None);
+        }
+        // With no room for more, only the last turn is kept.
+        crate::compaction::plan(c, id, 0, zone).map(Some)
+    })
+    .await?
+    .ok_or(ApiError::ConversationNotFound)?;
+    let Some(plan) = plan else {
+        return Ok(Json(CompactResponse { compacting: false }));
+    };
+    tokio::spawn(async move {
+        let _marked = marked;
+        compact(state, agent, id, plan, busy).await;
+    });
+    Ok(Json(CompactResponse { compacting: true }))
 }
 
 /// One agent turn in a stored conversation. Needs every vault unlocked: the
@@ -1900,6 +1965,28 @@ async fn start_turn(
     start_turn_for(state, body, events, None).await
 }
 
+/// The agent, with every vault unlocked, as anything that calls the model
+/// about a conversation needs.
+async fn ready_agent(state: &AppState) -> Result<Arc<Agent>, ApiError> {
+    if !state.vaults.is_initialized() {
+        return Err(ApiError::Vault(VaultError::NotInitialized));
+    }
+    // Waits out an unlock, lock or settings change in progress, so the
+    // vaults' state and the agent are read together: a chat just after
+    // unlocking finds the agent built, and one during a lock says locked.
+    {
+        let _settled = state.agents.changing.lock().await;
+        if Domain::ALL
+            .into_iter()
+            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
+        {
+            return Err(ApiError::Vault(VaultError::Locked));
+        }
+        state.agent()
+    }
+    .ok_or(ApiError::AgentUnavailable)
+}
+
 /// What starts a turn other than a message from the user.
 enum Wake {
     /// A scheduled check is due (see `checks`).
@@ -1919,23 +2006,7 @@ async fn start_turn_for(
     events: Option<EventSink>,
     wake: Option<Wake>,
 ) -> Result<TurnTask, ApiError> {
-    if !state.vaults.is_initialized() {
-        return Err(ApiError::Vault(VaultError::NotInitialized));
-    }
-    // Waits out an unlock, lock or settings change in progress, so the
-    // vaults' state and the agent are read together: a chat just after
-    // unlocking finds the agent built, and one during a lock says locked.
-    let agent = {
-        let _settled = state.agents.changing.lock().await;
-        if Domain::ALL
-            .into_iter()
-            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-        {
-            return Err(ApiError::Vault(VaultError::Locked));
-        }
-        state.agent()
-    }
-    .ok_or(ApiError::AgentUnavailable)?;
+    let agent = ready_agent(&state).await?;
     let message = body.message.trim().to_string();
     if (message.is_empty() && body.attachments.is_empty() && wake.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
@@ -3371,7 +3442,8 @@ async fn note_create(
         .map_err(|e| ApiError::InvalidNote(e.body_text()))?;
     let i = note_body(body)?;
     let now = chrono::Utc::now().timestamp_millis();
-    calendar_db(&state, move |c| {
+    let parcel = i.parcel.is_some();
+    let made = calendar_db(&state, move |c| {
         Ok(crate::notepad::create_once(
             c,
             i,
@@ -3380,8 +3452,11 @@ async fn note_create(
             now,
         )?)
     })
-    .await
-    .map(Json)
+    .await?;
+    if parcel {
+        ask_about_parcels(&state);
+    }
+    Ok(Json(made))
 }
 
 /// Changes a note: a field left out stays as it is.
@@ -3392,11 +3467,96 @@ async fn note_change(
 ) -> Result<Json<crate::notepad::Note>, ApiError> {
     let (id, p) = (note_id(id)?, note_body(body)?);
     let now = chrono::Utc::now().timestamp_millis();
-    calendar_db(&state, move |c| {
+    let parcel = matches!(p.parcel, Some(Some(_)));
+    let changed = calendar_db(&state, move |c| {
         Ok(crate::notepad::change(c, id, p, false, now)?)
     })
-    .await
-    .map(Json)
+    .await?;
+    if parcel {
+        ask_about_parcels(&state);
+    }
+    Ok(Json(changed))
+}
+
+/// A parcel was just added: its carrier is asked now, not at the next look.
+fn ask_about_parcels(state: &AppState) {
+    if let Some(p) = &state.parcels {
+        p.wake();
+    }
+}
+
+fn parcels(state: &AppState) -> Result<Arc<crate::parcels::Tracker>, ApiError> {
+    // Only for an unlocked Nuo, as everything about the user's things.
+    if state.vaults.state(Domain::Calendar) != VaultState::Unlocked {
+        return Err(VaultError::Locked.into());
+    }
+    state.parcels.clone().ok_or(ApiError::ParcelsAway)
+}
+
+fn parcel_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidParcel(e.body_text()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindBody {
+    text: String,
+}
+
+/// The tracking number in what was pasted (a number, a link, a whole message), and its carrier.
+async fn parcel_find(
+    State(state): State<AppState>,
+    body: Result<Json<FindBody>, JsonRejection>,
+) -> Result<Json<crate::parcels::Found>, ApiError> {
+    let b = parcel_body(body)?;
+    match parcels(&state)?.find(&b.text).await {
+        Ok(f) => Ok(Json(f)),
+        Err(e @ crate::parcels::TrackError::NoNumber) => {
+            Err(ApiError::InvalidParcel(e.to_string()))
+        }
+        Err(_) => Err(ApiError::ParcelsAway),
+    }
+}
+
+/// Where a parcel is, before it's linked to a note. Nothing is kept.
+async fn parcel_look(
+    State(state): State<AppState>,
+    body: Result<Json<crate::parcels::ParcelInput>, JsonRejection>,
+) -> Result<Json<crate::parcels::Parcel>, ApiError> {
+    use crate::parcels::{Answer, State as Said};
+    let p = parcel_body(body)?
+        .check()
+        .map_err(ApiError::InvalidParcel)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let answer = parcels(&state)?.look(&p, &Said::default(), now).await;
+    let mut out = p.onto(None, false);
+    out.was_pinned = None;
+    match answer {
+        Answer::Said {
+            carrier,
+            carrier_name,
+            state,
+        } => {
+            out.carrier = carrier;
+            out.carrier_name = carrier_name;
+            out.state = state;
+        }
+        Answer::Nothing {
+            why,
+            needs,
+            carrier,
+            carrier_name,
+            ..
+        } => {
+            out.carrier = carrier.or(out.carrier);
+            out.carrier_name = carrier_name.or(out.carrier_name);
+            out.state.problem = Some(why);
+            out.state.needs = needs;
+        }
+        Answer::Away | Answer::Busy => return Err(ApiError::ParcelsAway),
+    }
+    Ok(Json(out))
 }
 
 /// Deletes a note for good. 204 when done.
@@ -4205,6 +4365,10 @@ pub enum ApiError {
     NoteNotFound,
     /// A note that doesn't make sense: why.
     InvalidNote(String),
+    /// No tracking number, or not a sound one: why.
+    InvalidParcel(String),
+    /// The tracking service is off or can't be reached.
+    ParcelsAway,
     Internal,
 }
 
@@ -4332,6 +4496,14 @@ impl ApiError {
             ApiError::InvalidNote(why) => {
                 detail = Some(why.clone());
                 (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note")
+            }
+            ApiError::InvalidParcel(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_parcel")
+            }
+            ApiError::ParcelsAway => {
+                detail = Some(crate::parcels::AWAY.into());
+                (StatusCode::SERVICE_UNAVAILABLE, "parcels_away")
             }
             ApiError::InvalidCalendar(why) => {
                 detail = Some(why.clone());

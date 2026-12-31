@@ -16,6 +16,10 @@ import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.EventFill
 import com.alayshoo.nuo.ui.calendar.LocalCalendars
 import com.alayshoo.nuo.ui.notes.Note
+import com.alayshoo.nuo.ui.parcels.ParcelLookup
+import com.alayshoo.nuo.ui.parcels.ParcelTab
+import com.alayshoo.nuo.ui.parcels.tracking
+import com.alayshoo.nuo.ui.parcels.untracked
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -23,7 +27,8 @@ import java.time.ZoneId
 
 /**
  * The link page for what asked for it. From a note: the calendar, a month
- * at a time, and the calendar's own form for a new event or task. From an
+ * at a time, and the calendar's own form for a new event or task; or a
+ * parcel to track. From an
  * event: the notes, and a new note that opens in the Notes tab.
  */
 @Composable
@@ -39,6 +44,8 @@ fun LinkPageFor(
     /** Saves a new event or task to the calendar, and moves its links over to the id the server gives it. */
     onSaveEvent: (CalEvent) -> Unit,
     onOpenNote: (Long) -> Unit,
+    /** Looks a parcel up before it's tracked. */
+    parcels: ParcelLookup,
     onBack: () -> Unit,
     /** False while it fades out: Back then belongs to what's under it. */
     active: Boolean = true,
@@ -62,14 +69,23 @@ fun LinkPageFor(
                 Box(Modifier.fillMaxSize()) {
                     LinkPage(
                         active = active,
+                        heading = "Link to note",
                         subject = subject,
-                        kinds = listOf(LinkKind.Calendar),
+                        kinds = listOf(LinkKind.Calendar, LinkKind.Parcel),
                         onBack = onBack,
                         newLabel = { "New event or task" },
                         onNew = {
                             draft = if (month == YearMonth.from(today)) now.toLocalDate().atTime(now.hour, 0).plusHours(1) else month.atDay(1).atTime(9, 0)
                         },
-                        header = { _, query -> if (query.isBlank()) MonthWheel(months, month) { month = it } },
+                        header = { MonthWheel(months, month) { month = it } },
+                        other = {
+                            ParcelTab(
+                                note.parcel, parcels, now, home,
+                                // Back to the note, which shows it.
+                                onTrack = { p -> if (active) { change(note.id) { it.tracking(p) }; onBack() } },
+                                onStop = { change(note.id) { it.untracked() } },
+                            )
+                        },
                         startAt = { _, query -> calendarStart(events, month, query, today) },
                         startKey = month,
                         list = { _, query ->
@@ -97,6 +113,7 @@ fun LinkPageFor(
             val e = from.event
             LinkPage(
                 active = active,
+                heading = if (e.task) "Link to task" else "Link to event",
                 subject = e.title,
                 kinds = listOf(LinkKind.Notes),
                 onBack = onBack,

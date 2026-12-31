@@ -5,6 +5,9 @@ import com.alayshoo.nuo.ui.notes.NoteItem
 import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NoteTint
 import com.alayshoo.nuo.ui.notes.oneLine
+import com.alayshoo.nuo.ui.parcels.Parcel
+import com.alayshoo.nuo.ui.parcels.ParcelEvent
+import com.alayshoo.nuo.ui.parcels.untracked
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -12,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -107,6 +111,37 @@ object NotesJson {
         put("title", n.title); put("body", n.body); put("items", items(n.items))
         put("tint", n.tint?.let(::tintName)); put("pinned", n.pinned); put("shelf", shelfName(n.shelf))
         put("events", JsonArray(n.events.map { JsonPrimitive(it) }))
+        n.parcel?.let { put("parcel", parcel(it)) }
+    }
+
+    /** A parcel whole, as the server writes it. */
+    fun parcel(p: Parcel): JsonObject = buildJsonObject {
+        put("number", p.number); put("carrier", p.carrier); put("carrier_name", p.carrierName); put("url", p.url)
+        put("details", JsonObject(p.details.mapValues { JsonPrimitive(it.value) })); put("was_pinned", p.wasPinned)
+        put("stage", p.stage); put("expected", p.expected?.toString())
+        put("collect_by", p.collectBy?.toString()); put("collect_at", p.collectAt)
+        put("events", JsonArray(p.events.map { e -> buildJsonObject { put("at", e.at); put("what", e.what); put("place", e.place) } }))
+        put("needs", p.needs); put("problem", p.problem); put("checked_at", p.checkedAt)
+    }
+
+    /** What the server takes of a parcel: what to follow, not what its carrier said. */
+    fun asked(p: JsonObject): JsonObject = JsonObject(p.filter { (k, v) -> k in AskedOfParcel && v != JsonNull })
+
+    private val AskedOfParcel = setOf("number", "carrier", "carrier_name", "url", "details", "was_pinned")
+
+    /** A note's changes as the server takes them. */
+    fun sent(body: JsonObject): JsonObject = (body["parcel"] as? JsonObject)?.let { JsonObject(body + ("parcel" to asked(it))) } ?: body
+
+    fun parcel(o: JsonObject): Parcel {
+        fun day(k: String) = o.strOrNull(k)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+        return Parcel(
+            number = o.str("number"), carrier = o.strOrNull("carrier"), carrierName = o.strOrNull("carrier_name"), url = o.strOrNull("url"),
+            details = (o["details"] as? JsonObject).orEmpty().mapValues { (it.value as? JsonPrimitive)?.content.orEmpty() },
+            wasPinned = o.strOrNull("was_pinned")?.toBooleanStrictOrNull(),
+            stage = o.strOrNull("stage"), expected = day("expected"), collectBy = day("collect_by"), collectAt = o.strOrNull("collect_at"),
+            events = (o["events"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { ParcelEvent(it.strOrNull("at"), it.strOrNull("what").orEmpty(), it.strOrNull("place")) },
+            needs = o.strOrNull("needs"), problem = o.strOrNull("problem"), checkedAt = o.longOrNull("checked_at"),
+        )
     }
 
     /**
@@ -129,9 +164,14 @@ object NotesJson {
         if (now.body != was.body) put("body", now.body)
         if (now.items.map { it.text to it.done } != was.items.map { it.text to it.done }) put("items", items(now.items))
         if (now.tint != was.tint) put("tint", now.tint?.let(::tintName))
-        if (now.pinned != was.pinned) put("pinned", now.pinned)
+        // Unpinned only because its parcel goes: whoever has the note last says how it was before,
+        // as it may have been pinned by hand on another device since.
+        val letGo = was.parcel?.wasPinned != null && now.parcel == null && now.shelf == was.shelf && now.pinned == was.untracked().pinned
+        if (now.pinned != was.pinned && !letGo) put("pinned", now.pinned)
         if (now.shelf != was.shelf) put("shelf", shelfName(now.shelf))
         if (now.events != was.events) put("events", JsonArray(now.events.map { JsonPrimitive(it) }))
+        // What its carrier says of it is the server's to change.
+        if (now.parcel?.asked != was.parcel?.asked) put("parcel", now.parcel?.let(::parcel) ?: JsonNull)
     }
 
     fun note(o: JsonObject, zone: ZoneId, id: Long = o.long("id")): Note = Note(
@@ -145,6 +185,7 @@ object NotesJson {
         shelf = shelf(o.strOrNull("shelf")),
         edited = LocalDateTime.ofInstant(Instant.ofEpochMilli(o.longOrNull("updated_at") ?: 0L), zone),
         byNuo = o.strOrNull("by_nuo") == "true",
+        parcel = (o["parcel"] as? JsonObject)?.takeIf { it.strOrNull("number") != null }?.let(::parcel),
     )
 
     /** [notes] with [c] made. */
@@ -159,6 +200,19 @@ object NotesJson {
             // As the server does: into the bin, it's unpinned; rewritten, it's no longer Nuo's words.
             if (m["shelf"]?.let { (it as? JsonPrimitive)?.content } == "trash") m = m + ("pinned" to JsonPrimitive(false))
             if (rewrites(n, c.body)) m = m + ("by_nuo" to JsonPrimitive(false))
+            // Pinned or not by hand while it tracks a parcel: from then on the pin is the user's.
+            val tracked = n["parcel"] as? JsonObject
+            if (tracked?.strOrNull("was_pinned") != null && "parcel" !in c.body && "shelf" !in c.body) {
+                c.body["pinned"]?.let { m = m + ("parcel" to JsonObject(tracked + ("was_pinned" to JsonNull))) }
+            }
+            // Let go, it's pinned or not as before.
+            if (c.body["parcel"] == JsonNull && "pinned" !in c.body && JsonObject(m).strOrNull("shelf") == "notes") {
+                tracked?.get("was_pinned")?.takeIf { it != JsonNull }?.let { m = m + ("pinned" to it) }
+            }
+            // Back on the wall while its parcel is on its way, it's pinned again.
+            if (tracked?.strOrNull("was_pinned") != null && n.strOrNull("shelf") != "notes" && c.body.strOrNull("shelf") == "notes" && "pinned" !in c.body) {
+                m = m + ("pinned" to JsonPrimitive(true))
+            }
             JsonObject(m)
         }
     }
@@ -412,9 +466,31 @@ abstract class ServerNotesBackend : NotesServer {
     protected abstract suspend fun <T> call(block: suspend (DeviceApi) -> T): T
 
     override suspend fun notes() = call { it.notes() }
-    override suspend fun create(key: String, body: JsonObject) = call { it.createNote(body, key) }
-    override suspend fun change(id: Long, patch: JsonObject) = call { it.changeNote(id, patch) }
+    override suspend fun create(key: String, body: JsonObject) = call { it.createNote(NotesJson.sent(body), key) }
+    override suspend fun change(id: Long, patch: JsonObject) = call { it.changeNote(id, NotesJson.sent(patch)) }
     override suspend fun delete(id: Long) = call { it.deleteNote(id) }
+}
+
+/** Parcels looked up by the server. */
+abstract class ServerParcels : com.alayshoo.nuo.ui.parcels.ParcelLookup {
+    protected abstract suspend fun <T> call(block: suspend (DeviceApi) -> T): T
+
+    override suspend fun find(text: String) = call { it.findParcel(text) }
+    override suspend fun look(p: Parcel) = call { it.lookAtParcel(NotesJson.asked(NotesJson.parcel(p))) }.let(NotesJson::parcel)
+}
+
+/** A demo's parcels: any number is CTT's, and arrives in five days. */
+object DemoParcelLookup : com.alayshoo.nuo.ui.parcels.ParcelLookup {
+    override suspend fun find(text: String) = com.alayshoo.nuo.ui.parcels.FoundParcel(
+        com.alayshoo.nuo.ui.parcels.plainNumber(text) ?: throw ServerError(422, "invalid_parcel", "There's no tracking number in that."), "ctt", "CTT", null,
+    )
+
+    override suspend fun look(p: Parcel) = java.time.LocalDate.now().let { today ->
+        p.copy(
+            carrier = "ctt", carrierName = "CTT", stage = "in_transit", expected = today.plusDays(5), checkedAt = 1,
+            events = listOf(ParcelEvent(today.atTime(9, 24).toString(), "Left the sorting centre", "Madrid")),
+        )
+    }
 }
 
 /** Notes in memory, for a demo and for tests, as the server would keep them. */

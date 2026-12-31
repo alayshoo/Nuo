@@ -854,6 +854,7 @@ private fun Shell(
                             notes = notesShown,
                             onNotes = { links.saveChanged(notesShown, it) },
                             newNoteId = notesStore::newId,
+                            parcels = session.parcels,
                             events = shownEvents,
                             calendars = calendarList,
                             today = today,

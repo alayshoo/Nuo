@@ -44,7 +44,7 @@ class LinkKeys(private val calendars: CalendarStore, private val store: NotesSto
             val kept = kept(n)
             val now = store.notes.firstOrNull { it.id == n.id }
             val base = before[n.id]
-            store.save(if (now != null && base != null) n.changedSince(base, onto = now).copy(events = kept.events) else kept)
+            store.save(if (now != null && base != null) n.changedSince(base, onto = now).copy(events = kept.events, parcel = if (n.parcel?.asked != base.parcel?.asked) n.parcel else now.parcel) else kept)
         }
     }
 

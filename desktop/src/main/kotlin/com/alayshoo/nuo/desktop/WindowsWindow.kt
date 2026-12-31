@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.desktop
 
 import androidx.compose.ui.graphics.Color
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
@@ -48,6 +49,8 @@ object WindowsWindow {
     class Frame(private val window: java.awt.Window) {
         private val handle = if (onWindows) HWND(Native.getComponentPointer(window)) else null
         private var old: LONG_PTR? = null
+        /** Paints the window before the page is drawn on it; none until [behind] is called. */
+        @Volatile private var brush: Pointer? = null
 
         // Held here for as long as the window is: Windows calls it.
         private val proc = object : WindowProc {
@@ -62,6 +65,13 @@ object WindowsWindow {
                         r.setInt(8, r.getInt(8) - x); r.setInt(12, r.getInt(12) - y)
                     }
                     LRESULT(0)
+                }
+                // Java leaves this undone, and the part just uncovered by resizing would show white.
+                message == EraseBackground && brush != null -> {
+                    val r = Memory(16)
+                    WindowProcs.lib.GetClientRect(h, r)
+                    WindowProcs.lib.FillRect(Pointer(w.toLong()), r, brush!!)
+                    LRESULT(1)
                 }
                 // Asked by [drag]. Only this thread can let go of the mouse for the window.
                 message == StartDrag -> {
@@ -86,6 +96,14 @@ object WindowsWindow {
                 lib.SetWindowPos(h, null, 0, 0, 0, 0, FrameChanged)
             }.onFailure { System.err.println("Couldn't set up the window's frame: $it") }
         }
+
+        /** The colour of what isn't drawn yet. The few brushes this makes, one for each colour, are kept. */
+        fun behind(color: java.awt.Color) {
+            if (handle == null) return
+            brush = brushes.getOrPut(color.rgb) { Brushes.lib.CreateSolidBrush(color.red or (color.green shl 8) or (color.blue shl 16)) }
+        }
+
+        private val brushes = mutableMapOf<Int, Pointer>()
 
         private fun metric(what: Int) = WindowProcs.lib.GetSystemMetrics(what)
 
@@ -116,6 +134,7 @@ object WindowsWindow {
         }
 
         private companion object {
+            const val EraseBackground = 0x0014
             const val NcCalcSize = 0x0083
             const val NcLeftDown = 0x00A1
             const val LeftUp = 0x0202
@@ -180,9 +199,18 @@ private interface WindowProcs : StdCallLibrary {
     fun SendMessageW(h: HWND, message: Int, w: WPARAM, l: LPARAM): LRESULT
     fun PostMessageW(h: HWND, message: Int, w: WPARAM, l: LPARAM): Boolean
     fun SetWindowPos(h: HWND, after: HWND?, x: Int, y: Int, width: Int, height: Int, flags: Int): Boolean
+    fun GetClientRect(h: HWND, rect: Pointer): Boolean
+    fun FillRect(dc: Pointer, rect: Pointer, brush: Pointer): Int
     fun ReleaseCapture(): Boolean
     fun IsZoomed(h: HWND): Boolean
     fun GetSystemMetrics(what: Int): Int
 
     companion object { val lib: WindowProcs by lazy { Native.load("user32", WindowProcs::class.java) } }
+}
+
+@Suppress("FunctionName")
+private interface Brushes : StdCallLibrary {
+    fun CreateSolidBrush(color: Int): Pointer
+
+    companion object { val lib: Brushes by lazy { Native.load("gdi32", Brushes::class.java) } }
 }

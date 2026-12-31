@@ -1211,6 +1211,7 @@ class Session(
                 server { it.updateTask(id, status, note, nextStep, title) }
             override suspend fun markRead(id: Long, through: Long?) = server { it.markRead(id, through) }
             override suspend fun makeWay(id: Long, turn: Long) = server { it.makeWay(id, turn) }
+            override suspend fun compact(id: Long) = server { it.compact(id) }
             override suspend fun keepGoing(id: Long, turn: Long) = server { it.keepGoing(id, turn) }
             override suspend fun stop(id: Long, turn: Long) = server { it.stopTurn(id, turn) }
             override suspend fun search(query: String) = server { it.search(query) }
@@ -1280,6 +1281,12 @@ class Session(
     )
         private set
 
+    /** Looks up a parcel on the link page. */
+    var parcels: com.alayshoo.nuo.ui.parcels.ParcelLookup = object : ServerParcels() {
+        override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
+    }
+        private set
+
     /** Hands the notes to the widget, in turn with the other writes and only while unlocked as now. */
     private fun publishNotes(list: List<com.alayshoo.nuo.ui.notes.Note>) {
         val shared = sharedNotes ?: return
@@ -1315,6 +1322,7 @@ class Session(
                 scope,
                 ::describe,
             )
+            parcels = DemoParcelLookup
             sync = LedgerSync.Synced
             calendar = CalendarStore(
                 MemoryCalendarBackend { today, now -> com.alayshoo.nuo.ui.calendar.DemoCalendar.calendars(now) to com.alayshoo.nuo.ui.calendar.DemoCalendar.events(today) },

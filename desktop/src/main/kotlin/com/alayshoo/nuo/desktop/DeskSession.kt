@@ -10,6 +10,7 @@ import com.alayshoo.nuo.server.CalendarFiles
 import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.ChatBackend
 import com.alayshoo.nuo.server.Chats
+import com.alayshoo.nuo.server.DemoParcelLookup
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
@@ -24,8 +25,10 @@ import com.alayshoo.nuo.server.SealedFile
 import com.alayshoo.nuo.server.ServerCalendarBackend
 import com.alayshoo.nuo.server.ServerError
 import com.alayshoo.nuo.server.ServerNotesBackend
+import com.alayshoo.nuo.server.ServerParcels
 import com.alayshoo.nuo.server.SignedOut
 import com.alayshoo.nuo.server.describeProblem
+import com.alayshoo.nuo.ui.parcels.ParcelLookup
 import java.io.File
 import java.io.IOException
 import java.security.SecureRandom
@@ -169,6 +172,11 @@ class DeskSession(
         scope,
         onCalendarChanged = { calendar.reload(); notes.reload() },
     )
+
+    /** Looks up a parcel on the link page. */
+    val parcels: ParcelLookup = if (demo != null) DemoParcelLookup else object : ServerParcels() {
+        override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
+    }
 
     init {
         dir.mkdirs()

@@ -36,12 +36,17 @@ to reach the server, so it needs to be on the same tailnet.
 - Chats aren't kept here: they are read from the server each time, and are gone
   from memory when it locks.
 - Windows Hello guards that key, or the Windows sign-in if you choose so.
+- Opening the app unlocks it right away, once Windows Hello has its answer. The
+  Windows sign-in asks nothing.
 - It locks with Windows, when the computer sleeps, after a while without the
   mouse or a key (settings), and with Ctrl+L. A note being written is kept,
   unless it's too long or the disk is full; an event form not saved yet isn't.
 - Removed on the phone, it deletes all this the next time it reaches the server.
 - The window is left out of screenshots and shared screens, unless you turn
   that off.
+
+Notes can track a parcel as on the phone. Lookups go through the server; the
+notification that one moved goes to the phone only.
 
 ## Work on it
 

@@ -45,6 +45,13 @@ data_dir = "/var/lib/nuo"
 # the nuo-holidays timer (docs/05-home-server.md). Without it the built-in ones are used.
 # table = "/var/lib/nuo-holidays/holidays.tsv"
 
+[parcels]
+# Where parcels are. Asked of the tracking service on this machine
+# (Universal Parcel Scraper, docs/05-home-server.md), which asks the carriers'
+# own sites. Without it, tracking a parcel says the service isn't running.
+# enabled = true
+# url = "http://127.0.0.1:8741"
+
 [python]
 # The agent's run_python tool. Needs bubblewrap and the venv from
 # python/requirements.txt (see server/README.md). Off by default.

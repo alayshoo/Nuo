@@ -23,6 +23,7 @@ class ServerChats(private val server: ServerCall) : ChatBackend {
     override suspend fun makeWay(id: Long, turn: Long) = call { it.makeWay(id, turn) }
     override suspend fun keepGoing(id: Long, turn: Long) = call { it.keepGoing(id, turn) }
     override suspend fun stop(id: Long, turn: Long) = call { it.stopTurn(id, turn) }
+    override suspend fun compact(id: Long) = call { it.compact(id) }
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean) =
         call { it.chat(conversationId, message, attachments, dictated) }
     override suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean, onEvent: (TurnEvent) -> Unit) =

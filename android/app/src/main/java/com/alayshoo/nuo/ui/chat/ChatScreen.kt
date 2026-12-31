@@ -240,7 +240,11 @@ fun ChatScreen(
     LaunchedEffect(list) { list.keepEndInView(tail) }
 
     fun send(text: String) {
-        if (chats.send(text)) chats.draft = ""
+        when (ChatCommand.of(text)) {
+            // Files waiting stay for the next message.
+            ChatCommand.Compact -> if (chats.compact()) chats.draft = ""
+            null -> if (chats.send(text)) chats.draft = ""
+        }
     }
 
     // Picked files are read off the main thread; what can't go is said above the typing box.
@@ -456,7 +460,7 @@ fun ChatScreen(
             }
             val queued = chats.queuedHere
             // A line above the box needs the page solid behind it, or the conversation shows through its words.
-            val fade = if (attachProblem != null || queued.isNotEmpty()) Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface), endY = with(density) { 20.dp.toPx() })
+            val fade = if (attachProblem != null || chats.compactProblem != null || queued.isNotEmpty()) Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface), endY = with(density) { 20.dp.toPx() })
             else Brush.verticalGradient(0f to surface.copy(alpha = 0f), 0.45f to surface, 1f to surface)
             Column(
                 Modifier
@@ -472,6 +476,14 @@ fun ChatScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    )
+                }
+                chats.compactProblem?.let { problem ->
+                    Text(
+                        problem,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp).testTag("compact-problem"),
                     )
                 }
                 LaunchedEffect(chats.returned) { chats.returnProblem?.let { attachProblem = it } }
@@ -496,9 +508,11 @@ fun ChatScreen(
                     },
                     onRemove = chats::unqueue,
                 )
+                // Above the box, over whatever is there; not under a recording, which has the field's place.
+                CommandMenu(if (voice.recording) "" else chats.draft, onPick = { chats.draft = it.word })
                 Composer(
                     text = chats.draft,
-                    onText = { chats.draft = it; attachProblem = null },
+                    onText = { chats.draft = it; attachProblem = null; chats.compactProblem = null },
                     onSend = {
                         attachProblem = if (chats.readingFiles > 0) "One moment: the files are still being read." else null
                         send(chats.draft)

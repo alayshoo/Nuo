@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.components.NuoIconButton
+import com.alayshoo.nuo.ui.parcels.LinkedParcel
+import com.alayshoo.nuo.ui.parcels.stickOut
 import java.time.LocalDateTime
 
 /** Which tray is open under the note. */
@@ -103,6 +105,7 @@ internal fun NoteEditor(
     /** Opens the link page for the note as it stands. */
     onLink: (Note) -> Unit,
     onUnlink: (CalEvent) -> Unit,
+    onStopTracking: () -> Unit = {},
     onClose: (Note) -> Unit,
     onDelete: (Note) -> Unit,
     /** The note as it stands on the page, at every change, so leaving some other way keeps it too. */
@@ -131,6 +134,16 @@ internal fun NoteEditor(
     }
     fun undo() { past.removeLastOrNull()?.let { future.add(n); n = it; typing = null } }
     fun redo() { future.removeLastOrNull()?.let { past.add(n); n = it; typing = null } }
+    // Pinned or not by its parcel meanwhile (see NotesTab): the page follows, and undoing doesn't undo it.
+    androidx.compose.runtime.LaunchedEffect(note.pinned) {
+        // The page's own change, now saved, isn't one to follow.
+        if (n.pinned == note.pinned) return@LaunchedEffect
+        // First what else changed with it, while the page still is as it was kept.
+        newer(n)?.let { edit(it) }
+        n = n.copy(pinned = note.pinned)
+        past.replaceAll { it.copy(pinned = note.pinned) }
+        future.replaceAll { it.copy(pinned = note.pinned) }
+    }
     // Turning a list with ticked lines into a note asks first what becomes of them.
     var askTicked by remember(note.id) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { onChange(n) }
@@ -222,12 +235,14 @@ internal fun NoteEditor(
 
                 // Links are made and unmade on the link page, so they're read from the note as saved.
                 val linked = linkedTo(note, events, now)
-                if (linked.isNotEmpty()) {
+                if (linked.isNotEmpty() || note.parcel != null) {
                     Text(
                         "Linked", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(top = 28.dp, bottom = 8.dp),
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Out a little to each side, so their round corners sit well under the word above.
+                    Column(Modifier.stickOut(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        note.parcel?.let { LinkedParcel(it, now, java.time.ZoneId.systemDefault(), onStop = if (inBin) null else onStopTracking) }
                         linked.forEach { e ->
                             LinkedEvent(e, now, onOpen = { onOpenEvent(e) }, onUnlink = if (inBin) null else ({ onUnlink(e) }))
                         }

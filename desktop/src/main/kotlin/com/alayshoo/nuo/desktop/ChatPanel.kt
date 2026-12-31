@@ -77,7 +77,9 @@ import com.alayshoo.nuo.server.ConversationSummary
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.Proposal
 import com.alayshoo.nuo.ui.chat.AnswerDetailsButton
+import com.alayshoo.nuo.ui.chat.ChatCommand
 import com.alayshoo.nuo.ui.chat.Choices
+import com.alayshoo.nuo.ui.chat.CommandMenu
 import com.alayshoo.nuo.ui.chat.Markdown
 import com.alayshoo.nuo.ui.chat.ProposalCard
 import com.alayshoo.nuo.ui.chat.ProposalChip
@@ -90,10 +92,10 @@ import com.alayshoo.nuo.ui.chat.turns
 import com.alayshoo.nuo.ui.chat.withLive
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
+import com.alayshoo.nuo.ui.components.rememberCopy
 import com.alayshoo.nuo.ui.nuo.NuoBall
 import com.alayshoo.nuo.ui.nuo.NuoMood
 import com.alayshoo.nuo.ui.theme.Poppins
-import java.awt.datatransfer.StringSelection
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
@@ -368,12 +370,12 @@ private fun Answer(turn: Turn.Nuo, latest: Boolean, chats: Chats, onReview: (Pro
 
 @Composable
 private fun CopyButton(text: String) {
+    val copy = rememberCopy()
     var copied by remember { mutableStateOf(false) }
     if (copied) LaunchedEffect(Unit) { delay(1_500); copied = false }
     NuoIconButton(
         if (copied) R.drawable.ic_check else R.drawable.ic_copy, if (copied) "Copied" else "Copy the answer",
-        // Something else may be holding the clipboard: then it's pressed again.
-        { copied = runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess },
+        { copy(text); copied = true },
         Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant, iconSize = 16.dp,
     )
 }
@@ -410,7 +412,13 @@ private fun Composer(chats: Chats, asked: Int) {
     // Put there by something else: a message taken back to be edited.
     if (text.text != chats.draft) text = TextFieldValue(chats.draft, TextRange(chats.draft.length))
     LaunchedEffect(asked, chats.returned, chats.openId) { focus.requestFocus() }
-    fun send() { if (chats.send(text.text)) { chats.draft = ""; text = TextFieldValue("") } }
+    fun send() {
+        val went = when (ChatCommand.of(text.text)) {
+            ChatCommand.Compact -> chats.compact()
+            null -> chats.send(text.text)
+        }
+        if (went) { chats.draft = ""; text = TextFieldValue("") }
+    }
 
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
         chats.failedElsewhere?.let {
@@ -419,6 +427,7 @@ private fun Composer(chats: Chats, asked: Int) {
                 modifier = Modifier.clickable(role = Role.Button, onClick = chats::openFailed).padding(horizontal = 6.dp, vertical = 8.dp),
             )
         }
+        chats.compactProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) }
         val queued = chats.queuedHere
         if (queued.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag("queued"), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -434,9 +443,10 @@ private fun Composer(chats: Chats, asked: Int) {
                 }
             }
         }
+        CommandMenu(text.text, onPick = { chats.draft = it.word; focus.requestFocus() })
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainer).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
             BasicTextField(
-                text, { text = it; chats.draft = it.text },
+                text, { if (it.text != text.text) chats.compactProblem = null; text = it; chats.draft = it.text },
                 Modifier.weight(1f).heightIn(max = 160.dp).padding(vertical = 12.dp).focusRequester(focus)
                     .onPreviewKeyEvent { e ->
                         // Not while a word is still being put together, as in Japanese: Enter is that word's.

@@ -172,6 +172,15 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
         }
         Err(e) => tracing::warn!(error = %e, "calendar links off: client could not start"),
     }
+    if config.parcels.enabled {
+        match nuo_server::parcels::Tracker::new(&config.parcels.url) {
+            Ok(parcels) => {
+                tokio::spawn(parcels.clone().run(vaults.clone()));
+                state = state.with_parcels(parcels);
+            }
+            Err(e) => tracing::warn!(error = %e, "parcel tracking off: client could not start"),
+        }
+    }
     tokio::spawn(api::run_background(state.clone()));
     tokio::spawn(api::run_reminders(state.clone()));
     let app = api::router(state);

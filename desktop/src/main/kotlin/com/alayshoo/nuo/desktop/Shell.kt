@@ -223,7 +223,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
         }
         Card(linking, { linking = null; calendars.near(if (place == Place.Calendar) day else today) }) { from, close ->
             LinkPageFor(
-                from = from, notes = notes, onNotes = { links.saveChanged(notes, it) }, newNoteId = store::newId,
+                from = from, notes = notes, onNotes = { links.saveChanged(notes, it) }, newNoteId = store::newId, parcels = session.parcels,
                 events = events, calendars = calendars.calendars, today = today, now = now, home = clock.zone,
                 onSaveEvent = { calendars.save(it) },
                 onOpenNote = { linking = null; noteToOpen = NoteAsk.Open(it); place = Place.Notes },

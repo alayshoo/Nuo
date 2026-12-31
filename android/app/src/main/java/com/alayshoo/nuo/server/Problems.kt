@@ -11,6 +11,7 @@ internal fun describeProblem(e: Throwable): String = when (e) {
         "calendar_read_only" -> "That calendar comes from a link, so it can't be changed here."
         "calendar_not_found" -> "That isn't on the server any more."
         "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
+        "invalid_parcel", "parcels_away" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server couldn't look that up."
         "note_not_found" -> "That note isn't on the server any more."
         "locked" -> "The server is locked."
         // No error code: the server has no such route, so it's older than the app.

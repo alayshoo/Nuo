@@ -1874,6 +1874,7 @@ async fn a_computer_reaches_nothing_else() {
     let mut refused = 0;
     for path in source.split('"').filter(|s| s.starts_with("/v1/")) {
         let shared = path.starts_with("/v1/notes")
+            || path.starts_with("/v1/parcels/")
             || (path.starts_with("/v1/calendar/") && !path.starts_with("/v1/calendar/records/"))
             || path == "/v1/chat"
             || path == "/v1/chat/stream"
@@ -1886,7 +1887,8 @@ async fn a_computer_reaches_nothing_else() {
         let missing = match path {
             "/v1/conversations/{id}"
             | "/v1/conversations/{id}/make_way"
-            | "/v1/conversations/{id}/stop" => Some("conversation_not_found"),
+            | "/v1/conversations/{id}/stop"
+            | "/v1/conversations/{id}/compact" => Some("conversation_not_found"),
             "/v1/proposals/{id}" | "/v1/proposals/{id}/approve" | "/v1/proposals/{id}/reject" => {
                 Some("proposal_not_found")
             }
@@ -2092,6 +2094,7 @@ async fn a_computers_chats_are_all_it_sees() {
             ("PATCH", format!("/v1/conversations/{id}")),
             ("DELETE", format!("/v1/conversations/{id}")),
             ("POST", format!("/v1/conversations/{id}/stop?turn=1")),
+            ("POST", format!("/v1/conversations/{id}/compact")),
             ("POST", format!("/v1/conversations/{id}/make_way?turn=1")),
             ("POST", "/v1/chat".into()),
             ("POST", "/v1/chat/stream".into()),
@@ -3737,6 +3740,96 @@ async fn a_streamed_message_says_it_waits_for_the_compaction() {
     let seen = model.seen.lock().unwrap();
     let sent = seen.last().unwrap().messages[1].content.clone().unwrap();
     assert!(sent.contains("- A Lisbon trip."), "{sent}");
+}
+
+/// `/compact` summarizes a conversation of any length, all but its last
+/// turn, even with compaction by itself turned off; again, with nothing new
+/// but that turn, there is nothing to do.
+#[tokio::test]
+async fn a_conversation_is_compacted_when_the_user_asks() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Trains or flights?"),
+            answer("Flights it is."),
+            json!({"model": "test/model", "choices": [{"message": {"role": "assistant",
+                "content": "## What the user wants\n- A Lisbon trip."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 20, "cost": 0.0004}}),
+            answer("Near the river."),
+        ]),
+        title: Some(answer("\"Lisbon trip.\"")),
+        // Long enough to ask again while the summary is written.
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 0,
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    let (status, _) = h.authed("POST", "/v1/conversations/1/compact", None).await;
+    assert_ne!(status, StatusCode::OK, "locked");
+    h.unlock().await;
+    let (status, e) = h
+        .authed("POST", "/v1/conversations/999/compact", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(e["error"], "conversation_not_found");
+
+    let (_, first) = h
+        .authed("POST", "/v1/chat", Some(say("Let's plan the Lisbon trip")))
+        .await;
+    let id = first["conversation_id"].clone();
+    let compact = format!("/v1/conversations/{id}/compact");
+    // Only one turn: nothing to fold in, and the conversation is free again.
+    let (status, r) = h.authed("POST", &compact, None).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["compacting"], false);
+
+    // Not while Nuo is answering there.
+    let body = json!({"conversation_id": id, "message": "Flights"});
+    let (turn, refused) = tokio::join!(h.authed("POST", "/v1/chat", Some(body)), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        h.authed("POST", &compact, None).await
+    });
+    assert_eq!(turn.1["compacting"], false, "{}", turn.1);
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.1["error"], "conversation_busy");
+
+    for _ in 0..2 {
+        // The second time it is already under way.
+        let (status, r) = h.authed("POST", &compact, None).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert_eq!(r["compacting"], true);
+    }
+    let path = format!("/v1/conversations/{id}");
+    let (_, during) = h.authed("GET", &path, None).await;
+    assert_eq!(during["compacting"], true);
+
+    // A message waits for it, and the model gets the summary.
+    let body = json!({"conversation_id": id, "message": "Which hotel?"});
+    let (status, turn) = h.authed("POST", "/v1/chat", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    {
+        let seen = model.seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        let sent = seen[3].messages[1].content.clone().unwrap();
+        assert!(sent.contains("- A Lisbon trip."), "{sent}");
+        assert!(sent.ends_with("Flights"), "the last turn is kept: {sent}");
+    }
+    let (_, after) = h.authed("GET", &path, None).await;
+    assert_eq!(after["compacting"], false);
+    assert_eq!(after["messages"].as_array().unwrap().len(), 6);
+    let compactions = after["compactions"].as_array().unwrap();
+    assert_eq!(compactions.len(), 1, "{after}");
+    assert_eq!(
+        compactions[0]["through_message_id"],
+        after["messages"][1]["id"]
+    );
 }
 
 /// A first turn past the threshold has nothing earlier to fold in: no
@@ -5908,4 +6001,296 @@ async fn corrections_to_one_event_leave_one_proposal_or_none() {
     );
     let told = body["messages"].to_string();
     assert!(told.contains("proposal 4 still stands"), "{told}");
+}
+
+/// A stand-in for the tracking service: one CTT parcel, at the stage given.
+async fn fake_tracker() -> (String, Arc<std::sync::Mutex<&'static str>>) {
+    use axum::{Json, routing};
+    let stage = Arc::new(std::sync::Mutex::new("in_transit"));
+    let now_at = stage.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/carriers",
+            routing::get(|| async {
+                Json(json!({"ups": {"displayName": "UPS", "tracking": {}}, "ctt": {"displayName": "CTT Portugal", "tracking": {}},
+                            "gls": {"displayName": "GLS", "tracking": {"refresh": {"minMinutes": 60}}}}))
+            }),
+        )
+        .route(
+            "/v1/detect",
+            routing::post(|Json(b): Json<Value>| async move {
+                let t = b["text"].as_str().unwrap();
+                if t.contains("BUSY") {
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "Rate limit exceeded"})));
+                }
+                (StatusCode::OK, Json(if t.contains("RR123456785PT") {
+                    json!({"trackingNumber": "RR123456785PT", "carrier": "ctt", "confidence": "high", "candidates": ["ctt"]})
+                } else if t.contains("gls.example/5550004") {
+                    json!({"trackingNumber": "5550004", "carrier": "gls", "confidence": "high", "candidates": ["gls"]})
+                } else if t.contains("5550001") {
+                    json!({"trackingNumber": "5550001", "carrier": "unknown", "confidence": "low", "candidates": ["gls", "ctt"]})
+                } else {
+                    json!({"trackingNumber": "", "carrier": "unknown", "confidence": "none", "candidates": []})
+                }))
+            }),
+        )
+        .route(
+            "/v1/recognize",
+            routing::post(|| async { Json(json!({"choices": [], "carrier": "gls"})) }),
+        )
+        .route(
+            "/v1/track",
+            routing::post(move |Json(b): Json<Value>| {
+                let stage = *now_at.lock().unwrap();
+                async move {
+                    let refused = |more: Value| (StatusCode::BAD_REQUEST, Json(more));
+                    // As the service does, it won't say what it was.
+                    if !b["trackingUrl"].is_null() || b["postcode"].as_str().is_some_and(|p| p.len() < 5) {
+                        return refused(json!({"error": "Invalid tracking input"}));
+                    }
+                    if b["number"] == "5550002" {
+                        return refused(json!({"error": "x", "field": "trackingUrl", "hint": {"kind": "input_required", "field": "trackingUrl"}}));
+                    }
+                    if b["number"] == "5550003" {
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "Rate limit exceeded"})));
+                    }
+                    if b["carrier"] == "gls" && b["postcode"].is_null() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": "Additional carrier input required", "field": "postcode"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"carrier": b["carrier"], "result": {
+                            "current_stage": stage, "expected_delivery": "2099-01-04", "receiver_name": "Someone",
+                            "events": [{"instant": "2026-12-28T11:30:00Z", "description": "Accepted", "location": "Madrid"}]}})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), stage)
+}
+
+#[tokio::test]
+async fn a_carrier_that_refuses_what_it_was_given_is_asked_with_less() {
+    use nuo_server::parcels::{Answer, ParcelInput, State, TrackError, Tracker};
+    let (url, _) = fake_tracker().await;
+    let t = Tracker::new(&url).unwrap();
+    let look = async |body: Value| {
+        let p: ParcelInput = serde_json::from_value(body).unwrap();
+        t.look(&p, &State::default(), 1_000).await
+    };
+    let nothing = |a: Answer| match a {
+        Answer::Nothing {
+            why,
+            needs,
+            lasting,
+            ..
+        } => (why, needs, lasting),
+        a => panic!("{a:?}"),
+    };
+    // It finds the parcel by its number, and takes no link.
+    let a = look(json!({"number": "1Z999AA10123456784", "carrier": "ups", "url": "https://www.ups.com/track?tracknum=1Z999AA10123456784"})).await;
+    assert!(matches!(a, Answer::Said { .. }), "{a:?}");
+    // Its number says nothing, but its link does whose it is.
+    let a = look(json!({"number": "5550004", "url": "https://gls.example/5550004", "details": {"postcode": "1000-001"}})).await;
+    assert!(
+        matches!(&a, Answer::Said { carrier: Some(c), .. } if c == "gls"),
+        "{a:?}"
+    );
+    let (why, _, lasting) = nothing(look(json!({"number": "5550004"})).await);
+    assert!(why.starts_with("No carrier knows") && lasting, "{why}");
+    // A mistyped postcode is still asked for.
+    let a = look(json!({"number": "5550001", "carrier": "gls", "details": {"postcode": "100"}}));
+    assert_eq!(
+        nothing(a.await),
+        (
+            "GLS didn't take that postcode.".into(),
+            Some("postcode".into()),
+            true
+        )
+    );
+    let (why, needs, lasting) = nothing(look(json!({"number": "5550002", "carrier": "ups"})).await);
+    assert!(
+        why.contains("tracking link") && needs.is_none() && lasting,
+        "{why}"
+    );
+    // Its limit reached says nothing of the parcel.
+    let busy = look(json!({"number": "5550003", "carrier": "ups"})).await;
+    assert_eq!(busy, Answer::Busy);
+    assert_eq!(look(json!({"number": "BUSY123"})).await, Answer::Busy);
+    assert!(matches!(t.find("BUSY123").await, Err(TrackError::Busy)));
+}
+
+#[tokio::test]
+async fn a_parcel_is_found_linked_followed_and_let_go() {
+    let (url, stage) = fake_tracker().await;
+    let tracker = nuo_server::parcels::Tracker::new(&url).unwrap();
+    let mut h = harness(true);
+    h.state = h.state.with_parcels(tracker.clone());
+    h.app = router(h.state.clone());
+    let find = |t: &'static str| Some(json!({ "text": t }));
+    let (status, _) = h
+        .authed("POST", "/v1/parcels/find", find("RR123456785PT"))
+        .await;
+    assert_eq!(status, StatusCode::LOCKED);
+    h.unlock().await;
+
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/find",
+            find("On its way: RR123456785PT"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["number"], "RR123456785PT");
+    assert_eq!(b["carrier"], json!({"id": "ctt", "name": "CTT Portugal"}));
+    // A paired computer looks them up too.
+    let (pc, _) = add_computer(&h, "Laptop").await;
+    let (status, b) = h
+        .call("POST", "/v1/parcels/find", Some(&pc), find("RR123456785PT"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let (_, b) = h.authed("POST", "/v1/parcels/find", find("5550001")).await;
+    assert_eq!(
+        (&b["carrier"], &b["candidates"][0]["name"]),
+        (&Value::Null, &json!("GLS"))
+    );
+    let (status, b) = h.authed("POST", "/v1/parcels/find", find("hello")).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_parcel"))
+    );
+
+    // Looked at before it's linked; the carrier that asks for a postcode gets it.
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "RR123456785PT", "carrier": "ctt"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &b["stage"]),
+        (StatusCode::OK, &json!("in_transit")),
+        "{b}"
+    );
+    let (_, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "5550001"})),
+        )
+        .await;
+    assert_eq!(
+        (&b["needs"], &b["carrier"]),
+        (&json!("postcode"), &json!("gls"))
+    );
+    assert_eq!(
+        b["problem"],
+        "GLS needs the delivery postcode to say where it is."
+    );
+    let (_, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/look",
+            Some(json!({"number": "5550001", "details": {"postcode": "1000-001"}})),
+        )
+        .await;
+    assert_eq!(
+        (&b["needs"], &b["stage"]),
+        (&Value::Null, &json!("in_transit"))
+    );
+
+    // Linked, the note is pinned; asked about, it says where the parcel is.
+    let (status, n) = h
+        .authed(
+            "POST",
+            "/v1/notes?key=shoes-note-1",
+            Some(json!({"title": "Shoes", "parcel": {"number": "RR123456785PT"}})),
+        )
+        .await;
+    assert_eq!(
+        (status, &n["pinned"]),
+        (StatusCode::OK, &json!(true)),
+        "{n}"
+    );
+    let now = chrono::Utc::now().timestamp_millis();
+    assert_eq!(tracker.round(&h.vaults, now).await, 1);
+    assert_eq!(tracker.round(&h.vaults, now).await, 0, "not due yet");
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let is = &all["notes"][0];
+    assert_eq!(is["parcel"]["carrier_name"], "CTT Portugal");
+    assert_eq!(is["parcel"]["expected"], "2099-01-04");
+    assert_eq!(is["parcel"]["events"][0]["place"], "Madrid");
+    assert_eq!(
+        is["updated_at"], n["updated_at"],
+        "the note itself didn't change"
+    );
+    assert!(!all.to_string().contains("Someone"));
+
+    *stage.lock().unwrap() = "delivered";
+    let hour = 3_600_000;
+    assert_eq!(tracker.round(&h.vaults, now + 7 * hour).await, 1);
+    tracker.round(&h.vaults, now + 32 * hour).await;
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let is = &all["notes"][0];
+    assert_eq!(
+        (&is["pinned"], &is["parcel"]["stage"]),
+        (&json!(false), &json!("delivered"))
+    );
+
+    let (_, gone) = h
+        .authed(
+            "PATCH",
+            &format!("/v1/notes/{}", n["id"]),
+            Some(json!({"parcel": null})),
+        )
+        .await;
+    assert!(gone["parcel"].is_null());
+}
+
+#[tokio::test]
+async fn without_the_tracking_service_a_parcel_waits() {
+    // Nothing listens there.
+    let tracker = nuo_server::parcels::Tracker::new("http://127.0.0.1:1").unwrap();
+    let mut h = harness(true);
+    h.state = h.state.with_parcels(tracker.clone());
+    h.app = router(h.state.clone());
+    h.unlock().await;
+    let (status, b) = h
+        .authed(
+            "POST",
+            "/v1/parcels/find",
+            Some(json!({"text": "RR123456785PT"})),
+        )
+        .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("parcels_away"))
+    );
+    h.authed(
+        "POST",
+        "/v1/notes",
+        Some(json!({"title": "Shoes", "parcel": {"number": "RR123456785PT"}})),
+    )
+    .await;
+    let now = chrono::Utc::now().timestamp_millis();
+    tracker.round(&h.vaults, now).await;
+    let (_, all) = h.authed("GET", "/v1/notes", None).await;
+    let p = &all["notes"][0]["parcel"];
+    assert!(
+        p["problem"].as_str().unwrap().contains("isn't running"),
+        "{p}"
+    );
+    assert_eq!(
+        tracker.round(&h.vaults, now + 6 * 60_000).await,
+        1,
+        "asked again soon"
+    );
 }
