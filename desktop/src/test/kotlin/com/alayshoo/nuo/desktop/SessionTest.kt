@@ -2,6 +2,9 @@ package com.alayshoo.nuo.desktop
 
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.LedgerSync
+import com.alayshoo.nuo.server.LongNote
+import com.alayshoo.nuo.server.NoteFile
+import com.alayshoo.nuo.server.sha256
 import com.alayshoo.nuo.ui.notes.Note
 import java.io.File
 import java.nio.file.Files
@@ -53,15 +56,16 @@ class SessionTest {
         assumeTrue("NUO_E2E_URL not set", url != null)
         val phone = Phone(url!!).apply { token = setUp(); unlock() }
         val dir = Files.createTempDirectory("nuo").toFile()
+        val folder = File(Files.createTempDirectory("shared").toFile(), "Nuo notes")
         // One thread, like the one the interface runs on.
         val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + one)
         suspend fun until(what: () -> String, done: () -> Boolean) =
             runCatching { withTimeout(20_000) { while (!withContext(one) { done() }) delay(20) } }.getOrElse { throw AssertionError("Never: ${what()}", it) }
         suspend fun <T> ui(act: () -> T): T = withContext(one) { act() }
-        suspend fun open(s: DeskSession) = ui { s.calendar.open(LocalDate.now(), System.currentTimeMillis()); s.notes.open() }
+        suspend fun open(s: DeskSession) = ui { s.calendar.open(LocalDate.now(), System.currentTimeMillis()); s.notes.open(); s.longNotes.open(); s.shared.start(200) }
 
-        val s = DeskSession(dir, scope, listOf(NoGuard))
+        val s = DeskSession(dir, scope, listOf(NoGuard), sharedRoot = folder)
         ui { s.pair(url, "AAAA-AAAA", "Laptop") }
         until({ "a wrong code said" }) { s.error != null && !s.busy }
         assertEquals("That code isn't right, or it has run out. Ask your phone for a new one.", s.error)
@@ -71,6 +75,23 @@ class SessionTest {
         open(s)
         until({ "synced: ${s.notes.sync} ${s.notes.syncProblem} ${s.calendar.sync} ${s.calendar.syncProblem} ${s.phase}" }) { s.notes.sync == LedgerSync.Synced && s.calendar.sync == LedgerSync.Synced }
 
+        // A long note with a picture, there and back through the server, and as a file here.
+        val picture = ByteArray(3_000_000).also(SecureRandom()::nextBytes)
+        val hash = withContext(one) { s.longNotes.addFile(picture)!! }
+        val long = LongNote(LongNote.newKey(), "Desk secret plan", "Work", "Desk secret ![](attachments/a.png)", listOf(NoteFile("attachments/a.png", hash)))
+        ui { s.longNotes.save(long, null); s.longNotes.reload() }
+        until({ "long note sent: ${s.longNotes.syncProblem} ${s.longNotes.unsaved}" }) { s.longNotes.waiting == 0 && s.longNotes.sync == LedgerSync.Synced }
+        assertArrayEquals(picture, phone.noteFile(hash))
+        val there = phone.longNotes(null, 0).getValue("documents").jsonArray.single().jsonObject
+        phone.changeLongNote(there.getValue("id").jsonPrimitive.content.toLong(), buildJsonObject { put("body", "Desk secret, changed ![](attachments/a.png)"); put("was", sha256(long.body.toByteArray())) })
+        ui { s.longNotes.reload() }
+        until({ "changed there" }) { s.longNotes.notes.single().body.startsWith("Desk secret, changed") }
+        withContext(one) { s.shared.share(long.key) }
+        val file = File(folder, "Work/Desk secret plan.md")
+        assertTrue("${s.shared.problem}", file.readText().startsWith("Desk secret, changed"))
+        file.writeText("Written in another app ![](attachments/a.png)")
+        until({ "the file's change: ${s.shared.problem}" }) { s.longNotes.notes.single().body.startsWith("Written in another app") }
+
         // Locked in the same breath as it was written: it's still kept.
         val id = ui { s.notes.newId().also { s.notes.save(Note(it, "Desk secret", "Kept", edited = LocalDateTime.now())); s.lock() } }
         assertTrue(id < 0)
@@ -79,12 +100,14 @@ class SessionTest {
         dir.walk().filter(File::isFile).forEach { assertFalse(it.name, "Desk secret" in it.readBytes().decodeToString()) }
 
         // The app started again, from what's on the disk.
-        val again = DeskSession(dir, scope, listOf(NoGuard))
+        val again = DeskSession(dir, scope, listOf(NoGuard), sharedRoot = folder)
         assertEquals(DeskPhase.Locked, again.phase)
         ui { again.unlock() }
         until({ "unlocked: ${again.error}" }) { again.phase == DeskPhase.Ready }
         open(again)
         until({ "the note back" }) { again.notes.notes.any { it.title == "Desk secret" } }
+        until({ "the long note back, still shared" }) { again.longNotes.notes.singleOrNull()?.body?.startsWith("Written in another app") == true && again.shared.paths.size == 1 }
+        assertArrayEquals(picture, File(folder, "Work/attachments/a.png").readBytes())
         until({ "sent" }) { again.notes.waiting == 0 && again.notes.sync == LedgerSync.Synced }
         assertTrue("Desk secret" in phone.notes().toString())
 
@@ -92,6 +115,7 @@ class SessionTest {
         phone.removeAll()
         ui { again.notes.reload() }
         until({ "signed out" }) { again.phase is DeskPhase.Pair && !dir.walk().any { it.name.endsWith(".sealed") || it.name == "computer.json" } }
+        assertFalse("the shared files go too", folder.exists())
         assertNotNull((again.phase as DeskPhase.Pair).note)
     }
 

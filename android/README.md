@@ -102,6 +102,10 @@ Three ways: the menu, a tap on the month in the title (`ViewMenu`), and holding 
 
 Times of day are written without a leading zero everywhere, 7:30 rather than 07:30, notifications and Nuo's own words included: use `hm()`.
 
+## Long notes
+
+Written in the Windows app and read here: the Notes tab's menu has them by folder, with search. The phone keeps them all, sealed, so they read without the server; a picture is fetched the first time it's shown. The sync (`server/LongNotes.kt`) and the reader (`ui/longnotes`) are the same code on both.
+
 ## The calendar offline
 
 The phone keeps the calendar itself, from five years back to five ahead (`OfflineCalendar`), and works from that copy: it shows events, works out repeats and takes changes with or without the server. Changes to events, tasks and calendars are saved on the phone first, then sent in order when the server can be reached: at once, on a new network, when the app comes back, or by itself every so often while it's open and unlocked. A change sends only the fields it touched, so one made on the server meanwhile stays unless it's to the same field, where the last to arrive wins. A change the server won't have, such as one to an event deleted there, is named on the screen and dropped.

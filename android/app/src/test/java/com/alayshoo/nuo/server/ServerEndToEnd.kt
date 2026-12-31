@@ -268,7 +268,8 @@ class ServerEndToEnd {
         val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + one)
         val store = MemoryCredentialStore()
-        val session = Session(store, JvmArgon2, scope)
+        val kept = java.nio.file.Files.createTempDirectory("long").toFile()
+        val session = Session(store, JvmArgon2, scope, longNotesDir = kept)
         suspend fun settle() {
             kotlinx.coroutines.delay(50)
             kotlinx.coroutines.withTimeout(60_000) { while (session.busy) kotlinx.coroutines.delay(20) }
@@ -292,7 +293,27 @@ class ServerEndToEnd {
         assertTrue(session.finance.toString().take(200), session.finance is FinanceState.Loaded)
         assertTrue(store.hasCredentials)
 
+        // A long note written on the computer is there to read, and kept only sealed.
+        val picture = ByteArray(200_000) { (it * 7).toByte() }
+        val api = ServerApi(url, store.read().token)
+        api.putNoteFile(sha256(picture), picture)
+        api.createLongNote(LongNote(LongNote.newKey(), "Phone reads this", "Work", "Written at the desk ![](a.png)", listOf(NoteFile("a.png", sha256(picture)))).let { n ->
+            kotlinx.serialization.json.buildJsonObject {
+                put("name", kotlinx.serialization.json.JsonPrimitive(n.name)); put("folder", kotlinx.serialization.json.JsonPrimitive(n.folder)); put("body", kotlinx.serialization.json.JsonPrimitive(n.body))
+                put("files", kotlinx.serialization.json.JsonArray(n.files.map { f -> kotlinx.serialization.json.buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(f.name)); put("hash", kotlinx.serialization.json.JsonPrimitive(f.hash)) } }))
+            }
+        }, LongNote.newKey())
+        suspend fun reads() = kotlinx.coroutines.withContext(one) {
+            session.longNotes.open()
+            kotlinx.coroutines.withTimeout(20_000) { while (session.longNotes.notes.none { it.name == "Phone reads this" }) kotlinx.coroutines.delay(20) }
+            assertTrue(picture.contentEquals(session.longNotes.file(sha256(picture))))
+        }
+        reads()
+        assertTrue(kept.walk().any { it.isFile })
+        kept.walk().filter { it.isFile }.forEach { assertTrue(it.name, "Written at the desk" !in it.readBytes().decodeToString()) }
+
         session.lockServer()
+        assertTrue(session.longNotes.notes.isEmpty())
         assertEquals(Phase.Locked, session.phase)
         assertEquals(FinanceState.Loading, session.finance)
         settle()
@@ -305,6 +326,8 @@ class ServerEndToEnd {
         assertEquals(session.error, Phase.Ready, session.phase)
         ledger()
         assertTrue(session.finance.toString().take(200), session.finance is FinanceState.Loaded)
+
+        reads()
 
         // Another phone pairs: this one is signed out at its next call.
         kotlinx.coroutines.delay(1_500)

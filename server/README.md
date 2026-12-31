@@ -39,7 +39,7 @@ The first build compiles SQLCipher and OpenSSL from source (needs a C compiler, 
 
 ## API (v1, so far)
 
-All calls except those marked "no token" need `Authorization: Bearer <device token>`. The phone's token reaches everything; a computer's reaches `/v1/notes` and `/v1/calendar` (but not `/v1/calendar/records`), and gets `phone_only` 403 elsewhere. Errors are `{"error": "<code>"}`.
+All calls except those marked "no token" need `Authorization: Bearer <device token>`. The phone's token reaches everything; a computer's reaches `/v1/notes`, `/v1/documents` and `/v1/calendar` (but not `/v1/calendar/records`), and gets `phone_only` 403 elsewhere. Errors are `{"error": "<code>"}`.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
@@ -147,6 +147,12 @@ All calls except those marked "no token" need `Authorization: Bearer <device tok
 | POST | `/v1/notes` | any of `title`, `body`, `items`, `tint`, `pinned`, `shelf`, `events`, `parcel`; `?key=` as for a calendar | the note; `invalid_note` 422 |
 | PATCH | `/v1/notes/{id}` | any of the same, and `was` (optional): the `title`, `body` or `items` it changes as they were on the device | the note. If its words are no longer `was`, lists are merged line by line, and a title or text it replaces is kept in a note beside it, "(other version)"; `note_not_found` 404 |
 | DELETE | `/v1/notes/{id}` | | 204, gone for good |
+| GET | `/v1/documents` | `?since=<rev>&epoch=<epoch>` (optional) | the long notes changed since a device last asked, or all of them if it knows another vault: `epoch`, `rev`, `documents` (Markdown `body`, `name`, `folder`, `files`, whether it's in the bin) and the ids of those `gone`; `fresh` when it all comes again, `more` when there is more to ask for |
+| POST | `/v1/documents` | `name`, `folder`, `body`, `files`, `trashed`; `?key=` as for a calendar | the long note; `invalid_document` 422 |
+| PATCH | `/v1/documents/{id}` | any of the same, and `was` (optional): the SHA-256 of the text it was changed from | the long note. If its text is no longer `was`, what it said is kept in a long note beside it; `document_not_found` 404 |
+| DELETE | `/v1/documents/{id}` | | 204, gone for good |
+| PUT | `/v1/documents/files/{hash}` | the bytes, up to 20 MB, sent before the long note that shows them | 204, kept under their SHA-256 |
+| GET | `/v1/documents/files/{hash}` | | the bytes; `file_not_found` 404 |
 
 The CLI has two commands: `serve`, and `import-strata` (below). Everything else is the app's. Passphrases are always asked for, never taken as arguments.
 
@@ -187,6 +193,8 @@ Events keep their times as written: a local time in their own time zone (from th
 Reminders are pushed to the phone when they fall due, through Firebase like Nuo's notifications (once a `firebase_service_account` is set), in the app's Calendar channel; done tasks and hidden calendars stay quiet. See `docs/04-agent-and-routines.md`.
 
 The model reads calendars with `calendar_query` and changes them with `propose_calendar_changes` (the `calendar` skill). A turn that changes a single event needs no approval: the change is applied as the turn is stored, so the reply carries its proposal already `applied`, with `auto: true` (`failed` if the event changed meanwhile, or `pending`, waiting for the user as before, if it couldn't be tried). When a turn changes more than one event, in one call or several, all of them wait for approval. A series deleted with its moved occurrences counts as more than one, and the `view` lists each. A second change to the same event in a turn replaces the first. Its proposals are like finance ones, with `domain: "calendar"` and a `view` whose `changes` read each event with its calendar's name, `start`, `end`, `colour` (null: the calendar's), `repeat` and `reminders` in words; approving applies them to the calendar vault and keeps a record to undo them. Changing a repeating event changes every occurrence but those moved on their own; deleting it deletes those too.
+
+**Long notes** (`src/documents.rs`, a vault of their own): Markdown documents in folders, with the files they show, written in the Windows app and read on the phone. Each change takes the next revision, so a device asks only for what's new. Those in the bin go after 30 days, and a file no long note shows any more goes a day later. The model finds and reads them with `long_notes_query` (the `notes` skill), and can't change them.
 
 **Parcels** (`src/parcels.rs`): a note's `parcel` is sent when it's created or changed (`{"number": "...", "carrier": "ctt"}`; `null` stops tracking), and comes back with where it is. The note is pinned while the parcel is on its way and put back as it was afterwards. Lookups go through Universal Parcel Scraper on the same machine (`[parcels]`, [doc 05](../docs/05-home-server.md)), which is not part of Nuo. To try the code against it: `cargo test --lib real_service -- --ignored --nocapture`, with `NUO_PARCEL=<number>` for a real parcel.
 

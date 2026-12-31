@@ -178,7 +178,7 @@ fun NotesTab(
             verticalItemSpacing = 10.dp,
             modifier = Modifier.fillMaxSize().testTag("notes-wall"),
         ) {
-            item(key = "search", span = full) { SearchPill(query, { query = it }) }
+            item(key = "search", span = full) { SearchPill(query) { query = it } }
             if (view == NotesView.Trash && shown.isNotEmpty()) {
                 item(key = "bin", span = full) { BinLine(onEmptyBin) }
             }
@@ -382,7 +382,7 @@ private const val UndoMs = 6_000L
 
 /** Search across titles, text and list lines. */
 @Composable
-internal fun SearchPill(query: String, onQuery: (String) -> Unit) {
+internal fun SearchPill(query: String, hint: String = "Search your notes", onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -396,7 +396,7 @@ internal fun SearchPill(query: String, onQuery: (String) -> Unit) {
         Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Search your notes", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,

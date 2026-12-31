@@ -15,14 +15,15 @@ val phoneCode = "com/alayshoo/nuo"
  * are answered by the stand-ins in src/main/kotlin/shims.
  */
 val shared = listOf(
-    "ui/calendar/*", "ui/notes/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
-    "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt",
+    "ui/calendar/*", "ui/notes/*", "ui/longnotes/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
+    "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt", "ui/chat/Markdown.kt",
     "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt", "server/SecureLink.kt",
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
+    "server/LongNotes.kt", "server/LongNotesStore.kt",
     "update/Release.kt",
 )
-val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
+val phoneOnly = listOf("ui/longnotes/LongNotesTab.kt", "ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
 
 /** `R`, as the shared code names drawables and fonts: a number for each, and the file it stands for. */
 abstract class Resources : DefaultTask() {

@@ -28,7 +28,11 @@ import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.MemoryCalendarBackend
 import com.alayshoo.nuo.server.MemoryNotesFiles
 import com.alayshoo.nuo.server.MemoryNotesServer
+import com.alayshoo.nuo.server.LongNotesStore
+import com.alayshoo.nuo.server.MemoryLongNotesFiles
 import com.alayshoo.nuo.server.NotesStore
+import com.alayshoo.nuo.server.OfflineLongNotes
+import com.alayshoo.nuo.ui.longnotes.DemoLongNotes
 import com.alayshoo.nuo.server.OfflineNotes
 import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.notes.DemoNotes
@@ -63,9 +67,11 @@ private class OnlyOne(dir: File) {
 }
 
 /** Made-up events and notes, to look at the app with no server: `--demo`. */
-private fun demo(scope: CoroutineScope) =
-    CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
-        NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(LocalDateTime.now())), MemoryNotesFiles()), scope)
+internal fun demo(scope: CoroutineScope, at: LocalDateTime = LocalDateTime.now()) = DemoStores(
+    CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope),
+    NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+    LongNotesStore(OfflineLongNotes(DemoLongNotes.server(at), MemoryLongNotesFiles()), scope),
+)
 
 fun main(args: Array<String>) {
     val dir = home()
@@ -139,7 +145,7 @@ fun main(args: Array<String>) {
             // Back from another window: what changed elsewhere meanwhile is fetched.
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale() } }
+                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.longNotes.refreshIfStale() } }
                     override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }

@@ -87,6 +87,8 @@ class Session(
     /** The notes, and the changes made to them here that the server doesn't have yet (see [OfflineNotes]). */
     private val notesCopyFile: SealedFile = MemorySealedFile(),
     private val notesChangesFile: SealedFile = MemorySealedFile(),
+    /** Where the long notes are kept, each sealed on its own; in memory only where there's none. */
+    private val longNotesDir: java.io.File? = null,
     /** And for the last messages of the main chat and the latest side chats. */
     chatFile: SealedFile = MemorySealedFile(),
     /** What was read from Health Connect, kept on the phone under the master key it's given; in memory only where there's none. */
@@ -304,6 +306,7 @@ class Session(
         if (phase == Phase.Ready && !demoMode) {
             calendar.refreshIfStale()
             notes.refreshIfStale()
+            longNotes.refreshIfStale()
             chats.refreshIfStale()
             if (shared?.owed == true) republish()
             if (sharedNotes?.owed == true) notes.republish()
@@ -317,6 +320,7 @@ class Session(
         if (phase != Phase.Ready || demoMode) return
         calendar.reconnected()
         notes.reconnected()
+        longNotes.reconnected()
         // The list getting through also brings the chat up to date, and with it what waits to be sent.
         chats.refreshList()
     }
@@ -398,6 +402,7 @@ class Session(
         // The ledger, calendar and chats kept on the phone go too, after any write already on its way.
         scope.launch(cacheWriter) { runCatching { cache.clear() } }
         for (file in listOf(calendarFile, calendarCopyFile, calendarChangesFile, notesCopyFile, notesChangesFile)) scope.launch(cacheWriter) { runCatching { file.clear() } }
+        longFiles?.let { f -> scope.launch(cacheWriter) { runCatching { f.clear() } } }
         chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
@@ -445,6 +450,7 @@ class Session(
         chatCache.close()
         calendar.reset()
         notes.reset()
+        longNotes.reset()
     }
 
     /** Asks which computers are paired. One that wasn't there before has used the code, which goes. */
@@ -1327,6 +1333,27 @@ class Session(
     )
         private set
 
+    private val longFiles: SealedLongNotes? = longNotesDir?.let { dir ->
+        SealedLongNotes(dir, ::DiskSealedFile) { use ->
+            val key = masterKey?.copyOf() ?: throw SignedOut()
+            withContext(cacheWriter + kotlinx.coroutines.NonCancellable) { try { use(key) } finally { key.fill(0) } }
+        }
+    }
+
+    /** The long notes, written on the computer and read here. */
+    var longNotes: LongNotesStore = LongNotesStore(
+        OfflineLongNotes(
+            object : ServerLongNotes() {
+                override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
+            },
+            longFiles ?: MemoryLongNotesFiles(),
+        ),
+        scope,
+        { describe(it) },
+        unlocked = { masterKey != null },
+    )
+        private set
+
     /** Looks up a parcel on the link page. */
     var parcels: com.alayshoo.nuo.ui.parcels.ParcelLookup = object : ServerParcels() {
         override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
@@ -1368,6 +1395,7 @@ class Session(
                 scope,
                 ::describe,
             )
+            longNotes = LongNotesStore(OfflineLongNotes(com.alayshoo.nuo.ui.longnotes.DemoLongNotes.server(java.time.LocalDateTime.now()), MemoryLongNotesFiles()), scope, ::describe)
             parcels = DemoParcelLookup
             sync = LedgerSync.Synced
             calendar = CalendarStore(

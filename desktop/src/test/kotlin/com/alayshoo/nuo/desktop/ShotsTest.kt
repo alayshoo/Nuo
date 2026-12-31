@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import com.alayshoo.nuo.server.CalendarStore
@@ -62,8 +63,7 @@ class ShotsTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         return DeskSession(
             Files.createTempDirectory("nuo").toFile(), scope, listOf(object : KeyGuard by NoGuard { override val label = "Windows Hello" }),
-            demo = CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
-                NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+            demo = demo(scope, at),
         )
     }
 
@@ -73,10 +73,13 @@ class ShotsTest {
         ImageIO.write(captureToImage().toAwtImage(), "png", File(dir, "$name.png"))
     }
 
+    /** The window's shortcuts, which a test presses itself where only the window hears them. */
+    private val keys = Shortcuts()
+
     private fun page(dark: Boolean = false, width: Int = 1280, height: Int = 820, session: DeskSession = demo(), test: DesktopComposeUiTest.(DeskSession) -> Unit) =
         runDesktopComposeUiTest(width * 2, height * 2) {
             setContent {
-                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(dark) { DeskApp(session, Shortcuts(), clock) } }
+                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(dark) { DeskApp(session, keys, clock) } }
             }
             test(session)
         }
@@ -402,4 +405,95 @@ class ShotsTest {
         mainClock.advanceTimeBy(1_000)
         onNodeWithContentDescription("Back").performClick(); mainClock.advanceTimeBy(96); shot("note-closing")
     }
+
+    private fun DesktopComposeUiTest.long(title: String) {
+        onNodeWithTag("side-Long notes").performClick(); waitForIdle()
+        onNodeWithTag("long-$title").performClick(); waitForIdle()
+        // Its picture is made ready off the main thread.
+        Thread.sleep(400); waitForIdle()
+    }
+
+    private fun DesktopComposeUiTest.press(key: Key, tag: String = "long-editor", shift: Boolean = false) =
+        onNodeWithTag(tag).performKeyInput { keyDown(Key.CtrlLeft); if (shift) keyDown(Key.ShiftLeft); pressKey(key); if (shift) keyUp(Key.ShiftLeft); keyUp(Key.CtrlLeft) }
+
+    @Test fun longNotes() = page { s ->
+        onNodeWithTag("side-Long notes").performClick(); shot("long-empty")
+        long("Douro weekend"); shot("long-write")
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("long-read")
+        onNodeWithText("Write").performClick()
+        long("Press maintenance"); shot("long-write-lists")
+        onNodeWithText("Read").performClick(); shot("long-read-lists")
+        onNodeWithTag("long-Quotes for the new cutter").performClick(); shot("long-read-table")
+        onNodeWithText("Write").performClick()
+        onNodeWithTag("long-search").performTextInput("river"); shot("long-search")
+        onNodeWithTag("found-Douro weekend").performClick()
+        onNodeWithContentDescription("Clear search").performClick()
+        onNodeWithContentDescription("More").performClick(); shot("long-menu")
+        onNodeWithText("Move to a folder").performClick(); waitForIdle(); shot("long-move")
+        onNodeWithTag("folder-field").performTextInput("Travel/Portugal"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Travel/Portugal", s.longNotes.notes.single { it.name == "Douro weekend" }.folder)
+        onNodeWithTag("side-Bin").performClick(); shot("long-bin")
+        onNodeWithText("Put back").performClick(); waitForIdle()
+        assertTrue(s.longNotes.notes.none { it.trashed })
+    }
+
+    @Test fun aLongNoteIsWrittenKeptAndUndone() = page { s ->
+        fun note(name: String) = s.longNotes.notes.single { it.name == name }
+        onNodeWithTag("side-Long notes").performClick()
+        onNodeWithTag("new-long").performClick(); waitForIdle()
+        onNodeWithTag("long-title").performTextInput("Ideas")
+        onNodeWithTag("long-title").performKeyInput { pressKey(Key.Enter) }; waitForIdle()
+        onNodeWithTag("long-editor").assertIsFocused()
+        onNodeWithTag("long-editor").performTextInput("- one"); onNodeWithTag("long-editor").performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("long-editor").performTextInput("two")
+        mainClock.advanceTimeBy(1_500); waitForIdle()
+        assertEquals("- one\n- two", note("Ideas").body)
+        press(Key.Z); press(Key.Z); waitForIdle(); mainClock.advanceTimeBy(1_500); waitForIdle()
+        assertEquals("- one", note("Ideas").body)
+        press(Key.Y); press(Key.Z, shift = true); waitForIdle()
+        // Leaving keeps it at once.
+        onNodeWithTag("side-Calendar").performClick(); waitForIdle()
+        assertEquals("- one\n- two", note("Ideas").body)
+        // One with no name takes its first words.
+        onNodeWithTag("side-Long notes").performClick()
+        onNodeWithTag("new-long").performClick(); waitForIdle()
+        onNodeWithTag("long-editor").performTextInput("## Only *words*")
+        onNodeWithTag("long-Ideas").performClick(); waitForIdle()
+        assertEquals("## Only *words*", note("Only words").body)
+        // One with nothing in it never was.
+        val before = s.longNotes.notes.size
+        onNodeWithTag("new-long").performClick(); waitForIdle()
+        onNodeWithTag("long-Ideas").performClick(); waitForIdle()
+        assertEquals(before, s.longNotes.notes.size)
+    }
+
+    @Test fun findingInALongNote() = page {
+        long("Douro weekend")
+        onNodeWithTag("long-editor").performClick()
+        // The window hands Ctrl F to the page, which a test has no window for: see Main.
+        keys.onPage.getValue(Key.F to false)(); waitForIdle()
+        onNodeWithTag("find").assertIsFocused()
+        onNodeWithTag("find").performTextInput("the"); waitForIdle(); mainClock.advanceTimeBy(1_000)
+        onNodeWithTag("find").performKeyInput { pressKey(Key.Enter) }; waitForIdle(); mainClock.advanceTimeBy(1_000)
+        shot("long-find")
+    }
+
+    @Test fun aLongNoteIsSharedWithTheComputer() = page { s ->
+        long("Douro weekend")
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("long-share")
+        onNodeWithTag("small-act").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.isNotEmpty() && s.shared.paths.values.all { it.exists() } }
+        shot("long-shared")
+        assertTrue(s.shared.paths.values.single().readText().startsWith("Two nights"))
+        assertTrue(File(s.shared.root, "Travel/attachments/hills.png").exists())
+        onNodeWithTag("side-Settings").performClick(); shot("settings-shared")
+    }
+
+    @Test fun longNotesInTheDark() = page(dark = true) {
+        long("Douro weekend"); shot("long-write-dark")
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("long-read-dark")
+    }
+
+    @Test fun longNotesInASmallWindow() = page(width = 900, height = 560) { long("Douro weekend"); shot("long-small") }
 }

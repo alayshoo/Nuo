@@ -18,6 +18,8 @@ import androidx.compose.ui.input.key.key
 class Shortcuts {
     /** With Ctrl held: these work even while typing. */
     val withControl = mutableMapOf<Pair<Key, Boolean>, () -> Unit>()
+    /** With Ctrl held, on the page that's up: before [withControl]. */
+    val onPage = mutableMapOf<Pair<Key, Boolean>, () -> Unit>()
     /** A key alone, when nothing is being typed. */
     val alone = mutableMapOf<Key, () -> Unit>()
     /**
@@ -56,7 +58,8 @@ class Shortcuts {
 
     fun control(e: KeyEvent): Boolean {
         if (!e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return false
-        val act = withControl[e.key to e.isShiftPressed] ?: return false
+        val at = e.key to e.isShiftPressed
+        val act = onPage[at] ?: withControl[at] ?: return false
         act()
         return true
     }

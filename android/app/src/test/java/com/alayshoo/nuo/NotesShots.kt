@@ -11,6 +11,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
@@ -52,6 +53,36 @@ class NotesShots {
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         compose.mainClock.advanceTimeBy(ms)
+    }
+
+    /** The long notes, written on the computer: found from the menu, and read with their pictures. */
+    @Test
+    fun longNotes() {
+        var dark by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            NuoTheme(dark = dark) {
+                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Notes)
+            }
+        }
+        advance(2_000)
+        compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
+        save("long_1_menu")
+        compose.onNodeWithText("Long notes").performClick(); advance(1_500)
+        save("long_2_list")
+        compose.onNodeWithTag("long-Douro weekend").performClick(); advance(1_000)
+        // Its picture is made ready off the main thread.
+        repeat(20) { Thread.sleep(50); advance(50) }
+        compose.onNodeWithTag("note-picture").assertExists()
+        save("long_3_read")
+        dark = true; advance(1_500)
+        save("long_3_read_dark")
+        dark = false; advance(1_500)
+        compose.onNodeWithContentDescription("Back").performClick(); advance(1_000)
+        compose.onNodeWithTag("long-page").assertDoesNotExist()
+        compose.onNodeWithTag("notes-search").performTextInput("rollers"); advance(500)
+        compose.onNodeWithTag("long-Press maintenance").performClick(); advance(1_000)
+        save("long_4_read_lists")
     }
 
     @Test
