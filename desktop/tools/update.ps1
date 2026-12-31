@@ -20,7 +20,8 @@ if (-not (Get-Process | Where-Object { $_.Path -eq $exe })) { throw "The last re
 $dir = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'an update')
 Copy-Item $Msi "$dir\nuo.msi"
 $env:NUO_TEST_MSI = "$dir\nuo.msi"; $env:NUO_TEST_EXE = $exe
-./gradlew.bat test --tests '*UpdateTest.overTheInstalledOne' --console=plain
+# --rerun: Gradle doesn't count the variables above, and would take an earlier run's result from its cache.
+./gradlew.bat test --rerun --tests '*UpdateTest.overTheInstalledOne' --console=plain
 if ($LASTEXITCODE -ne 0) { throw 'The update was not started.' }
 Start-Sleep 3
 if ((Get-Item $exe).VersionInfo.FileVersion -like "*.$Build*") { throw "It didn't wait for the app to close." }

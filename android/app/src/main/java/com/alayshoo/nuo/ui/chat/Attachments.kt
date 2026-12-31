@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,12 +39,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.server.Attachment
 import com.alayshoo.nuo.server.ChatFile
-import com.alayshoo.nuo.ui.components.NuoIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -66,7 +67,8 @@ internal fun fileLine(name: String, mediaType: String, size: Long): String {
 
 /**
  * One file: a photo as its thumbnail, anything else as an icon with its name
- * and size. With [onRemove], a small cross takes it off the message.
+ * and size. With [onRemove], a small cross takes it off the message. A photo
+ * tapped is shown whole, by [onView].
  */
 @Composable
 internal fun FileTile(
@@ -75,6 +77,7 @@ internal fun FileTile(
     size: Long,
     image: ImageBitmap?,
     background: Color,
+    onView: () -> Unit,
     onRemove: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -83,7 +86,8 @@ internal fun FileTile(
         if (image != null) {
             Image(
                 image, contentDescription = name, contentScale = ContentScale.Crop,
-                modifier = Modifier.size(TileHeight).clip(shape).background(background),
+                modifier = Modifier.size(TileHeight).clip(shape).background(background)
+                    .clickable(onClickLabel = "View", role = Role.Image, onClick = onView),
             )
         } else {
             Row(
@@ -110,17 +114,24 @@ internal fun FileTile(
             }
         }
         if (onRemove != null) {
-            NuoIconButton(
-                R.drawable.ic_close, "Remove $name", onRemove,
-                tint = colors.onSurface,
-                modifier = Modifier
+            // The corner around the cross takes the tap too, or the photo would open instead; not the middle, which is the photo.
+            Box(
+                Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceContainerLowest.copy(alpha = 0.9f))
+                    .size(30.dp)
+                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onRemove)
                     .padding(4.dp),
-            )
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_close), "Remove $name", tint = colors.onSurface,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainerLowest.copy(alpha = 0.9f))
+                        .padding(4.dp),
+                )
+            }
         }
     }
 }
@@ -137,7 +148,7 @@ private fun thumbnail(key: Any, isImage: Boolean, bytes: suspend () -> ByteArray
 
 /** The files waiting in the typing box, in a row that scrolls when there are many. */
 @Composable
-internal fun WaitingFiles(files: List<Attachment>, onRemove: (Attachment) -> Unit, modifier: Modifier = Modifier) {
+internal fun WaitingFiles(files: List<Attachment>, onRemove: (Attachment) -> Unit, onView: (Attachment) -> Unit, modifier: Modifier = Modifier) {
     val background = MaterialTheme.colorScheme.surfaceContainerHighest
     LazyRow(
         modifier.testTag("waiting-files"),
@@ -146,7 +157,7 @@ internal fun WaitingFiles(files: List<Attachment>, onRemove: (Attachment) -> Uni
     ) {
         itemsIndexed(files, key = { i, f -> "$i-${f.name}-${f.size}" }) { _, f ->
             val image = thumbnail(f, f.isImage) { f.bytes }
-            FileTile(f.name, f.mediaType, f.size, image, background, onRemove = { onRemove(f) })
+            FileTile(f.name, f.mediaType, f.size, image, background, onView = { onView(f) }, onRemove = { onRemove(f) })
         }
     }
 }
@@ -154,7 +165,7 @@ internal fun WaitingFiles(files: List<Attachment>, onRemove: (Attachment) -> Uni
 /** The files sent with a message, above its bubble, aligned with it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SentFiles(files: List<ChatFile>, bytes: suspend (ChatFile) -> ByteArray?) {
+internal fun SentFiles(files: List<ChatFile>, bytes: suspend (ChatFile) -> ByteArray?, onView: (ChatFile) -> Unit) {
     val background = MaterialTheme.colorScheme.surfaceContainer
     FlowRow(
         Modifier.widthIn(max = 300.dp),
@@ -163,7 +174,7 @@ internal fun SentFiles(files: List<ChatFile>, bytes: suspend (ChatFile) -> ByteA
     ) {
         files.forEach { f ->
             val image = thumbnail(f.id to f.name, f.isImage) { bytes(f) }
-            FileTile(f.name, f.mediaType, f.size, image, background)
+            FileTile(f.name, f.mediaType, f.size, image, background, onView = { onView(f) })
         }
     }
 }
