@@ -1,6 +1,7 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.Role
@@ -33,6 +34,8 @@ class ViewPickerTest {
 
     private fun advance(ms: Long) = repeat((ms / 50).toInt()) {
         shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What a test changes reaches the screen: Compose's own notice can be lost as Robolectric resets the main thread between tests.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(50)
         shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
     }

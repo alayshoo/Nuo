@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.calendar.CalEvent
@@ -380,32 +381,33 @@ internal fun UndoMove(moved: Moved?, modifier: Modifier, onGone: () -> Unit, onU
 
 private const val UndoMs = 6_000L
 
-/** Search across titles, text and list lines. */
+/** Search across titles, text and list lines; [small] beside a computer's buttons, and as tall as [height] says. */
 @Composable
-internal fun SearchPill(query: String, hint: String = "Search your notes", onQuery: (String) -> Unit) {
+internal fun SearchPill(query: String, hint: String = "Search your notes", height: Dp = 52.dp, small: Boolean = false, onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val style = if (small) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
     Row(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(height)
             .clip(CircleShape)
             .background(colors.surfaceContainer)
-            .padding(start = 18.dp, end = 8.dp),
+            .padding(start = if (small) 14.dp else 18.dp, end = if (small) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
+        Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(if (small) 18.dp else 20.dp))
+        Spacer(Modifier.width(if (small) 10.dp else 12.dp))
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                textStyle = style.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier.fillMaxWidth().testTag("notes-search"),
             )
         }
-        if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, iconSize = 18.dp)
+        if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, if (small) Modifier.size(30.dp) else Modifier, iconSize = if (small) 16.dp else 18.dp)
     }
 }
 

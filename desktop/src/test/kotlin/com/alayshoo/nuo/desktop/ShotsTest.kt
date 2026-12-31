@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import com.alayshoo.nuo.server.LedgerSync
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
@@ -36,6 +37,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
+import com.alayshoo.nuo.ui.calendar.CalendarView
 import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.ChatListState
 import com.alayshoo.nuo.server.Proposal
@@ -95,11 +97,56 @@ class ShotsTest {
             test(session)
         }
 
+    /** Picks a view from the menu under the title. */
+    private fun DesktopComposeUiTest.look(v: CalendarView) {
+        onNodeWithTag("views").performClick()
+        onNodeWithTag("view-${v.name}").performClick()
+        waitForIdle()
+    }
+
+    /** The row over the notes is as far from the top as from the sides, with all in it as tall. */
+    @Test fun theNotesRowIsEven() = page { _ ->
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        val page = onNodeWithTag("notes").fetchSemanticsNode().boundsInRoot
+        val new = onNodeWithTag("new-note").fetchSemanticsNode().boundsInRoot
+        assertEquals(page.right - new.right, new.top - page.top, 1f)
+        assertEquals(new.height, onNodeWithTag("search").fetchSemanticsNode().boundsInRoot.height, 1f)
+        assertEquals(new.height, onNodeWithText("New list").fetchSemanticsNode().boundsInRoot.height, 1f)
+        shot("notes-row")
+    }
+
+    /** The row over the calendar keeps all of its buttons whole beside a chat, also while the badge says it's syncing. */
+    @Test fun aChatLeavesTheCalendarsRowWhole() {
+        for (width in listOf(1120, 1264, 1280, 1310, 1500)) chatPage(width = width, height = 760) { s, step ->
+            step("chat-beside-calendar-$width")
+            s.calendar.sync = LedgerSync.Syncing
+            step("chat-beside-calendar-$width-syncing")
+            val new = onNodeWithTag("new-event").fetchSemanticsNode().size.width / 2
+            // The words need 121 dp; without them it's a circle.
+            assertTrue("$width: $new", new == 38 || new >= 121)
+            val badge = onNodeWithText("Syncing", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue("$width", badge.left > onNodeWithText("Today").fetchSemanticsNode().boundsInRoot.right)
+        }
+    }
+
+    /** The calendar's keys wait while the menu of views is open, and Escape closes it. */
+    @Test fun theViewMenuTakesTheKeys() = page { _ ->
+        onNodeWithTag("views").performClick()
+        waitForIdle()
+        assertTrue(BackStack.busy)
+        assertTrue(BackStack.back())
+        waitForIdle()
+        onNodeWithTag("view-Month").assertDoesNotExist()
+        assertTrue(!BackStack.busy)
+    }
+
     @Test fun calendar() = page {
         shot("calendar-week")
-        onNodeWithText("Month").performClick(); shot("calendar-month")
-        onNodeWithText("Agenda").performClick(); shot("calendar-agenda")
-        onNodeWithText("3 days").performClick(); shot("calendar-3days")
+        onNodeWithTag("views").performClick(); shot("calendar-views")
+        onNodeWithTag("view-Month").performClick(); shot("calendar-month")
+        look(CalendarView.Agenda); shot("calendar-agenda")
+        look(CalendarView.ThreeDays); shot("calendar-3days")
         onNodeWithTag("new-event").performClick(); shot("new-event")
     }
 
@@ -288,9 +335,9 @@ class ShotsTest {
         fun top(hour: Int) = onNodeWithText("$hour:00").fetchSemanticsNode().positionInRoot.y + 8 * 2
         // Over many hours, as each label is on a whole pixel.
         fun tall() = (top(23) - top(1)) / 22
-        for (view in listOf("Day", "3 days", "Week")) {
-            onNodeWithText(view).performClick()
-            waitForIdle()
+        for (v in listOf(CalendarView.Day, CalendarView.ThreeDays, CalendarView.Week)) {
+            val view = v.label
+            look(v)
             val grid = onNodeWithTag("grid")
             val y = grid.fetchSemanticsNode().let { it.positionInRoot.y + it.size.height / 2f }
             // The hour at the pointer, and a fraction of it.
@@ -572,7 +619,7 @@ class ShotsTest {
 
     /** An event in a wide month opens; the space around it opens the day. */
     @Test fun aMonthsEventOpens() = page {
-        onNodeWithText("Month").performClick()
+        look(CalendarView.Month)
         onAllNodesWithText("Book club").onFirst().performClick()
         onNodeWithTag("event").assertIsDisplayed()
     }

@@ -1,6 +1,8 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -13,11 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,12 +38,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
@@ -55,6 +62,7 @@ import com.alayshoo.nuo.ui.calendar.Follow
 import com.alayshoo.nuo.ui.calendar.LocalCalendars
 import com.alayshoo.nuo.ui.calendar.MonthView
 import com.alayshoo.nuo.ui.calendar.TimeGridView
+import com.alayshoo.nuo.ui.calendar.ViewMenu
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.monthName
 import com.alayshoo.nuo.ui.finance.SyncBadge
@@ -72,6 +80,10 @@ private val Heading = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.Ex
 
 /** The height of the row over a page's content. */
 internal val ToolRow = 64.dp
+/** Of the buttons in it, and the search box. */
+internal val ToolHeight = 38.dp
+/** As far from the page's top as from its sides, with less under it. */
+internal fun Modifier.toolRow(start: Dp = 16.dp, end: Dp = 16.dp) = fillMaxWidth().height(ToolRow).padding(start = start, top = 16.dp, end = end, bottom = ToolRow - ToolHeight - 16.dp)
 
 /** The calendar: the phone's own views, under a row to move about and choose between them. */
 @Composable
@@ -106,6 +118,7 @@ internal fun CalendarPage(
     // The event or task the form is changing, when it isn't a new one.
     var editing by remember { mutableStateOf<CalEvent?>(null) }
     var explaining by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     LaunchedEffect(calendars.syncProblem) { if (calendars.syncProblem == null) explaining = false }
 
     fun go(to: LocalDate) {
@@ -149,7 +162,8 @@ internal fun CalendarPage(
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints(Modifier.fillMaxSize().testTag("calendar")) {
-        val narrow = maxWidth < 800.dp
+        // With room for the longest month while the badge says it's syncing: a chat beside the page can leave less.
+        val narrow = maxWidth < 660.dp
         // The views leave a phone's bar over themselves, a little shorter than the row here.
         Box(Modifier.fillMaxSize().padding(top = 16.dp), contentAlignment = Alignment.TopCenter) {
             AnimatedContent(
@@ -169,26 +183,28 @@ internal fun CalendarPage(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().height(ToolRow).background(colors.surface).padding(start = if (narrow) 16.dp else 24.dp, end = if (narrow) 10.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (narrow) monthName(day).take(3) + " ${day.year}" else monthName(day) + " ${day.year}", style = if (narrow) Heading.copy(fontSize = 18.sp) else Heading, color = colors.onSurface, maxLines = 1)
-            Spacer(Modifier.width(if (narrow) 2.dp else 10.dp))
+        Row(Modifier.background(colors.surface).toolRow(start = if (narrow) 16.dp else 24.dp), verticalAlignment = Alignment.CenterVertically) {
+            // The views are in a menu under the title, as on the phone.
+            Box {
+                Row(
+                    Modifier.offset(x = (-8).dp).clip(CircleShape).clickable(onClickLabel = "Change view", role = Role.Button) { choosing = true }
+                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).testTag("views").semantics { stateDescription = view.label },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (narrow) monthName(day).take(3) + " ${day.year}" else monthName(day) + " ${day.year}", style = if (narrow) Heading.copy(fontSize = 18.sp) else Heading, color = colors.onSurface, maxLines = 1)
+                    val turned by animateFloatAsState(if (choosing) 270f else 90f, motion.fastSpatialSpec(), label = "arrow")
+                    Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp).size(18.dp).graphicsLayer { rotationZ = turned })
+                }
+                // Keeps the calendar's own keys from turning it behind the menu.
+                BackHandler(choosing) { choosing = false }
+                ViewMenu(choosing, view, onView = { choosing = false; show(it) }, onDismiss = { choosing = false })
+            }
             Turn(-1, 36.dp) { turn(-1) }
             Turn(1, 36.dp) { turn(1) }
             Pill("Today") { jumps++ }
             Spacer(Modifier.weight(1f))
             SyncBadge(calendars.sync, { if (calendars.sync == LedgerSync.Failed && calendars.syncProblem != null) explaining = true else calendars.reload() })
-            Spacer(Modifier.width(if (narrow) 6.dp else 12.dp))
-            Row(Modifier.clip(CircleShape).background(colors.surfaceContainer).padding(3.dp)) {
-                listOf(CalendarView.Day, CalendarView.ThreeDays, CalendarView.Week, CalendarView.Month, CalendarView.Agenda).forEach { v ->
-                    Text(
-                        v.label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        color = if (v == view) colors.onSurface else colors.onSurfaceVariant,
-                        modifier = Modifier.clip(CircleShape).background(if (v == view) colors.secondaryContainer else colors.surfaceContainer)
-                            .selectable(v == view, role = Role.Tab) { show(v) }.padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(if (narrow) 6.dp else 12.dp))
+            Spacer(Modifier.width(12.dp))
             NewButton(if (narrow) null else "New event", "new-event", ::add)
         }
 
@@ -222,7 +238,7 @@ internal fun Pill(label: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Text(
         label, style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer, maxLines = 1,
-        modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(colors.surfaceContainer).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(colors.surfaceContainer).clickable(role = Role.Button, onClick = onClick).height(ToolHeight).wrapContentHeight().padding(horizontal = 14.dp),
     )
 }
 
@@ -231,7 +247,7 @@ internal fun Pill(label: String, onClick: () -> Unit) {
 internal fun NewButton(label: String?, tag: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.clip(CircleShape).background(colors.primary).clickable(role = Role.Button, onClick = onClick).padding(start = if (label == null) 9.dp else 12.dp, end = if (label == null) 9.dp else 16.dp, top = 9.dp, bottom = 9.dp).testTag(tag),
+        Modifier.clip(CircleShape).background(colors.primary).clickable(role = Role.Button, onClick = onClick).height(ToolHeight).padding(start = if (label == null) 10.dp else 12.dp, end = if (label == null) 10.dp else 16.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_plus), null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))

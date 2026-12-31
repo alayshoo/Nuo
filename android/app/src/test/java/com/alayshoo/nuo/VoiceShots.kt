@@ -1,6 +1,7 @@
 package com.alayshoo.nuo
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,8 @@ class VoiceShots {
 
     private fun advance(ms: Long) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What a test changes reaches the screen: Compose's own notice can be lost as Robolectric resets the main thread between tests.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(ms)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
     }

@@ -3,6 +3,7 @@ package com.alayshoo.nuo
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -68,6 +69,8 @@ class DictateShortcutTest {
 
     private fun advance(ms: Long) = repeat((ms / 50).toInt()) {
         shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What a test changes reaches the screen: Compose's own notice can be lost as Robolectric resets the main thread between tests.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(50)
         shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
     }
