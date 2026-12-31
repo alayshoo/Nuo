@@ -8,6 +8,7 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 |---|---|
 | `api` | HTTP routes (axum). Everything but `/healthz` needs the device token |
 | `auth` | Device pairing: one random token per phone, only its SHA-256 stored |
+| `secure` | Post-quantum TLS for the devices, with the server's own key, and plain HTTP on the same port for apps not updated yet |
 | `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
 | `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`, `settings`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
 | `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |

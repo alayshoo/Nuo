@@ -23,7 +23,7 @@ use nuo_server::{
     gateway::{Gateway, RetryPolicy},
     hardening,
     python::Sandbox,
-    restart,
+    restart, secure,
     settings::Settings,
     update,
     vault::{Domain, Secret, VaultError, Vaults},
@@ -186,6 +186,7 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
 }
 
 async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow::Result<()> {
+    let identity = secure::Identity::load(&config.data_dir)?;
     let installed = restart::Installed::new();
     nuo_server::calendar::holidays::use_file(config.holidays.table.clone());
     let build = agent_builder(&config).await;
@@ -224,7 +225,7 @@ async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow:
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
-    tracing::info!(addr = %config.bind, "listening");
+    tracing::info!(addr = %config.bind, key = identity.fingerprint(), plain_http = config.plain_http, "listening");
     // Kept through a move: the signal must still stop the server then.
     let (stop, stopping) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -233,15 +234,9 @@ async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow:
     });
     let mut stopped = stopping.clone();
     let (moving, moved) = tokio::sync::oneshot::channel::<()>();
-    // Callers' addresses: pairing waits are kept per address.
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    let server = secure::serve(listener, app, &identity, config.plain_http, async move {
         tokio::select! { _ = stopped.wait_for(|s| *s) => {}, Ok(()) = moved => {} }
-    })
-    .into_future();
+    });
     let mut server = std::pin::pin!(server);
     tokio::select! {
         stopped = &mut server => stopped?,

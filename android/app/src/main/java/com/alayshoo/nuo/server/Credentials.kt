@@ -33,11 +33,13 @@ class NoScreenLock : Exception()
 
 /**
  * Where the phone keeps the server's address and its credentials. The address
- * isn't secret; the credentials are encrypted under a Keystore key that only
+ * and the server's own key aren't secret; the credentials are encrypted under a Keystore key that only
  * works within 30 s of a strong authentication (doc 02, "Phone").
  */
 interface CredentialStore {
     var address: String?
+    /** The key of the server at [address] (see [SecureLink]). */
+    val serverKey: ServerKey
     val hasCredentials: Boolean
     /** @throws NeedsAuthentication, KeyInvalidated */
     fun read(): Credentials
@@ -54,6 +56,12 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
     override var address: String?
         get() = prefs.getString("address", null)
         set(value) { prefs.edit().putString("address", value).apply() }
+
+    override val serverKey = object : ServerKey {
+        override var fingerprint: String?
+            get() = prefs.getString("server_key", null)
+            set(value) { prefs.edit().putString("server_key", value).apply() }
+    }
 
     override val hasCredentials: Boolean get() = prefs.contains("credentials")
 
@@ -153,6 +161,7 @@ class KeystoreCredentialStore(context: Context) : CredentialStore {
 
 /** Keeps everything in memory: for screenshots and tests, where there is no Keystore. */
 class MemoryCredentialStore(override var address: String? = null, private var stored: Credentials? = null) : CredentialStore {
+    override val serverKey = MemoryServerKey()
     override val hasCredentials get() = stored != null
     // Copies both ways, like the real store: the session zeroes its key when it locks.
     override fun read() = stored?.let { Credentials(it.token, it.masterKey.copyOf()) } ?: throw KeyInvalidated()

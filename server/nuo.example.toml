@@ -4,6 +4,11 @@
 # so the API is unreachable outside your tailnet.
 bind = "100.64.0.1:8740"
 
+# Apps connect with post-quantum TLS, on that same port. Plain HTTP is answered
+# too, for apps not updated yet; once they all are, turn it off. Not behind an https proxy
+# of your own (tailscale serve, say), which speaks plain HTTP to the server.
+# plain_http = false
+
 # Vault files and the paired device's token hash. Holds no plaintext data.
 data_dir = "/var/lib/nuo"
 

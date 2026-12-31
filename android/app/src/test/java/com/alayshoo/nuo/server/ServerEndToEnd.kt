@@ -471,11 +471,9 @@ class ServerEndToEnd {
     private suspend fun computerPairedAndRemoved(api: ServerApi) {
         val (code, seconds) = api.computerCode()
         assertEquals(300L, seconds)
-        val pc = java.net.URI("$url/v1/computers/pair").toURL().openConnection() as java.net.HttpURLConnection
-        pc.doOutput = true
-        pc.setRequestProperty("Content-Type", "application/json")
-        pc.outputStream.use { it.write("""{"code":"$code","name":"Laptop"}""".toByteArray()) }
-        assertEquals(201, pc.responseCode)
+        val pairing = okhttp3.Request.Builder().url("$url/v1/computers/pair")
+            .post(okhttp3.RequestBody.create(DeviceApi.JsonType, """{"code":"$code","name":"Laptop"}""")).build()
+        assertEquals(201, kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { api.send(pairing, secret = true).use { it.code } })
         val laptop = api.computers().single()
         assertEquals("Laptop", laptop.name)
         api.removeComputer(laptop.id)
