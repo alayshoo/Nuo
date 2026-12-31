@@ -53,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -126,6 +127,7 @@ internal fun TimeGridView(
     val scroll = rememberScrollState(with(density) { (hour * 6.8f).roundToPx() })
     val place = remember { ZoomPlace(scroll) }
     val glide = remember { ZoomGlide() }
+    SideEffect { place.catchUp() }
     val scope = rememberCoroutineScope()
     // The three-day view counts its page from the left edge, so the first day shown is the one it settles on.
     val first by remember { androidx.compose.runtime.derivedStateOf { if (days == 3) pager.firstVisiblePage() else pager.currentPage } }
@@ -144,7 +146,8 @@ internal fun TimeGridView(
         if (jumps == seen) return@LaunchedEffect
         wanted = today
         launch { pager.animateScrollToPage(pageOf(today), animationSpec = spring(stiffness = Spring.StiffnessLow)) }
-        // And down (or up) to an hour before now.
+        // And down (or up) to an hour before now, once a zoom on its way is done and its last height laid out.
+        if (glide.settle()) withFrameNanos { }
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
     }
@@ -268,15 +271,29 @@ private class ZoomPlace(private val scroll: ScrollState) {
     private var next = Float.NaN
     /** Where it last went, to a part of a pixel: the scroll keeps whole ones, and what they leave out would add up over a glide. */
     private var last = Float.NaN
+    /** Where the scroll was when [next] was worked out. */
+    private var at = 0
 
     fun keep(focusY: Float, ratio: Float) {
         val from = when {
-            !next.isNaN() -> next
+            !next.isNaN() -> { catchUp(); next }
             // Not scrolled since.
             !last.isNaN() && last.roundToInt() == scroll.value -> last
             else -> scroll.value.toFloat()
         }
         next = ((from + focusY) * ratio - focusY).coerceAtLeast(0f)
+        at = scroll.value
+    }
+
+    /**
+     * Takes in what's been scrolled since, so a scroll isn't lost to a zoom
+     * still gliding. Called before the hours are laid out: a shorter day can
+     * hold the scroll back then, which isn't scrolling.
+     */
+    fun catchUp() {
+        if (next.isNaN()) return
+        next = (next + scroll.value - at).coerceAtLeast(0f)
+        at = scroll.value
     }
 
     fun apply() {
@@ -329,6 +346,13 @@ private class ZoomGlide {
     }
 
     fun stop() { job?.cancel(); job = null }
+
+    /** Waits for the hours to be as tall as they're going to be; false if they were already. */
+    suspend fun settle(): Boolean {
+        val going = job?.takeIf { it.isActive } ?: return false
+        going.join()
+        return true
+    }
 }
 
 /** How long a glide takes to cover about two thirds of what's left. */
