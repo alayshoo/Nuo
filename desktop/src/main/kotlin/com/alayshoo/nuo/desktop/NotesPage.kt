@@ -246,14 +246,14 @@ internal fun NotesPage(
         val wall = if (open == null) maxWidth else maxWidth - pane
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.width(wall).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().height(ToolRow).padding(start = 16.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).focusRequester(search)) { SearchPill(query) { query = it } }
+                Row(Modifier.toolRow(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, ToolHeight, small = true) { query = it } }
                     Spacer(Modifier.width(12.dp))
                     SyncBadge(store.sync, { if (store.sync == LedgerSync.Failed && store.syncProblem != null) explaining = true else store.reload() })
                     if (view == NotesView.All && open == null) {
                         Spacer(Modifier.width(6.dp))
                         Pill("New list") { start(list = true) }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(12.dp))
                         NewButton("New note", "new-note") { start(list = false) }
                     }
                 }

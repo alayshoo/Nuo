@@ -134,7 +134,7 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean,
             ProposalReview(review, chats, ledger = null, onClose = { reviewing = null }, beside = false)
             return@Column
         }
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(start = Side, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.toolRow(start = Side, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (listing) "Your chats" else chats.title ?: if (chats.openId == null) "New chat" else "",
                 style = PanelTitle, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),

@@ -1,5 +1,6 @@
 package com.alayshoo.nuo
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -72,6 +73,8 @@ class CalendarUnlockTest {
 
     private fun pump(ms: Int) = repeat(ms / 16) {
         shadowOf(android.os.Looper.getMainLooper()).idle()
+        // What a test changes reaches the screen: Compose's own notice can be lost as Robolectric resets the main thread between tests.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeBy(16)
         Thread.sleep(2)
     }
