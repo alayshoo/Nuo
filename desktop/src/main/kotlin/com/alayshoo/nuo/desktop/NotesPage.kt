@@ -247,7 +247,7 @@ internal fun NotesPage(
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.width(wall).fillMaxHeight()) {
                 Row(Modifier.toolRow(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).focusRequester(search)) { SearchPill(query, ToolHeight, small = true) { query = it } }
+                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, ToolHeight, small = true) { query = it } }
                     Spacer(Modifier.width(12.dp))
                     SyncBadge(store.sync, { if (store.sync == LedgerSync.Failed && store.syncProblem != null) explaining = true else store.reload() })
                     if (view == NotesView.All && open == null) {

@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -42,6 +43,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -159,8 +162,8 @@ internal fun CalendarPage(
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints(Modifier.fillMaxSize().testTag("calendar")) {
-        // Beside a chat, there may be little over half a small window.
-        val narrow = maxWidth < 620.dp
+        // With room for the longest month while the badge says it's syncing: a chat beside the page can leave less.
+        val narrow = maxWidth < 660.dp
         // The views leave a phone's bar over themselves, a little shorter than the row here.
         Box(Modifier.fillMaxSize().padding(top = 16.dp), contentAlignment = Alignment.TopCenter) {
             AnimatedContent(
@@ -185,13 +188,15 @@ internal fun CalendarPage(
             Box {
                 Row(
                     Modifier.offset(x = (-8).dp).clip(CircleShape).clickable(onClickLabel = "Change view", role = Role.Button) { choosing = true }
-                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).testTag("views"),
+                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).testTag("views").semantics { stateDescription = view.label },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (narrow) monthName(day).take(3) + " ${day.year}" else monthName(day) + " ${day.year}", style = if (narrow) Heading.copy(fontSize = 18.sp) else Heading, color = colors.onSurface, maxLines = 1)
                     val turned by animateFloatAsState(if (choosing) 270f else 90f, motion.fastSpatialSpec(), label = "arrow")
                     Icon(painterResource(R.drawable.ic_chevron), null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp).size(18.dp).graphicsLayer { rotationZ = turned })
                 }
+                // Keeps the calendar's own keys from turning it behind the menu.
+                BackHandler(choosing) { choosing = false }
                 ViewMenu(choosing, view, onView = { choosing = false; show(it) }, onDismiss = { choosing = false })
             }
             Turn(-1, 36.dp) { turn(-1) }

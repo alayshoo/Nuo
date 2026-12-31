@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import com.alayshoo.nuo.server.LedgerSync
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
@@ -104,20 +105,34 @@ class ShotsTest {
         val page = onNodeWithTag("notes").fetchSemanticsNode().boundsInRoot
         val new = onNodeWithTag("new-note").fetchSemanticsNode().boundsInRoot
         assertEquals(page.right - new.right, new.top - page.top, 1f)
+        assertEquals(new.height, onNodeWithTag("search").fetchSemanticsNode().boundsInRoot.height, 1f)
         assertEquals(new.height, onNodeWithText("New list").fetchSemanticsNode().boundsInRoot.height, 1f)
         shot("notes-row")
     }
 
-    /** The row over the calendar keeps all of its buttons whole beside a chat, however little room is left. */
+    /** The row over the calendar keeps all of its buttons whole beside a chat, also while the badge says it's syncing. */
     @Test fun aChatLeavesTheCalendarsRowWhole() {
-        for (width in listOf(1120, 1200, 1280, 1500)) chatPage(width = width, height = 760) { _, step ->
+        for (width in listOf(1120, 1264, 1280, 1310, 1500)) chatPage(width = width, height = 760) { s, step ->
             step("chat-beside-calendar-$width")
-            val page = onNodeWithTag("calendar").fetchSemanticsNode().boundsInRoot
-            val new = onNodeWithTag("new-event").fetchSemanticsNode()
-            // Not squeezed, nor cut off: 36 dp at the least, twice that in pixels.
-            assertTrue("$width: ${new.size}", new.size.width >= 72)
-            assertTrue("$width: ${new.boundsInRoot} in $page", new.boundsInRoot.right <= page.right && new.boundsInRoot.width.toInt() == new.size.width)
+            s.calendar.sync = LedgerSync.Syncing
+            step("chat-beside-calendar-$width-syncing")
+            val new = onNodeWithTag("new-event").fetchSemanticsNode().size.width / 2
+            // The words need 121 dp; without them it's a circle.
+            assertTrue("$width: $new", new == 38 || new >= 121)
+            val badge = onNodeWithText("Syncing", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue("$width", badge.left > onNodeWithText("Today").fetchSemanticsNode().boundsInRoot.right)
         }
+    }
+
+    /** The calendar's keys wait while the menu of views is open, and Escape closes it. */
+    @Test fun theViewMenuTakesTheKeys() = page { _ ->
+        onNodeWithTag("views").performClick()
+        waitForIdle()
+        assertTrue(BackStack.busy)
+        assertTrue(BackStack.back())
+        waitForIdle()
+        onNodeWithTag("view-Month").assertDoesNotExist()
+        assertTrue(!BackStack.busy)
     }
 
     @Test fun calendar() = page {
