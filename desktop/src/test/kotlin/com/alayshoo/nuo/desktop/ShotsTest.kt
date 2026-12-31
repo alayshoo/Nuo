@@ -1,6 +1,16 @@
 package com.alayshoo.nuo.desktop
 
 import com.alayshoo.nuo.server.LedgerSync
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
@@ -677,5 +687,84 @@ class ShotsTest {
         onNodeWithTag("note-1").performClick(); mainClock.advanceTimeBy(112); shot("note-opening")
         mainClock.advanceTimeBy(1_000)
         onNodeWithContentDescription("Back").performClick(); mainClock.advanceTimeBy(96); shot("note-closing")
+    }
+
+    /** Where each note on the wall is drawn, by its tag. */
+    private fun DesktopComposeUiTest.cards(): Map<String, Offset> =
+        onAllNodes(SemanticsMatcher("is a note") { n -> n.config.getOrNull(SemanticsProperties.TestTag)?.matches(Regex("note-\\d+")) == true })
+            .fetchSemanticsNodes().associate { it.config[SemanticsProperties.TestTag] to it.positionInRoot }
+
+    /** [act], then frame by frame until it's all still: no card may jump on its way. Returns how many went somewhere else. */
+    private fun DesktopComposeUiTest.glides(what: String, act: () -> Unit): Int {
+        mainClock.autoAdvance = false
+        val frames = mutableListOf(cards())
+        act()
+        repeat(90) { mainClock.advanceTimeByFrame(); frames += cards() }
+        mainClock.autoAdvance = true
+        waitForIdle()
+        assertEquals("$what: still by then", cards(), frames.last())
+        val moved = frames.first().keys.filter { k -> k in frames.last() && (frames.last().getValue(k) - frames.first().getValue(k)).getDistance() > 40 }
+        for (k in moved) {
+            val way = frames.mapNotNull { it[k] }
+            val whole = (way.last() - way.first()).getDistance()
+            way.zipWithNext().forEachIndexed { i, (a, b) -> assertTrue("$what: $k jumped at frame $i of $way", (b - a).getDistance() < whole * 0.3f) }
+        }
+        return moved.size
+    }
+
+    /** However the wall is arranged anew, its cards go to their new places rather than being there at once. */
+    @Test fun theCardsGlideToTheirPlaces() = page { s ->
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        assertTrue(glides("a note opens") { onNodeWithTag("note-1").performClick() } > 2)
+        assertTrue(glides("it closes") { onNodeWithContentDescription("Back").performClick() } > 2)
+        assertTrue(glides("one is binned") { s.notes.save(s.notes.notes.first { it.id == 1L }.copy(shelf = NoteShelf.Trash)) } > 0)
+    }
+
+    @Test fun theCardsGlideAsAChatOpens() = page { _ ->
+        onNodeWithTag("side-Notes").performClick()
+        mainClock.autoAdvance = false
+        mainClock.advanceTimeBy(1_000)
+        for (way in listOf("opens", "closes")) {
+            val frames = mutableListOf(cards())
+            onNodeWithTag("side-Chat").performClick()
+            repeat(60) { i -> mainClock.advanceTimeByFrame(); frames += cards(); if (i in listOf(0, 3, 6, 10, 16)) shot("chat-$way-${"%02d".format(i)}") }
+            val moved = frames.first().keys.filter { k -> k in frames.last() && (frames.last().getValue(k) - frames.first().getValue(k)).getDistance() > 40 }
+            assertTrue("$way: $moved", moved.size > 2)
+            for (k in moved) {
+                val at = frames.mapNotNull { it[k] }
+                val whole = (at.last() - at.first()).getDistance()
+                at.zipWithNext().forEach { (a, b) -> assertTrue("$way: $k jumped: $at", (b - a).getDistance() < whole * 0.3f) }
+            }
+        }
+    }
+
+    /** The window's edge dragged in and out: cards keep up with it, and those whose column changes glide there. */
+    @Test fun theCardsKeepUpWithTheWindow() {
+        val session = demo()
+        var width by mutableStateOf(1280.dp)
+        runDesktopComposeUiTest(1280 * 2, 820 * 2) {
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(false) { Box(Modifier.width(width).fillMaxHeight()) { DeskApp(session, Shortcuts(), clock) } } }
+            }
+            onNodeWithTag("side-Notes").performClick()
+            waitForIdle()
+            mainClock.autoAdvance = false
+            var last = cards()
+            var hops = 0
+            repeat(2) { round ->
+                repeat(60) { i ->
+                    val was = onNodeWithTag("note-2").fetchSemanticsNode().size.width
+                    width += if (round == 0) (-5).dp else 5.dp
+                    mainClock.advanceTimeByFrame()
+                    if (onNodeWithTag("note-2").fetchSemanticsNode().size.width.let { kotlin.math.abs(it - was) > 20 }) hops++
+                    val now = cards()
+                    now.forEach { (k, at) -> last[k]?.let { assertTrue("$round, $i: $k went from $it to $at", (at - it).getDistance() < 330) } }
+                    last = now
+                    if (round == 0 && i in 20..40 step 2) shot("resizing-$i")
+                }
+            }
+            assertEquals("the columns changed there and back", 2, hops)
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +21,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -46,10 +49,11 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
                 Words("Lock when I'm away", "After this many minutes without a key or the mouse. It also locks with Windows, and when the computer sleeps.")
                 Row(Modifier.clip(CircleShape).background(colors.surfaceContainer).padding(3.dp)) {
                     listOf(5, 15, 60, 0).forEach { m ->
+                        val on by animateFloatAsState(if (m == s.lockAfter) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "chosen")
                         Text(
                             if (m == 0) "Never" else "$m", style = MaterialTheme.typography.labelLarge,
-                            color = if (m == s.lockAfter) colors.onSurface else colors.onSurfaceVariant,
-                            modifier = Modifier.clip(CircleShape).background(if (m == s.lockAfter) colors.secondaryContainer else colors.surfaceContainer)
+                            color = lerp(colors.onSurfaceVariant, colors.onSurface, on),
+                            modifier = Modifier.clip(CircleShape).background(colors.secondaryContainer.copy(alpha = on))
                                 .selectable(m == s.lockAfter, role = Role.RadioButton) { session.change(s.copy(lockAfter = m)) }.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
