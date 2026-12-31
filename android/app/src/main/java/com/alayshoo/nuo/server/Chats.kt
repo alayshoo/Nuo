@@ -1290,25 +1290,35 @@ class Chats(
     /** A memory with every state it has been in. */
     suspend fun memoryHistory(id: Long): Result<MemoryHistory> = attempt { backend.memory(id) }
 
+    /** The cards on screen say whether computers have a memory as it is now; none have a deleted one. */
+    private fun markMemory(id: Long, computers: Boolean) {
+        exchanges = exchanges.map { e -> if (e.memoryChanges.none { it.memoryId == id }) e else e.copy(memoryChanges = e.memoryChanges.map { if (it.memoryId == id) it.copy(computers = computers) else it }) }
+    }
+
+    private fun marked(m: Memory) = markMemory(m.id, m.computers && m.deletedAt == null)
+
+    private fun markSkill(id: Long, computers: Boolean) {
+        exchanges = exchanges.map { e -> if (e.skillChanges.none { it.skillId == id }) e else e.copy(skillChanges = e.skillChanges.map { if (it.skillId == id) it.copy(computers = computers) else it }) }
+    }
+
+    private fun marked(s: UserSkill) = markSkill(s.id, s.computers && s.deletedAt == null)
+
     /** Saves a memory written or edited by the person: a new one when [id] is null. */
     suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Result<Memory> = attempt {
         (if (id == null) backend.createMemory(text, summary, pinned, computers) else backend.editMemory(id, text, summary, pinned, computers))
-            .also { m ->
-                // The cards on screen say it as it is now.
-                exchanges = exchanges.map { e -> e.copy(memoryChanges = e.memoryChanges.map { if (it.memoryId == m.id) it.copy(computers = m.computers) else it }) }
-                quietly { fetchMemories() }
-            }
+            .also { marked(it); quietly { fetchMemories() } }
     }
 
     suspend fun deleteMemory(id: Long): Result<Unit> = attempt {
         backend.deleteMemory(id)
+        markMemory(id, false)
         quietly { fetchMemories() }
         Unit
     }
 
     /** Puts a memory back as one of its versions left it; a deleted version deletes it. */
     suspend fun restoreMemory(id: Long, versionId: Long): Result<Memory> = attempt {
-        backend.restoreMemory(id, versionId).also { quietly { fetchMemories() } }
+        backend.restoreMemory(id, versionId).also { marked(it); quietly { fetchMemories() } }
     }
 
     /**
@@ -1318,10 +1328,11 @@ class Chats(
     suspend fun revertMemoryChange(change: MemoryChange): Result<Unit> = attempt {
         if (change.action == MemoryChange.Action.Created) {
             backend.deleteMemory(change.memoryId)
+            markMemory(change.memoryId, false)
         } else {
             val versions = backend.memory(change.memoryId).versions
             val before = versions.lastOrNull { it.id < change.versionId } ?: throw ServerError(404, "memory_not_found", null)
-            backend.restoreMemory(change.memoryId, before.id)
+            marked(backend.restoreMemory(change.memoryId, before.id))
         }
         quietly { fetchMemories() }
         Unit
@@ -1348,31 +1359,30 @@ class Chats(
     /** Saves a skill written or edited by the person: a new one when [id] is null. */
     suspend fun saveSkill(id: Long?, name: String, description: String, instructions: String, computers: Boolean? = null): Result<UserSkill> = attempt {
         (if (id == null) backend.createSkill(name, description, instructions, computers) else backend.editSkill(id, name, description, instructions, computers))
-            .also { s ->
-                exchanges = exchanges.map { e -> e.copy(skillChanges = e.skillChanges.map { if (it.skillId == s.id) it.copy(computers = s.computers) else it }) }
-                quietly { fetchSkills() }
-            }
+            .also { marked(it); quietly { fetchSkills() } }
     }
 
     suspend fun deleteSkill(id: Long): Result<Unit> = attempt {
         backend.deleteSkill(id)
+        markSkill(id, false)
         quietly { fetchSkills() }
         Unit
     }
 
     /** Puts a skill back as one of its versions left it; a deleted version deletes it. */
     suspend fun restoreSkill(id: Long, versionId: Long): Result<UserSkill> = attempt {
-        backend.restoreSkill(id, versionId).also { quietly { fetchSkills() } }
+        backend.restoreSkill(id, versionId).also { marked(it); quietly { fetchSkills() } }
     }
 
     /** Undoes what [change] did: a skill Nuo wrote is deleted, an edit or a deletion goes back to the version before it. */
     suspend fun revertSkillChange(change: SkillChange): Result<Unit> = attempt {
         if (change.action == MemoryChange.Action.Created) {
             backend.deleteSkill(change.skillId)
+            markSkill(change.skillId, false)
         } else {
             val versions = backend.skill(change.skillId).versions
             val before = versions.lastOrNull { it.id < change.versionId } ?: throw ServerError(404, "skill_not_found", null)
-            backend.restoreSkill(change.skillId, before.id)
+            marked(backend.restoreSkill(change.skillId, before.id))
         }
         quietly { fetchSkills() }
         Unit

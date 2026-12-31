@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -115,6 +116,7 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, onClose: () ->
     val colors = MaterialTheme.colorScheme
     var listing by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf<Proposal?>(null) }
+    val place = remember(chats.opened) { Reading() }
     // As it stands now, once it's decided or fetched again.
     val review = reviewing?.let { r -> chats.exchanges.flatMap { it.proposals }.firstOrNull { it.id == r.id } ?: r }
     LaunchedEffect(chats) { chats.refreshList() }
@@ -123,7 +125,8 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, onClose: () ->
     BackHandler(listing) { listing = false }
     BackHandler(review != null) { reviewing = null }
 
-    Column(modifier.onFocusChanged { keys.typing = it.hasFocus }.testTag("chat")) {
+    // Over a page, a click on it isn't one on what's under it.
+    Column(modifier.pointerInput(Unit) {}.onFocusChanged { keys.typing = it.hasFocus }.testTag("chat")) {
         if (review != null) {
             ProposalReview(review, chats, ledger = null, onClose = { reviewing = null }, beside = false)
             return@Column
@@ -152,7 +155,7 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, onClose: () ->
         }
         if (listing) ChatList(chats, Modifier.weight(1f), onOpen = { listing = false; chats.open(it) })
         else {
-            Box(Modifier.weight(1f).fillMaxWidth()) { Conversation(chats, onReview = { reviewing = it }) }
+            Box(Modifier.weight(1f).fillMaxWidth()) { Conversation(chats, place, onReview = { reviewing = it }) }
             Composer(chats, asked)
         }
     }
@@ -263,8 +266,15 @@ private fun Pill(label: String, onClick: () -> Unit, primary: Boolean = false, e
 
 // The chat.
 
+/** Where the reader is in the chat on screen, kept while a review or the list of chats is over it. */
+private class Reading {
+    val list = LazyListState()
+    /** The end stays in view as an answer is written, until the reader scrolls away from it. */
+    var follow by mutableStateOf(true)
+}
+
 @Composable
-private fun Conversation(chats: Chats, onReview: (Proposal) -> Unit) {
+private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> Unit) {
     val settled = remember(chats.exchanges, chats.pendingHere, chats.landed, chats.compactions, chats.compactingHere) {
         turns(chats.exchanges, chats.pendingHere, null, chats.landed, compactions = chats.compactions, summarizing = chats.compactingHere)
     }
@@ -275,14 +285,13 @@ private fun Conversation(chats: Chats, onReview: (Proposal) -> Unit) {
         problem != null -> return Quiet(problem, action = "Try again", onAction = chats::retryOpen)
         turns.isEmpty() -> return Welcome(onAsk = { chats.send(it) })
     }
-    val list = rememberLazyListState()
-    // The end stays in view as an answer is written, until the reader scrolls away from it.
-    var follow by remember(chats.opened) { mutableStateOf(true) }
-    LaunchedEffect(chats.pendingHere?.id) { if (chats.pendingHere != null) follow = true }
-    LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.collect { if (!it) follow = !list.canScrollForward || follow && !list.lastScrolledBackward } }
-    LaunchedEffect(list, turns, follow) {
-        if (follow) snapshotFlow { list.canScrollForward && !list.isScrollInProgress }.collect { behind ->
-            if (behind) list.scrollToItem(list.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE)
+    val list = place.list
+    LaunchedEffect(chats.pendingHere?.id) { if (chats.pendingHere != null) place.follow = true }
+    LaunchedEffect(place) { snapshotFlow { list.isScrollInProgress }.collect { if (!it) place.follow = !list.canScrollForward || place.follow && !list.lastScrolledBackward } }
+    LaunchedEffect(place, turns, place.follow) {
+        if (place.follow) snapshotFlow { list.canScrollForward && !list.isScrollInProgress }.collect { behind ->
+            // Asked again: the scroll that just ended may have been the reader's, away from the end.
+            if (behind && place.follow) list.scrollToItem(list.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE)
         }
     }
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }

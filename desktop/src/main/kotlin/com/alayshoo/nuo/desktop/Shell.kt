@@ -136,7 +136,11 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     var chatAsked by remember { mutableIntStateOf(0) }
     fun chat(open: Boolean) { chatting = open; if (open) chatAsked++ }
 
-    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { place = p; then() } }
+    var chatOver by remember { mutableStateOf(false) }
+    /** Out of the way of the page asked for, if it's over it. */
+    fun uncover() { if (chatOver) chatting = false }
+
+    fun go(p: Place, then: () -> Unit = {}) { if (keys.free()) keys.keep { uncover(); place = p; then() } }
     calendars.chooser = { picked -> picked(chooseIcs()) }
     SideEffect {
         keys.withControl.clear()
@@ -147,7 +151,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
         keys.withControl[Key.L to false] = { keys.leaving(session::lock) }
         keys.withControl[Key.R to false] = { calendars.reload(); store.reload(); if (chatting) { session.chats.resync(); session.chats.refreshList() } }
         keys.withControl[Key.F to false] = { go(Place.Notes) { searches++ } }
-        keys.withControl[Key.N to false] = { if (place == Place.Notes) noteToOpen = NoteAsk.New(list = false) else go(Place.Calendar) { newEvents++ } }
+        keys.withControl[Key.N to false] = { if (place == Place.Notes) { uncover(); noteToOpen = NoteAsk.New(list = false) } else go(Place.Calendar) { newEvents++ } }
         keys.withControl[Key.N to true] = { go(Place.Notes) { noteToOpen = NoteAsk.New(list = true) } }
         if (place != Place.Calendar) keys.alone.clear()
     }
@@ -168,9 +172,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     if (place == Place.Notes) {
                         SideLabel("Shelves")
-                        SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { shelf = NotesView.All } }
-                        SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive) { keys.keep { shelf = NotesView.Archive } }
-                        SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { shelf = NotesView.Trash } }
+                        SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { uncover(); shelf = NotesView.All } }
+                        SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive) { keys.keep { uncover(); shelf = NotesView.Archive } }
+                        SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { uncover(); shelf = NotesView.Trash } }
                     } else {
                         Spacer(Modifier.height(14.dp))
                         MiniMonth(day, today) { d -> go(Place.Calendar) { goTo = GoTo(d) } }
@@ -191,6 +195,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             WindowBar()
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(end = 8.dp, bottom = 8.dp)) {
             val beside = maxWidth >= BesideFrom
+            SideEffect { chatOver = !beside }
             val chatWidth = if (beside) ChatWidth else maxWidth
             val panel by animateDpAsState(if (chatting && beside) ChatWidth + PanelGap else 0.dp, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chat")
             Box(Modifier.fillMaxSize().padding(end = panel.coerceAtLeast(0.dp)).clip(RoundedCornerShape(20.dp)).background(colors.surface)) {

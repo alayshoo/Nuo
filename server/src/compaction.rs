@@ -409,8 +409,14 @@ pub fn finish(
     let files = files(&tx, id, cx.zone)?;
     if !files.is_empty() {
         text.push_str(
-            "\n\n## Files in this conversation\nPython finds them in /work/data; open one with \
-             read_file.\n",
+            // A computer's chat has no tool to open them with.
+            match kind {
+                Kind::Computer => "\n\n## Files in this conversation\n",
+                _ => {
+                    "\n\n## Files in this conversation\nPython finds them in /work/data; open one \
+                     with read_file.\n"
+                }
+            },
         );
         for f in &files {
             text.push_str(&format!("- {f}\n"));

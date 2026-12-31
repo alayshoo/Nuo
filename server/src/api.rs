@@ -2209,9 +2209,10 @@ async fn start_turn_for(
         let instructions = agent.instructions_digest(kind);
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
-                // What the user took back from the computers leaves the prompt
-                // too, or the chat could still be asked for it.
-                let taken_back = kind == Kind::Computer && known.has_gone(&memories, &user_skills);
+                // What the user took back from the computers, or out of a
+                // memory they have, leaves the prompt too, or the chat could
+                // still be asked for it.
+                let taken_back = kind == Kind::Computer && known.outdated(&memories, &user_skills);
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
                 let system_prompt =
                     if known.instructions.as_ref() == Some(&instructions) && !taken_back {

@@ -29,7 +29,8 @@
 //! ([`Known::updated`]).
 //!
 //! So is a computer's chat when the user takes a memory or a skill back from
-//! the computers ([`Known::has_gone`]): the prompt is rendered without it.
+//! the computers, or words out of one ([`Known::outdated`]): its prompt is
+//! rendered as they are now, so it can't be asked for what was there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -223,11 +224,19 @@ impl Known {
         (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")))
     }
 
-    /// Whether it was told of a memory or a skill that isn't among these.
-    pub fn has_gone(&self, memories: &[Memory], skills: &[UserSkill]) -> bool {
-        let memory = |id: &i64| memories.iter().any(|m| m.id == *id);
-        let skill = |id: &i64| skills.iter().any(|s| s.id == *id);
-        !(self.memories.keys().all(memory) && self.skills.keys().all(skill))
+    /// Whether it was told what these no longer say: a memory or a skill that
+    /// isn't among them, or that reads differently now.
+    pub fn outdated(&self, memories: &[Memory], skills: &[UserSkill]) -> bool {
+        self.memories.iter().any(|(id, k)| {
+            memories.iter().find(|m| m.id == *id).is_none_or(|m| {
+                k.summary != m.summary || k.text.as_ref().is_some_and(|t| *t != digest(&m.text))
+            })
+        }) || self.skills.iter().any(|(id, k)| {
+            skills
+                .iter()
+                .find(|s| s.id == *id)
+                .is_none_or(|s| k.name != s.name || k.description != s.description)
+        })
     }
 
     /// The note to send before the next message, if anything the model
@@ -748,5 +757,17 @@ mod tests {
              - Skill review is gone: don't follow it.\n\
              - New skill review: Use when reviewing.]"
         );
+    }
+
+    #[test]
+    fn a_prompt_is_outdated_by_what_was_taken_out_of_it() {
+        let m = |text: &str, pinned| mem(1, "Door", text, pinned);
+        let known = Known::at_start("Monday", &[m("The code is 4471.", true)], &[], &[]);
+        assert!(!known.outdated(&[m("The code is 4471.", true)], &[]));
+        assert!(known.outdated(&[m("There is a code.", true)], &[]));
+        assert!(known.outdated(&[], &[]));
+        // One it only knows by its summary isn't in the prompt in full.
+        let known = Known::at_start("Monday", &[m("The code is 4471.", false)], &[], &[]);
+        assert!(!known.outdated(&[m("There is a code.", false)], &[]));
     }
 }

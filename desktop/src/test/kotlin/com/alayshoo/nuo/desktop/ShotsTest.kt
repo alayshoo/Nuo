@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -135,6 +136,42 @@ class ShotsTest {
         onNodeWithTag("conversation").assertIsDisplayed()
         onNodeWithContentDescription("Close the chat").performClick(); step(null)
         onNodeWithTag("chat").assertDoesNotExist()
+        // Asked for a page, it goes out of its way.
+        onNodeWithTag("side-Chat").performClick(); step(null)
+        onNodeWithTag("side-Notes").performClick(); step(null)
+        onNodeWithTag("chat").assertDoesNotExist()
+    }
+
+    /** Over the page, a click on nothing in it doesn't reach the calendar beneath. */
+    @Test fun aClickOnTheChatStaysThere() = chatPage(width = 900, height = 560) { s, step ->
+        listOf(1L, 2L, 3L).forEach { id -> s.chats.delete(id) }
+        onNodeWithContentDescription("Your chats").performClick(); step(null)
+        for (x in listOf(0.3f, 0.6f)) for (y in listOf(0.4f, 0.7f)) {
+            onNodeWithTag("chat").performMouseInput { moveTo(percentOffset(x, y)); press(); release() }
+            step(null)
+        }
+        onNodeWithContentDescription("Close the chat").performClick(); step(null)
+        onNodeWithTag("new-event").assertIsDisplayed()
+        onNodeWithTag("side-Notes").performClick(); step(null)
+        onNodeWithTag("notes").assertIsDisplayed()
+    }
+
+    /** Scrolled up, it stays there, each time, and after a look at something else. */
+    @Test fun aChatStaysWhereItIsScrolledTo() = chatPage(width = 900, height = 560) { s, step ->
+        s.chats.open(1); step(null); step(null)
+        fun at() = onNodeWithTag("conversation").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].let { it.value() to it.maxValue() }
+        fun roll(by: Float) { onNodeWithTag("conversation").performMouseInput { moveTo(center); repeat(5) { scroll(by) } }; repeat(3) { step(null) } }
+        val end = at().first
+        repeat(2) {
+            roll(-1f)
+            val up = at().first
+            assertTrue("$up of $end", up < end - 10)
+            onNodeWithContentDescription("Your chats").performClick(); step(null)
+            onNodeWithContentDescription("Back to the chat").performClick(); step(null)
+            assertEquals(up, at().first, 1f)
+            roll(5f)
+            assertEquals(end, at().first, 1f)
+        }
     }
 
     /** What Nuo remembered there is said, and looked into on the phone. */
