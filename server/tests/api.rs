@@ -6064,7 +6064,7 @@ async fn without_the_tracking_service_a_parcel_waits() {
 /// Docs: made on a computer with a picture, synced by revision, changed
 /// on two devices at once, and read by the model.
 #[tokio::test]
-async fn long_notes_sync_with_their_files() {
+async fn docs_sync_with_their_files() {
     let h = harness(true);
     h.unlock().await;
     let (pc, _) = add_computer(&h, "Desk").await;

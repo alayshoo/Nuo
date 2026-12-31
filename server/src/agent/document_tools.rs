@@ -143,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_long_note_is_read_a_page_at_a_time() {
+    fn a_long_doc_is_read_a_page_at_a_time() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         for m in documents::MIGRATIONS {
             c.execute_batch(m).unwrap();
