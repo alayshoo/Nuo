@@ -582,8 +582,16 @@ private fun Shell(
             )
 
             // The sheet slides right (menu) or left (review) and shrinks towards its bottom edge, which stays on the dock.
-            Box(
-                Modifier
+            UnderBanner(
+                updates, topBand,
+                // Beside the menu, Nuo's side or a review, the banner is part of the sheet: a tap brings that back.
+                cover = when {
+                    menuOpen -> dragModifier.pointerInput("menu") { detectTapGestures { setMenu(false) } }
+                    sideOpen -> sideDragModifier.pointerInput("side") { detectTapGestures { setSide(false) } }
+                    reviewOpen -> reviewDragModifier.pointerInput("review") { detectTapGestures { setReview(null) } }
+                    else -> null
+                },
+                modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         val r = review.value
