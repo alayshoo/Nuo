@@ -198,12 +198,21 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: update
+      # Runs of main can overlap: one that ends after a later one isn't the latest, where the apps look.
+      - name: Is a later build out already
+        id: later
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' | sed 's/^build-//')
+          if [ "$last" -gt "$GITHUB_RUN_NUMBER" ]; then echo "latest=false" >> "$GITHUB_OUTPUT"; else echo "latest=true" >> "$GITHUB_OUTPUT"; fi
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: build-${{ github.run_number }}
           # The tag is the build's: a version can be built more than once.
           name: Nuo ${{ needs.build.outputs.version }} (build ${{ github.run_number }})
           body: Built from ${{ github.sha }}.
+          make_latest: ${{ steps.later.outputs.latest }}
           files: |
             nuo-${{ github.run_number }}.apk
             nuo-${{ github.run_number }}.msi

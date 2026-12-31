@@ -92,14 +92,14 @@ pub struct AppState {
     work: Arc<Work>,
 }
 
-/// Turns and compactions under way, and when a device last asked for something.
+/// Turns, compactions and requests under way, and when one last came or ended.
 #[derive(Default)]
 struct Work {
     turns: std::sync::atomic::AtomicUsize,
     asked: Mutex<Option<std::time::Instant>>,
 }
 
-/// A turn, counted in [`Work`] while this lives.
+/// A turn or a request, counted in [`Work`] while this lives.
 struct Turning(Arc<Work>);
 
 impl Turning {
@@ -114,6 +114,7 @@ impl Turning {
 
 impl Drop for Turning {
     fn drop(&mut self) {
+        *self.0.asked.lock().unwrap() = Some(std::time::Instant::now());
         self.0
             .turns
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
@@ -440,7 +441,6 @@ fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
-    *state.work.asked.lock().unwrap() = Some(std::time::Instant::now());
     let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
     match state.auth.device(token) {
         Ok(Some(PairedDevice::RemovedComputer)) => Err(ApiError::ComputerRemoved),
@@ -454,6 +454,8 @@ fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
 
 /// Lets the phone through, and no computer.
 async fn require_phone(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    // Writing out a recording, say, can take minutes: it's waited for.
+    let _under_way = Turning::new(&state);
     match device(&state, &req) {
         Ok(PairedDevice::Phone) => next.run(req).await,
         Ok(_) => ApiError::PhoneOnly.into_response(),
@@ -463,6 +465,7 @@ async fn require_phone(State(state): State<AppState>, req: Request, next: Next) 
 
 /// Lets any paired device through.
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let _under_way = Turning::new(&state);
     match device(&state, &req) {
         Ok(_) => next.run(req).await,
         Err(e) => e.into_response(),

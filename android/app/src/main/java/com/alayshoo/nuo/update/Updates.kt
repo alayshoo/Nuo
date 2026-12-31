@@ -97,8 +97,14 @@ class Updates internal constructor(
 
     private val one = Mutex()
 
+    /** Android's number for the install under way. */
+    @Volatile private var session: Int? = null
+
     /** Whether Android lets Nuo install apps: the user allows that once, in Android's settings. */
     fun allowed(): Boolean = app.packageManager.canRequestPackageInstalls()
+
+    /** Whether Android installs an update without asking. */
+    private fun silent() = Build.VERSION.SDK_INT >= 31 && allowed()
 
     fun allowIntent() = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
 
@@ -135,8 +141,8 @@ class Updates internal constructor(
         val ready = stage as? Stage.Ready ?: return
         when {
             inUse -> UpdateJob.soon(app, WaitInUse)
-            // Asked once already, with no way to install it unasked: it waits in Settings.
-            prefs.getInt("asked", 0) == ready.release.build -> {}
+            // Asked once already, and nothing allowed since that would do without: it waits in Settings.
+            prefs.getInt("asked", 0) == ready.release.build && (!silent() || prefs.getBoolean("askedSilent", false)) -> {}
             else -> install()
         }
     }
@@ -158,7 +164,8 @@ class Updates internal constructor(
             stage = if (byHand) Stage.Failed("Couldn't check: ${why(e)}") else before
         }
         val found = stage as? Stage.Found
-        if (!byHand && found != null && !metered()) fetch(found.release, quiet = true)
+        // One of the same version, found by hand, stays the user's to take.
+        if (!byHand && found != null && newer(found.release, byHand = false) && !metered()) fetch(found.release, quiet = true)
     }
 
     private suspend fun download(release: Release): Boolean = one.withLock { fetch(release, quiet = false) }
@@ -208,6 +215,7 @@ class Updates internal constructor(
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
+        session = id
         try {
             installer.openSession(id).use { s ->
                 s.openWrite("nuo.apk", 0, apk.length()).use { out ->
@@ -225,11 +233,13 @@ class Updates internal constructor(
     }
 
     /** What Android says of the install. Once it works, this app is gone and the new one hears it. */
-    internal fun answered(status: Int, message: String?, confirm: Intent?) {
+    internal fun answered(status: Int, message: String?, confirm: Intent?, of: Int? = null) {
+        // About an earlier one, given up for this.
+        if (of != null && session != null && of != session) return
         val release = (stage as? Stage.Installing)?.release
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                if (release != null) prefs.edit().putInt("asked", release.build).apply()
+                if (release != null) prefs.edit().putInt("asked", release.build).putBoolean("askedSilent", silent()).apply()
                 if (confirm != null) {
                     if (inFront) app.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else ask(release, confirm)
                 }
@@ -339,6 +349,7 @@ class UpdateReceiver : BroadcastReceiver() {
             intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
             intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java),
+            if (intent.hasExtra(PackageInstaller.EXTRA_SESSION_ID)) intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, 0) else null,
         )
     }
 }

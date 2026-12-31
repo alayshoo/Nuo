@@ -91,6 +91,11 @@ class UpdatesTest {
         assertEquals(Stage.Idle, u.stage)
         u.next(); settle()
         assertTrue("${u.stage}", u.stage is Stage.Found)
+        // Left there, looking by itself later doesn't take it.
+        clock += 2 * Updates.CheckEvery
+        u.opened(); settle(); u.left()
+        runBlocking { u.inBackground() }
+        assertTrue("${u.stage}", u.stage is Stage.Found)
         // A higher version of an older build is never one: Android wouldn't take it.
         github.publish("0.9.0", 800, apk)
         val v = updates()
@@ -144,6 +149,16 @@ class UpdatesTest {
         // Asked once: not every twelve hours.
         runBlocking { u.inBackground() }
         assertTrue(u.stage is Stage.Ready)
+        // Allowed to install since, it does without asking; an answer about the one before changes nothing.
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+        runBlocking { u.inBackground() }
+        assertTrue("${u.stage}", u.stage is Stage.Installing)
+        u.answered(PackageInstaller.STATUS_FAILURE_ABORTED, null, null, of = -1)
+        assertTrue("${u.stage}", u.stage is Stage.Installing)
+        // Asked all the same, it isn't tried again and again.
+        u.answered(PackageInstaller.STATUS_PENDING_USER_ACTION, null, Intent("confirm"))
+        runBlocking { u.inBackground() }
+        assertTrue("${u.stage}", u.stage is Stage.Ready)
         // In front, the question comes up at once.
         u.inFront = true
         u.next(); settle()

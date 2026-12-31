@@ -216,6 +216,13 @@ async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow:
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(addr = %config.bind, "listening");
+    // Kept through a move: the signal must still stop the server then.
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+    });
+    let mut stopped = stopping.clone();
     let (moving, moved) = tokio::sync::oneshot::channel::<()>();
     // Callers' addresses: pairing waits are kept per address.
     let server = axum::serve(
@@ -223,7 +230,7 @@ async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow:
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        tokio::select! { _ = shutdown_signal() => {}, Ok(()) = moved => {} }
+        tokio::select! { _ = stopped.wait_for(|s| *s) => {}, Ok(()) = moved => {} }
     })
     .into_future();
     let mut server = std::pin::pin!(server);
@@ -233,11 +240,15 @@ async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow:
             let _ = moving.send(());
             // Answers on their way get to finish; a stream left open doesn't hold it up.
             let _ = tokio::time::timeout(Duration::from_secs(10), server).await;
-            tracing::info!("moving over to the new version");
             let keys = {
                 let vaults = vaults.clone();
                 tokio::task::spawn_blocking(move || vaults.lock_keeping_keys()).await?
             };
+            if *stopping.borrow() {
+                tracing::info!("stopped; all vaults locked");
+                return Ok(());
+            }
+            tracing::info!("moving over to the new version");
             // An error, so systemd starts the server again: on the new version, locked.
             return Err(restart::become_new(&path, keys));
         }

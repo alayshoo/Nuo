@@ -4,6 +4,8 @@ param([string]$Msi, [int]$Build)
 $ErrorActionPreference = 'Stop'
 $old = Join-Path $env:RUNNER_TEMP 'last-release.msi'
 $latest = Invoke-RestMethod 'https://api.github.com/repos/alayshoo/nuo/releases/latest' -Headers @{ Authorization = "Bearer $env:GITHUB_TOKEN" }
+# Built again, or overtaken by a later one: the installer only goes up.
+if ([int]($latest.tag_name -replace '^build-') -ge $Build) { Write-Host "$($latest.tag_name) is out already: nothing to update."; exit 0 }
 $asset = $latest.assets | Where-Object { $_.name -like '*.msi' }
 Invoke-WebRequest $asset.browser_download_url -OutFile $old
 $r = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$old`" /qn /norestart"
