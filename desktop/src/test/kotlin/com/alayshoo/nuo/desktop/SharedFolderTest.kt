@@ -108,6 +108,40 @@ class SharedFolderTest {
         shared = folder()
         edit(k) { it.copy(body = "words", files = emptyList()) }; look(2)
         assertEquals(listOf("Trip.md", "holiday.jpg"), files())
+        // Nor once it has moved along with its doc.
+        File(root, "Trip.md").writeText("![](holiday.jpg)"); look(2)
+        edit(k) { it.copy(folder = "B") }; look()
+        assertEquals(listOf("B/Trip.md", "B/holiday.jpg"), files())
+        runBlocking { shared.unshare(k) }
+        assertEquals(listOf("B/holiday.jpg"), files())
+    }
+
+    @Test fun aPictureOfTwoDocsGoesWithTheLast() {
+        val cat = NoteFile("attachments/cat.png", picture("cat"))
+        val a = add("A", "![](attachments/cat.png)", "", listOf(cat)); val b = add("B", "![](attachments/cat.png)", "", listOf(cat)); share(a); share(b)
+        runBlocking { shared.unshare(a) }; assertEquals(listOf("B.md", "attachments/cat.png"), files())
+        runBlocking { shared.unshare(b) }; assertEquals(emptyList<String>(), files())
+    }
+
+    @Test fun aPictureUnlinkedAndDeletedThereDoesNotComeBack() {
+        val cat = NoteFile("attachments/cat.png", picture("cat"))
+        val k = add("Cats", "![](attachments/cat.png)", "", listOf(cat)); share(k)
+        File(root, "Cats.md").writeText("words"); File(root, "attachments/cat.png").delete(); look(3)
+        assertEquals(listOf("Cats.md"), files()); assertEquals(listOf(cat), note(k).files)
+        File(root, "Cats.md").writeText("words ![](attachments/cat.png)"); look(2)
+        assertEquals(listOf("Cats.md", "attachments/cat.png"), files())
+    }
+
+    @Test fun aPictureChangedHereAndElsewhereIsNotWrittenOver() {
+        val k = add("Cats", "![](cat.png)", "", listOf(NoteFile("cat.png", picture("cat")))); share(k)
+        File(root, "cat.png").writeText("drawn on here"); edit(k) { it.copy(files = listOf(NoteFile("cat.png", picture("drawn on there")))) }; look(3)
+        assertEquals("drawn on here", File(root, "cat.png").readText())
+    }
+
+    @Test fun aSharedFolderWhoseOnlyDocIsBinnedIsStillShared() {
+        val k = add("A", "a", "Work"); shareFolder("Work")
+        edit(k) { it.copy(trashed = true) }; look(2); assertEquals(emptyList<String>(), files())
+        edit(k) { it.copy(trashed = false) }; look(2); assertEquals(listOf("Work/A.md"), files())
     }
 
     @Test fun aPictureThatComesAfterItsLinkIsTaken() {

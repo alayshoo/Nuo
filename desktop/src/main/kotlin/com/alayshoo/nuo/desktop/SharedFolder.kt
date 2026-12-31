@@ -85,6 +85,8 @@ internal class SharedFolder(
     private var unsettled = emptyMap<String, String>()
     /** Each file as last read, by what it looked like then. */
     private val read = HashMap<String, Pair<String, Text?>>()
+    /** The files each text shows, by its digest. */
+    private val shows = HashMap<String, Set<String>>()
     private class Text(val text: String, val crlf: Boolean) { val digest = sha256(text.toByteArray()) }
 
     fun start(everyMs: Long = 3_000) {
@@ -95,7 +97,7 @@ internal class SharedFolder(
     fun stop() {
         job?.cancel()
         entries = LinkedHashMap(); rules = emptyMap(); out = emptySet(); loaded = false; on = false; paths = emptyMap(); problem = null
-        missing = emptySet(); unsettled = emptyMap(); read.clear()
+        missing = emptySet(); unsettled = emptyMap(); read.clear(); shows.clear()
     }
 
     /** Whether what's in [folder] is shared for being there. */
@@ -252,11 +254,11 @@ internal class SharedFolder(
         if (!there && entries.values.any { it.digest.isNotEmpty() }) { problem = "The shared folder isn't there: $root. Put it back, or stop sharing the notes that were in it."; return }
         var trouble: String? = null
         val was = Triple(entries.values.toList(), rules, out)
-        // A folder with nothing in it any more is gone, and isn't shared if there's one by its name again.
+        // A folder with nothing in it any more, not even in the bin, is gone, and isn't shared if there's one by its name again.
         val here = store.notes.filter { !it.trashed }
         // Until the server has answered, one that couldn't be read here isn't one that's gone.
         val all = store.sync == LedgerSync.Synced
-        if (all) rules = rules.filter { (f, yes) -> if (yes) here.any { within(it.folder, f) } else covers(above(f)) }
+        if (all) rules = rules.filter { (f, yes) -> if (yes) store.notes.any { within(it.folder, f) } else covers(above(f)) }
         if (all) out = out.filter { k -> here.any { it.key == k && covers(it.folder) } }.toSet()
         for (n in here) if (n.key !in entries && n.key !in out && covers(n.folder)) begin(n)
         val before = entries.values.toList()
@@ -360,11 +362,12 @@ internal class SharedFolder(
         val path = if (moved) free(n, e.path.takeIf { e.digest.isNotEmpty() }) else e.path
         val f = NoteFiles.inside(root, root, path) ?: throw IOException("outside the folder")
         // Its pictures first, so whoever reads it finds them.
-        val used = filesIn(n.body)
+        val used = links(n.body, digest)
         val beside = LinkedHashMap<String, Pair<String, String>>()
         val theirs = mutableSetOf<String>()
         // One the text doesn't show for now stays where it is as long as it's the doc's.
-        for (x in n.files) if (x.name in used || e.files.values.any { it.first == x.hash }) {
+        val still = withContext(Dispatchers.IO) { e.files.filterKeys { File(root, it).exists() } }.values.map { it.first }.toSet()
+        for (x in n.files) if (x.name in used || x.hash in still) {
             val to = NoteFiles.inside(root, f.parentFile, x.name) ?: continue
             val rel = to.relativeTo(root).invariantSeparatorsPath
             val had = e.files[rel]
@@ -374,9 +377,13 @@ internal class SharedFolder(
                 val bytes = store.file(x.hash) ?: continue
                 // Another's by the same name stays as it is.
                 if (had == null && withContext(Dispatchers.IO) { to.exists() }) continue
+                // Nor is one that was drawn on here while it changed elsewhere written over.
+                if (had != null && withContext(Dispatchers.IO) { to.exists() && sha256(to.readBytes()) != had.first }) continue
                 withContext(Dispatchers.IO) { NoteFiles.write(to, bytes) }
             }
-            if (rel in e.theirs || same && had == null) theirs += rel
+            // There before Nuo had it, unless Nuo put it there for another doc; also once it's moved.
+            val found = same && had == null && entries.values.none { it.key != e.key && rel in it.files && rel !in it.theirs }
+            if (found || rel in e.theirs || e.theirs.any { e.files[it]?.first == x.hash }) theirs += rel
             beside[rel] = x.hash to (if (same && had != null) had.second else withContext(Dispatchers.IO) { NoteFiles.stamp(to) })
         }
         if (said?.digest != digest || moved) withContext(Dispatchers.IO) {
@@ -424,7 +431,7 @@ internal class SharedFolder(
      * link cut in another app may be pasted back a moment later. They go once it's changed in Nuo without them.
      */
     private suspend fun collect(md: File, text: String, had: List<NoteFile>): List<NoteFile> {
-        val used = filesIn(text)
+        val used = links(text, sha256(text.toByteArray()))
         val out = had.toMutableList()
         for (path in used) {
             if (out.any { it.name == path } || path.startsWith("#")) continue
@@ -438,6 +445,12 @@ internal class SharedFolder(
             out += NoteFile(path, hash)
         }
         return out
+    }
+
+    /** [filesIn], once for each text: every shared doc is looked at every few seconds. */
+    private suspend fun links(text: String, digest: String): Set<String> = shows[digest] ?: withContext(Dispatchers.Default) { filesIn(text) }.also {
+        if (shows.size > 5_000) shows.clear()
+        shows[digest] = it
     }
 
     private suspend fun add(f: File): String? {
