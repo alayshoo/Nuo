@@ -73,7 +73,6 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
-private val CardShape = RoundedCornerShape(20.dp)
 /** The calendar's sheet springs: up softly without overshooting, down a little quicker. */
 private val NoteIn = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
 private val NoteOut = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 1f, stiffness = 650f)
@@ -172,26 +171,28 @@ fun NotesTab(
 
     Box(modifier.fillMaxSize().testTag("notes")) {
         val full = StaggeredGridItemSpan.FullLine
+        val wall = rememberWallMotion()
         LazyVerticalStaggeredGrid(
+            state = wall.state,
             columns = StaggeredGridCells.Fixed(if (grid) 2 else 1),
             contentPadding = PaddingValues(start = PageInset, end = PageInset, top = TopBarBottom, bottom = 112.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalItemSpacing = 10.dp,
-            modifier = Modifier.fillMaxSize().testTag("notes-wall"),
+            modifier = Modifier.fillMaxSize().testTag("notes-wall").wall(wall, listOf(grid, view, pinned.map { it.id }, others.map { it.id }), start = PageInset, end = PageInset),
         ) {
             item(key = "search", span = full) { SearchPill(query) { query = it } }
             if (view == NotesView.Trash && shown.isNotEmpty()) {
-                item(key = "bin", span = full) { BinLine(onEmptyBin) }
+                item(key = "bin", span = full) { BinLine(onEmptyBin, Modifier.onWall(wall, "bin")) }
             }
             if (shown.isEmpty()) {
-                item(key = "empty", span = full) { Empty(view, query) }
+                item(key = "empty", span = full) { Empty(view, query, Modifier.onWall(wall, "empty")) }
             }
             if (pinned.isNotEmpty()) {
-                item(key = "pinned-head", span = full) { SectionHead("Pinned") }
-                items(pinned, key = { it.id }) { NoteCard(it, events, now, grid) { openNote(it.id) } }
-                if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others") }
+                item(key = "pinned-head", span = full) { SectionHead("Pinned", Modifier.onWall(wall, "pinned-head")) }
+                items(pinned, key = { it.id }) { NoteCard(it, events, now, grid, wall) { openNote(it.id) } }
+                if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others", Modifier.onWall(wall, "others-head")) }
             }
-            items(others, key = { it.id }) { NoteCard(it, events, now, grid) { openNote(it.id) } }
+            items(others, key = { it.id }) { NoteCard(it, events, now, grid, wall) { openNote(it.id) } }
         }
         NuoTopBar(
             title = view.title,
@@ -412,19 +413,19 @@ internal fun SearchPill(query: String, hint: String = "Search your notes", heigh
 }
 
 @Composable
-internal fun SectionHead(text: String) {
+internal fun SectionHead(text: String, modifier: Modifier = Modifier) {
     Text(
         text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
+        modifier = modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
     )
 }
 
 @Composable
-internal fun BinLine(onEmpty: () -> Unit) {
+internal fun BinLine(onEmpty: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     // The first tap turns it into the question: there's no way back from this one.
     var armed by androidx.compose.runtime.remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Notes in the bin go for good after 7 days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
         Text(
             if (armed) "Tap again to empty" else "Empty bin", style = MaterialTheme.typography.labelLarge, color = if (armed) colors.error else colors.primary,
@@ -434,7 +435,7 @@ internal fun BinLine(onEmpty: () -> Unit) {
 }
 
 @Composable
-internal fun Empty(view: NotesView, query: String) {
+internal fun Empty(view: NotesView, query: String, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val (icon, line) = when {
         query.isNotBlank() -> R.drawable.ic_search to "Nothing matches \u201c${query.trim()}\u201d."
@@ -442,7 +443,7 @@ internal fun Empty(view: NotesView, query: String) {
         view == NotesView.Trash -> R.drawable.ic_trash to "The bin is empty."
         else -> R.drawable.ic_tab_notes to "Notes you write, and ones Nuo keeps for you, show up here."
     }
-    Column(Modifier.fillMaxWidth().padding(top = 72.dp, start = 24.dp, end = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.fillMaxWidth().padding(top = 72.dp, start = 24.dp, end = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(72.dp).clip(CircleShape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
             Icon(painterResource(icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(32.dp))
         }
@@ -451,14 +452,17 @@ internal fun Empty(view: NotesView, query: String) {
     }
 }
 
-/** One note on the wall: its title, a taste of its text or its first lines, and what's attached. */
+/** One note on the [wall]: its title, a taste of its text or its first lines, and what's attached. It's ringed while it's [open] beside it. */
 @Composable
-internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, onOpen: () -> Unit) {
+internal fun NoteCard(note: Note, events: List<CalEvent>, now: LocalDateTime, grid: Boolean, wall: WallMotion, open: Boolean = false, onOpen: () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    val ring = MaterialTheme.colorScheme.primary
+    val color by androidx.compose.animation.animateColorAsState(note.cardColor(), motion.defaultEffectsSpec(), label = "card")
+    val edge by androidx.compose.animation.animateColorAsState(if (open) ring else ring.copy(alpha = 0f), motion.fastEffectsSpec(), label = "ring")
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(CardShape)
-            .background(note.cardColor())
+            .onWall(wall, note.id, color, edge)
             .clickable(onClick = onOpen)
             .testTag("note-${note.id}"),
     ) {

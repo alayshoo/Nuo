@@ -1,6 +1,10 @@
 package com.alayshoo.nuo.desktop
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -110,10 +114,10 @@ private val Side = 18.dp
  * A chat with Nuo about the calendar, the notes and the docs, beside whatever page is
  * up. It shows the chats started on a computer and starts more of them; the
  * phone has them too. [asked] goes up each time it's opened, and
- * [over] is whether it's over the page rather than beside it.
+ * [over] is whether it's over the page rather than beside it. [up] is false while it slides away: then it takes no keys.
  */
 @Composable
-internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean, up: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     var listing by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf<Proposal?>(null) }
@@ -124,14 +128,19 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean,
     LaunchedEffect(chats.openId) { reviewing = null }
     DisposableEffect(keys) { onDispose { keys.typing = false } }
     // First, so it goes last: Escape closes the chat, not something on the page that can't be seen under it.
-    BackHandler(over, onClose)
-    BackHandler(listing) { listing = false }
-    BackHandler(review != null) { reviewing = null }
+    BackHandler(up && over, onClose)
+    BackHandler(up && listing) { listing = false }
+    BackHandler(up && review != null) { reviewing = null }
 
     // Over a page, a click on it isn't one on what's under it.
-    Column(modifier.pointerInput(Unit) {}.onFocusChanged { keys.typing = it.hasFocus }.testTag("chat")) {
-        if (review != null) {
-            ProposalReview(review, chats, ledger = null, onClose = { reviewing = null }, beside = false)
+    val motion = MaterialTheme.motionScheme
+    AnimatedContent(
+        review, modifier.pointerInput(Unit) {}.onFocusChanged { keys.typing = it.hasFocus }.testTag("chat"),
+        transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using null },
+        contentKey = { it?.id }, label = "review",
+    ) { reviewed -> Column(Modifier.fillMaxSize()) {
+        if (reviewed != null) {
+            ProposalReview(reviewed, chats, ledger = null, onClose = { reviewing = null }, beside = false)
             return@Column
         }
         Row(Modifier.toolRow(start = Side, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -156,12 +165,18 @@ internal fun ChatPanel(chats: Chats, keys: Shortcuts, asked: Int, over: Boolean,
         if (!listing && chats.openError == null) chats.syncProblem?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = Side, vertical = 4.dp))
         }
-        if (listing) ChatList(chats, Modifier.weight(1f), onOpen = { listing = false; chats.open(it) })
-        else {
-            Box(Modifier.weight(1f).fillMaxWidth()) { Conversation(chats, place, onReview = { reviewing = it }) }
-            Composer(chats, asked)
+        AnimatedContent(
+            listing, Modifier.weight(1f),
+            transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using null },
+            label = "listing",
+        ) { list ->
+            if (list) ChatList(chats, Modifier.fillMaxSize(), onOpen = { listing = false; chats.open(it) })
+            else Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) { Conversation(chats, place, onReview = { reviewing = it }) }
+                Composer(chats, asked)
+            }
         }
-    }
+    } }
 }
 
 // The list.
@@ -176,13 +191,15 @@ private fun ChatList(chats: Chats, modifier: Modifier, onOpen: (Long) -> Unit) {
         is ChatListState.Loaded -> if (l.chats.isEmpty()) Quiet("No chats yet. The ones you start here, or on another computer, are listed here and on your phone.", modifier)
         else LazyColumn(modifier.fillMaxWidth().testTag("chat-list"), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 12.dp)) {
             items(l.chats, key = { it.id }) { c ->
-                if (renaming == c.id) RenameRow(c.title) { new -> renaming = null; if (new != null && new != c.title) chats.rename(c.id, new) }
-                else ChatRow(c, c.id == chats.openId, onOpen = { onOpen(c.id) }, onRename = { renaming = c.id }, onDelete = { chats.delete(c.id) })
+                Box(Modifier.animateItem()) {
+                    if (renaming == c.id) RenameRow(c.title) { new -> renaming = null; if (new != null && new != c.title) chats.rename(c.id, new) }
+                    else ChatRow(c, c.id == chats.openId, onOpen = { onOpen(c.id) }, onRename = { renaming = c.id }, onDelete = { chats.delete(c.id) })
+                }
             }
             item(key = "scope") {
                 Text(
                     "Only chats started on a computer are here. Your phone has these too.",
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.animateItem().padding(horizontal = 12.dp, vertical = 14.dp),
                 )
             }
         }
