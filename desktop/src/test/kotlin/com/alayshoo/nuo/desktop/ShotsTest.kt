@@ -33,6 +33,8 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -993,5 +995,57 @@ class ShotsTest {
         assertEquals(false, onNodeWithTag("chat-text", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Focused])
         step(null)
         onNodeWithTag("chat").assertDoesNotExist()
+    }
+
+    /** From one page to the next, there's always something of either to see, and no jump as it starts; the frames land in build/shots/tabs. */
+    @Test fun aPageIsNeverBlankOnItsWay() = page { _ ->
+        waitForIdle()
+        mainClock.autoAdvance = false
+        val room = onNodeWithTag("calendar").fetchSemanticsNode().boundsInRoot
+        val dir = File(System.getProperty("nuo.shots"), "tabs").apply { mkdirs() }
+        val dots = (room.top.toInt() + 8 until room.bottom.toInt() - 8 step 4).flatMap { y -> (room.left.toInt() + 8 until room.right.toInt() - 8 step 4).map { it to y } }
+        fun differ(a: Int, b: Int) = (0..16 step 8).any { kotlin.math.abs((a shr it and 0xff) - (b shr it and 0xff)) > 12 }
+        var last: List<Int>? = null
+        /** How much the last frame changed. */
+        var before = 0.0
+        // The last ones so soon after each other that the one between is still coming in.
+        listOf("Notes" to 24, "Settings" to 24, "Calendar" to 24, "Notes" to 5, "Settings" to 5, "Calendar" to 24).forEachIndexed { n, (to, frames) ->
+            // By its shortcut: a click takes a few frames itself.
+            keys.withControl.getValue(mapOf("Calendar" to Key.One, "Notes" to Key.Two, "Settings" to Key.Comma).getValue(to) to false)()
+            for (f in 0 until frames) {
+                mainClock.advanceTimeByFrame()
+                val picture = captureToImage().toAwtImage()
+                ImageIO.write(picture, "png", File(dir, "$n-$to-%02d.png".format(f)))
+                val blank = picture.getRGB(room.left.toInt() + 40, room.top.toInt() + 4)
+                val now = dots.map { (x, y) -> picture.getRGB(x, y) }
+                val drawn = now.count { differ(it, blank) }
+                assertTrue("$n to $to, frame $f: $drawn of ${dots.size}", drawn > dots.size / 100)
+                // The page left goes on at most as fast as it was coming in.
+                val step = last?.let { l -> now.indices.sumOf { i -> (0..16 step 8).sumOf { kotlin.math.abs((now[i] shr it and 0xff) - (l[i] shr it and 0xff)) } } / 3.0 / dots.size } ?: 0.0
+                if (f == 0) assertTrue("$n to $to: $step after $before", step < before * 1.5 + 0.5)
+                before = step
+                last = now
+            }
+        }
+    }
+
+    /** A day picked in the sidebar is gone to once, not again each time the calendar is come back to. */
+    @Test fun theCalendarStaysWhereItWasLeft() = page { _ ->
+        fun has(month: String) = onNode(hasText(month) and hasAnyAncestor(hasTestTag("calendar"))).assertIsDisplayed()
+        look(CalendarView.Month)
+        // The last days shown of the month are in October.
+        val days = onAllNodes(hasText("7") and hasAnyAncestor(hasTestTag("mini-month")))
+        days[1].performClick(); waitForIdle()
+        has("October 2026")
+        onAllNodes(hasContentDescription("On") and hasAnyAncestor(hasTestTag("calendar")))[0].performClick(); waitForIdle()
+        has("November 2026")
+        onNodeWithTag("side-Notes").performClick(); waitForIdle()
+        onNodeWithTag("side-Calendar").performClick(); waitForIdle()
+        has("November 2026")
+        // Picked from another page, it opens there.
+        onNodeWithTag("side-Settings").performClick(); waitForIdle()
+        onAllNodes(hasContentDescription("Back") and hasAnyAncestor(hasTestTag("mini-month")))[0].performClick(); waitForIdle()
+        onAllNodes(hasText("20") and hasAnyAncestor(hasTestTag("mini-month")))[0].performClick(); waitForIdle()
+        has("October 2026")
     }
 }

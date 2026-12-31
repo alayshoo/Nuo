@@ -2,24 +2,26 @@ package com.alayshoo.nuo.desktop
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -54,16 +57,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -71,6 +85,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
@@ -101,6 +116,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** What fills the window beside the sidebar. */
 internal enum class Place { Calendar, Notes, Docs, Calendars, Settings }
@@ -185,7 +201,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     }
 
     val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
+    val density = LocalDensity.current
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize().background(colors.surfaceDim)) {
             Column(Modifier.width(248.dp).fillMaxHeight().windowHandle().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 12.dp).testTag("sidebar")) {
@@ -196,12 +212,19 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                     NuoIconButton(R.drawable.ic_lock, "Lock", { keys.leaving(session::lock) }, Modifier.size(36.dp), iconSize = 18.dp)
                 }
                 SideRow(R.drawable.ic_tab_nuo, "Chat", chatting) { chat(!chatting) }
-                SideRow(R.drawable.ic_tab_calendar, "Calendar", place == Place.Calendar || place == Place.Calendars) { go(Place.Calendar) }
-                SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
-                SideRow(R.drawable.ic_file, "Docs", place == Place.Docs) { go(Place.Docs) }
+                val tab = when (place) { Place.Calendar, Place.Calendars -> 0; Place.Notes -> 1; Place.Docs -> 2; Place.Settings -> null }
+                SideRows(tab) {
+                    SideRow(R.drawable.ic_tab_calendar, "Calendar", tab == 0, within = true) { go(Place.Calendar) }
+                    SideRow(R.drawable.ic_tab_notes, "Notes", tab == 1, within = true) { go(Place.Notes) }
+                    SideRow(R.drawable.ic_file, "Docs", tab == 2, within = true) { go(Place.Docs) }
+                }
                 AnimatedContent(
                     place.takeIf { it == Place.Notes || it == Place.Docs }, Modifier.weight(1f),
-                    transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using null },
+                    // One list is all but gone before the next comes, so their words don't cross.
+                    transitionSpec = {
+                        val rise = with(density) { 8.dp.roundToPx() } * if ((targetState ?: Place.Calendar) > (initialState ?: Place.Calendar)) 1 else -1
+                        fadeIn(tween(180, delayMillis = 60)) + slideInVertically(wallSpring(IntOffset.VisibilityThreshold)) { rise } togetherWith fadeOut(tween(80)) using null
+                    },
                     label = "sidebar",
                 ) { at ->
                     val sideScroll = rememberScrollState()
@@ -209,12 +232,18 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                     if (at == Place.Docs) DocsTree(docActs, longSearch, sideScroll)
                     else if (at == Place.Notes) {
                         SideLabel("Shelves")
-                        SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { uncover(); shelf = NotesView.All } }
-                        SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive) { keys.keep { uncover(); shelf = NotesView.Archive } }
-                        SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash) { keys.keep { uncover(); shelf = NotesView.Trash } }
+                        SideRows(when (shelf) { NotesView.All -> 0; NotesView.Archive -> 1; NotesView.Trash -> 2 }) {
+                            SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }, within = true) { keys.keep { uncover(); shelf = NotesView.All } }
+                            SideRow(R.drawable.ic_archive, "Archive", shelf == NotesView.Archive, within = true) { keys.keep { uncover(); shelf = NotesView.Archive } }
+                            SideRow(R.drawable.ic_trash, "Bin", shelf == NotesView.Trash, within = true) { keys.keep { uncover(); shelf = NotesView.Trash } }
+                        }
                     } else {
                         Spacer(Modifier.height(14.dp))
-                        MiniMonth(day, today) { d -> go(Place.Calendar) { goTo = GoTo(d) } }
+                        MiniMonth(day, today) { d ->
+                            // From another page, the calendar opens there.
+                            val there = place == Place.Calendar
+                            go(Place.Calendar) { if (there) goTo = GoTo(d) else { day = d; calendars.near(d) } }
+                        }
                         SideLabel("Calendars")
                         calendars.calendars.forEach { c -> key(c.id) { CalendarRow(c) { calendars.toggleHidden(c) } } }
                         calendars.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
@@ -249,7 +278,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                     Place.Notes -> NotesPage(
                         store, notes, links, shelf, now, events, keys, searches,
                         ask = noteToOpen, onAsked = { noteToOpen = null; shelf = NotesView.All },
-                        onOpenEvent = { eventToOpen = it; place = Place.Calendar },
+                        onOpenEvent = { eventToOpen = it; day = it.firstDay; calendars.near(it.firstDay); place = Place.Calendar },
                         onLink = { linking = LinkFrom.FromNote(it) },
                         room = this@BoxWithConstraints.maxWidth - if (chatting && beside) ChatWidth + PanelGap else 0.dp,
                     )
@@ -297,13 +326,59 @@ private fun SlidIn(shown: Boolean, modifier: Modifier, content: @Composable () -
     ) { content() }
 }
 
-/** The page at [place], fading in as it comes. The one before is gone at once: what was being written there is kept as it goes, before anything here can ask for it. */
+/**
+ * A page come to: the way it comes in, from below (1) if it's further down the sidebar or from above (-1); the [picture]
+ * drawn of all that's seen as it does; and, until it's in, the picture of what was there [before], null for the first page.
+ */
+private class Arrival(val place: Place, val way: Int, val picture: GraphicsLayer, var before: GraphicsLayer?)
+
+/**
+ * The page at [place], dissolving in over the one before. That one is gone at once, as what was being written there is
+ * kept as it goes, before anything here can ask for it: what's still seen of it is a picture, so the page is never blank.
+ * The picture is of the page as far as it had come in, so leaving it early shows no jump.
+ */
 @Composable
-private fun Arriving(place: Place, content: @Composable (Place) -> Unit) = key(place) {
-    val spec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val here = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { here.animateTo(1f, spec) }
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value; translationY = (1f - here.value) * 10.dp.toPx() }) { content(place) }
+private fun Arriving(place: Place, content: @Composable (Place) -> Unit) {
+    val graphics = LocalGraphicsContext.current
+    val last = remember { arrayOfNulls<Arrival>(1) }
+    val at = remember(place) {
+        val was = last[0]
+        Arrival(place, if (was == null || place > was.place) 1 else -1, graphics.createGraphicsLayer(), was?.picture).also { last[0] = it }
+    }
+    // One that's part of a picture still shown lasts as long as that does.
+    fun forget(a: Arrival) { a.before?.let(graphics::releaseGraphicsLayer); a.before = null }
+    DisposableEffect(at) { onDispose { forget(at) } }
+    DisposableEffect(Unit) { onDispose { last[0]?.let { graphics.releaseGraphicsLayer(it.picture) } } }
+
+    val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val here = remember(at) { Animatable(if (at.before == null) 1f else 0f) }
+    val risen = remember(at) { Animatable(if (at.before == null) 1f else 0f) }
+    LaunchedEffect(at) {
+        if (at.before == null) return@LaunchedEffect
+        // The first frame of a page takes the longest: the way in starts after it, or it would skip ahead.
+        withFrameNanos { }
+        launch { risen.animateTo(1f, wallSpring()) }
+        here.animateTo(1f, fade)
+        // Nothing of the page before is held on to.
+        forget(at)
+    }
+    val surface = MaterialTheme.colorScheme.surface
+    Box(
+        Modifier.fillMaxSize().drawWithContent {
+            at.picture.record {
+                if (here.value < 1f) at.before?.let { drawLayer(it) }
+                this@drawWithContent.drawContent()
+            }
+            drawLayer(at.picture)
+        },
+    ) {
+        key(place) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(surface)
+                    .graphicsLayer { translationY = (1f - risen.value) * at.way * 10.dp.toPx() },
+            ) { content(place) }
+        }
+    }
 }
 
 /** [what] there is to say, for as long as it isn't null: it makes room for itself as it comes, and gives it back. */
@@ -334,24 +409,63 @@ private fun Centred(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { Box(Modifier.widthIn(max = 640.dp).fillMaxSize()) { content() } }
 }
 
-/** A row of the sidebar, lit while it's where the user is. */
+private val SideRowHeight = 40.dp
+private val SideRowGap = 2.dp
+
+/** Rows of the sidebar one of which is chosen, [at] counted from the top, or none (null): the light behind it glides from one to the next. */
 @Composable
-internal fun SideRow(icon: Int, title: String, selected: Boolean, count: Int? = null, quiet: Boolean = false, onClick: () -> Unit) {
+private fun SideRows(at: Int?, content: @Composable () -> Unit) {
+    val light = MaterialTheme.colorScheme.secondaryContainer
+    val there = animateFloatAsState(if (at != null) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "there")
+    val spot = remember { Animatable((at ?: 0).toFloat()) }
+    LaunchedEffect(at) {
+        if (at == null) return@LaunchedEffect
+        // Out of sight, it comes up in its place.
+        if (there.value == 0f) spot.snapTo(at.toFloat()) else spot.animateTo(at.toFloat(), wallSpring())
+    }
+    Column(
+        Modifier.drawBehind {
+            val tall = SideRowHeight.toPx()
+            val gap = SideRowGap.toPx()
+            drawRoundRect(light, Offset(0f, gap / 2 + spot.value * (tall + gap)), Size(size.width, tall), CornerRadius(tall / 2), alpha = there.value.coerceIn(0f, 1f))
+        },
+    ) { content() }
+}
+
+/**
+ * The light behind a row of the sidebar: [selected], and over that a shade while it's under the mouse, pressed, or reached
+ * with the keyboard. Each is a colour of its own that comes and goes: from the one's to the other's, half see-through,
+ * it would go by a dark grey. It's all the row shows of a click, so the row takes no ripple.
+ */
+@Composable
+internal fun Modifier.lit(selected: Boolean, interaction: MutableInteractionSource): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val spec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val reached = focused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val on = animateFloatAsState(if (selected) 1f else 0f, spec, label = "selected")
+    val shade = animateFloatAsState(if (pressed || reached) 0.09f else if (hovered) 0.05f else 0f, spec, label = "shade")
+    return drawBehind {
+        drawRect(colors.secondaryContainer, alpha = on.value.coerceIn(0f, 1f))
+        drawRect(colors.onSurface, alpha = shade.value.coerceIn(0f, 1f))
+    }
+}
+
+/** A row of the sidebar, lit while it's where the user is; [within] rows that share a light, by that one. */
+@Composable
+internal fun SideRow(icon: Int, title: String, selected: Boolean, count: Int? = null, quiet: Boolean = false, within: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val lit by animateColorAsState(
-        if (selected) colors.secondaryContainer else colors.onSurface.copy(alpha = if (hovered) 0.05f else 0f), MaterialTheme.motionScheme.fastEffectsSpec(), label = "lit",
-    )
     Row(
         Modifier
-            .padding(vertical = 1.dp)
+            .padding(vertical = SideRowGap / 2)
             .fillMaxWidth()
-            .height(40.dp)
+            .height(SideRowHeight)
             .clip(CircleShape)
-            .background(lit)
-            .hoverable(interaction)
-            .clickable(role = Role.Tab, onClick = onClick)
+            .lit(selected && !within, interaction)
+            .clickable(interaction, indication = null, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 12.dp)
             .testTag("side-$title"),
         verticalAlignment = Alignment.CenterVertically,
@@ -373,9 +487,10 @@ private fun CalendarRow(c: Cal, onToggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val on = !c.hidden
     val tint = c.tint.color
+    val interaction = remember { MutableInteractionSource() }
     val fill by animateFloatAsState(if (on) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "ticked")
     Row(
-        Modifier.fillMaxWidth().height(34.dp).clip(CircleShape).toggleable(on, role = Role.Checkbox) { onToggle() }.padding(horizontal = 13.dp),
+        Modifier.fillMaxWidth().height(34.dp).clip(CircleShape).lit(false, interaction).toggleable(on, interaction, indication = null, role = Role.Checkbox) { onToggle() }.padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val box = RoundedCornerShape(5.dp)

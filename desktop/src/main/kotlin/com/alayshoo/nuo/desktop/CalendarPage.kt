@@ -135,13 +135,15 @@ internal fun CalendarPage(
     )
     fun add() { editing = null; draft = if (day == today) today.atTime(now.hour, 0).plusHours(1) else day.atTime(9, 0) }
 
+    // One from before this page opened has been gone to already.
     val asked = remember { goTo }
-    LaunchedEffect(goTo) { goTo?.let { if (it !== asked) go(it.day) else if (it.day != anchor) { anchor = it.day; openings++; onDay(it.day) } } }
+    LaunchedEffect(goTo) { goTo?.let { if (it !== asked) go(it.day) } }
     var added by remember { mutableIntStateOf(newEvents) }
     LaunchedEffect(newEvents) { if (newEvents != added) { added = newEvents; add() } }
     LaunchedEffect(openEvent) {
         val e = openEvent ?: return@LaunchedEffect
-        anchor = e.firstDay; openings++; onDay(e.firstDay)
+        // Opened for it, the page is there already.
+        if (e.firstDay != day || e.firstDay != anchor) { anchor = e.firstDay; openings++; onDay(e.firstDay) }
         opened = e.id
         onOpened()
     }
