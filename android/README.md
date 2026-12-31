@@ -39,7 +39,7 @@ nothing is published.
 
 The app offers its own updates from those releases (`update/`), as the Windows app does:
 
-- It looks when it's opened, at most once an hour. If there is one, a banner over
+- It looks each time it starts, and when it's opened again after an hour or more. If there is one, a banner over
   the pages offers it: nothing is downloaded or installed until you tap Update.
   The cross puts it off for a day. Settings, Updates looks at once.
 - By itself it offers only a higher version (`versionName`), so **a fix has to

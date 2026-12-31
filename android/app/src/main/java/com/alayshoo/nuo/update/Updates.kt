@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Newer versions of Nuo, from its releases on GitHub (android/README.md). It
- * looks when the app is opened, at most once an hour, and offers what it finds
+ * looks as the app starts, and when it's opened again after an hour, and offers what it finds
  * in a banner over the pages (ui/shell/UpdateBanner.kt). Nothing is downloaded
  * or installed until the user taps it. From Android 12, once the user lets Nuo
  * install apps, that tap is all it takes; before, Android asks as well.

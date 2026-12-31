@@ -153,6 +153,8 @@ internal sealed interface Form {
  */
 @Composable
 internal fun HoldingForm(code: String?, ledger: Ledger, onCode: (String?) -> Unit) {
+    // The page, and the form on it, are as they were on coming back from another tab.
+    com.alayshoo.nuo.ui.components.LostIfClosed(code != null, "The form in Finance isn't saved.", lasting = "finance-form")
     val levels = code?.split('>').orEmpty()
     // What is open now, not when a layer was drawn: a save that answers late must not reopen what was closed meanwhile.
     val now by rememberUpdatedState(levels)

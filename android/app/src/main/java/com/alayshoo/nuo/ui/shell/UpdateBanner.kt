@@ -95,7 +95,7 @@ internal fun HoldUpdates(updates: Updates, session: Session, unfinished: Unfinis
             }
         }
         updates.beforeClosing = hold
-        onDispose { if (updates.beforeClosing === hold) updates.beforeClosing = null }
+        onDispose { if (updates.beforeClosing === hold) updates.beforeClosing = null; unfinished.clear() }
     }
     // Android takes a few seconds to close Nuo: what's written on the page meanwhile is kept too.
     val installing = updates.stage is Stage.Installing

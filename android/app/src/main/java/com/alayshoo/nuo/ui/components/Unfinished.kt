@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -24,6 +25,9 @@ class Unfinished {
 
     /** False if something couldn't be kept in time. */
     suspend fun keep(): Boolean = withTimeoutOrNull(3_000) { keepers.values.toList().forEach { it() } } != null
+
+    /** The pages are gone, and won't come back as they were: the app has locked. */
+    internal fun clear() { lost.clear() }
 
     internal fun keeper(key: Any, keep: (suspend () -> Unit)?) { if (keep == null) keepers -= key else keepers[key] = keep }
     internal fun lost(key: Any, why: String?) { if (why == null) lost -= key else lost[key] = why }
@@ -61,7 +65,8 @@ fun LostIfClosed(open: Boolean, why: String, lasting: String? = null) {
 /** A field's [onValue], which marks what's typed there as lost if the app closes, while it's up and not empty. */
 @Composable
 fun lostIfClosed(value: String, onValue: (String) -> Unit): (String) -> Unit {
-    var typed by remember { mutableStateOf(false) }
+    // Kept as long as what was typed is: through a rotation, or a page left and come back to.
+    var typed by rememberSaveable { mutableStateOf(false) }
     LostIfClosed(typed && value.isNotEmpty(), "What you're writing isn't saved.")
     return { typed = true; onValue(it) }
 }

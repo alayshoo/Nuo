@@ -179,8 +179,9 @@ fun NuoShell(
     /** Reporting an issue: told which screen is up, and offered in Settings. */
     reports: com.alayshoo.nuo.report.IssueReports? = null,
     updates: com.alayshoo.nuo.update.Updates? = null,
+    /** What's being written, where more than the shell is up: an issue report is. */
+    unfinished: com.alayshoo.nuo.ui.components.Unfinished = remember { com.alayshoo.nuo.ui.components.Unfinished() },
 ) {
-    val unfinished = remember { com.alayshoo.nuo.ui.components.Unfinished() }
     if (updates != null) HoldUpdates(updates, session, unfinished)
     CompositionLocalProvider(LocalSession provides session, com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
 }

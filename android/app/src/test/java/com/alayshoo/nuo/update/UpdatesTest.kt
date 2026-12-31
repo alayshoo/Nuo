@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -33,10 +35,12 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.finance.DemoLedger
+import com.alayshoo.nuo.server.LocalSession
 import com.alayshoo.nuo.server.Session
 import com.alayshoo.nuo.ui.components.LocalUnfinished
 import com.alayshoo.nuo.ui.components.NuoField
 import com.alayshoo.nuo.ui.components.Unfinished
+import com.alayshoo.nuo.ui.finance.HoldingForm
 import com.alayshoo.nuo.ui.settings.UpdateCard
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -322,6 +326,39 @@ class UpdatesTest {
         compose.runOnIdle { assertNull(unfinished.why); text = "Again" }
         compose.runOnIdle { up = false }
         compose.runOnIdle { assertNull("gone with its page", unfinished.why) }
+    }
+
+    @Test fun aFinanceFormLeftOpenOnAnotherTabHoldsItBack() {
+        val unfinished = Unfinished()
+        val session = Session.demo(DemoLedger.ledger)
+        var up by mutableStateOf(true)
+        var form by mutableStateOf<String?>("fg0")
+        compose.setContent {
+            NuoTheme { CompositionLocalProvider(LocalUnfinished provides unfinished, LocalSession provides session) { if (up) HoldingForm(form, DemoLedger.ledger) { form = it } } }
+        }
+        compose.runOnIdle { assertEquals("The form in Finance isn't saved.", unfinished.why); up = false }
+        compose.runOnIdle { assertEquals("The form in Finance isn't saved.", unfinished.why); form = null; up = true }
+        compose.runOnIdle { assertNull(unfinished.why) }
+    }
+
+    @Test fun aFieldComeBackToStillHoldsItBack() {
+        val unfinished = Unfinished()
+        var up by mutableStateOf(true)
+        compose.setContent {
+            val kept = rememberSaveableStateHolder()
+            NuoTheme {
+                CompositionLocalProvider(LocalUnfinished provides unfinished) {
+                    if (up) kept.SaveableStateProvider("page") {
+                        var text by rememberSaveable { mutableStateOf("") }
+                        NuoField(text, { text = it }, "Name")
+                    }
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("A name")
+        compose.runOnIdle { up = false }
+        compose.runOnIdle { up = true }
+        compose.runOnIdle { assertEquals("What you're writing isn't saved.", unfinished.why) }
     }
 
     @Config(sdk = [36], qualifiers = "w360dp-h640dp-420dpi", fontScale = 2f)
