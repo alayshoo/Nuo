@@ -91,6 +91,8 @@ fun SettingsScreen(
     session: Session, onBack: () -> Unit, modifier: Modifier = Modifier, initial: SettingsRoute = SettingsRoute.Root,
     /** Reporting an issue with the app, if it's offered here. */
     reports: com.alayshoo.nuo.report.IssueReports? = null,
+    /** Keeping the app up to date, if it's offered here. */
+    updates: com.alayshoo.nuo.update.Updates? = null,
 ) {
     var route by rememberSaveable { mutableStateOf(initial) }
     LaunchedEffect(Unit) {
@@ -116,7 +118,7 @@ fun SettingsScreen(
     ) { r ->
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             when (r) {
-                SettingsRoute.Root -> SettingsRoot(session, reports, onOpen = { session.clearError(); route = it })
+                SettingsRoute.Root -> SettingsRoot(session, reports, updates, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
                 SettingsRoute.Computers -> ComputersPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
@@ -162,7 +164,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.IssueReports?, onOpen: (SettingsRoute) -> Unit) {
+private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.IssueReports?, updates: com.alayshoo.nuo.update.Updates?, onOpen: (SettingsRoute) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val settings = session.settings
     val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
@@ -339,12 +341,17 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
             }
         }
 
+        if (updates != null) {
+            item { Section("Updates") }
+            item { UpdateCard(updates) }
+        }
+
         if (reports != null) {
             item { Section("Help") }
             item {
                 Card {
                     Line("Report an issue", "Opens GitHub, filled in", leading = { IconBadge(R.drawable.ic_warning) }, onClick = { reports.start(screen = null) })
-                    if (reports.canShake) ShakeRow(reports.shakeOpens) { reports.shakeOpens = it }
+                    if (reports.canShake) SwitchRow(R.drawable.ic_repeat, "Shake to report", "Shake the phone hard, anywhere in Nuo", reports.shakeOpens) { reports.shakeOpens = it }
                 }
             }
         }
@@ -352,17 +359,17 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
 }
 
 @Composable
-private fun ShakeRow(on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(icon: Int, title: String, body: String, on: Boolean, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBadge(R.drawable.ic_repeat)
+        IconBadge(icon)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text("Shake to report", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = colors.onSurface)
-            Text("Shake the phone hard, anywhere in Nuo", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = colors.onSurface)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
         }
         Spacer(Modifier.width(12.dp))
         Switch(
@@ -412,11 +419,15 @@ private fun ReasoningLine(title: String, levels: ReasoningLevels?, level: String
 @Composable
 private fun ServerPage(session: Session) {
     var forgetting by rememberSaveable { mutableStateOf(false) }
+    var version by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { version = session.serverVersion() }
     Page {
         item { Intro("Your data lives on this server, in vaults only your passphrase opens.") }
         item {
             Card {
                 Line("Address", session.address.removePrefix("http://").removePrefix("https://"), leading = { IconBadge(R.drawable.ic_server) })
+                // A server from before it said doesn't show one.
+                version?.let { Line("Version", it, leading = { IconBadge(R.drawable.ic_info) }) }
                 Line(
                     "Lock now", "Locks every vault on the server. Your fingerprint opens them again.",
                     leading = { IconBadge(R.drawable.ic_lock) }, onClick = { session.lockServer() }, subtitleLines = 3,

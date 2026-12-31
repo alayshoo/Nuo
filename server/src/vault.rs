@@ -150,6 +150,9 @@ pub struct Vaults {
 #[derive(Default)]
 struct Slot {
     conn: Mutex<Option<Connection>>,
+    /// The open vault's key, to hand to a newer version of the server as it
+    /// takes over (see `restart`). In memory only, as SQLCipher's own copy.
+    key: Mutex<Option<Zeroizing<Vec<u8>>>>,
     /// Mirrors `conn.is_some()`, readable without waiting for the lock.
     unlocked: AtomicBool,
 }
@@ -400,6 +403,8 @@ impl Vaults {
             return Ok(());
         }
         *held = Some(conn);
+        *slot.key.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Zeroizing::new(key.to_vec()));
         slot.unlocked.store(true, Ordering::Release);
         tracing::info!(domain = domain.as_str(), created = create, "vault unlocked");
         Ok(())
@@ -409,6 +414,7 @@ impl Vaults {
         let slot = &self.open[&domain];
         let mut held = slot.hold();
         slot.unlocked.store(false, Ordering::Release);
+        *slot.key.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if held.take().is_some() {
             tracing::info!(domain = domain.as_str(), "vault locked");
         }
@@ -418,6 +424,23 @@ impl Vaults {
         for domain in Domain::ALL {
             self.lock(domain);
         }
+    }
+
+    /// Lock every vault and return the keys of those that were open, for the
+    /// version taking over from this one. Blocking.
+    pub fn lock_keeping_keys(&self) -> crate::restart::Keys {
+        let keys = Domain::ALL
+            .into_iter()
+            .filter_map(|d| {
+                let mut key = self.open[&d]
+                    .key
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Some((d, key.take()?))
+            })
+            .collect();
+        self.lock_all();
+        keys
     }
 
     /// Run `f` against an unlocked vault. Blocking: call from `spawn_blocking`.

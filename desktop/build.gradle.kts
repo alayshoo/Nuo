@@ -20,6 +20,7 @@ val shared = listOf(
     "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt",
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
+    "update/Release.kt",
 )
 val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
 

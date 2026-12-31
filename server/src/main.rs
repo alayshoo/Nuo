@@ -23,7 +23,9 @@ use nuo_server::{
     gateway::{Gateway, RetryPolicy},
     hardening,
     python::Sandbox,
+    restart,
     settings::Settings,
+    update,
     vault::{Domain, Secret, VaultError, Vaults},
 };
 use tracing_subscriber::EnvFilter;
@@ -43,7 +45,18 @@ struct Cli {
 enum Command {
     /// Run the API server. Setting up, pairing, unlocking and settings are
     /// all done from the app.
-    Serve,
+    Serve {
+        /// Internal: where the version before this one left the open
+        /// vaults' keys, as it moved over to this one (see `restart`).
+        #[arg(long, hide = true)]
+        keys_fd: Option<i32>,
+    },
+    /// Install the newest release over this binary, if it's newer: run as
+    /// root by the nuo-update timer. The running server moves over to it by
+    /// itself, at a quiet moment.
+    Update,
+    /// Read the config and say whether it's right.
+    Check,
     /// Load a Strata-V2 backup into the finance vault. Run it as the
     /// server's user, with the server set up (from the app); it may be
     /// running. Asks for the Nuo passphrase, which opens the vault here
@@ -78,7 +91,7 @@ fn main() -> anyhow::Result<()> {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     // The server logs its activity; one-off commands only warnings.
-    let default_level = if matches!(cli.command, Command::Serve) {
+    let default_level = if matches!(cli.command, Command::Serve { .. } | Command::Update) {
         "info"
     } else {
         "warn"
@@ -86,16 +99,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| default_level.into()))
         .init();
+    if let Command::Update = cli.command {
+        // Not the config itself: the new version is the one to read it.
+        return update_installed(&cli.config).await;
+    }
     let config = Config::load(&cli.config)?;
 
     match cli.command {
-        Command::Serve => {
+        Command::Serve { keys_fd } => {
+            let keys = keys_fd.map(restart::handed_over).unwrap_or_default();
             let auth = DeviceAuth::new(&config.data_dir);
-            serve(config, auth).await
+            serve(config, auth, keys).await
+        }
+        Command::Check => {
+            println!("{} is fine", cli.config.display());
+            Ok(())
         }
         Command::ImportStrata { file, replace } => import_strata(&config, &file, replace),
-        Command::HtmlToText { .. } => unreachable!("handled before config"),
+        Command::Update | Command::HtmlToText { .. } => unreachable!("handled before config"),
     }
+}
+
+async fn update_installed(config: &std::path::Path) -> anyhow::Result<()> {
+    let installed = std::env::current_exe()?;
+    let current = env!("CARGO_PKG_VERSION");
+    match update::update(&update::Source::default(), current, &installed, config).await? {
+        Some(new) => {
+            tracing::info!(from = current, to = %new, "installed; the server moves over when nothing is going on")
+        }
+        None => tracing::info!(version = current, "up to date"),
+    }
+    Ok(())
 }
 
 /// Decrypt a Strata backup and write it into the finance vault, opened
@@ -151,7 +185,8 @@ fn import_strata(config: &Config, file: &std::path::Path, replace: bool) -> anyh
     Ok(())
 }
 
-async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
+async fn serve(config: Config, auth: DeviceAuth, keys: restart::Keys) -> anyhow::Result<()> {
+    let installed = restart::Installed::new();
     nuo_server::calendar::holidays::use_file(config.holidays.table.clone());
     let build = agent_builder(&config).await;
     let vaults = Arc::new(Vaults::new(&config.data_dir));
@@ -181,21 +216,52 @@ async fn serve(config: Config, auth: DeviceAuth) -> anyhow::Result<()> {
             Err(e) => tracing::warn!(error = %e, "parcel tracking off: client could not start"),
         }
     }
+    state.resume(keys).await;
     tokio::spawn(api::run_background(state.clone()));
     tokio::spawn(api::run_reminders(state.clone()));
-    let app = api::router(state);
+    let app = api::router(state.clone());
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(addr = %config.bind, "listening");
+    // Kept through a move: the signal must still stop the server then.
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+    });
+    let mut stopped = stopping.clone();
+    let (moving, moved) = tokio::sync::oneshot::channel::<()>();
     // Callers' addresses: pairing waits are kept per address.
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(async move {
+        tokio::select! { _ = stopped.wait_for(|s| *s) => {}, Ok(()) = moved => {} }
+    })
+    .into_future();
+    let mut server = std::pin::pin!(server);
+    tokio::select! {
+        stopped = &mut server => stopped?,
+        (path, _quiet) = new_version(installed, &state) => {
+            let _ = moving.send(());
+            // Answers on their way get to finish; a stream left open doesn't hold it up.
+            let _ = tokio::time::timeout(Duration::from_secs(10), server).await;
+            let keys = {
+                let vaults = vaults.clone();
+                tokio::task::spawn_blocking(move || vaults.lock_keeping_keys()).await?
+            };
+            if *stopping.borrow() {
+                tracing::info!("stopped; all vaults locked");
+                return Ok(());
+            }
+            tracing::info!("moving over to the new version");
+            // An error, so systemd starts the server again: on the new version, locked.
+            return Err(restart::become_new(&path, keys));
+        }
+    }
 
     vaults.lock_all();
     tracing::info!("stopped; all vaults locked");
@@ -311,6 +377,36 @@ async fn agent_builder(config: &Config) -> AgentBuilder {
         }))
     })
 }
+
+/// Waits until a newer binary is installed and nothing is going on; what it
+/// returns keeps it so.
+async fn new_version(
+    installed: Option<restart::Installed>,
+    state: &AppState,
+) -> (PathBuf, tokio::sync::MutexGuard<'_, ()>) {
+    let Some(mut installed) = installed else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(LOOK_FOR_UPDATE).await;
+        let (back, replaced) = match tokio::task::spawn_blocking(move || {
+            let replaced = installed.replaced();
+            (installed, replaced)
+        })
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => return std::future::pending().await,
+        };
+        installed = back;
+        if replaced && let Some(quiet) = state.hold_quiet().await {
+            return (installed.path().to_path_buf(), quiet);
+        }
+    }
+}
+
+/// How often the server looks for a newer binary in its place.
+const LOOK_FOR_UPDATE: Duration = Duration::from_secs(15);
 
 async fn shutdown_signal() {
     let ctrl_c = async {
