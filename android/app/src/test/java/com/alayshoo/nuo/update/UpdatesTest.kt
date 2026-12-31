@@ -16,10 +16,14 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -228,6 +232,63 @@ class UpdatesTest {
         compose.onNodeWithText("Install").assertExists()
         compose.onNodeWithContentDescription("Later").performClick()
         compose.onNodeWithTag("update-banner").assertDoesNotExist()
+    }
+
+    @Test fun aNoteBeingWrittenIsKeptBeforeNuoCloses() {
+        github.publish("0.5.0", 850, apk)
+        val u = updates()
+        val session = Session.demo(DemoLedger.ledger)
+        compose.setContent { NuoTheme(dark = false) { NuoShell(session, initial = Destination.Notes, updates = u) } }
+        compose.runOnIdle { u.opened() }; settle()
+        compose.onNodeWithContentDescription("New note").performClick()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("note-title")), useUnmergedTree = true).performTextInput("Written just now")
+        compose.onNodeWithText("Update").performClick()
+        // Kept with the page still open: nothing else has saved it.
+        compose.waitUntil(10_000) { session.notes.notes.any { it.title == "Written just now" } }
+        compose.waitUntil(10_000) { u.stage is Stage.Installing }
+        shot("update-banner-note")
+    }
+
+    @Test fun anEventBeingFilledInHoldsItBackOnce() {
+        github.publish("0.5.0", 850, apk)
+        val u = updates()
+        compose.setContent { NuoTheme(dark = false) { NuoShell(Session.demo(DemoLedger.ledger), initial = Destination.Calendar, updates = u) } }
+        compose.runOnIdle { u.opened() }; settle()
+        compose.onNodeWithContentDescription("New event").performClick()
+        compose.onNodeWithText("Update").performClick()
+        compose.waitUntil(10_000) { (u.stage as? Stage.Ready)?.held != null }
+        assertEquals("nothing is left half installed", 0, installer.mySessions.size)
+        compose.onNodeWithText("The event isn't saved. Install anyway?").assertExists()
+        shot("update-banner-held")
+        compose.onNodeWithText("Install").performClick()
+        compose.waitUntil(10_000) { u.stage is Stage.Installing }
+    }
+
+    @Test fun aMessageNotSentHoldsItBack() {
+        github.publish("0.5.0", 850, apk)
+        val u = updates()
+        val session = Session.demo(DemoLedger.ledger)
+        // Nuo's face never rests: the clock is moved by hand.
+        compose.mainClock.autoAdvance = false
+        compose.setContent { NuoTheme(dark = false) { NuoShell(session, initial = Destination.Nuo, updates = u) } }
+        compose.mainClock.advanceTimeBy(500)
+        u.opened(); settle()
+        session.chats.draft = "Half a thought"
+        u.update(); settle()
+        assertEquals("A message in the chat isn't sent.", (u.stage as? Stage.Ready)?.held)
+    }
+
+    @Config(sdk = [36], qualifiers = "w360dp-h640dp-420dpi", fontScale = 2f)
+    @Test fun aLongFailureInLargeTextLeavesRoomForThePage() {
+        github.publish("0.5.0", 850, apk)
+        val u = updates()
+        compose.setContent { NuoTheme(dark = false) { NuoShell(Session.demo(DemoLedger.ledger), initial = Destination.Notes, updates = u) } }
+        compose.runOnIdle { u.opened() }; settle()
+        compose.runOnIdle { u.answered(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE, "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.alayshoo.nuo signatures do not match newer version; ignoring!", null) }
+        compose.onNodeWithText("Try again").assertExists()
+        shot("update-banner-large")
+        val height = compose.onNodeWithTag("update-banner").fetchSemanticsNode().size.height / compose.density.density
+        assertTrue("$height dp", height < 250)
     }
 
     @Test fun besideTheMenuATapOnTheBannerOnlyBringsThePageBack() {

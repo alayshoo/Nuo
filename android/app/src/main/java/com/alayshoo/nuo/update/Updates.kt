@@ -53,8 +53,11 @@ class Updates internal constructor(
         /** There is one, not downloaded yet. */
         data class Found(val release: Release) : Stage
         data class Downloading(val release: Release) : Stage
-        /** Downloaded, but not installed: Android's question wasn't answered, or the answer was no. */
-        data class Ready(val release: Release) : Stage
+        /**
+         * Downloaded, but not installed: Android's question wasn't answered, or the answer was no, or
+         * it would lose what's being written, which [held] says.
+         */
+        data class Ready(val release: Release, val held: String? = null) : Stage
         data class Installing(val release: Release) : Stage
         /** With the [release] that couldn't be had, if it got as far as one: it can be tried again. */
         data class Failed(val why: String, val release: Release? = null) : Stage
@@ -93,6 +96,13 @@ class Updates internal constructor(
     /** An activity is in front, for Android's question to go over. */
     @Volatile var inFront = false
 
+    /** Run just before Android is told to install, which closes Nuo: keeps what's being written, and says what would be lost. */
+    var beforeClosing: (suspend () -> String?)? = null
+
+    /** An update was asked for, and isn't over. */
+    private var asked by mutableStateOf(false)
+    val busy: Boolean get() = asked || stage is Stage.Downloading || stage is Stage.Installing
+
     private val one = Mutex()
 
     /** When GitHub last answered. Not kept: what it said isn't either, so a new start looks again. */
@@ -124,18 +134,17 @@ class Updates internal constructor(
     /** What a tap in Settings does next: look, or download and install what was found. */
     fun next(): Job = if (stage.release != null) update() else scope.launch { if (stage != Stage.Checking) look(byHand = true) }
 
-    /** Downloads what was found, unless it is already, and installs it. */
+    /** Downloads what was found, unless it is already, and installs it. Held back for something unsaved, asked again it goes without. */
     fun update(): Job = scope.launch {
-        if (stage is Stage.Downloading || stage is Stage.Installing) return@launch
-        one.withLock {
-            // Read once it's this one's turn: a second tap finds the first one's install under way.
-            when (val s = stage) {
-                is Stage.Found -> if (fetch(s.release)) install(s.release)
-                is Stage.Failed -> if (s.release != null && fetch(s.release)) install(s.release)
-                // Checked against its digest again, not downloaded again.
-                is Stage.Ready -> if (fetch(s.release)) install(s.release)
-                else -> {}
-            }
+        if (busy) return@launch
+        asked = true
+        try {
+            val anyway = (stage as? Stage.Ready)?.held != null
+            // Looking may be under way: what it finds is what's taken. One that's downloaded already
+            // is checked against its digest again, not downloaded again.
+            one.withLock { stage.release?.let { if (fetch(it)) install(it, anyway) } }
+        } finally {
+            asked = false
         }
     }
 
@@ -148,7 +157,7 @@ class Updates internal constructor(
             checked = now()
             stage = when {
                 !newer(release, byHand) -> if (byHand) Stage.UpToDate else before
-                before is Stage.Ready && before.release == release -> before
+                (before is Stage.Ready || before is Stage.Failed) && before.release == release -> before
                 else -> Stage.Found(release)
             }
         } catch (e: IOException) {
@@ -180,17 +189,25 @@ class Updates internal constructor(
     private fun apk(r: Release) = File(File(app.filesDir, "updates"), "${r.build}.apk")
 
     /** Hands the APK to Android, which checks it's signed with the same key, closes Nuo and installs it. */
-    private suspend fun install(release: Release) {
+    private suspend fun install(release: Release, anyway: Boolean) {
         stage = Stage.Installing(release)
         try {
-            withContext(Dispatchers.IO) { commit(apk(release)) }
+            val id = withContext(Dispatchers.IO) { write(apk(release)) }
+            // As late as can be: there was time to write while it downloaded.
+            val held = beforeClosing?.invoke()
+            if (held != null && !anyway) {
+                app.packageManager.packageInstaller.abandonSession(id)
+                stage = Stage.Ready(release, held)
+                return
+            }
+            withContext(Dispatchers.IO) { commit(id) }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             stage = Stage.Failed("Couldn't install it: ${why(e)}", release)
         }
     }
 
-    private fun commit(apk: File) {
+    private fun write(apk: File): Int {
         val installer = app.packageManager.packageInstaller
         // One the user never answered.
         installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
@@ -207,6 +224,18 @@ class Updates internal constructor(
                     apk.inputStream().use { it.copyTo(out) }
                     s.fsync(out)
                 }
+            }
+        } catch (e: Exception) {
+            runCatching { installer.abandonSession(id) }
+            throw e
+        }
+        return id
+    }
+
+    private fun commit(id: Int) {
+        val installer = app.packageManager.packageInstaller
+        try {
+            installer.openSession(id).use { s ->
                 // Mutable: Android adds how it went.
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 s.commit(PendingIntent.getBroadcast(app, id, Intent(app, UpdateReceiver::class.java), flags).intentSender)

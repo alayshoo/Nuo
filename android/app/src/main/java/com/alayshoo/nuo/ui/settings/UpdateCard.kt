@@ -45,7 +45,7 @@ private fun words(stage: Stage, current: String): Pair<String, String> = when (s
     Stage.UpToDate -> "Nuo $current" to "This is the newest version"
     is Stage.Found -> "Nuo ${stage.release.version} is out" to "Tap to download and install it (${megabytes(stage.release.files["apk"]?.size ?: 0)})"
     is Stage.Downloading -> "Nuo ${stage.release.version} is out" to "Downloading…"
-    is Stage.Ready -> "Nuo ${stage.release.version} is downloaded" to "Tap to install it now. Nuo closes while it does."
+    is Stage.Ready -> "Nuo ${stage.release.version} is downloaded" to (stage.held?.let { "$it Tap to install anyway." } ?: "Tap to install it now. Nuo closes while it does.")
     is Stage.Installing -> "Nuo ${stage.release.version} is out" to "Installing…"
     is Stage.Failed -> "Nuo $current" to "${stage.why.trimEnd('.')}. Tap to try again."
 }

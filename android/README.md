@@ -45,7 +45,9 @@ The app offers its own updates from those releases (`update/`), as the Windows a
 - By itself it offers only a higher version (`versionName`), so **a fix has to
   raise it to reach the phone**. Asked in Settings, a later build of the same
   version will do.
-- Installing closes the app, and Android doesn't let it open itself again.
+- Installing closes the app. An open note or doc is kept first; an event being filled in,
+  or a message not sent, holds it back until you tap Install again. Afterwards
+  Android doesn't let it open itself again.
 - From Android 12 that one tap is enough, once Nuo is allowed to install apps
   (Settings, Updates has the way there). Before that, on older phones, or
   whenever Android wants a yes, Android asks too: in a notification, if you've

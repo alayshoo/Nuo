@@ -290,6 +290,7 @@ fun ChatScreen(
     // The microphone: asked for once, on the first tap; what it hears stays in memory until it is sent.
     val voice = voiceInput ?: remember(scope) { MicRecorder(scope) }
     androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.cancel() } }
+    com.alayshoo.nuo.ui.components.LostIfClosed(voice.recording, "What you're dictating isn't sent.")
     // Leaving the app lets go of the microphone and of what it heard: Android stops
     // a background app from hearing anything, so the rest would be silence.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle

@@ -235,6 +235,7 @@ fun NotesTab(
                 onPage.value?.let { n -> keepOnLeave.value?.invoke(n, true) }
             }
         }
+        com.alayshoo.nuo.ui.components.KeptBeforeClosing { onPage.value?.let { n -> keepOnLeave.value?.invoke(n, false) } }
         // A note opens as an event does: rising from the bottom over a dimmed wall, on the same springs.
         com.alayshoo.nuo.ui.calendar.Scrim(open != null, onDismiss = {})
         AnimatedVisibility(

@@ -1340,6 +1340,11 @@ class Session(
         }
     }
 
+    /** Waits for the changes just made to be on the disk. A write that hangs isn't waited for long. */
+    suspend fun written() {
+        kotlinx.coroutines.withTimeoutOrNull(3_000) { while (calendar.saving || notes.saving || docs.saving) kotlinx.coroutines.delay(10) }
+    }
+
     /** The docs, written on the computer and read here. */
     var docs: DocsStore = DocsStore(
         OfflineDocs(

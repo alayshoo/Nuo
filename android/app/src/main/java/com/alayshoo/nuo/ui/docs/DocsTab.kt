@@ -147,6 +147,11 @@ fun DocsTab(store: DocsStore, onOpenMenu: () -> Unit, modifier: Modifier = Modif
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); desk.done() }
     }
+    com.alayshoo.nuo.ui.components.KeptBeforeClosing {
+        val kept = kotlinx.coroutines.CompletableDeferred<Unit>()
+        desk.keep { kept.complete(Unit) }
+        kept.await()
+    }
     fun close() = desk.done { openKey = null; desk.close() }
 
     Box(modifier.fillMaxSize().testTag("docs")) {

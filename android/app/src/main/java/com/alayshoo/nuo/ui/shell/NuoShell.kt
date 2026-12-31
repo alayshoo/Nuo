@@ -180,7 +180,9 @@ fun NuoShell(
     reports: com.alayshoo.nuo.report.IssueReports? = null,
     updates: com.alayshoo.nuo.update.Updates? = null,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
+    val unfinished = remember { com.alayshoo.nuo.ui.components.Unfinished() }
+    if (updates != null) HoldUpdates(updates, session, unfinished)
+    CompositionLocalProvider(LocalSession provides session, com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
 }
 
 @Composable
