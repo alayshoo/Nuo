@@ -32,7 +32,7 @@ android {
         val buildNumber = System.getenv("NUO_BUILD_NUMBER")?.toIntOrNull() ?: 1
         versionCode = buildNumber
         // MAJOR.MINOR.PATCH, raised as a pull request is merged (see .claude/skills/independent-review-merge).
-        versionName = "0.7.0"
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -65,6 +65,9 @@ android {
         compose = true
     }
 
+    // Each of Bouncy Castle's jars brings the same licence.
+    packaging { resources.pickFirsts += "META-INF/LICENSE.md" }
+
     // The demo ledger, for screenshots on the JVM and on a device; the app itself only shows the server's data.
     sourceSets {
         getByName("test").kotlin.directories.add("src/sharedTest/java")
@@ -89,6 +92,9 @@ dependencies {
     // Talking to the Nuo server: JSON trees, the passphrase's Argon2id, the Keystore behind a biometric.
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    // Post-quantum TLS to the server.
+    implementation(libs.bouncycastle)
+    implementation(libs.bouncycastle.tls)
     implementation(libs.argon2kt)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.fragment)
@@ -105,8 +111,6 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.robolectric)
-    // Argon2id on the JVM, to check the phone's derivation against the server's known answer.
-    testImplementation(libs.bouncycastle)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)

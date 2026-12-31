@@ -426,6 +426,7 @@ private fun ServerPage(session: Session) {
         item {
             Card {
                 Line("Address", session.address.removePrefix("http://").removePrefix("https://"), leading = { IconBadge(R.drawable.ic_server) })
+                Line("Encryption", com.alayshoo.nuo.server.encryption(session.address, session.serverKey), leading = { IconBadge(R.drawable.ic_lock) }, subtitleLines = 2)
                 // A server from before it said doesn't show one.
                 version?.let { Line("Version", it, leading = { IconBadge(R.drawable.ic_info) }) }
                 Line(
