@@ -111,7 +111,7 @@ internal fun PairPage(known: String, note: String?, busy: Boolean, error: String
     val next = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go)
     Door(
         "Pair this computer",
-        "On your phone, open Nuo's settings, then Computers, and ask for a code. This computer gets your calendar and notes, and nothing else.",
+        "On your phone, open Nuo's settings, then Computers, and ask for a code. This computer gets your calendar, notes and docs, and chats with Nuo about them. Nothing else.",
         error, note,
     ) {
         NuoField(address, { address = it.trim() }, "http://nuo-home:8740", keyboard = next, actions = KeyboardActions(onGo = { pair() }), enabled = !busy)
@@ -134,7 +134,7 @@ internal fun PairPage(known: String, note: String?, busy: Boolean, error: String
 @Composable
 internal fun ProtectPage(busy: Boolean, error: String?, onProtect: (withoutHello: Boolean) -> Unit) = Door(
     "Protect what's kept here",
-    "It's paired. Your calendar and notes are kept on this computer for when the server can't be reached, sealed with a key that Windows Hello guards.",
+    "It's paired. Your calendar, notes and docs are kept on this computer for when the server can't be reached, sealed with a key that Windows Hello guards.",
     error,
 ) {
     NuoButton(if (busy) "Waiting for Windows…" else "Use Windows Hello", { onProtect(false) }, Modifier.fillMaxWidth(), enabled = !busy)
@@ -148,7 +148,7 @@ internal fun ProtectPage(busy: Boolean, error: String?, onProtect: (withoutHello
 }
 
 @Composable
-internal fun LockedPage(busy: Boolean, error: String?, onUnlock: () -> Unit, onUnpair: () -> Unit) = Door("Nuo is locked", "Your calendar and notes are sealed until you're back.", error) {
+internal fun LockedPage(busy: Boolean, error: String?, onUnlock: () -> Unit, onUnpair: () -> Unit) = Door("Nuo is locked", "Your calendar, notes and docs are sealed until you're back.", error) {
     NuoButton(if (busy) "Unlocking…" else "Unlock", onUnlock, Modifier.fillMaxWidth().testTag("unlock"), enabled = !busy)
     if (error != null) {
         Spacer(Modifier.height(10.dp))

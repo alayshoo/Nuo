@@ -20,7 +20,8 @@ internal fun describeProblem(e: Throwable): String = when (e) {
         "secure_only" -> "The server takes encrypted connections only. Update this app; behind a proxy of your own, set plain_http = true on the server."
         "locked" -> "The server is locked."
         // No error code: the server has no such route, so it's older than the app.
-        "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
+        // A computer asking a server from before computers had chats.
+        "http_404", "phone_only" -> "Your server doesn't have this yet. Update it to the latest version, then try again."
         else -> "The server answered ${e.status} (${e.code}${e.detail?.let { ": $it" } ?: ""})."
     }
     else -> e.message ?: "Something went wrong."

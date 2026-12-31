@@ -251,7 +251,7 @@ mod tests {
     #[tokio::test]
     async fn bad_arguments_are_refused_before_the_vault() {
         let mut ctx = TurnContext {
-            main: true,
+            kind: super::super::tools::Kind::Main,
             conversation_id: Some(1),
             ..TurnContext::default()
         };

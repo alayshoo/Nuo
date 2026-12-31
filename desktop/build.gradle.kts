@@ -11,7 +11,8 @@ val phoneCode = "com/alayshoo/nuo"
 
 /**
  * What the phone app shares with this one, compiled from where it lives: the
- * calendar, the notes, and how both are synced. A few Android calls in there
+ * calendar, the notes, how both are synced, and how a chat works and reads
+ * (with the finance types a proposal's review is written against). A few Android calls in there
  * are answered by the stand-ins in src/main/kotlin/shims.
  */
 val shared = listOf(
@@ -21,6 +22,10 @@ val shared = listOf(
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
     "server/Docs.kt", "server/DocsStore.kt",
+    "server/Chats.kt", "server/Chat.kt", "server/ChatCache.kt", "server/Agent.kt", "server/Bubbles.kt",
+    "ui/chat/ChatModel.kt", "ui/chat/ChartModel.kt", "ui/chat/ChoiceModel.kt", "ui/chat/Choices.kt",
+    "ui/chat/Markdown.kt", "ui/chat/Reveal.kt", "ui/chat/Steps.kt", "ui/chat/Proposals.kt", "ui/chat/Times.kt", "ui/chat/Learned.kt", "ui/chat/Commands.kt", "ui/chat/Details.kt",
+    "ui/nuo/*", "finance/*",
     "update/Release.kt",
 )
 val phoneOnly = listOf("ui/docs/DocsTab.kt", "ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")

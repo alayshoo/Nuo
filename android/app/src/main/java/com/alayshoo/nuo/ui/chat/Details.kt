@@ -21,6 +21,9 @@ import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
 
+/** The size of the icons under an answer. */
+internal val AnswerIcon = 18.dp
+
 /** The i under a finished answer: tapped, it says which model gave it, what it cost, and the chat's cost so far. */
 @Composable
 internal fun AnswerDetailsButton(details: AnswerDetails, modifier: Modifier = Modifier) {

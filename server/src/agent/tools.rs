@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     gateway::{FunctionSpec, ToolSpec},
+    memory::Reach,
     python::File,
     vault::{Domain, Vaults},
 };
@@ -63,6 +64,61 @@ pub fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, Too
         .map_err(|e| ToolError::InvalidArguments(e.to_string()))
 }
 
+/// What kind of conversation a turn is in, which says what Nuo has there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// The user's main chat: tools that are [`Tool::main_only`] are offered.
+    Main,
+    /// A side chat, started on the phone.
+    #[default]
+    Side,
+    /// A task's thread: tools that [`Tool::needs_user`] are not offered.
+    Thread,
+    /// A side chat started on a computer. Computers reach the calendar,
+    /// the notes and the docs only, and read all of these chats: so nothing else may get
+    /// into one, whoever writes in it, but the memories and skills the user
+    /// lets computers see.
+    Computer,
+}
+
+/// Nuo's skills in a chat of [`Kind::Computer`], and the tools there besides theirs.
+const COMPUTER_SKILLS: &[&str] = &["calendar", "notes"];
+/// An allowlist: a new tool isn't there until it is added here. These read
+/// nothing of the user's but this conversation's own files, and the
+/// memories and skills computers may see (`Kind::reach`).
+const COMPUTER_TOOLS: &[&str] = &[
+    "ask_user",
+    "delete_memory",
+    "delete_skill",
+    "get_time",
+    "load_skill",
+    "read_file",
+    "read_memory",
+    "write_memory",
+    "write_skill",
+];
+
+impl Kind {
+    /// Whether Nuo's own skill `name` can be loaded here.
+    pub fn has_skill(self, name: &str) -> bool {
+        self != Kind::Computer || COMPUTER_SKILLS.contains(&name)
+    }
+
+    /// Whether `tool`, of Nuo's own skill `skill` if any, may be used here.
+    pub fn has_tool(self, tool: &str, skill: Option<&str>) -> bool {
+        self != Kind::Computer
+            || skill.map_or(COMPUTER_TOOLS.contains(&tool), |s| self.has_skill(s))
+    }
+
+    /// Which of its memories and the user's skills Nuo has here.
+    pub fn reach(self) -> Reach {
+        match self {
+            Kind::Computer => Reach::Computers,
+            _ => Reach::All,
+        }
+    }
+}
+
 /// State that lives for one turn and that tools share.
 #[derive(Default)]
 pub struct TurnContext {
@@ -81,10 +137,8 @@ pub struct TurnContext {
     pub proposals: Vec<crate::proposals::Proposed>,
     /// The conversation, unless this turn starts it.
     pub conversation_id: Option<i64>,
-    /// It is the user's main chat: tools that are [`Tool::main_only`] are offered.
-    pub main: bool,
-    /// It is a task's thread: tools that [`Tool::needs_user`] are not offered.
-    pub thread: bool,
+    /// What kind of conversation it is: says which tools are offered.
+    pub kind: Kind,
     /// The user's time zone: times the tools show are in it (see `clock`).
     pub zone: crate::clock::Zone,
     /// Pushes notifications to the phone (see `push`); None outside the server.

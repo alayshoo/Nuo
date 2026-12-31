@@ -1277,14 +1277,14 @@ class Session(
             override suspend fun file(conversationId: Long, fileId: Long) = server { it.file(conversationId, fileId) }
             override suspend fun memories(deleted: Boolean) = server { it.memories(deleted) }
             override suspend fun memory(id: Long) = server { it.memory(id) }
-            override suspend fun createMemory(text: String, summary: String, pinned: Boolean) = server { it.createMemory(text, summary, pinned) }
-            override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean) = server { it.editMemory(id, text, summary, pinned) }
+            override suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean?) = server { it.createMemory(text, summary, pinned, computers) }
+            override suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean?) = server { it.editMemory(id, text, summary, pinned, computers) }
             override suspend fun deleteMemory(id: Long) = server { it.deleteMemory(id) }
             override suspend fun restoreMemory(id: Long, versionId: Long) = server { it.restoreMemory(id, versionId) }
             override suspend fun skills(deleted: Boolean) = server { it.skills(deleted) }
             override suspend fun skill(id: Long) = server { it.skill(id) }
-            override suspend fun createSkill(name: String, description: String, instructions: String) = server { it.createSkill(name, description, instructions) }
-            override suspend fun editSkill(id: Long, name: String, description: String, instructions: String) = server { it.editSkill(id, name, description, instructions) }
+            override suspend fun createSkill(name: String, description: String, instructions: String, computers: Boolean?) = server { it.createSkill(name, description, instructions, computers) }
+            override suspend fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean?) = server { it.editSkill(id, name, description, instructions, computers) }
             override suspend fun deleteSkill(id: Long) = server { it.deleteSkill(id) }
             override suspend fun restoreSkill(id: Long, versionId: Long) = server { it.restoreSkill(id, versionId) }
             override suspend fun proposal(id: Long) = server { it.proposal(id) }
@@ -1425,10 +1425,6 @@ class Session(
 
         /** What went wrong, in words for the user. */
         fun describe(e: Throwable): String = when (e) {
-            is BadAddress -> "That doesn't look like an address. Try something like nuo-home:8740."
-            is NeedsAuthentication -> "Couldn't open Nuo's key. Try again."
-            is ModelsUnavailable -> "Couldn't reach OpenRouter for its list of models."
-            is NoScreenLock -> "Set a screen lock on this phone first: Nuo keeps its key behind it."
             is ServerError -> when (e.code) {
                 "wrong_passphrase" -> "That passphrase doesn't match this server."
                 "too_many_attempts" -> "Too many tries. Wait a moment, then try again."

@@ -33,6 +33,8 @@ class Shortcuts {
 
     /** An event is being filled in, which only its form can save. */
     var filling = false
+    /** Something is being typed beside the page, in a chat: a key alone is a letter there. */
+    var typing = false
     /** Why something asked for didn't happen, said for a moment. */
     var notice: String? by mutableStateOf(null)
     private var held = 0L
@@ -65,7 +67,7 @@ class Shortcuts {
     }
 
     fun plain(e: KeyEvent): Boolean {
-        if (e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || e.isShiftPressed) return false
+        if (typing || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || e.isShiftPressed) return false
         val act = alone[e.key] ?: return false
         act()
         return true

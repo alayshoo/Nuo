@@ -10,8 +10,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -19,7 +21,12 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextDecoration
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -117,8 +125,10 @@ internal fun TimeGridView(
     fun pageOf(d: LocalDate) = Middle + Math.floorDiv(ChronoUnit.DAYS.between(base, d), perPage.toLong()).toInt()
     // Every page and the hours share the scroll, so the hours stay level while swiping; opens just before seven.
     val scroll = rememberScrollState(with(density) { (hour * 6.8f).roundToPx() })
-    // Where a zoom is taking the scroll, until the hours are laid out at their new height: several can come before that, each going on from the last.
-    val zoomTo = remember { floatArrayOf(Float.NaN) }
+    val place = remember { ZoomPlace(scroll) }
+    val glide = remember { ZoomGlide() }
+    SideEffect { place.catchUp() }
+    val scope = rememberCoroutineScope()
     // The three-day view counts its page from the left edge, so the first day shown is the one it settles on.
     val first by remember { androidx.compose.runtime.derivedStateOf { if (days == 3) pager.firstVisiblePage() else pager.currentPage } }
     // The day last asked for since it opened: a saved event's, or today after the button.
@@ -136,7 +146,8 @@ internal fun TimeGridView(
         if (jumps == seen) return@LaunchedEffect
         wanted = today
         launch { pager.animateScrollToPage(pageOf(today), animationSpec = spring(stiffness = Spring.StiffnessLow)) }
-        // And down (or up) to an hour before now.
+        // And down (or up) to an hour before now, once a zoom on its way is done and its last height laid out.
+        if (glide.settle()) withFrameNanos { }
         val y = with(density) { (hour * (now.hour + now.minute / 60f - 1.5f).coerceAtLeast(0f)).roundToPx() }
         scroll.animateScrollTo(y, spring(stiffness = Spring.StiffnessLow))
     }
@@ -163,20 +174,22 @@ internal fun TimeGridView(
     val strip by animateDpAsState(if (stripRows == 0) 0.dp else AllDayRow * stripRows + 6.dp, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "strip")
     val colors = MaterialTheme.colorScheme
     val surface = colors.surface
+    /** Makes the hours [to] tall, the one at [focusY] staying where it is. */
+    fun zoomTo(to: Dp, focusY: Float) {
+        if (to == hour) return
+        place.keep(focusY, to / hour)
+        hour = to
+    }
     Box(
         Modifier
             .fillMaxSize()
             .padding(top = TopBarHeight)
             .pinchHours(
-                onZoom = { zoom, focusY ->
-                    val old = hour
-                    hour = (hour * zoom).coerceIn(MinHour, MaxHour)
-                    if (hour != old) {
-                        // Keep the hour under the fingers where it is.
-                        val from = if (zoomTo[0].isNaN()) scroll.value.toFloat() else zoomTo[0]
-                        zoomTo[0] = ((from + focusY) * (hour / old) - focusY).coerceAtLeast(0f)
-                    }
+                onPinch = { zoom, focusY ->
+                    glide.stop()
+                    zoomTo((hour * zoom).coerceIn(MinHour, MaxHour), focusY)
                 },
+                onWheel = { zoom, focusY -> glide.by(scope, zoom, focusY, { hour }, ::zoomTo) },
                 headHeight = { with(density) { (HeadHeight + strip).toPx() } },
             ),
     ) {
@@ -195,7 +208,7 @@ internal fun TimeGridView(
         Column(Modifier.width(Gutter).fillMaxHeight().background(surface)) {
             Box(Modifier.height(HeadHeight + strip))
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth().scrollWithZoom(scroll, zoomTo).verticalScroll(scroll).height(hour * 24)) {
+                Box(Modifier.fillMaxWidth().scrollWithZoom(place).verticalScroll(scroll).height(hour * 24)) {
                     // Each placed on its own line: stacked, their heights in whole pixels would drift from the lines down the day.
                     for (i in 1 until 24) Text(
                         "$i:00", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
@@ -252,23 +265,98 @@ private val MaxHour = 160.dp
 private val HeadHeight = 60.dp
 private val DpSaver = androidx.compose.runtime.saveable.Saver<Dp, Float>({ it.value }, { it.dp })
 
-/**
- * Moves [scroll] to where a zoom is taking it as the hours are measured at
- * their new height: no sooner, as it can't go past the end of the old one,
- * and no later, as a frame would show them out of place. A scroll still
- * gliding carries on from there. Made anew each time the hours are composed,
- * so it's measured even if their height comes back to what it was.
- */
-private fun Modifier.scrollWithZoom(scroll: ScrollState, zoomTo: FloatArray) = layout { measurable, constraints ->
-    val hours = measurable.measure(constraints)
-    val target = zoomTo[0]
-    if (!target.isNaN()) {
-        zoomTo[0] = Float.NaN
-        // Unobserved, so scrolling doesn't measure the hours again.
-        Snapshot.withoutReadObservation { scroll.dispatchRawDelta(target - scroll.value) }
+/** Where a zoom puts the [scroll], so what's under the fingers stays there. */
+private class ZoomPlace(private val scroll: ScrollState) {
+    /** Where it's to go, until the hours are laid out at their new height: several zooms can come before that, each going on from the last. */
+    private var next = Float.NaN
+    /** Where it last went, to a part of a pixel: the scroll keeps whole ones, and what they leave out would add up over a glide. */
+    private var last = Float.NaN
+    /** Where the scroll was when [next] was worked out. */
+    private var at = 0
+
+    fun keep(focusY: Float, ratio: Float) {
+        val from = when {
+            !next.isNaN() -> { catchUp(); next }
+            // Not scrolled since.
+            !last.isNaN() && last.roundToInt() == scroll.value -> last
+            else -> scroll.value.toFloat()
+        }
+        next = ((from + focusY) * ratio - focusY).coerceAtLeast(0f)
+        at = scroll.value
     }
+
+    /**
+     * Takes in what's been scrolled since, so a scroll isn't lost to a zoom
+     * still gliding. Called before the hours are laid out: a shorter day can
+     * hold the scroll back then, which isn't scrolling.
+     */
+    fun catchUp() {
+        if (next.isNaN()) return
+        next = (next + scroll.value - at).coerceAtLeast(0f)
+        at = scroll.value
+    }
+
+    fun apply() {
+        if (next.isNaN()) return
+        last = next
+        next = Float.NaN
+        // Unobserved, so scrolling doesn't measure the hours again.
+        Snapshot.withoutReadObservation { scroll.dispatchRawDelta((last.roundToInt() - scroll.value).toFloat()) }
+    }
+}
+
+/**
+ * Moves the scroll to its [place] as the hours are measured at their new
+ * height: no sooner, as it can't go past the end of the old one, and no
+ * later, as a frame would show them out of place. A scroll still gliding
+ * carries on from there. Made anew each time the hours are composed, so it's
+ * measured even if their height comes back to what it was.
+ */
+private fun Modifier.scrollWithZoom(place: ZoomPlace) = layout { measurable, constraints ->
+    val hours = measurable.measure(constraints)
+    place.apply()
     layout(hours.width, hours.height) { hours.place(0, 0) }
 }
+
+/**
+ * The wheel and a trackpad zoom in steps: the hours glide after them, fast
+ * at first and then slower, and a step that comes on the way only moves
+ * where they're going.
+ */
+private class ZoomGlide {
+    private var job: Job? = null
+    private var goal = 0.dp
+    private var focus = 0f
+
+    fun by(scope: CoroutineScope, zoom: Float, focusY: Float, hour: () -> Dp, zoomTo: (Dp, Float) -> Unit) {
+        val going = job?.isActive == true
+        goal = ((if (going) goal else hour()) * zoom).coerceIn(MinHour, MaxHour)
+        focus = focusY
+        if (going || goal == hour()) return
+        job = scope.launch {
+            var before = 0L
+            while (hour() != goal) withFrameNanos { now ->
+                val ms = if (before == 0L) 16f else (now - before) / 1e6f
+                before = now
+                val left = goal / hour()
+                // By a share of what's left, so it looks the same at any frame rate.
+                zoomTo(if (abs(left - 1f) < 0.002f) goal else hour() * left.pow(1f - exp(-ms / GlideMs)), focus)
+            }
+        }
+    }
+
+    fun stop() { job?.cancel(); job = null }
+
+    /** Waits for the hours to be as tall as they're going to be; false if they were already. */
+    suspend fun settle(): Boolean {
+        val going = job?.takeIf { it.isActive } ?: return false
+        going.join()
+        return true
+    }
+}
+
+/** How long a glide takes to cover about two thirds of what's left. */
+private const val GlideMs = 60f
 
 /** How much a whole step of the wheel zooms, as a power of e: about a fifth. */
 private const val WheelZoom = 0.2f
@@ -279,13 +367,13 @@ private const val WheelZoom = 0.2f
  * computer's trackpad comes as the wheel turning with Ctrl held, in small
  * parts of a step, so that zooms them too, about the pointer.
  */
-private fun Modifier.pinchHours(onZoom: (zoom: Float, focusY: Float) -> Unit, headHeight: () -> Float) = pointerInput(Unit) {
+private fun Modifier.pinchHours(onPinch: (zoom: Float, focusY: Float) -> Unit, onWheel: (zoom: Float, focusY: Float) -> Unit, headHeight: () -> Float) = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             if (event.type != PointerEventType.Scroll || !event.keyboardModifiers.isCtrlPressed) continue
             val change = event.changes.first()
-            if (change.scrollDelta.y != 0f) onZoom(exp(-change.scrollDelta.y * WheelZoom), (change.position.y - headHeight()).coerceAtLeast(0f))
+            if (change.scrollDelta.y != 0f) onWheel(exp(-change.scrollDelta.y * WheelZoom), (change.position.y - headHeight()).coerceAtLeast(0f))
             // Taken either way, so the hours don't scroll as they zoom.
             event.changes.forEach { it.consume() }
         }
@@ -302,7 +390,7 @@ private fun Modifier.pinchHours(onZoom: (zoom: Float, focusY: Float) -> Unit, he
             val ys = down.map { it.position.y }
             // Never below a finger's width apart, so a near-touch doesn't blow the zoom up.
             val span = (ys.max() - ys.min()).coerceAtLeast(48f)
-            if (last > 0f) onZoom(span / last, ys.average().toFloat() - headHeight())
+            if (last > 0f) onPinch(span / last, ys.average().toFloat() - headHeight())
             last = span
             event.changes.forEach { it.consume() }
         }

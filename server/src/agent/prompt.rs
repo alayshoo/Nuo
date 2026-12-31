@@ -12,6 +12,8 @@
 //! - `{{#if tool:NAME}}` … `{{/if}}`: kept only when tool NAME is available
 //!   from the start (not one a skill adds).
 //! - `{{#if no_tools}}` … `{{/if}}`: kept only when no tool is.
+//! - `{{#if main}}`, `{{#if side}}`, `{{#if computer}}`: kept in the main
+//!   chat, in any other, and in one started on a computer.
 //! - `{{#if skills}}` … `{{/if}}`: kept only when there are skills to load.
 //! - `{{skills}}`: one line per skill, `- name: description`.
 //! - `{{#if memories}}` … `{{/if}}`: kept when there are memories that
@@ -22,7 +24,7 @@
 //!   `write_skill` is there (so `load_skill` loads them);
 //!   `{{user_skills}}`: one line each, `- name: description`.
 
-use super::skills::Skill;
+use super::{skills::Skill, tools::Kind};
 use crate::{memory::Memory, user_skills::UserSkill};
 
 const SYSTEM_PROMPT: &str = include_str!("prompts/systemPrompt.md");
@@ -35,7 +37,7 @@ pub fn system_prompt(
     skills: &[&Skill],
     memories: &[Memory],
     user_skills: &[UserSkill],
-    main: bool,
+    kind: Kind,
 ) -> String {
     render(
         SYSTEM_PROMPT,
@@ -44,7 +46,7 @@ pub fn system_prompt(
         skills,
         memories,
         user_skills,
-        main,
+        kind,
     )
 }
 
@@ -52,8 +54,9 @@ pub fn system_prompt(
 /// template gives with these tools and skills. The date, the memories and
 /// the user's skills don't count, as their changes come as notes: samples
 /// stand in for them, so the text around them and how they are listed do.
-pub fn instructions_digest(tools: &[&str], skills: &[&Skill], main: bool) -> String {
+pub fn instructions_digest(tools: &[&str], skills: &[&Skill], kind: Kind) -> String {
     let memory = |id, pinned| Memory {
+        computers: false,
         id,
         text: "text".into(),
         summary: "summary".into(),
@@ -63,6 +66,7 @@ pub fn instructions_digest(tools: &[&str], skills: &[&Skill], main: bool) -> Str
         deleted_at: None,
     };
     let user_skill = UserSkill {
+        computers: false,
         id: 1,
         name: "name".into(),
         description: "description".into(),
@@ -77,7 +81,7 @@ pub fn instructions_digest(tools: &[&str], skills: &[&Skill], main: bool) -> Str
         skills,
         &[memory(1, true), memory(2, false)],
         &[user_skill],
-        main,
+        kind,
     ))
 }
 
@@ -101,7 +105,7 @@ fn render(
     skills: &[&Skill],
     memories: &[Memory],
     user_skills: &[UserSkill],
-    main: bool,
+    kind: Kind,
 ) -> String {
     let (pinned, listed): (Vec<&Memory>, Vec<&Memory>) = memories.iter().partition(|m| m.pinned);
     let mut out = String::with_capacity(template.len());
@@ -116,9 +120,11 @@ fn render(
         {
             keep = match cond.trim() {
                 "no_tools" => tools.is_empty(),
-                // The user's main chat with Nuo, or one of their side chats.
-                "main" => main,
-                "side" => !main,
+                // The user's main chat with Nuo, or any other.
+                "main" => kind == Kind::Main,
+                "side" => kind != Kind::Main,
+                // A side chat started on a computer: the calendar, the notes and the docs only.
+                "computer" => kind == Kind::Computer,
                 "skills" => !skills.is_empty(),
                 "memories" => !listed.is_empty(),
                 "pinned" => !pinned.is_empty(),
@@ -203,6 +209,7 @@ mod tests {
 
     fn memory(id: i64, pinned: bool) -> Memory {
         Memory {
+            computers: false,
             id,
             text: format!("Text {id}"),
             summary: format!("Summary {id}"),
@@ -215,6 +222,7 @@ mod tests {
 
     fn user_skill() -> UserSkill {
         UserSkill {
+            computers: false,
             id: 1,
             name: "monthly_review".into(),
             description: "Use when reviewing the month.".into(),
@@ -238,7 +246,7 @@ mod tests {
 
     #[test]
     fn mentions_the_date() {
-        let p = system_prompt(&today(Default::default()), &[], &[], &[], &[], false);
+        let p = system_prompt(&today(Default::default()), &[], &[], &[], &[], Kind::Side);
         assert!(p.contains(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     }
 
@@ -251,7 +259,7 @@ mod tests {
             &[],
             &[],
             &[],
-            false,
+            Kind::Side,
         );
         assert!(none.contains("These instructions were written on Saturday 2026-12-05.\n"));
         assert!(
@@ -271,7 +279,7 @@ mod tests {
             &[&s],
             &[memory(4, false), memory(5, true)],
             &[user_skill()],
-            false,
+            Kind::Side,
         );
         assert!(
             with.contains("- monthly_review: Use when reviewing the month.\n"),
@@ -291,15 +299,15 @@ mod tests {
     fn leaves_no_runs_of_blank_lines() {
         let template = "Today is {{today}}.\n\n{{#if skills}}\nSkills:\n{{skills}}\n{{/if}}\n\n{{#if memories}}\nM\n{{/if}}\n";
         assert_eq!(
-            render(template, "Monday", &[], &[], &[], &[], false),
+            render(template, "Monday", &[], &[], &[], &[], Kind::Side),
             "Today is Monday.\n"
         );
         assert_eq!(
-            render(template, "Monday", &[], &[&skill()], &[], &[], false),
+            render(template, "Monday", &[], &[&skill()], &[], &[], Kind::Side),
             "Today is Monday.\n\nSkills:\n- finance: Money.\n"
         );
         // The real prompt, with nothing to add.
-        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[], &[], false);
+        let text = render(SYSTEM_PROMPT, "Monday", &[], &[], &[], &[], Kind::Side);
         assert!(
             !text.contains("\n\n\n") && !text.ends_with("\n\n"),
             "{text}"
@@ -333,12 +341,12 @@ mod tests {
                 &[&s],
                 &[],
                 &[],
-                false
+                Kind::Side
             ),
             "Hello.\nToday is Saturday 2026-12-05.\n- Use run_python.\nSkills:\n- finance: Money.\nBye.\n"
         );
         assert_eq!(
-            render(template, "x", &[], &[], &[], &[], false),
+            render(template, "x", &[], &[], &[], &[], Kind::Side),
             "Hello.\nToday is x.\n- No tools.\nBye.\n"
         );
     }
@@ -382,17 +390,19 @@ mod tests {
             &skills,
             &[
                 Memory {
+                    computers: false,
                     text: "Ana, 34, lives in Lisbon. Paid on the 25th.".into(),
                     summary: "Who the user is".into(),
                     ..memory(1, true)
                 },
                 Memory {
+                    computers: false,
                     summary: "How their payslip PDF is laid out".into(),
                     ..memory(2, false)
                 },
             ],
             &[user_skill()],
-            true,
+            Kind::Main,
         );
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -422,7 +432,7 @@ mod tests {
             &[],
             &[memory(1, true), memory(2, false)],
             &[user_skill()],
-            false,
+            Kind::Side,
         );
     }
 }

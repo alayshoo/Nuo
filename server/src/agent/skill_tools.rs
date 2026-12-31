@@ -10,7 +10,7 @@ use serde_json::json;
 use super::lenient;
 use super::tools::{BoxFuture, Tool, ToolError, TurnContext, parse_args};
 use crate::{
-    memory::{Author, By},
+    memory::{Author, By, Reach},
     notes::{self, Seen},
     user_skills::{self, Edit, SkillError, UserSkill},
     vault::{Domain, VaultError, Vaults},
@@ -65,14 +65,15 @@ pub(super) async fn with_chat<R: Send + 'static>(
     })
 }
 
-/// The user's live skill named `name`, if there is one, and the names of
-/// all of them.
+/// The user's live skill named `name`, if there is one within `reach`, and
+/// the names of all there.
 pub(super) async fn find(
     vaults: Option<Arc<Vaults>>,
     name: String,
+    reach: Reach,
 ) -> Result<(Option<UserSkill>, Vec<String>), ToolError> {
     with_chat(vaults, move |c| {
-        let all = user_skills::list(c)?;
+        let all = user_skills::list_in(c, reach)?;
         let names = all.iter().map(|s| s.name.clone()).collect();
         Ok((all.into_iter().find(|s| s.name == name), names))
     })
@@ -83,6 +84,7 @@ fn by(ctx: &TurnContext) -> By {
     By {
         author: Author::Agent,
         conversation_id: ctx.conversation_id,
+        reach: ctx.kind.reach(),
     }
 }
 
@@ -155,7 +157,7 @@ impl Tool for WriteSkill {
             let by = by(ctx);
             let sent = a.instructions.is_some();
             let ((s, created), version) = with_chat(ctx.vaults.clone(), move |c| {
-                let current = user_skills::by_name(c, &name)?;
+                let current = user_skills::by_name(c, &name)?.filter(|s| by.reach.has(s.computers));
                 if current.is_some()
                     && a.new_name.is_none()
                     && a.description.is_none()
@@ -178,6 +180,7 @@ impl Tool for WriteSkill {
                         name: if created { Some(name) } else { a.new_name },
                         description: a.description,
                         instructions: a.instructions,
+                        computers: None,
                     },
                     &reserved(),
                     by,

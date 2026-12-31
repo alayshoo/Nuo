@@ -47,7 +47,7 @@ use crate::{
     },
     python::File,
 };
-use tools::{BoxFuture, Registry, ToolError, TurnContext};
+use tools::{BoxFuture, Kind, Registry, ToolError, TurnContext};
 
 /// Anything that answers chat requests: the gateway, or a fake in tests.
 pub trait ChatModel: Send + Sync {
@@ -437,16 +437,10 @@ impl Agent {
             .map(|s| s.name)
     }
 
-    /// Whether the model may call `tool` now, with `loaded` skills, in the
-    /// main chat or not, in a thread or not.
-    fn offered(
-        &self,
-        tool: &str,
-        loaded: &std::collections::BTreeSet<String>,
-        main: bool,
-        thread: bool,
-    ) -> bool {
-        if !self.placed(tool, main, thread) {
+    /// Whether the model may call `tool` now, with `loaded` skills, in
+    /// this kind of conversation.
+    fn offered(&self, tool: &str, loaded: &std::collections::BTreeSet<String>, kind: Kind) -> bool {
+        if !self.placed(tool, kind) {
             return false;
         }
         match Self::skill_of(tool) {
@@ -455,12 +449,12 @@ impl Agent {
         }
     }
 
-    /// Whether `tool` belongs in this kind of conversation: the main chat or
-    /// not, a thread or not.
-    fn placed(&self, tool: &str, main: bool, thread: bool) -> bool {
-        self.tools
-            .get(tool)
-            .is_none_or(|t| (main || !t.main_only()) && !(thread && t.needs_user()))
+    /// Whether `tool` belongs in this kind of conversation.
+    fn placed(&self, tool: &str, kind: Kind) -> bool {
+        kind.has_tool(tool, Self::skill_of(tool))
+            && self.tools.get(tool).is_none_or(|t| {
+                (kind == Kind::Main || !t.main_only()) && !(kind == Kind::Thread && t.needs_user())
+            })
     }
 
     /// The user's time zone (see `clock`).
@@ -518,7 +512,7 @@ impl Agent {
     }
 
     /// The system prompt a conversation starting `today` gets, with these
-    /// memories and user's skills, as the main chat or a side chat:
+    /// memories and user's skills, in this kind of conversation:
     /// rendered on its first turn and replayed as it was (see `notes`)
     /// until an update of its instructions or a compaction renders it again.
     pub fn system_prompt(
@@ -526,26 +520,32 @@ impl Agent {
         today: &str,
         memories: &[crate::memory::Memory],
         user_skills: &[crate::user_skills::UserSkill],
-        main: bool,
-        thread: bool,
+        kind: Kind,
     ) -> String {
-        let base = self.base_tools(main, thread);
-        prompt::system_prompt(today, &base, &self.skills, memories, user_skills, main)
+        let base = self.base_tools(kind);
+        let skills = self.skills_in(kind);
+        prompt::system_prompt(today, &base, &skills, memories, user_skills, kind)
     }
 
     /// Changes when the instructions [`Agent::system_prompt`] renders do,
     /// not with the date, the memories or the user's skills.
-    pub fn instructions_digest(&self, main: bool, thread: bool) -> String {
-        prompt::instructions_digest(&self.base_tools(main, thread), &self.skills, main)
+    pub fn instructions_digest(&self, kind: Kind) -> String {
+        prompt::instructions_digest(&self.base_tools(kind), &self.skills_in(kind), kind)
+    }
+
+    /// Nuo's own skills the model can load in this kind of conversation.
+    fn skills_in(&self, kind: Kind) -> Vec<&'static skills::Skill> {
+        let here = |s: &&&'static skills::Skill| kind.has_skill(s.name);
+        self.skills.iter().filter(here).copied().collect()
     }
 
     /// The tools offered from the start, without loading a skill.
-    fn base_tools(&self, main: bool, thread: bool) -> Vec<&'static str> {
+    fn base_tools(&self, kind: Kind) -> Vec<&'static str> {
         self.tools
             .names()
             .into_iter()
             .filter(|t| Self::skill_of(t).is_none())
-            .filter(|t| self.placed(t, main, thread))
+            .filter(|t| self.placed(t, kind))
             .collect()
     }
 
@@ -577,8 +577,9 @@ impl Agent {
         let mut ctx: TurnContext = ctx.into();
         // Skills stored with the conversation that this server no longer
         // has are dropped: their tools can't be offered.
+        let kind = ctx.kind;
         ctx.skills
-            .retain(|s| self.skills.iter().any(|k| k.name == s));
+            .retain(|s| kind.has_skill(s) && self.skills.iter().any(|k| k.name == s));
         let emit = |e: TurnEvent| {
             if let Some(sink) = &events {
                 sink(e)
@@ -593,12 +594,11 @@ impl Agent {
                 &prompt::today(ctx.zone),
                 &ctx.memories,
                 &ctx.user_skills,
-                ctx.main,
-                ctx.thread,
+                ctx.kind,
             ),
         };
         messages.push(Message::system(system));
-        messages.extend(self.replayable(history, &ctx.skills, ctx.main, ctx.thread));
+        messages.extend(self.replayable(history, &ctx.skills, ctx.kind));
         let first_new = messages.len();
 
         let mut trace = Vec::new();
@@ -619,9 +619,7 @@ impl Agent {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
                 // Again each round: a skill loaded in the last one adds its tools.
-                tools: self
-                    .tools
-                    .specs(|t| self.offered(t, &ctx.skills, ctx.main, ctx.thread)),
+                tools: self.tools.specs(|t| self.offered(t, &ctx.skills, ctx.kind)),
                 max_tokens: Some(self.max_tokens()),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
@@ -839,15 +837,14 @@ impl Agent {
         &self,
         history: Vec<Message>,
         loaded: &std::collections::BTreeSet<String>,
-        main: bool,
-        thread: bool,
+        kind: Kind,
     ) -> Vec<Message> {
         let missing = history
             .iter()
             .flat_map(|m| m.tool_calls.iter().flatten())
             .any(|c| {
                 self.tools.get(&c.function.name).is_none()
-                    || !self.offered(&c.function.name, loaded, main, thread)
+                    || !self.offered(&c.function.name, loaded, kind)
             });
         if !missing {
             return history;
@@ -908,13 +905,20 @@ impl Agent {
         let parsed = lenient::raw_arguments(raw);
         let name = call.function.name.as_str();
         let outcome = match (self.tools.get(name), &parsed) {
-            (Some(t), _) if t.main_only() && !ctx.main => Err(ToolError::Failed(format!(
-                "{name} works only in the user's main chat with you"
-            ))),
-            (Some(t), _) if t.needs_user() && ctx.thread => Err(ToolError::Failed(format!(
-                "{name} needs the user, who isn't in this thread: put what you need to know in your report"
-            ))),
-            (Some(_), _) if !self.offered(name, &ctx.skills, ctx.main, ctx.thread) => {
+            (Some(_), _) if !ctx.kind.has_tool(name, Self::skill_of(name)) => {
+                Err(ToolError::Failed(format!(
+                    "{name} isn't in this chat, which covers the calendar, the notes and the docs only"
+                )))
+            }
+            (Some(t), _) if t.main_only() && ctx.kind != Kind::Main => Err(ToolError::Failed(
+                format!("{name} works only in the user's main chat with you"),
+            )),
+            (Some(t), _) if t.needs_user() && ctx.kind == Kind::Thread => {
+                Err(ToolError::Failed(format!(
+                    "{name} needs the user, who isn't in this thread: put what you need to know in your report"
+                )))
+            }
+            (Some(_), _) if !self.offered(name, &ctx.skills, ctx.kind) => {
                 Err(ToolError::Failed(format!(
                     "{name} belongs to the {} skill: call load_skill first",
                     Self::skill_of(name).unwrap_or_default()
@@ -925,7 +929,7 @@ impl Agent {
                 self.tools
                     .names()
                     .into_iter()
-                    .filter(|t| self.offered(t, &ctx.skills, ctx.main, ctx.thread))
+                    .filter(|t| self.offered(t, &ctx.skills, ctx.kind))
                     .collect::<Vec<_>>()
                     .join(", ")
             ))),
@@ -1295,23 +1299,23 @@ mod tests {
         super::ask_tool::register(&mut tools);
         let agent = Agent::new(model.clone(), "m".into(), tools, AgentConfig::default());
         let none = Default::default();
-        assert!(agent.offered("ask_user", &none, false, false));
-        assert!(!agent.offered("ask_user", &none, false, true));
+        assert!(agent.offered("ask_user", &none, Kind::Side));
+        assert!(!agent.offered("ask_user", &none, Kind::Thread));
         assert!(
             agent
-                .system_prompt("Monday", &[], &[], false, false)
+                .system_prompt("Monday", &[], &[], Kind::Side)
                 .contains("ask_user")
         );
         assert!(
             !agent
-                .system_prompt("Monday", &[], &[], false, true)
+                .system_prompt("Monday", &[], &[], Kind::Thread)
                 .contains("ask_user")
         );
         let done = agent
             .run_turn(
                 vec![Message::user("work on it")],
                 TurnContext {
-                    thread: true,
+                    kind: Kind::Thread,
                     ..TurnContext::default()
                 },
             )
@@ -1331,19 +1335,20 @@ mod tests {
 
     #[tokio::test]
     async fn main_only_tools_are_offered_and_run_only_in_the_main_chat() {
-        for main in [false, true] {
+        for kind in [Kind::Side, Kind::Main] {
+            let main = kind == Kind::Main;
             let model = Scripted::new(vec![calls(&[("c1", "follow_up", "{}")]), answer("done")]);
             let mut tools = Registry::new();
             tools.register(Arc::new(Add));
             tools.register(Arc::new(FollowUp));
             let agent = Agent::new(model.clone(), "m".into(), tools, AgentConfig::default());
-            let prompt = agent.system_prompt("Monday", &[], &[], main, false);
+            let prompt = agent.system_prompt("Monday", &[], &[], kind);
             assert_eq!(prompt.contains("main chat with the user"), main, "{prompt}");
             agent
                 .run_turn(
                     vec![Message::user("remind me")],
                     TurnContext {
-                        main,
+                        kind,
                         ..TurnContext::default()
                     },
                 )

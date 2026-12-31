@@ -71,7 +71,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal val Hero = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp)
-internal val CardTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
 private val RowTitle @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
 
 /** One of the Finance pages behind the menu, with a back arrow in place of the burger. */

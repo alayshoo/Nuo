@@ -8,6 +8,8 @@ import com.alayshoo.nuo.server.CalendarChanges
 import com.alayshoo.nuo.server.CalendarCopy
 import com.alayshoo.nuo.server.CalendarFiles
 import com.alayshoo.nuo.server.CalendarStore
+import com.alayshoo.nuo.server.ChatBackend
+import com.alayshoo.nuo.server.Chats
 import com.alayshoo.nuo.server.DemoParcelLookup
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.MemoryServerKey
@@ -85,8 +87,8 @@ data class DeskSettings(
 class DemoStores(val calendar: CalendarStore, val notes: NotesStore, val docs: DocsStore)
 
 /**
- * This computer's side of the server: pairing, locking, and the calendar and
- * notes kept here for when there's no server. Everything on the disk is
+ * This computer's side of the server: pairing, locking, the calendar and
+ * notes kept here for when there's no server, and the chats, which aren't. Everything on the disk is
  * sealed under a key of this computer's own, held by [guards]; the server is
  * unlocked only from the phone.
  */
@@ -100,6 +102,7 @@ class DeskSession(
     private val demo: DemoStores? = null,
     /** Where shared docs are as files. */
     sharedRoot: File = File(System.getProperty("user.home"), "Nuo docs"),
+    demoChats: ChatBackend = DemoChats(),
 ) {
     var phase: DeskPhase by mutableStateOf(DeskPhase.Pair())
         private set
@@ -224,6 +227,17 @@ class DeskSession(
         save = { o -> if (demo != null) demoShared = o else write(sharedFile, SharedSeal) { o } },
     )
 
+    /**
+     * The chats started on a computer, this one or another, with the calendar,
+     * the notes and the docs: the server shows a computer no others. Read from it each
+     * time, and in memory only while the app is unlocked.
+     */
+    val chats = Chats(
+        if (demo != null) demoChats else ServerChats { server(it) },
+        scope,
+        onCalendarChanged = { calendar.reload(); notes.reload() },
+    )
+
     /** Looks up a parcel on the link page. */
     val parcels: ParcelLookup = if (demo != null) DemoParcelLookup else object : ServerParcels() {
         override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block)
@@ -322,6 +336,7 @@ class DeskSession(
         calendar.reset()
         notes.reset()
         docs.reset()
+        chats.reset()
         key?.fill(0)
         key = null
         api = null

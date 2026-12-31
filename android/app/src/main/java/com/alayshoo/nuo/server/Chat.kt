@@ -25,6 +25,8 @@ data class ConversationSummary(
     val unread: Int = 0,
     /** A thread: Nuo's own side conversation, working on this task of its list. Not one of the person's chats. */
     val taskId: Long? = null,
+    /** Started on a computer: Nuo has the calendar, the notes and the docs only in it, and every paired computer can read it. */
+    val computer: Boolean = false,
 )
 
 /** A task on Nuo's own list, which it keeps in the main chat; [threadId] is its thread, while it has one. */
@@ -239,6 +241,7 @@ object ChatJson {
             main = (o["main"] as? JsonPrimitive)?.booleanOrNull == true,
             unread = o.longOrNull("unread")?.toInt() ?: 0,
             taskId = o.longOrNull("task_id"),
+            computer = (o["computer"] as? JsonPrimitive)?.booleanOrNull == true,
         )
     }
 

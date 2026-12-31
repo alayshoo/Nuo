@@ -222,7 +222,7 @@ fun ChatDrawer(
                         RenameRow(chat.title, onDone = { t -> renaming = null; if (t != null && t != chat.title) onRename(chat.id, t) })
                     } else {
                         ChatRow(
-                            chat.title, chat.id == selected,
+                            chat.title, chat.computer, chat.id == selected,
                             onClick = { onSelect(chat.id) },
                             onRename = { renaming = chat.id },
                             onDelete = { onDelete(chat.id) },
@@ -434,7 +434,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, modifier: Modi
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+private fun ChatRow(title: String, computer: Boolean, selected: Boolean, onClick: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
@@ -458,13 +458,21 @@ private fun ChatRow(title: String, selected: Boolean, onClick: () -> Unit, onRen
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (selected) colors.onSurface else colors.onSecondaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (selected) colors.onSurface else colors.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // It has the calendar, the notes and the docs only, whoever writes in it.
+                if (computer) {
+                    Spacer(Modifier.width(10.dp))
+                    Icon(painterResource(R.drawable.ic_computer), "From your computer", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
         }
         NuoMenu(menu, onDismiss = { menu = false }) {
             if (!confirming) {

@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::{
-    agent::{StopReason, Turn},
+    agent::{StopReason, Turn, tools::Kind},
     gateway::{Message, ToolCall},
     notes::Known,
     python::File,
@@ -97,6 +97,11 @@ pub const MIGRATIONS: &[&str] = &[
     crate::proposals::REPLACED_MIGRATION,
     // What happened to the user's parcels, to push.
     crate::parcels::PUSH_MIGRATION,
+    // Side chats started on a computer: the ones computers see, with the
+    // calendar, the notes and the docs only (see `Kind::Computer`).
+    "ALTER TABLE conversations ADD COLUMN computer INTEGER NOT NULL DEFAULT 0",
+    // The memories and skills those chats have.
+    crate::memory::COMPUTERS_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -333,16 +338,22 @@ pub fn is_main(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(main_id(conn)? == Some(id))
 }
 
-/// Whether conversation `id` is a task's thread (see `tasks`).
-pub fn is_thread(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT task_id IS NOT NULL FROM conversations WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
+/// What kind of conversation `id` is; a side chat if there's no such one.
+pub fn kind(conn: &Connection, id: i64) -> rusqlite::Result<Kind> {
+    conn.query_row(
+        "SELECT main, task_id IS NOT NULL, computer FROM conversations WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(match (r.get(0)?, r.get(1)?, r.get(2)?) {
+                (_, _, true) => Kind::Computer,
+                (true, _, _) => Kind::Main,
+                (_, true, _) => Kind::Thread,
+                _ => Kind::Side,
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
 }
 
 pub fn exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
@@ -619,6 +630,8 @@ pub struct Frozen {
     pub system_prompt: String,
     pub known: Known,
     pub note: Option<String>,
+    /// What kind of conversation it was rendered for: a new one is stored as it.
+    pub kind: Kind,
 }
 
 /// The skills a conversation has loaded.
@@ -771,7 +784,8 @@ pub fn save_turn(
         }
         None => {
             tx.execute(
-                "INSERT INTO conversations (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
+                "INSERT INTO conversations (title, created_at, updated_at, computer)
+                 VALUES (?1, ?2, ?2, ?3)",
                 params![
                     title.map_or_else(
                         || match uploads.first() {
@@ -780,7 +794,8 @@ pub fn save_turn(
                         },
                         str::to_owned
                     ),
-                    now
+                    now,
+                    frozen.kind == Kind::Computer
                 ],
             )?;
             tx.last_insert_rowid()
@@ -988,12 +1003,14 @@ pub struct ConversationSummary {
     pub unread: i64,
     /// A thread: the task on Nuo's list it works on (see `tasks`).
     pub task_id: Option<i64>,
+    /// Started on a computer: it has the calendar, the notes and the docs only.
+    pub computer: bool,
 }
 
 const LIST: &str = "SELECT c.id, c.title, c.created_at, c.updated_at,
         COUNT(t.id), COALESCE(SUM(t.cost_usd), 0)
           + (SELECT COALESCE(SUM(cost_usd), 0) FROM compactions WHERE conversation_id = c.id),
-        c.main, c.unread, c.task_id
+        c.main, c.unread, c.task_id, c.computer
      FROM conversations c LEFT JOIN turns t ON t.conversation_id = c.id
      GROUP BY c.id ORDER BY c.updated_at DESC, c.id DESC";
 
@@ -1011,6 +1028,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<ConversationSummary>> {
             main: r.get(6)?,
             unread: r.get(7)?,
             task_id: r.get(8)?,
+            computer: r.get(9)?,
         })
     })?
     .collect()
@@ -1077,6 +1095,8 @@ pub struct Conversation {
     pub unread: i64,
     /// A thread: the task on Nuo's list it works on (see `tasks`).
     pub task_id: Option<i64>,
+    /// Started on a computer: it has the calendar, the notes and the docs only.
+    pub computer: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub messages: Vec<StoredMessage>,
@@ -1098,9 +1118,9 @@ pub struct Conversation {
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>> {
-    let Some((title, created_at, updated_at, main, unread, task_id)) = conn
+    let Some((title, created_at, updated_at, main, unread, task_id, computer)) = conn
         .query_row(
-            "SELECT title, created_at, updated_at, main, unread, task_id FROM conversations
+            "SELECT title, created_at, updated_at, main, unread, task_id, computer FROM conversations
              WHERE id = ?1",
             [id],
             |r| {
@@ -1111,6 +1131,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
@@ -1197,6 +1218,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         main,
         unread,
         task_id,
+        computer,
         created_at,
         updated_at,
         messages,
@@ -1397,6 +1419,7 @@ mod tests {
             system_prompt: "prompt".into(),
             known: Known::default(),
             note: None,
+            kind: Kind::Side,
         }
     }
 
@@ -1625,6 +1648,7 @@ mod tests {
             system_prompt: "The prompt.".into(),
             known: Known::at_start("Monday 2026-12-14", &[], &[], &[]),
             note: None,
+            kind: Kind::Side,
         };
         let saved = save_turn(&c, None, "a", false, &[], None, "m", 0, &t, &first, None).unwrap();
         let id = saved.conversation_id;
@@ -1715,6 +1739,7 @@ mod tests {
             system_prompt: "p".into(),
             known: Known::at_start("Monday 2026-12-14", &[], &[], &proposals),
             note: None,
+            kind: Kind::Side,
         };
         save_turn(
             &c,

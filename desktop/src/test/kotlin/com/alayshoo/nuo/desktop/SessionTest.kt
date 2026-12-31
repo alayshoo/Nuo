@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import com.alayshoo.nuo.server.ChatListState
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.Doc
@@ -91,6 +92,11 @@ class SessionTest {
         assertTrue("${s.shared.problem}", file.readText().startsWith("Desk secret, changed"))
         file.writeText("Written in another app ![](attachments/a.png)")
         until({ "the file's change: ${s.shared.problem}" }) { s.docs.notes.single().body.startsWith("Written in another app") }
+        // Its chats: none yet, and the server has no key to ask a model with.
+        ui { s.chats.refreshList() }
+        until({ "the chats listed: ${s.chats.list}" }) { (s.chats.list as? ChatListState.Loaded)?.chats?.isEmpty() == true }
+        ui { s.chats.send("What's on today?") }
+        until({ "told that chat isn't set up: ${s.chats.pendingHere}" }) { s.chats.pendingHere?.needsSetup == true }
 
         // Locked in the same breath as it was written: it's still kept.
         val id = ui { s.notes.newId().also { s.notes.save(Note(it, "Desk secret", "Kept", edited = LocalDateTime.now())); s.lock() } }

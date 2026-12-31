@@ -190,10 +190,13 @@ impl Tool for LoadSkill {
         Box::pin(async move {
             let Args { name } = parse_args(args)?;
             let name = name.trim();
-            let ours = self.skills.iter().map(|s| s.name.to_string());
+            let kind = ctx.kind;
+            let here = |s: &&&'static Skill| kind.has_skill(s.name);
+            let ours = self.skills.iter().filter(here).map(|s| s.name.to_string());
             let Some(skill) = self
                 .skills
                 .iter()
+                .filter(here)
                 .find(|s| s.name.eq_ignore_ascii_case(name))
             else {
                 if !self.user_skills {
@@ -203,7 +206,8 @@ impl Tool for LoadSkill {
                     )));
                 }
                 let (found, theirs) =
-                    super::skill_tools::find(ctx.vaults.clone(), name.to_lowercase()).await?;
+                    super::skill_tools::find(ctx.vaults.clone(), name.to_lowercase(), kind.reach())
+                        .await?;
                 let Some(s) = found else {
                     return Err(ToolError::InvalidArguments(format!(
                         "no skill {name:?}; there are: {}",

@@ -156,6 +156,13 @@ internal sealed interface Asked {
 
 /** What can be done with a doc or a folder, from its row in the sidebar and from its page. */
 internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val keys: Shortcuts, private val files: DeskFiles, private val scope: CoroutineScope, private val today: () -> LocalDate) {
+    /** Brings the page to the front, when a chat is over it. */
+    var uncover: () -> Unit = {}
+    fun show(key: String) { uncover(); desk.show(key) }
+    /** A new doc in [folder], or beside the one that's open. */
+    fun start(folder: String? = null) { uncover(); if (folder == null) desk.start() else desk.start(folder) }
+    fun showBin() { uncover(); desk.showBin() }
+
     /** The card over the page. */
     var asked by mutableStateOf<Asked?>(null)
 
@@ -316,7 +323,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
         found.take(200).forEach { (n, line) ->
             WithMenu({ DocMenu(acts, n.key) }) { Column(
                 Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (desk.open?.key == n.key) colors.secondaryContainer else Color.Transparent)
-                    .clickable { desk.show(n.key) }.padding(horizontal = 12.dp, vertical = 7.dp).testTag("found-${n.title}"),
+                    .clickable { acts.show(n.key) }.padding(horizontal = 12.dp, vertical = 7.dp).testTag("found-${n.title}"),
             ) {
                 Text(n.title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -330,7 +337,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
         verticalAlignment = Alignment.Bottom,
     ) {
         Box(Modifier.weight(1f)) { SideLabel("Folders") }
-        NuoIconButton(R.drawable.ic_plus, "New doc", { desk.start() }, Modifier.size(30.dp).testTag("new-doc"), iconSize = 16.dp)
+        NuoIconButton(R.drawable.ic_plus, "New doc", { acts.start() }, Modifier.size(30.dp).testTag("new-doc"), iconSize = 16.dp)
     }
     val folders = remember(notes) { DocsDesk.folders(notes) }
     val byFolder = remember(notes) { notes.groupBy { it.folder }.mapValues { (_, l) -> l.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }) } }
@@ -343,7 +350,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
                 Box(
                     Modifier.onGloballyPositioned { carrying.rows["f$f"] = f to it }.graphicsLayer { alpha = if (carrying.now?.load?.has(f) == true) 0.4f else 1f }
                         .carried(carrying, Load("f$f", f.substringAfterLast('/'), f)) { acts.moveFolder(f, it) },
-                ) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
+                ) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); acts.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
                 if (!shut) level(f, deep + 1)
             }
         }
@@ -353,7 +360,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
                 Box(
                     Modifier.onGloballyPositioned { carrying.rows[n.key] = at to it }.graphicsLayer { alpha = if (carrying.now?.load?.let { it.key == n.key || it.has(at) } == true) 0.4f else 1f }
                         .carried(carrying, Load(n.key, n.title)) { acts.move(n.key, it) },
-                ) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { desk.show(n.key) } }
+                ) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { acts.show(n.key) } }
             }
         }
     }
@@ -370,7 +377,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
     level("", 0)
     desk.open?.let { o -> if (o.isNew && desk.note(o.key) == null) TreeRow(o.name.ifBlank { "New doc" }, 0, selected = true, tag = "doc-new") {} }
     Spacer(Modifier.height(10.dp))
-    SideRow(R.drawable.ic_trash, "Bin", desk.bin, desk.store.notes.count { it.trashed }, quiet = true) { desk.showBin() }
+    SideRow(R.drawable.ic_trash, "Bin", desk.bin, desk.store.notes.count { it.trashed }, quiet = true) { acts.showBin() }
 }
 
 /** Just off the mouse, which stays over what's under it. */
@@ -439,7 +446,7 @@ private fun WithMenu(menu: (@Composable MenuItems.() -> Unit)?, content: @Compos
 @Composable
 private fun MenuItems.FolderMenu(acts: DocActs, folder: String) {
     val shared = acts.shared.covers(folder)
-    item(R.drawable.ic_plus, "New doc here") { acts.desk.folded.remove(folder); acts.desk.start(folder) }
+    item(R.drawable.ic_plus, "New doc here") { acts.desk.folded.remove(folder); acts.start(folder) }
     if (shared) {
         item(R.drawable.ic_file, "Show its files") { acts.showFolder(folder) }
         item(R.drawable.ic_computer, "Stop sharing here") { acts.unshareFolder(folder) }
@@ -490,11 +497,11 @@ internal fun DocsPage(acts: DocActs, keys: Shortcuts, zone: ZoneId, search: Focu
     LaunchedEffect(shared.notice) { shared.notice?.let { keys.notice = it; shared.notice = null } }
     SideEffect {
         keys.keep = desk::keep
-        keys.onPage[Key.F to false] = { if (desk.open != null && !desk.bin) { desk.reading = false; finding = true; finds++ } else search.requestFocus() }
+        keys.onPage[Key.F to false] = { acts.uncover(); if (desk.open != null && !desk.bin) { desk.reading = false; finding = true; finds++ } else search.requestFocus() }
         keys.onPage[Key.F to true] = { search.requestFocus() }
-        keys.onPage[Key.N to false] = { desk.start() }
+        keys.onPage[Key.N to false] = { acts.start() }
         keys.onPage[Key.S to false] = { desk.keep() }
-        keys.onPage[Key.P to false] = { if (desk.open != null) desk.reading = !desk.reading }
+        keys.onPage[Key.P to false] = { acts.uncover(); if (desk.open != null) desk.reading = !desk.reading }
     }
     DisposableEffect(Unit) { onDispose { desk.done(); keys.nothingOpen(); keys.onPage.clear() } }
 
@@ -521,7 +528,7 @@ internal fun DocsPage(acts: DocActs, keys: Shortcuts, zone: ZoneId, search: Focu
             }
             when {
                 desk.bin -> BinList(store.notes.filter { it.trashed }.sortedByDescending { it.edited }, zone, onRestore = { n -> store.save(n.copy(trashed = false), n) }, onDelete = { acts.asked = Asked.Forever(it) })
-                open == null -> Welcome(store.notes.none { !it.trashed }, store.loaded, onNew = { desk.start() })
+                open == null -> Welcome(store.notes.none { !it.trashed }, store.loaded, onNew = { acts.start() })
                 else -> key(open.key) { NotePage(desk, open, keys, files, finding, finds, onFound = { finding = false }) }
             }
         }
