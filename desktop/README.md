@@ -26,8 +26,14 @@ attaches it to the run as `nuo-windows`. It installs for your user only, with
 no administrator, and a newer one installs over it. It isn't signed, so Windows
 asks before running it.
 
+Each time it starts, Nuo looks for a newer build on GitHub. If there is one, a
+card in the corner offers it: nothing is downloaded or installed until you press
+Update. It then closes, installs it and opens again. Every release counts, whichever
+app it was made for, as the computer's version is the build number.
+
 Then, on the phone: settings, Computers, and ask for a code. The computer has
-to reach the server, so it needs to be on the same tailnet.
+to reach the server, so it needs to be on the same tailnet. Calls to it use post-quantum
+TLS (doc 02), with nothing to set up.
 
 ## What's kept on the computer
 
@@ -36,7 +42,11 @@ to reach the server, so it needs to be on the same tailnet.
   The passphrase and the server's master key never come to it.
 - Chats aren't kept here: they are read from the server each time, and are gone
   from memory when it locks.
-- Windows Hello guards that key, or the Windows sign-in if you choose so.
+- Windows Hello guards that key, or the Windows sign-in if you choose so. Hello
+  only has RSA, which a quantum computer would break, so what it wraps is wrapped
+  again by the Windows sign-in (AES; on a computer in a company's domain,
+  Windows keeps a spare of that under RSA too). If an administrator resets your Windows
+  password (changing it yourself is fine), pair again.
 - Opening the app unlocks it right away, once Windows Hello has its answer. The
   Windows sign-in asks nothing.
 - It locks with Windows, when the computer sleeps, after a while without the

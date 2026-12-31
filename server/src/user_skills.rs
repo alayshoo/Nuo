@@ -472,7 +472,7 @@ SELECT v.skill_id, v.id,
                  THEN 'created'
             ELSE 'updated' END,
        v.name, v.description, v.author, v.conversation_id, v.turn_id, v.at,
-       coalesce((SELECT computers FROM user_skills WHERE id = v.skill_id), 0)
+       coalesce((SELECT computers FROM user_skills WHERE id = v.skill_id AND deleted_at IS NULL), 0)
 FROM user_skill_versions v";
 
 fn change(r: &rusqlite::Row<'_>) -> rusqlite::Result<Change> {

@@ -152,6 +152,30 @@ class Session(
 
     val address: String get() = store.address.orEmpty()
 
+    /** The server's key once this phone has met it over post-quantum encryption (see [SecureLink]); null before. */
+    val serverKey: String? get() = store.serverKey.fingerprint
+
+    /** Goes up when the phone turns to a server, or forgets it. */
+    @Volatile private var pairing = 0
+    /** The address the user was told has another server now. */
+    private var toldOther: String? = null
+
+    /**
+     * The kept key, as one [ServerApi] uses it. A call still on its way when
+     * the server is forgotten goes on with the key it had, and what it learns
+     * isn't taken for the next server's.
+     */
+    private inner class KeptServerKey : ServerKey {
+        private val of = pairing
+        @Volatile private var mine = store.serverKey.fingerprint
+        override var fingerprint: String?
+            get() = mine
+            set(value) {
+                mine = value
+                if (of == pairing) store.serverKey.fingerprint = value
+            }
+    }
+
     /** Set when the app starts locked, so the unlock prompt shows by itself once rather than after every lock. */
     var promptOnLocked = false
 
@@ -182,16 +206,26 @@ class Session(
 
     /** Checks the address, then offers setup or pairing depending on whether the server has been set up. */
     fun connect(address: String) = run {
-        val api = ServerApi(address)
+        // A server not met before: its key is taken as it comes. One met at this address keeps its own,
+        // unless the user goes on after being told that it's another now: no new key is trusted silently.
+        val base = DeviceApi.normalize(address)
+        val met = MemoryServerKey(store.serverKey.fingerprint.takeIf { base == store.address && base != toldOther })
+        val api = ServerApi(address, serverKey = met)
         val kdf = try {
             api.healthy()
             api.kdf()
+        } catch (e: OtherServer) {
+            toldOther = base
+            throw IllegalStateException("What answered isn't the server this phone knows at that address, so nothing was sent to it. Check that Tailscale is on. Only if you set the server up anew, or lost its tls_key.der, continue again to trust its new key.")
         } catch (e: ServerError) {
             // A bare "not found" here is some other web service at that address, not an older Nuo.
             if (e.code == "http_404") throw IllegalStateException("That address doesn't look like a Nuo server. Check the address and port.")
             throw e
         }
+        pairing++
+        toldOther = null
         store.address = api.base
+        store.serverKey.fingerprint = met.fingerprint
         phase = if (kdf == null) Phase.Setup(api.base) else Phase.Pair(api.base)
     }
 
@@ -206,7 +240,7 @@ class Session(
         require(passphrase.length >= MinPassphrase)
         // Check the phone can keep the credentials before the server hands any out.
         withContext(Dispatchers.IO) { store.prepare() }
-        val api = ServerApi(address)
+        val api = ServerApi(address, serverKey = KeptServerKey())
         val params = KdfParams.fresh()
         val key = withContext(Dispatchers.Default) { params.masterKey(passphrase, argon2) }
         val token = try {
@@ -233,7 +267,7 @@ class Session(
 
     /** Pairs this phone with a server that is already set up, and opens the app. */
     fun pair(passphrase: String) = run {
-        val api = ServerApi(address)
+        val api = ServerApi(address, serverKey = KeptServerKey())
         val params = api.kdf()
         if (params == null) {
             // Set up from scratch since: offer setup instead.
@@ -334,7 +368,7 @@ class Session(
         }
         if (masterKey == null) return PassphraseCheck.Failed("Nuo is locked.")
         return try {
-            val params = ServerApi(address).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
+            val params = ServerApi(address, serverKey = KeptServerKey()).kdf() ?: return PassphraseCheck.Failed("This server isn't set up any more.")
             // Copied only now, so a lock while the server was slow leaves no key behind: a lock wipes the original.
             val real = masterKey?.copyOf() ?: return PassphraseCheck.Failed("Nuo is locked.")
             try {
@@ -367,11 +401,23 @@ class Session(
         chatCache.clear()
         clearShared()
         scope.launch(Dispatchers.IO) { store.clearCredentials() }
+        pairing++
+        toldOther = null
         store.address = null
+        store.serverKey.fingerprint = null
         closeLocally()
         api = null
         error = null
         phase = Phase.Connect("")
+    }
+
+    /** The server's own version; null while it can't be asked, or if it's too old to say. */
+    suspend fun serverVersion(): String? = if (demoMode) null else try {
+        api?.status()?.version
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /** Drops the master key and everything loaded with it. */
@@ -895,7 +941,7 @@ class Session(
     }
 
     private suspend fun open(token: String, key: ByteArray) {
-        api = ServerApi(address, token)
+        api = ServerApi(address, token, KeptServerKey())
         masterKey = key
         phase = Phase.Ready
         // In the background: the app is open already, and actions shouldn't wait on a ledger of a few MB.

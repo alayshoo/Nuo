@@ -28,7 +28,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 /** Each vault's state, and whether the server has been set up. */
-data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?) {
+data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?, /** Null from a server too old to say. */ val version: String? = null) {
     val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
 }
 
@@ -104,7 +104,7 @@ data class ComputerCode(val code: String, val until: Long) {
  * The whole of the Nuo server's HTTP API, for the phone: what every device
  * may call (see [DeviceApi]) and the rest.
  */
-class ServerApi(address: String, token: String? = null) : DeviceApi(address, token) {
+class ServerApi(address: String, token: String? = null, serverKey: ServerKey = MemoryServerKey()) : DeviceApi(address, token, serverKey) {
     /** The Argon2id parameters, or null if the server has never been set up. */
     suspend fun kdf(): KdfParams? = try {
         KdfParams.fromJson(request("GET", "/v1/kdf", auth = false).jsonObject)
@@ -114,12 +114,12 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
 
     /** Sets the server up with this key, and pairs this phone: returns the device token. */
     suspend fun setup(params: KdfParams, masterKey: ByteArray): String =
-        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", DeviceApi.b64(masterKey)) }, auth = false)
+        request("POST", "/v1/setup", buildJsonObject { put("kdf", params.toJson()); put("master_key", DeviceApi.b64(masterKey)) }, auth = false, secret = true)
             .jsonObject.str("device_token")
 
     /** Pairs this phone by proving it knows the passphrase; the phone paired before is signed out. */
     suspend fun pair(masterKey: ByteArray): String =
-        request("POST", "/v1/pair", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) }, auth = false).jsonObject.str("device_token")
+        request("POST", "/v1/pair", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) }, auth = false, secret = true).jsonObject.str("device_token")
 
     suspend fun unlock(masterKey: ByteArray) {
         request("POST", "/v1/unlock", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) })
@@ -158,6 +158,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
             initialized = o.bool("initialized"),
             vaults = o["vaults"]!!.jsonArray.associate { it.jsonObject.str("domain") to it.jsonObject.str("state") },
             chatModel = (o["agent"] as? JsonObject)?.strOrNull("model"),
+            version = o.strOrNull("version"),
         )
     }
 
@@ -418,7 +419,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
             .build()
         try {
             // Not resent behind the app's back: each try is paid for.
-            DeviceApi.slowClient.newCall(req).execute().use { res ->
+            send(req, DeviceApi.slowClient).use { res ->
                 val text = res.body.string()
                 val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                 if (!res.isSuccessful) throw ServerError(res.code, o?.strOrNull("error") ?: "http_${res.code}", o?.strOrNull("detail"))
@@ -434,13 +435,20 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
 
     suspend fun memory(id: Long): MemoryHistory = AgentJson.history(request("GET", "/v1/memories/$id"))
 
-    suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = AgentJson.memory(
-        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject,
-    )
+    /** A server from before the switch refuses the field: what it lacks is an update, as for a route it doesn't have. */
+    private inline fun <T> withSwitch(computers: Boolean?, call: () -> T): T = try {
+        call()
+    } catch (e: ServerError) {
+        throw if (computers != null && e.detail?.contains("unknown field `computers`") == true) ServerError(404, "http_404", null) else e
+    }
 
-    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = AgentJson.memory(
-        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject,
-    )
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = withSwitch(computers) {
+        AgentJson.memory(request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject)
+    }
+
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = withSwitch(computers) {
+        AgentJson.memory(request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject)
+    }
 
     suspend fun deleteMemory(id: Long) {
         request("DELETE", "/v1/memories/$id")
@@ -459,10 +467,10 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
         buildJsonObject { put("name", name); put("description", description); put("instructions", instructions); if (computers != null) put("computers", computers) }
 
     suspend fun createSkill(name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
-        AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions, computers)).jsonObject)
+        withSwitch(computers) { AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions, computers)).jsonObject) }
 
     suspend fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
-        AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions, computers)).jsonObject)
+        withSwitch(computers) { AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions, computers)).jsonObject) }
 
     suspend fun deleteSkill(id: Long) {
         request("DELETE", "/v1/skills/$id")
@@ -481,7 +489,7 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
         val req = Request.Builder().url("$base/v1/conversations/$conversationId/files/$fileId")
             .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
         try {
-            DeviceApi.client.newCall(req).execute().use { res ->
+            send(req).use { res ->
                 if (!res.isSuccessful) {
                     val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
                     throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))

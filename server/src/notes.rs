@@ -27,6 +27,9 @@
 //! again on its next turn (the cache is lost once per update), and a note
 //! says so, and which of Nuo's own skills it loaded read differently now
 //! ([`Known::updated`]).
+//!
+//! So is a computer's chat when the user takes a memory or a skill back from
+//! the computers ([`Known::has_gone`]): the prompt is rendered without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -218,6 +221,13 @@ impl Known {
         // One this server doesn't have keeps its digest, for when it is back.
         self.own_skills.extend(now);
         (!lines.is_empty()).then(|| format!("[System: {}]", lines.join("\n")))
+    }
+
+    /// Whether it was told of a memory or a skill that isn't among these.
+    pub fn has_gone(&self, memories: &[Memory], skills: &[UserSkill]) -> bool {
+        let memory = |id: &i64| memories.iter().any(|m| m.id == *id);
+        let skill = |id: &i64| skills.iter().any(|s| s.id == *id);
+        !(self.memories.keys().all(memory) && self.skills.keys().all(skill))
     }
 
     /// The note to send before the next message, if anything the model

@@ -43,7 +43,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Render
-        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*' --tests 'com.alayshoo.nuo.server.*' --tests 'com.alayshoo.nuo.health.*' --tests '*SharedFilesTest' --tests '*RelockTest' --tests '*ReportTest'
+        run: ./gradlew :app:testDebugUnitTest --tests '*Shots*' --tests 'com.alayshoo.nuo.server.*' --tests 'com.alayshoo.nuo.health.*' --tests '*SharedFilesTest' --tests '*RelockTest' --tests '*ReportTest' --tests 'com.alayshoo.nuo.update.*'
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -93,13 +93,14 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p -m 700 "$RUNNER_TEMP/nuo"
-          printf 'bind = "127.0.0.1:8741"\ndata_dir = "%s"\n[python]\nenabled = false\n' "$RUNNER_TEMP/nuo" > "$RUNNER_TEMP/nuo.toml"
+          printf 'bind = "127.0.0.1:8741"\nplain_http = false\ndata_dir = "%s"\n[python]\nenabled = false\n' "$RUNNER_TEMP/nuo" > "$RUNNER_TEMP/nuo.toml"
           NUO_CONFIG="$RUNNER_TEMP/nuo.toml" nohup target/release/nuo-server serve > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8741/healthz && break; sleep 1; done
           curl -sf http://127.0.0.1:8741/healthz || { cat "$RUNNER_TEMP/server.log"; exit 1; }
 
+      # With plain HTTP off: whatever isn't post-quantum fails.
       - name: Set up, pair, settings and goals
-        run: ./gradlew :app:testDebugUnitTest --tests 'com.alayshoo.nuo.server.ServerEndToEnd'
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.alayshoo.nuo.server.ServerEndToEnd' --tests 'com.alayshoo.nuo.server.SecureLinkTest'
         env:
           NUO_E2E_URL: http://127.0.0.1:8741
 

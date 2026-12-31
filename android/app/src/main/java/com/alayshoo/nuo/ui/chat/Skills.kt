@@ -171,7 +171,7 @@ private fun SkillRow(s: UserSkill, onClick: () -> Unit) {
             Text(s.description, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(
-                if (gone) "Deleted ${moment(s.deletedAt!!)}" else "Changed ${moment(s.updatedAt)}" + if (s.computers) " · On your computers" else "",
+                if (gone) "Deleted ${moment(s.deletedAt!!)}" else "Changed ${moment(s.updatedAt)}" + if (s.computers && !gone) " · On your computers" else "",
                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
             )
         }
@@ -400,7 +400,7 @@ internal fun SkillChangeDetails(change: SkillChange, chats: Chats, onDone: () ->
         Column(Modifier.weight(1f)) {
             Text(skillTitle(change.name), style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.byline()} · ${moment(change.at)}" + if (skill?.computers ?: change.computers) " · On your computers" else "",
+                "${change.byline()} · ${moment(change.at)}" + if (skill?.let { it.computers && it.deletedAt == null } ?: change.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }

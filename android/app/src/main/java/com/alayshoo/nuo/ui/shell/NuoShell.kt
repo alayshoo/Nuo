@@ -178,8 +178,9 @@ fun NuoShell(
     onDictateShown: () -> Unit = {},
     /** Reporting an issue: told which screen is up, and offered in Settings. */
     reports: com.alayshoo.nuo.report.IssueReports? = null,
+    updates: com.alayshoo.nuo.update.Updates? = null,
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports) }
+    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
 }
 
 @Composable
@@ -204,6 +205,7 @@ private fun Shell(
     dictate: Boolean,
     onDictateShown: () -> Unit,
     reports: com.alayshoo.nuo.report.IssueReports?,
+    updates: com.alayshoo.nuo.update.Updates?,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -440,6 +442,8 @@ private fun Shell(
     }
     androidx.compose.runtime.LaunchedEffect(current) {
         session.chats.visible = current == Destination.Nuo
+        // Taken elsewhere by a widget, say: the picture isn't there on coming back.
+        if (current != Destination.Nuo) session.chats.closeView()
         // Back on the chat: what a check wrote meanwhile shows, and is read.
         if (current == Destination.Nuo && session.chats.mainId != null) session.chats.refreshList()
     }
@@ -453,6 +457,7 @@ private fun Shell(
         if (menuOpen) setMenu(false)
         if (sideOpen) setSide(false)
         current = Destination.Nuo
+        session.chats.closeView()
         session.chats.open(tapped)
         onConversationShown()
     }
@@ -814,7 +819,7 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    SettingsScreen(session, onBack = { settingsOpen = false }, reports = reports)
+                    SettingsScreen(session, onBack = { settingsOpen = false }, reports = reports, updates = updates)
                 }
                 // The health backup covers the sheet too, from the Health menu.
                 androidx.compose.animation.AnimatedVisibility(

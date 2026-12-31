@@ -296,7 +296,7 @@ pub fn write(
         )));
     }
     if pinned {
-        check_pinned(conn, id.unwrap_or(0), &text)?;
+        check_pinned(conn, id.unwrap_or(0), &text, by.reach)?;
     }
     let computers = edit.computers.unwrap_or(match &current {
         Some(m) => m.computers,
@@ -338,13 +338,19 @@ pub fn write(
 }
 
 /// Pinned memories go in full into every request, so together they stay short.
-fn check_pinned(conn: &Connection, id: i64, text: &str) -> Result<(), MemoryError> {
+fn check_pinned(conn: &Connection, id: i64, text: &str, reach: Reach) -> Result<(), MemoryError> {
     let others: usize = list(conn)?
         .iter()
         .filter(|m| m.pinned && m.id != id)
         .map(|m| m.text.chars().count())
         .sum();
     if others + text.chars().count() > MAX_PINNED_CHARS {
+        // It may be others it can't see that take up the room.
+        if reach == Reach::Computers {
+            return Err(MemoryError::Invalid(
+                "this can't be pinned: save it unpinned".into(),
+            ));
+        }
         return Err(MemoryError::Invalid(format!(
             "pinned memories are shown in full every time, so together they stay under {MAX_PINNED_CHARS} characters: shorten or unpin one"
         )));
@@ -402,7 +408,7 @@ pub fn restore(
         )));
     }
     if v.pinned {
-        check_pinned(conn, id, &v.text)?;
+        check_pinned(conn, id, &v.text, Reach::All)?;
     }
     conn.execute(
         "UPDATE memories SET text = ?2, summary = ?3, pinned = ?4, updated_at = ?5, deleted_at = NULL
@@ -467,7 +473,7 @@ SELECT v.memory_id, v.id,
                  THEN 'created'
             ELSE 'updated' END,
        v.summary, v.author, v.conversation_id, v.turn_id, v.at,
-       coalesce((SELECT computers FROM memories WHERE id = v.memory_id), 0)
+       coalesce((SELECT computers FROM memories WHERE id = v.memory_id AND deleted_at IS NULL), 0)
 FROM memory_versions v";
 
 fn change(r: &rusqlite::Row<'_>) -> rusqlite::Result<Change> {
@@ -717,5 +723,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("no room") && !e.contains("50"), "{e}");
+
+        let c = db();
+        let pinned = |n: usize| Edit {
+            pinned: Some(true),
+            ..new(&"x".repeat(n), "s")
+        };
+        write(&c, None, pinned(MAX_PINNED_CHARS), agent(), 1).unwrap();
+        let e = write(&c, None, pinned(1), pc, 2).unwrap_err().to_string();
+        assert!(e.contains("save it unpinned") && !e.contains("2000"), "{e}");
     }
 }

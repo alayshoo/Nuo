@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.alayshoo.nuo.server.encryption
 import com.alayshoo.nuo.ui.chat.ConfirmPill
 import com.alayshoo.nuo.ui.finance.Card
 import com.alayshoo.nuo.ui.finance.Section
@@ -72,7 +73,9 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
         Section("This computer")
         Card {
             Fact("Name", session.name)
-            Fact("Server", session.address)
+            Fact("Server", session.address.substringAfter("://"))
+            Fact("Encryption", encryption(session.address, session.serverKey))
+            WindowsInstaller.build?.let { Fact("Nuo", "build $it") }
         }
         ConfirmPill(
             "Unpair this computer",

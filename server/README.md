@@ -8,6 +8,7 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 |---|---|
 | `api` | HTTP routes (axum). Everything but `/healthz` needs the device token |
 | `auth` | Device pairing: one random token per phone, only its SHA-256 stored |
+| `secure` | Post-quantum TLS for the devices, with the server's own key, and plain HTTP on the same port for apps not updated yet |
 | `keys` | Passphrase → Argon2id → master key → one HKDF key per vault; `kdf.json` holds the salt and costs |
 | `vault` | One SQLCipher database per domain (`finance`, `health`, `chat`, `settings`), all unlocked by one passphrase, keys held in RAM only, schema migrations |
 | `gateway` | The only code that calls OpenRouter; forces `zdr: true` and `data_collection: "deny"` on every request |
@@ -16,6 +17,8 @@ The Nuo backend: HTTP API, encrypted vaults, the agent and the LLM gateway in on
 | `settings` | What the phone sets, in the settings vault: the OpenRouter API key and the chat and title models |
 | `python` | The Python sandbox: bubblewrap, no network, no data dir, resource limits; libraries from `python/requirements.txt` |
 | `health` | What the phone backs up from Health Connect, in the health vault: one row per kind and day (or night or workout), with the phone's summary as JSON and its own digest of it |
+| `update` | `nuo-server update`: installs the newest signed release over the binary (the `nuo-update` timer runs it) |
+| `restart` | Moves the running server over to a newer binary with the vaults still open |
 | `hardening` | Marks the process non-dumpable so vault keys don't end up in core dumps |
 | `config` | TOML config (`nuo.example.toml`); no secrets in it |
 | `finance` | Finance vault schema (`schema.rs`), its value types, the ledger read (`ledger.rs`), goals and their sources (`goals.rs`), exchange rates (`fx.rs`), editing holdings (`holdings.rs`), and the Strata-V2 backup import (`strata.rs`) |

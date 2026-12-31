@@ -120,6 +120,8 @@ fun Composer(
     /** Files waiting to go with the message, shown along the top of the box. */
     files: List<Attachment> = emptyList(),
     onRemove: (Attachment) -> Unit = {},
+    /** A photo waiting in the box was tapped. */
+    onView: (Attachment) -> Unit = {},
     /** Opens the picker for photos, or for any file. */
     onPickPhotos: () -> Unit = {},
     onPickFiles: () -> Unit = {},
@@ -246,7 +248,7 @@ fun Composer(
                 )
             },
             {
-                if (files.isNotEmpty()) WaitingFiles(files, onRemove)
+                if (files.isNotEmpty()) WaitingFiles(files, onRemove, onView)
             },
         ),
     ) { (plusM, fieldM, micM, actionM, filesM), constraints ->

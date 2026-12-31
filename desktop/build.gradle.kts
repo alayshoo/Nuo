@@ -18,13 +18,14 @@ val phoneCode = "com/alayshoo/nuo"
 val shared = listOf(
     "ui/calendar/*", "ui/notes/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
     "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt",
-    "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt",
+    "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt", "server/SecureLink.kt",
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
     "server/Chats.kt", "server/Chat.kt", "server/ChatCache.kt", "server/Agent.kt", "server/Bubbles.kt",
     "ui/chat/ChatModel.kt", "ui/chat/ChartModel.kt", "ui/chat/ChoiceModel.kt", "ui/chat/Choices.kt",
     "ui/chat/Markdown.kt", "ui/chat/Reveal.kt", "ui/chat/Steps.kt", "ui/chat/Proposals.kt", "ui/chat/Times.kt", "ui/chat/Learned.kt", "ui/chat/Commands.kt", "ui/chat/Details.kt",
     "ui/nuo/*", "finance/*",
+    "update/Release.kt",
 )
 val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
 
@@ -88,6 +89,9 @@ dependencies {
     implementation("org.jetbrains.compose.material3:material3:1.13.0")
     implementation("org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation(libs.okhttp)
+    // Post-quantum TLS to the server.
+    implementation(libs.bouncycastle)
+    implementation(libs.bouncycastle.tls)
     implementation(libs.kotlinx.serialization.json)
     implementation("net.java.dev.jna:jna-platform:5.19.1")
     testImplementation("junit:junit:4.13.2")

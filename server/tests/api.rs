@@ -224,6 +224,38 @@ impl Harness {
     }
 }
 
+/// Another version taking over from this one goes on with the same vaults
+/// open, and nothing it was given is left in the old one.
+#[tokio::test]
+async fn a_new_version_takes_over_with_the_vaults_open() {
+    let h = harness(true);
+    assert!(h.state.hold_quiet().await.is_some(), "nothing going on");
+    h.unlock().await;
+    assert!(
+        h.state.hold_quiet().await.is_none(),
+        "a device asked for something just now"
+    );
+    let keys = h.vaults.lock_keeping_keys();
+    assert!(h.states().await.iter().all(|s| s == "locked"));
+    assert!(h.vaults.lock_keeping_keys().is_empty());
+
+    let vaults = Arc::new(Vaults::new(h._dir.path()));
+    let auth = DeviceAuth::new(h._dir.path());
+    let state = AppState::new(vaults.clone(), auth, Arc::new(|_: &Settings| None));
+    state.resume(keys).await;
+    let after = Harness {
+        app: router(state.clone()),
+        state,
+        vaults,
+        token: h.token.clone(),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    assert!(after.states().await.iter().all(|s| s == "unlocked"));
+    // Locked again by the phone, no key is left to hand on.
+    after.authed("POST", "/v1/lock", None).await;
+    assert!(after.vaults.lock_keeping_keys().is_empty());
+}
+
 #[tokio::test]
 async fn healthz_is_open() {
     let h = harness(false);
@@ -2073,6 +2105,7 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
     let h = harness_with(true, Some(agent_with(model.clone(), many_tools())));
     h.unlock().await;
     let shared = json!({"text": "No calls before 10.", "summary": "Mornings", "computers": true});
+    let pinned = json!({"text": "The door code is 4471.", "summary": "Door", "pinned": true, "computers": true});
     let packing = json!({"name": "packing", "description": "Use when packing.",
                          "instructions": "Socks first.", "computers": true});
     let private = json!({"text": "Earns a salary.", "summary": "Pay and work"});
@@ -2080,6 +2113,7 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
         ("/v1/memories", shared, true),
         ("/v1/skills", packing, true),
         ("/v1/memories", private, false),
+        ("/v1/memories", pinned, true),
     ] {
         let (status, b) = h.authed("POST", uri, Some(body)).await;
         assert_eq!((status, &b["computers"]), (StatusCode::CREATED, &json!(on)));
@@ -2093,13 +2127,13 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
     assert_eq!(b["memory_changes"][0]["computers"], true);
     let id = b["conversation_id"].as_i64().unwrap();
     let (_, all) = h.authed("GET", "/v1/memories", None).await;
-    assert_eq!(all[2]["summary"], "Fridays");
-    assert_eq!(all[2]["computers"], true);
+    assert_eq!(all[3]["summary"], "Fridays");
+    assert_eq!(all[3]["computers"], true);
 
     // The card in the chat goes by the switch as it is now.
     for on in [false, true] {
         let switch = Some(json!({"computers": on}));
-        h.authed("PATCH", "/v1/memories/3", switch).await;
+        h.authed("PATCH", "/v1/memories/4", switch).await;
         let (_, c) = h
             .authed("GET", &format!("/v1/conversations/{id}"), None)
             .await;
@@ -2107,10 +2141,11 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
     }
 
     // No longer shared: gone from the chat, which isn't told why.
-    let (status, b) = h
-        .authed("PATCH", "/v1/memories/1", Some(json!({"computers": false})))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{b}");
+    for uri in ["/v1/memories/1", "/v1/memories/3", "/v1/skills/1"] {
+        let off = Some(json!({"computers": false}));
+        let (status, b) = h.authed("PATCH", uri, off).await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+    }
     let more = json!({"conversation_id": id, "message": "And now?"});
     h.call("POST", "/v1/chat", Some(&pc), Some(more)).await;
     let (status, b) = h.authed("POST", "/v1/chat", Some(say("Hi"))).await;
@@ -2125,6 +2160,10 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
         "{}",
         sent(4)
     );
+    // And out of its prompt, where a pinned one is in full.
+    assert!(sent(0).contains("The door code is 4471."));
+    assert!(!sent(4).contains("4471"), "{}", sent(4));
+    assert!(!sent(4).contains("Use when packing."), "{}", sent(4));
     for i in 0..5 {
         assert!(!sent(i).contains("Pay and work"), "request {i}");
     }

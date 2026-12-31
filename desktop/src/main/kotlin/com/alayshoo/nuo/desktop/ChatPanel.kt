@@ -418,7 +418,9 @@ private fun Composer(chats: Chats, asked: Int) {
     var text by remember { mutableStateOf(TextFieldValue(chats.draft, TextRange(chats.draft.length))) }
     // Put there by something else: a message taken back to be edited.
     if (text.text != chats.draft) text = TextFieldValue(chats.draft, TextRange(chats.draft.length))
-    LaunchedEffect(asked, chats.returned, chats.openId) { focus.requestFocus() }
+    // For what the person did, not for a new chat's first answer landing: they may be typing in a note by then.
+    LaunchedEffect(asked, chats.returned, chats.opened) { focus.requestFocus() }
+    LaunchedEffect(chats.openId == null) { if (chats.openId == null) focus.requestFocus() }
     fun send() {
         val went = when (ChatCommand.of(text.text)) {
             ChatCommand.Compact -> chats.compact()

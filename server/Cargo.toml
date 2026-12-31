@@ -1,6 +1,6 @@
 [package]
 name = "nuo-server"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
@@ -40,6 +40,9 @@ dom_smoothie = "0.20"
 htmd = "0.8"
 url = "2.5"
 encoding_rs = "0.8"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

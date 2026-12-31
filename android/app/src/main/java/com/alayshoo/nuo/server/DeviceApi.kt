@@ -24,9 +24,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class ServerError(val status: Int, val code: String, val detail: String?) : Exception("$status $code${detail?.let { ": $it" } ?: ""}")
 
 /** The server couldn't be reached at all: wrong address, Tailscale off, or the server down. */
-class Unreachable(cause: Throwable) : Exception(cause.message, cause) {
+open class Unreachable(cause: Throwable, sent: Boolean = true) : Exception(cause.message, cause) {
     /** Whether the request may have reached the server: false only when the connection never opened. */
-    val maybeSent: Boolean = !(
+    val maybeSent: Boolean = sent && !(
         cause is java.net.ConnectException || cause is java.net.UnknownHostException || cause is java.net.NoRouteToHostException ||
             (cause is java.net.SocketTimeoutException && cause.message?.contains("connect", ignoreCase = true) == true)
         )
@@ -37,13 +37,18 @@ class BadAddress : Exception("That doesn't look like an address. Try something l
 
 /**
  * What any paired device may call: the calendar, the notes, and chats (a
- * computer, only those started on one; the server sees to it). Plain HTTP
- * over the tailnet, JSON in and out (server/README.md); every call runs off
- * the main thread. [token] is the device token, sent on every call that
- * needs one.
+ * computer, only those started on one; the server sees to it). JSON in and
+ * out (server/README.md), over the tailnet and encrypted inside it (see
+ * [SecureLink]); every call runs off the main thread. [token] is the device
+ * token, sent on every call that needs one, and [serverKey] the server's key
+ * as this device knows it.
  */
-open class DeviceApi(address: String, var token: String? = null) {
+open class DeviceApi(address: String, var token: String? = null, serverKey: ServerKey = MemoryServerKey()) {
     val base: String = normalize(address)
+    private val link = SecureLink(serverKey)
+
+    /** Makes a call to the server, the only way there is. [secret]: only if it's encrypted. */
+    internal fun send(req: Request, via: OkHttpClient = client, secret: Boolean = false): okhttp3.Response = link.send(req, via, secret)
 
     suspend fun healthy(): Boolean = request("GET", "/healthz", auth = false).let { true }
 
@@ -227,7 +232,7 @@ open class DeviceApi(address: String, var token: String? = null) {
             .build()
         val outcome = withContext(Dispatchers.IO) {
             try {
-                streamClient.newCall(req).execute().use { res ->
+                send(req, streamClient).use { res ->
                     if (!res.isSuccessful) {
                         val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
                         val code = err?.strOrNull("error")
@@ -278,7 +283,7 @@ open class DeviceApi(address: String, var token: String? = null) {
         if ((answer as? JsonPrimitive)?.content?.isBlank() != true) throw Unreachable(IOException("that wasn't the Nuo server"))
     }
 
-    protected suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false): JsonElement =
+    protected suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false, secret: Boolean = false): JsonElement =
         withContext(Dispatchers.IO) {
             val req = try {
                 Request.Builder()
@@ -291,7 +296,7 @@ open class DeviceApi(address: String, var token: String? = null) {
                 throw BadAddress()
             }
             try {
-                (if (slow) slowClient else client).newCall(req).execute().use { res ->
+                send(req, if (slow) slowClient else client, secret).use { res ->
                     val text = res.body.string()
                     if (!res.isSuccessful) {
                         val err = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
@@ -315,8 +320,8 @@ open class DeviceApi(address: String, var token: String? = null) {
         /**
          * Whether [address] stays inside the tailnet or the local network: a
          * MagicDNS name (no dot, or under ts.net), a Tailscale (100.64.0.0/10) or
-         * private IP, or localhost. Anything else over plain HTTP would send the
-         * master key across the internet unencrypted.
+         * private IP, or localhost. Anywhere else, the server's key would be taken
+         * on trust the first time from whoever answers on the internet.
          */
         fun isPrivate(address: String): Boolean {
             val url = normalize(address)

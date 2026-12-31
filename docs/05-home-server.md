@@ -76,7 +76,7 @@ cargo build --release
 sudo install -m 0755 target/release/nuo-server /usr/local/bin/
 ```
 
-Alternatively, download the `nuo-server-linux-x86_64` artifact from the "Server" GitHub Actions run.
+Alternatively, download the binary from the newest "Nuo server" [release](https://github.com/alayshoo/nuo/releases) and install it under the same name, `/usr/local/bin/nuo-server`. It's built on Ubuntu 24.04 and needs that or newer.
 
 ```sh
 sudo useradd --system --home /var/lib/nuo --shell /usr/sbin/nologin nuo
@@ -150,6 +150,28 @@ WantedBy=multi-user.target
 sudo systemctl daemon-reload
 sudo systemctl enable --now nuo
 journalctl -u nuo -f
+```
+
+**Updates, by themselves (recommended).** Every new version of the server on `main` is published as a release, `server-<version>`. To install them at boot and twice a day:
+
+```sh
+sudo install -m 0644 systemd/nuo-update.service systemd/nuo-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nuo-update.timer
+sudo systemctl start nuo-update            # the first time, to see it work
+journalctl -u nuo-update
+```
+
+- It takes only a higher version, signed with the key the phone's app is signed with. It runs the new binary first, against your config, and leaves the old one in place if that fails.
+- The running server sees the new file and moves over to it once no turn is running and no device has asked for anything for 20 seconds. It's away for a second or two, and **the vaults stay open**: it hands their keys to the new version in memory (doc 02). Were that to fail, it comes back locked, as after a reboot, until you open the app.
+- It does the same for a binary you install by hand, so `systemctl restart nuo`, which locks the vaults, isn't needed.
+- The app shows the server's version in Settings, Server.
+- The version before is kept as `nuo-server.previous`. To go back to it, stop the timer first, or it updates again. A vault a newer version has changed can't be opened by an older one, which then says so. Before 0.6.0 there was no post-quantum encryption: see Upgrades below before going back that far.
+
+```sh
+sudo systemctl disable --now nuo-update.timer
+sudo cp /usr/local/bin/nuo-server.previous /usr/local/bin/.nuo-server && sudo mv /usr/local/bin/.nuo-server /usr/local/bin/nuo-server
+sudo systemctl restart nuo
 ```
 
 **Public holidays, kept current (optional).** The server has a table of every country's holidays built in. To refresh it at every boot and once a week, from the newest [`holidays`](https://github.com/vacanza/holidays) package:
@@ -231,6 +253,7 @@ It asks for the Nuo passphrase (it opens the finance vault itself) and the backu
 
 - **Upgrading from a build where the server held the API key:** remove `api_key_env` and `[agent] model`/`title_model` from `/etc/nuo/nuo.toml` (the server refuses to start with them), delete `/etc/nuo/env` and the unit's `EnvironmentFile=` line, run `sudo systemctl daemon-reload && sudo systemctl restart nuo`, then set the key and models from the app.
 - **Reboots lock the vaults.** Windows Update restarts, power loss and `wsl --shutdown` all drop the keys from RAM (D4). Routines stop until you unlock again from the phone. Set Windows Update active hours so restarts happen at a predictable time.
-- **Traffic is plain HTTP inside WireGuard.** Tailscale encrypts it end to end (D7), and the device token is checked on top. TLS via `tailscale serve` or `tailscale cert` can be added later without changing the server.
-- **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys. Copy `device_token.sha256` and `computers.json` from `/var/lib/nuo` too: without them the phone and the computers have to be paired again, and a computer paired again starts without the changes it hadn't sent.
+- **Traffic is encrypted twice.** Tailscale's WireGuard outside, the server's own post-quantum TLS inside (doc 02, "In-flight encryption"). There is no certificate to get or renew: the server makes its key, `/var/lib/nuo/tls_key.der`, on first start.
+- **Upgrading from a build before post-quantum encryption:** update the server first, then each app, in any order and whenever you like. Addresses, pairings and `nuo.toml` stay as they are: the same port answers old apps in plain HTTP and new ones encrypted, and each app switches by itself the next time it's opened. Settings then says "Post-quantum" on the phone (Server) and on the computer. Once all of them do, add `plain_http = false` at the top of `/etc/nuo/nuo.toml` and restart, so nothing else is taken. Leave it on if you reach the server through your own https proxy (`tailscale serve`, say), as that speaks plain HTTP to it; a proxy at an `http://` address has to drop the `nuo-secure` header, or the apps try to encrypt to the proxy. Don't go back to an older server build afterwards: updated apps can't connect to it or pair with it. If you have to, don't forget the server or unpair in the meantime, which deletes changes not sent yet; updating the server again brings everything back.
+- **Backups:** until the backup flow exists (phase 2), the vault files in `/var/lib/nuo/vaults` are safe to copy while the vault is locked; they are useless without the keys. Copy `device_token.sha256`, `computers.json` and `tls_key.der` from `/var/lib/nuo` too: without them the phone and the computers have to be paired again (without `tls_key.der`, they refuse the server as another one), and what a device hadn't sent yet can go with that (always on a computer; on the phone, when it has to forget the server first). Backups from before post-quantum encryption don't have `tls_key.der`: add it right after upgrading.
 - **Moving to Hetzner later:** same binary, same unit file, same Tailscale setup; copy `/var/lib/nuo`.

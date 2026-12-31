@@ -181,7 +181,7 @@ private fun MemoryRow(m: Memory, onClick: () -> Unit) {
             Text(m.text, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(
-                if (gone) "Deleted ${moment(m.deletedAt!!)}" else "Changed ${moment(m.updatedAt)}" + if (m.computers) " · On your computers" else "",
+                if (gone) "Deleted ${moment(m.deletedAt!!)}" else "Changed ${moment(m.updatedAt)}" + if (m.computers && !gone) " · On your computers" else "",
                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
             )
         }
@@ -406,7 +406,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
         Column(Modifier.weight(1f)) {
             Text(change.summary, style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.byline()} · ${moment(change.at)}" + if (memory?.computers ?: change.computers) " · On your computers" else "",
+                "${change.byline()} · ${moment(change.at)}" + if (memory?.let { it.computers && it.deletedAt == null } ?: change.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }
