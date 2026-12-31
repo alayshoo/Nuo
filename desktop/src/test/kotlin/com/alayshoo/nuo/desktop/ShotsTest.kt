@@ -33,6 +33,8 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -993,5 +995,52 @@ class ShotsTest {
         assertEquals(false, onNodeWithTag("chat-text", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Focused])
         step(null)
         onNodeWithTag("chat").assertDoesNotExist()
+    }
+
+    /** From one page to the next, there's always something of either to see; the frames land in build/shots/tabs. */
+    @Test fun aPageIsNeverBlankOnItsWay() = page { _ ->
+        waitForIdle()
+        mainClock.autoAdvance = false
+        val room = onNodeWithTag("calendar").fetchSemanticsNode().boundsInRoot
+        val dir = File(System.getProperty("nuo.shots"), "tabs").apply { mkdirs() }
+        var from = "Calendar"
+        // The last two so soon after each other that the one between is still coming in.
+        for ((to, frames) in listOf("Notes" to 24, "Settings" to 24, "Calendar" to 24, "Notes" to 5, "Calendar" to 24)) {
+            onNodeWithTag("side-$to").performClick()
+            for (f in 0 until frames) {
+                mainClock.advanceTimeByFrame()
+                val picture = captureToImage().toAwtImage()
+                ImageIO.write(picture, "png", File(dir, "$from-$to-%02d.png".format(f)))
+                val blank = picture.getRGB(room.left.toInt() + 40, room.top.toInt() + 4)
+                var drawn = 0
+                var dots = 0
+                for (y in room.top.toInt() + 8 until room.bottom.toInt() - 8 step 4) for (x in room.left.toInt() + 8 until room.right.toInt() - 8 step 4) {
+                    dots++
+                    if ((0..16 step 8).any { kotlin.math.abs((picture.getRGB(x, y) shr it and 0xff) - (blank shr it and 0xff)) > 12 }) drawn++
+                }
+                assertTrue("$from to $to, frame $f: $drawn of $dots", drawn > dots / 100)
+            }
+            from = to
+        }
+    }
+
+    /** A day picked in the sidebar is gone to once, not again each time the calendar is come back to. */
+    @Test fun theCalendarStaysWhereItWasLeft() = page { _ ->
+        fun has(month: String) = onNode(hasText(month) and hasAnyAncestor(hasTestTag("calendar"))).assertIsDisplayed()
+        look(CalendarView.Month)
+        // The last days shown of the month are in October.
+        val days = onAllNodes(hasText("7") and hasAnyAncestor(hasTestTag("mini-month")))
+        days[1].performClick(); waitForIdle()
+        has("October 2026")
+        onAllNodes(hasContentDescription("On") and hasAnyAncestor(hasTestTag("calendar")))[0].performClick(); waitForIdle()
+        has("November 2026")
+        onNodeWithTag("side-Notes").performClick(); waitForIdle()
+        onNodeWithTag("side-Calendar").performClick(); waitForIdle()
+        has("November 2026")
+        // Picked from another page, it opens there.
+        onNodeWithTag("side-Settings").performClick(); waitForIdle()
+        onAllNodes(hasContentDescription("Back") and hasAnyAncestor(hasTestTag("mini-month")))[0].performClick(); waitForIdle()
+        onAllNodes(hasText("20") and hasAnyAncestor(hasTestTag("mini-month")))[0].performClick(); waitForIdle()
+        has("October 2026")
     }
 }

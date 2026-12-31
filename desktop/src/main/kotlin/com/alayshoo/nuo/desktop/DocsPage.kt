@@ -2,13 +2,19 @@
 
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -133,6 +139,7 @@ import com.alayshoo.nuo.ui.docs.matching
 import com.alayshoo.nuo.ui.docs.mdLines
 import com.alayshoo.nuo.ui.finance.SyncBadge
 import com.alayshoo.nuo.ui.finance.SyncProblem
+import com.alayshoo.nuo.ui.notes.wallSpring
 import com.alayshoo.nuo.ui.theme.Poppins
 import java.io.File
 import java.time.LocalDate
@@ -347,6 +354,7 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
     }
     val folders = remember(notes) { DocsDesk.folders(notes) }
     val byFolder = remember(notes) { notes.groupBy { it.folder }.mapValues { (_, l) -> l.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }) } }
+    val motion = MaterialTheme.motionScheme
     @Composable
     fun level(at: String, deep: Int) {
         folders.filter { it.substringBeforeLast('/', "") == at }.forEach { f ->
@@ -357,7 +365,11 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
                     Modifier.onGloballyPositioned { carrying.rows["f$f"] = f to it }.graphicsLayer { alpha = if (carrying.now?.load?.has(f) == true) 0.4f else 1f }
                         .carried(carrying, Load("f$f", f.substringAfterLast('/'), f)) { acts.moveFolder(f, it) },
                 ) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); acts.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
-                if (!shut) level(f, deep + 1)
+                AnimatedVisibility(
+                    !shut,
+                    enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(wallSpring(IntSize.VisibilityThreshold), Alignment.Top),
+                    exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(wallSpring(IntSize.VisibilityThreshold), Alignment.Top),
+                ) { Column { level(f, deep + 1) } }
             }
         }
         byFolder[at].orEmpty().forEach { n ->
@@ -396,13 +408,14 @@ private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Bool
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val turned by animateFloatAsState(if (shut) 0f else 90f, wallSpring(), label = "arrow")
     Row(
         Modifier.padding(vertical = 1.dp).fillMaxWidth().height(32.dp).clip(CircleShape)
-            .background(if (over) colors.primary.copy(alpha = 0.14f) else if (selected) colors.secondaryContainer else if (hovered) colors.onSurface.copy(alpha = 0.05f) else Color.Transparent)
-            .hoverable(interaction).clickable(onClick = onClick).padding(start = (12 + deep * 16).dp, end = 4.dp).testTag(tag),
+            .lit(selected && !over, interaction).background(if (over) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(interaction, indication = null, onClick = onClick).padding(start = (12 + deep * 16).dp, end = 4.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (folder) Icon(painterResource(R.drawable.ic_chevron), if (shut) "Closed" else "Open", tint = colors.onSurfaceVariant, modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = if (shut) 0f else 90f })
+        if (folder) Icon(painterResource(R.drawable.ic_chevron), if (shut) "Closed" else "Open", tint = colors.onSurfaceVariant, modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = turned })
         else Icon(painterResource(R.drawable.ic_file), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(if (folder) 9.dp else 7.dp))
         Text(name, style = if (folder) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
