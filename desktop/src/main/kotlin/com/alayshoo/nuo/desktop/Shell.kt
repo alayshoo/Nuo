@@ -1,7 +1,6 @@
 package com.alayshoo.nuo.desktop
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -197,8 +196,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             val beside = maxWidth >= BesideFrom
             SideEffect { chatOver = !beside }
             val chatWidth = if (beside) ChatWidth else maxWidth
-            val panel by animateDpAsState(if (chatting && beside) ChatWidth + PanelGap else 0.dp, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chat")
-            Box(Modifier.fillMaxSize().padding(end = panel.coerceAtLeast(0.dp)).clip(RoundedCornerShape(20.dp)).background(colors.surface)) {
+            // The page takes its new width at once, and the chat comes in beside it, as a note does by the wall:
+            // following the chat as it moves would lay the whole page out again at each frame.
+            Box(Modifier.fillMaxSize().padding(end = if (chatting && beside) ChatWidth + PanelGap else 0.dp).clip(RoundedCornerShape(20.dp)).background(colors.surface)) {
                 when (place) {
                     Place.Calendar -> CalendarPage(
                         calendars, events, links, view, { view = it }, today, now.toLocalTime(), clock.zone, keys,
