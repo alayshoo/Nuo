@@ -10,7 +10,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -44,6 +44,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h914dp-420dpi")
 class PictureShots {
+    // The v2 rule: with the first, a picture decoded on another thread is also set from it, and now and then the screen misses it.
     @get:Rule
     val compose = createComposeRule()
     private val outDir = File(System.getProperty("nuo.shots") ?: "build/shots").apply { mkdirs() }
