@@ -28,6 +28,7 @@ pub fn register(tools: &mut super::tools::Registry) {
     tools.register(Arc::new(CalendarQuery));
     tools.register(Arc::new(ProposeCalendarChanges));
     super::notes_tools::register(tools);
+    super::document_tools::register(tools);
 }
 
 /// Occurrences shown in one answer; past that, the model is asked for a shorter range.

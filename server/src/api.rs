@@ -385,7 +385,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/skills/{id}/restore", post(restore_skill))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_phone));
 
-    // What a computer reaches too: the calendar and the notes (with their parcels), nothing else.
+    // What a computer reaches too: the calendar and the notes (with their parcels), long ones too, nothing else.
     // A route added here is open to every paired computer.
     let shared = Router::new()
         .route("/v1/calendar/calendars", get(cal_list).post(cal_create))
@@ -425,6 +425,24 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(note_change)
                 .delete(note_delete)
                 .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents",
+            get(documents_since)
+                .post(document_create)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents/{id}",
+            axum::routing::patch(document_change)
+                .delete(document_delete)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents/files/{hash}",
+            get(document_file)
+                .put(document_file_put)
+                .layer(DefaultBodyLimit::max(crate::documents::MAX_FILE_BYTES)),
         )
         .route("/v1/parcels/find", post(parcel_find))
         .route("/v1/parcels/look", post(parcel_look))
@@ -1961,10 +1979,7 @@ async fn ready_agent(state: &AppState) -> Result<(Arc<Agent>, Turning), ApiError
     let _settled = state.agents.changing.lock().await;
     // Counted while that's held, so a restart sees it or it sees the restart.
     let turning = Turning::new(state);
-    if Domain::ALL
-        .into_iter()
-        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-    {
+    if !all_unlocked(&state.vaults) {
         return Err(ApiError::Vault(VaultError::Locked));
     }
     Ok((state.agent().ok_or(ApiError::AgentUnavailable)?, turning))
@@ -2523,13 +2538,20 @@ pub async fn run_background(state: AppState) {
     }
 }
 
+/// Every vault is open. The long notes' may still be to come: a server updated
+/// on its own is handed the keys of the vaults there were, and makes that one
+/// the next time the phone unlocks it. Until then the rest goes on without it.
+fn all_unlocked(vaults: &Vaults) -> bool {
+    Domain::ALL.into_iter().all(|d| match vaults.state(d) {
+        VaultState::Unlocked => true,
+        VaultState::Absent => d == Domain::Documents,
+        VaultState::Locked => false,
+    })
+}
+
 /// The vaults are open and chat is on.
 fn open(state: &AppState) -> bool {
-    state.vaults.is_initialized()
-        && Domain::ALL
-            .into_iter()
-            .all(|d| state.vaults.state(d) == VaultState::Unlocked)
-        && state.agent().is_some()
+    state.vaults.is_initialized() && all_unlocked(&state.vaults) && state.agent().is_some()
 }
 
 /// Start the thread work queued, as many as may run at once, each as a turn
@@ -3536,6 +3558,150 @@ async fn note_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// --- Long notes ----------------------------------------------------------------
+
+impl From<crate::documents::DocumentError> for ApiError {
+    fn from(e: crate::documents::DocumentError) -> Self {
+        use crate::documents::DocumentError as E;
+        match e {
+            E::Invalid(why) => ApiError::InvalidDocument(why),
+            E::NotFound => ApiError::DocumentNotFound,
+            E::FileMissing(hash) => ApiError::DocumentFileMissing(hash),
+            E::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn documents_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, crate::documents::DocumentError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Documents, move |c| Ok(f(c)?)).await
+}
+
+fn document_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::DocumentNotFound)
+}
+
+fn document_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))
+}
+
+fn file_hash(hash: Result<Path<String>, PathRejection>) -> Result<String, ApiError> {
+    hash.ok()
+        .map(|Path(h)| h)
+        .filter(|h| crate::documents::is_hash(h))
+        .ok_or(ApiError::FileNotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SinceQuery {
+    #[serde(default)]
+    since: i64,
+    #[serde(default)]
+    epoch: Option<String>,
+}
+
+/// The long notes changed after what a device has, the bin's too.
+async fn documents_since(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<SinceQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<crate::documents::Changes>, ApiError> {
+    let q = q
+        .map(|axum::extract::Query(q)| q)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::tidy(c, now)?;
+        Ok(crate::documents::since(c, q.epoch.as_deref(), q.since)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Makes a long note; sent again with the same `key`, it's the one made then.
+async fn document_create(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
+    body: Result<Json<crate::documents::DocumentInput>, JsonRejection>,
+) -> Result<Json<crate::documents::Document>, ApiError> {
+    let key = q
+        .map(|axum::extract::Query(q)| q.key)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let i = document_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::create_once(c, &i, key.as_deref(), now)
+    })
+    .await
+    .map(Json)
+}
+
+/// Changes a long note: a field left out stays as it is.
+async fn document_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::documents::DocumentPatch>, JsonRejection>,
+) -> Result<Json<crate::documents::Document>, ApiError> {
+    let (id, p) = (document_id(id)?, document_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| crate::documents::change(c, id, &p, now))
+        .await
+        .map(Json)
+}
+
+/// Deletes a long note for good. 204 when done.
+async fn document_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = document_id(id)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| crate::documents::delete(c, id, now)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes a file a long note is about to show, as its bytes. 204 when kept.
+async fn document_file_put(
+    State(state): State<AppState>,
+    hash: Result<Path<String>, PathRejection>,
+    bytes: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<StatusCode, ApiError> {
+    let hash = file_hash(hash)?;
+    let bytes = bytes.map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::put_file(c, &hash, &bytes, now)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn document_file(
+    State(state): State<AppState>,
+    hash: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let hash = file_hash(hash)?;
+    let bytes = documents_db(&state, move |c| crate::documents::file(c, &hash))
+        .await
+        .map_err(|e| match e {
+            ApiError::DocumentNotFound => ApiError::FileNotFound,
+            e => e,
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn calendar_db<R: Send + 'static>(
     state: &AppState,
     f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
@@ -4332,6 +4498,12 @@ pub enum ApiError {
     NoteNotFound,
     /// A note that doesn't make sense: why.
     InvalidNote(String),
+    /// No such long note.
+    DocumentNotFound,
+    /// A long note that doesn't make sense: why.
+    InvalidDocument(String),
+    /// A long note shows a file that was never sent: its hash.
+    DocumentFileMissing(String),
     /// No tracking number, or not a sound one: why.
     InvalidParcel(String),
     /// The tracking service is off or can't be reached.
@@ -4452,6 +4624,15 @@ impl ApiError {
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+            ApiError::DocumentNotFound => (StatusCode::NOT_FOUND, "document_not_found"),
+            ApiError::InvalidDocument(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_document")
+            }
+            ApiError::DocumentFileMissing(hash) => {
+                detail = Some(hash.clone());
+                (StatusCode::CONFLICT, "document_file_missing")
+            }
             ApiError::PhoneOnly => (StatusCode::FORBIDDEN, "phone_only"),
             ApiError::ComputerRemoved => (StatusCode::UNAUTHORIZED, "computer_removed"),
             ApiError::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),

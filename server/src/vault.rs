@@ -33,15 +33,18 @@ pub enum Domain {
     Settings,
     /// Calendars and their events, Nuo's own and those fetched from links.
     Calendar,
+    /// The long notes, and the files in them.
+    Documents,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 5] = [
+    pub const ALL: [Domain; 6] = [
         Domain::Finance,
         Domain::Health,
         Domain::Chat,
         Domain::Settings,
         Domain::Calendar,
+        Domain::Documents,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -51,6 +54,7 @@ impl Domain {
             Domain::Chat => "chat",
             Domain::Settings => "settings",
             Domain::Calendar => "calendar",
+            Domain::Documents => "documents",
         }
     }
 
@@ -61,6 +65,7 @@ impl Domain {
             Domain::Chat => crate::chat::MIGRATIONS,
             Domain::Settings => crate::settings::MIGRATIONS,
             Domain::Calendar => crate::calendar::MIGRATIONS,
+            Domain::Documents => crate::documents::MIGRATIONS,
         }
     }
 }

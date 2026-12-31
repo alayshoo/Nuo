@@ -257,7 +257,10 @@ mod tests {
             assert!(seen.insert(*t), "{t} is in two skills");
         }
         let notes = catalog().iter().find(|s| s.name == "notes").unwrap();
-        assert_eq!(notes.tools, ["notes_query", "propose_note_changes"]);
+        assert_eq!(
+            notes.tools,
+            ["notes_query", "propose_note_changes", "long_notes_query"]
+        );
     }
 
     #[test]
