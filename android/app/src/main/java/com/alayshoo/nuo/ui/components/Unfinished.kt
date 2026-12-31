@@ -3,6 +3,8 @@ package com.alayshoo.nuo.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -19,9 +21,6 @@ class Unfinished {
 
     /** What would be lost, in a sentence. */
     val why: String? get() = lost.values.firstOrNull()
-
-    /** Whether the page up keeps what's typed on it. */
-    val kept: Boolean get() = keepers.isNotEmpty()
 
     /** False if something couldn't be kept in time. */
     suspend fun keep(): Boolean = withTimeoutOrNull(3_000) { keepers.values.toList().forEach { it() } } != null
@@ -44,13 +43,25 @@ fun KeptBeforeClosing(keep: suspend () -> Unit) {
     }
 }
 
-/** Closing the app now would lose something, while [open]: [why] says what. */
+/**
+ * Closing the app now would lose something, while [open]: [why] says what.
+ * With [lasting], a name for it, that still holds once this has left the
+ * screen, for a page that comes back as it was: until it's shown again.
+ */
 @Composable
-fun LostIfClosed(open: Boolean, why: String) {
+fun LostIfClosed(open: Boolean, why: String, lasting: String? = null) {
     val unfinished = LocalUnfinished.current
-    val key = remember { Any() }
-    DisposableEffect(unfinished, open, why) {
-        if (open) unfinished.lost(key, why)
-        onDispose { unfinished.lost(key, null) }
+    val key = remember(lasting) { lasting ?: Any() }
+    DisposableEffect(unfinished, key, open, why) {
+        unfinished.lost(key, why.takeIf { open })
+        onDispose { if (lasting == null) unfinished.lost(key, null) }
     }
+}
+
+/** A field's [onValue], which marks what's typed there as lost if the app closes, while it's up and not empty. */
+@Composable
+fun lostIfClosed(value: String, onValue: (String) -> Unit): (String) -> Unit {
+    var typed by remember { mutableStateOf(false) }
+    LostIfClosed(typed && value.isNotEmpty(), "What you're writing isn't saved.")
+    return { typed = true; onValue(it) }
 }

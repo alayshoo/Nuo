@@ -51,7 +51,7 @@ fun NuoField(
     var shown by rememberSaveable { mutableStateOf(false) }
     BasicTextField(
         value = value,
-        onValueChange = onValue,
+        onValueChange = lostIfClosed(value, onValue),
         singleLine = true,
         enabled = enabled,
         textStyle = style,

@@ -9,6 +9,10 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -30,6 +34,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.finance.DemoLedger
 import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.ui.components.LocalUnfinished
+import com.alayshoo.nuo.ui.components.NuoField
+import com.alayshoo.nuo.ui.components.Unfinished
 import com.alayshoo.nuo.ui.settings.UpdateCard
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
@@ -43,6 +50,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -255,6 +263,8 @@ class UpdatesTest {
         compose.setContent { NuoTheme(dark = false) { NuoShell(Session.demo(DemoLedger.ledger), initial = Destination.Calendar, updates = u) } }
         compose.runOnIdle { u.opened() }; settle()
         compose.onNodeWithContentDescription("New event").performClick()
+        // It's still open on coming back from another tab.
+        compose.onNodeWithContentDescription("Notes").performClick()
         compose.onNodeWithText("Update").performClick()
         compose.waitUntil(10_000) { (u.stage as? Stage.Ready)?.held != null }
         assertEquals("nothing is left half installed", 0, installer.mySessions.size)
@@ -276,6 +286,42 @@ class UpdatesTest {
         session.chats.draft = "Half a thought"
         u.update(); settle()
         assertEquals("A message in the chat isn't sent.", (u.stage as? Stage.Ready)?.held)
+        session.chats.draft = ""
+        assertFalse(session.chats.unsent)
+        // On its way, and not yet with the server.
+        session.chats.send("Half a thought")
+        assertTrue(session.chats.unsent)
+    }
+
+    @Test fun sayingYesToLosingOneThingIsntYesToAnother() {
+        github.publish("0.5.0", 850, apk)
+        val u = updates()
+        var lost: String? = "A message."
+        u.beforeClosing = { lost }
+        u.opened(); settle(); u.update(); settle()
+        assertEquals("A message.", (u.stage as? Stage.Ready)?.held)
+        lost = "An event."
+        u.update(); settle()
+        assertEquals("An event.", (u.stage as? Stage.Ready)?.held)
+        u.update(); settle()
+        assertTrue("${u.stage}", u.stage is Stage.Installing)
+        assertEquals(1, installer.mySessions.size)
+    }
+
+    @Test fun somethingTypedInAFormHoldsItBackAndAnEmptyFieldDoesnt() {
+        github.publish("0.5.0", 850, apk)
+        val unfinished = Unfinished()
+        var text by mutableStateOf("As it was")
+        var up by mutableStateOf(true)
+        compose.setContent {
+            NuoTheme { CompositionLocalProvider(LocalUnfinished provides unfinished) { if (up) NuoField(text, { text = it }, "Name") } }
+        }
+        compose.runOnIdle { assertNull("nothing typed yet", unfinished.why) }
+        compose.onNode(hasSetTextAction()).performTextInput("More")
+        compose.runOnIdle { assertEquals("What you're writing isn't saved.", unfinished.why); text = "" }
+        compose.runOnIdle { assertNull(unfinished.why); text = "Again" }
+        compose.runOnIdle { up = false }
+        compose.runOnIdle { assertNull("gone with its page", unfinished.why) }
     }
 
     @Config(sdk = [36], qualifiers = "w360dp-h640dp-420dpi", fontScale = 2f)

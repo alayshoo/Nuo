@@ -390,6 +390,12 @@ class Chats(
     /** A message that didn't go in a chat that isn't on screen. */
     val failedElsewhere: Pending? get() = held.firstOrNull { !here(it) }
 
+    /** Something written or spoken here that the server doesn't have yet, and that goes if the app closes. */
+    val unsent: Boolean
+        get() = draft.isNotBlank() || attachments.isNotEmpty() || readingFiles > 0 || queue.isNotEmpty() || held.any { !it.lost } ||
+            // On its way, it's there once the server has said anything about it.
+            pending?.let { p -> p.audio != null || if (p.error != null) !p.lost else live == null || live == Live(p.id) } == true
+
     /** Opens the chat of [failedElsewhere]. */
     fun openFailed() {
         val p = failedElsewhere ?: return

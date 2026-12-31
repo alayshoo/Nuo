@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +47,7 @@ import com.alayshoo.nuo.ui.components.Unfinished
 import com.alayshoo.nuo.ui.settings.megabytes
 import com.alayshoo.nuo.update.Updates
 import com.alayshoo.nuo.update.Updates.Stage
+import kotlinx.coroutines.delay
 
 /** The sheet's pages, moved down while an update is offered above them. */
 @Composable
@@ -82,25 +82,24 @@ internal fun UnderBanner(
 /** Before an update closes Nuo: keeps what the page up can, and says what would be lost. */
 @Composable
 internal fun HoldUpdates(updates: Updates, session: Session, unfinished: Unfinished) {
-    val keyboard = WindowInsets.ime
-    val density = LocalDensity.current
-    DisposableEffect(updates, session, unfinished, density) {
+    DisposableEffect(updates, session, unfinished) {
         val hold: suspend () -> String? = {
-            val kept = unfinished.keep()
-            session.written()
-            val chats = session.chats
+            // Said by the notes when one can't be written down.
+            val before = session.notes.unsaved
+            val kept = unfinished.keep() && session.written() && session.notes.unsaved == before
             when {
                 !kept -> "What you're writing couldn't be saved."
                 unfinished.why != null -> unfinished.why
-                chats.draft.isNotBlank() || chats.attachments.isNotEmpty() || chats.queue.isNotEmpty() -> "A message in the chat isn't sent."
-                // Some other form, by the keyboard being up.
-                !unfinished.kept && keyboard.getBottom(density) > 0 -> "What you're writing isn't saved."
+                session.chats.unsent -> "A message in the chat isn't sent."
                 else -> null
             }
         }
         updates.beforeClosing = hold
         onDispose { if (updates.beforeClosing === hold) updates.beforeClosing = null }
     }
+    // Android takes a few seconds to close Nuo: what's written on the page meanwhile is kept too.
+    val installing = updates.stage is Stage.Installing
+    LaunchedEffect(updates, unfinished, installing) { while (installing) { delay(1_000); unfinished.keep() } }
 }
 
 /** A newer version, and the button that downloads and installs it. */

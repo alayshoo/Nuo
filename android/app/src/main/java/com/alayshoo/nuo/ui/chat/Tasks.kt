@@ -497,7 +497,7 @@ internal fun TaskDetail(chats: Chats, task: NuoTask, onBack: () -> Unit, onOpenT
 private fun Field(value: String, onChange: (String) -> Unit, placeholder: String, tag: String, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     BasicTextField(
-        value, onChange,
+        value, com.alayshoo.nuo.ui.components.lostIfClosed(value, onChange),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),

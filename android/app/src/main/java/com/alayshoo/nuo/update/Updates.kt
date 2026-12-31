@@ -134,15 +134,15 @@ class Updates internal constructor(
     /** What a tap in Settings does next: look, or download and install what was found. */
     fun next(): Job = if (stage.release != null) update() else scope.launch { if (stage != Stage.Checking) look(byHand = true) }
 
-    /** Downloads what was found, unless it is already, and installs it. Held back for something unsaved, asked again it goes without. */
+    /** Downloads what was found, unless it is already, and installs it. Held back for something unsaved, asked again it goes without that. */
     fun update(): Job = scope.launch {
         if (busy) return@launch
         asked = true
         try {
-            val anyway = (stage as? Stage.Ready)?.held != null
+            val without = (stage as? Stage.Ready)?.held
             // Looking may be under way: what it finds is what's taken. One that's downloaded already
             // is checked against its digest again, not downloaded again.
-            one.withLock { stage.release?.let { if (fetch(it)) install(it, anyway) } }
+            one.withLock { stage.release?.let { if (fetch(it)) install(it, without) } }
         } finally {
             asked = false
         }
@@ -188,20 +188,22 @@ class Updates internal constructor(
 
     private fun apk(r: Release) = File(File(app.filesDir, "updates"), "${r.build}.apk")
 
-    /** Hands the APK to Android, which checks it's signed with the same key, closes Nuo and installs it. */
-    private suspend fun install(release: Release, anyway: Boolean) {
+    /** Hands the APK to Android, which checks its key, closes Nuo and installs it. [without] is what the user agreed to lose. */
+    private suspend fun install(release: Release, without: String?) {
         stage = Stage.Installing(release)
+        var id: Int? = null
         try {
-            val id = withContext(Dispatchers.IO) { write(apk(release)) }
+            id = withContext(Dispatchers.IO) { write(apk(release)) }
             // As late as can be: there was time to write while it downloaded.
             val held = beforeClosing?.invoke()
-            if (held != null && !anyway) {
+            if (held != null && held != without) {
                 app.packageManager.packageInstaller.abandonSession(id)
                 stage = Stage.Ready(release, held)
                 return
             }
             withContext(Dispatchers.IO) { commit(id) }
         } catch (e: Exception) {
+            id?.let { runCatching { app.packageManager.packageInstaller.abandonSession(it) } }
             if (e is CancellationException) throw e
             stage = Stage.Failed("Couldn't install it: ${why(e)}", release)
         }
@@ -254,7 +256,7 @@ class Updates internal constructor(
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (confirm != null) {
-                    if (inFront) app.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else ask(release, confirm)
+                    if (inFront) app.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else ask(release)
                 }
                 // Not answered, it can be asked again.
                 if (release != null) stage = Stage.Ready(release)
@@ -267,16 +269,20 @@ class Updates internal constructor(
         }
     }
 
-    /** The app was left while it downloaded: Android's question waits in a notification. */
-    private fun ask(release: Release?, confirm: Intent) {
+    /**
+     * The app was left while it downloaded: a notification leads back to it, and to the banner's Install. Not to
+     * Android's question itself, which may be answered after more has been written that nothing has kept.
+     */
+    private fun ask(release: Release?) {
         if (!Push.allowed(app)) return
         val manager = app.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(NotificationChannel(Channel, app.getString(R.string.update_channel), NotificationManager.IMPORTANCE_LOW))
-        val tap = PendingIntent.getActivity(app, 0, confirm, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
+        val tap = PendingIntent.getActivity(app, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(app, Channel)
             .setSmallIcon(R.drawable.ic_tab_nuo)
             .setContentTitle(if (release != null) "Nuo ${release.version} is ready" else "An update of Nuo is ready")
-            .setContentText("Tap to install it.")
+            .setContentText("Open Nuo to install it.")
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()

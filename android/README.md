@@ -46,12 +46,12 @@ The app offers its own updates from those releases (`update/`), as the Windows a
   raise it to reach the phone**. Asked in Settings, a later build of the same
   version will do.
 - Installing closes the app. An open note or doc is kept first; an event being filled in,
-  or a message not sent, holds it back until you tap Install again. Afterwards
+  a message not sent, or another form with something typed in it holds it back until you tap Install again. Afterwards
   Android doesn't let it open itself again.
 - From Android 12 that one tap is enough, once Nuo is allowed to install apps
   (Settings, Updates has the way there). Before that, on older phones, or
-  whenever Android wants a yes, Android asks too: in a notification, if you've
-  left Nuo by then.
+  whenever Android wants a yes, Android asks too. If you've left Nuo by then, a
+  notification leads back to the banner.
 - A build made by hand (version code 1) doesn't update itself.
 
 Each release has an `update.json` with its version and its files' SHA-256,
