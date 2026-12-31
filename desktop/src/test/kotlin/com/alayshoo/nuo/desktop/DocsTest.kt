@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.ui.text.input.TextFieldValue
 import com.alayshoo.nuo.server.Doc
 import com.alayshoo.nuo.server.MemoryDocsFiles
 import com.alayshoo.nuo.server.MemoryDocsServer
@@ -7,6 +8,7 @@ import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.OfflineDocs
 import com.alayshoo.nuo.server.SealedDocs
 import com.alayshoo.nuo.server.Unreachable
+import com.alayshoo.nuo.ui.docs.OpenDoc
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
@@ -144,6 +146,29 @@ class DocsTest {
             b.notes.delete(b.one("Cats").key); b.sync(); b.again(); b.all()
             assertTrue(b.files.files.isEmpty())
         }
+    }
+
+    /** What's typed is kept a moment later, well before the page closes. */
+    @Test fun aPageKeptAsItWasTypedIsStillNamedAsItCloses() {
+        var kept: Doc? = null
+        fun page(d: Doc, new: Boolean) = OpenDoc(d, new, { kept }) { n, _, done -> kept = n; done(true) }
+        val used = NoteFile("attachments/a.png", "a"); val unused = NoteFile("attachments/b.png", "b")
+        page(Doc(Doc.newKey(), ""), true).apply {
+            attach(used); attach(unused)
+            write(TextFieldValue("# Porto\n![](attachments/a.png)"), true); keep(); done()
+        }
+        assertEquals("Porto", kept!!.name); assertEquals(listOf(used), kept!!.files)
+        // One without a name that was only looked at stays as it was.
+        val old = kept!!.copy(name = ""); kept = old
+        page(old, false).done()
+        assertEquals(old, kept)
+        // Named, given another picture and binned elsewhere since it was kept, it stays as it is there.
+        val there = old.copy(name = "Trip", body = "![](attachments/b.png)", files = listOf(used, unused), trashed = true)
+        page(old, false).apply { write(TextFieldValue("Lisbon"), true); keep(); kept = there; done() }
+        assertEquals(there, kept)
+        // Deleted elsewhere since it was kept, it isn't brought back for a name.
+        page(old, false).apply { write(TextFieldValue("Lisbon"), true); keep(); kept = null; done() }
+        assertNull(kept)
     }
 
     @Test fun onTheDiskNothingCanBeReadWithoutTheKey() = runBlocking {

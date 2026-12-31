@@ -284,6 +284,8 @@ class SharedFolderTest {
 
     @Test fun namesAreOnesWindowsTakes() {
         for ((name, safe) in listOf("CON" to "_CON", "nul.txt" to "_nul.txt", "a/b\\c" to "a-b-c", "end. ." to "end", "..." to "Untitled", ".hidden" to "hidden")) assertEquals(safe, NoteFiles.safe(name))
+        // Cut short, never through an emoji: half of one is in no file's name.
+        assertEquals("a".repeat(119), NoteFiles.safe("a".repeat(119) + "\uD83D\uDE00")); assertEquals("\uD83D\uDE00".repeat(60), NoteFiles.safe("\uD83D\uDE00".repeat(70)))
         val a = add("Plan", "one"); val b = add("plan", "two"); share(a); share(b)
         assertEquals(listOf("Plan.md", "plan (2).md"), files())
     }

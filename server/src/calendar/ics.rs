@@ -316,7 +316,8 @@ fn parse_rule(value: &str, start: NaiveDate, zone: Option<chrono_tz::Tz>) -> Opt
         count: None,
         until: None,
     };
-    for part in value.split(';') {
+    // Some calendars end the rule with a semicolon too.
+    for part in value.split(';').filter(|p| !p.trim().is_empty()) {
         let (k, v) = part.split_once('=')?;
         match k.trim().to_ascii_uppercase().as_str() {
             "FREQ" => {
@@ -968,6 +969,8 @@ mod tests {
             "FREQ=YEARLY;BYMONTH=12",
             "FREQ=YEARLY;INTERVAL=1;BYMONTHDAY=25;BYMONTH=12",
             "BYMONTH=12;BYMONTHDAY=25;FREQ=YEARLY",
+            // Ended with a semicolon, as some calendars do.
+            "FREQ=YEARLY;",
         ] {
             let r = rule(same).unwrap_or_else(|| panic!("{same}: no rule"));
             assert_eq!((r.freq, r.by_month_day.len()), (Freq::Yearly, 0), "{same}");

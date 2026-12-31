@@ -73,6 +73,8 @@ class MarkdownTest {
         assertEquals("  - a|", said(MdEdit.indent(at("- a|")))); assertEquals("- a|", said(MdEdit.outdent(at("  - a|"))))
         assertEquals("  - |a\n  - b|", said(MdEdit.indent(at("- |a\n- b|"))))
         assertEquals("a  |b", said(MdEdit.indent(at("a|b"))))
+        // From one blank line to another, what's between them is moved in, not written over.
+        assertEquals("|\n  - a\n  b\n|", said(MdEdit.indent(at("|\n- a\nb\n|"))))
         assertEquals("## a|", said(MdEdit.heading(at("# a|"), 2))); assertEquals("a|", said(MdEdit.heading(at("## a|"), 2)))
         assertEquals("1. |a\n2. b|", said(MdEdit.list(at("- |a\n- b|"), "1. "))); assertEquals("a|", said(MdEdit.list(at("- [ ] a|"), "- [ ] ")))
         assertEquals("x\n- [x] a", MdEdit.tick("x\n- [ ] a", 2)); assertEquals("- [ ] a", MdEdit.tick("- [x] a", 0)); assertEquals("words", MdEdit.tick("words", 0))

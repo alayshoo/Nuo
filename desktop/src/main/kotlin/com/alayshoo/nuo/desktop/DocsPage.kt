@@ -509,7 +509,7 @@ internal fun DocsPage(acts: DocActs, keys: Shortcuts, zone: ZoneId, search: Focu
     LaunchedEffect(store.notes, open) {
         val o = open ?: return@LaunchedEffect
         val at = desk.note(o.key)
-        if (at?.trashed == true) desk.leave(o) else o.follow()
+        if (at?.trashed == true || at == null && !o.isNew && store.loaded) desk.leave(o) else o.follow()
     }
     LaunchedEffect(open?.key) { finding = false }
     LaunchedEffect(store.syncProblem) { if (store.syncProblem == null) explaining = false }

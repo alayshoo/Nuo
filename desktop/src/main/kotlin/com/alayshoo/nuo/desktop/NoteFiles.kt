@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.desktop
 
 import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.cut
 import com.alayshoo.nuo.server.sha256
 import com.alayshoo.nuo.ui.docs.filesIn
 import java.io.File
@@ -21,7 +22,7 @@ internal object NoteFiles {
 
     /** A name Windows takes too, for [s]. */
     fun safe(s: String): String {
-        val t = s.map { if (it in "<>:\"/\\|?*" || it.isISOControl()) '-' else it }.joinToString("").trim().take(120).trimEnd('.', ' ')
+        val t = s.map { if (it in "<>:\"/\\|?*" || it.isISOControl()) '-' else it }.joinToString("").trim().cut(120).trimEnd('.', ' ')
         // A leading dot hides a file elsewhere, and such are left alone here.
         return t.trimStart('.').trim().ifEmpty { "Untitled" }.let { if (Reserved.matches(it)) "_$it" else it }
     }
