@@ -72,7 +72,7 @@ data class WidgetNotes(val notes: List<Card>) {
         val list: Boolean,
         val tint: NoteTint?,
         val pinned: Boolean,
-        /** The parcel it tracks, without its link and what its carrier asked for. */
+        /** The parcel it tracks, without its link and what its carrier asked for, and with only the latest of its history. */
         val parcel: Parcel? = null,
     )
 
@@ -111,7 +111,7 @@ data class WidgetNotes(val notes: List<Card>) {
                         list = n.isList,
                         tint = n.tint,
                         pinned = n.pinned,
-                        parcel = n.parcel?.copy(url = null, details = emptyMap()),
+                        parcel = n.parcel?.let { p -> p.copy(url = null, details = emptyMap(), needs = null, wasPinned = null, events = p.events.take(1)) },
                     )
                 },
         )

@@ -91,7 +91,7 @@ object NotesWidgetViews {
             }
         }
         setOnClickFillInIntent(R.id.note_row, NoteRequest.fill(c.id))
-        setContentDescription(R.id.note_row, listOf(c.title, c.body, c.open.joinToString(", "), headline.orEmpty()).filter { it.isNotBlank() }.joinToString(". "))
+        setContentDescription(R.id.note_row, listOf(c.title, c.body, c.open.joinToString(", "), parcel?.let { "Parcel: $headline, step ${it.steps} of 4" }.orEmpty()).filter { it.isNotBlank() }.joinToString(". "))
     }
 
     /**

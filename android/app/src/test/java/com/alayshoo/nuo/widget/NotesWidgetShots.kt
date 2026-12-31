@@ -104,7 +104,7 @@ class NotesWidgetShots {
         val whole = com.alayshoo.nuo.ui.notes.DemoParcels.phoneCase(now)
         val kept = WidgetNotes.of(listOf(Note(1, "Shoes", edited = now, parcel = whole.copy(url = "https://LINK", details = mapOf("postcode" to "POSTCODE"))))).json()
         for (s in listOf("LINK", "POSTCODE")) assertFalse(s, s in kept.decodeToString())
-        assertEquals(whole, WidgetNotes.parse(kept)!!.notes.single().parcel)
+        assertEquals(whole.copy(wasPinned = null), WidgetNotes.parse(kept)!!.notes.single().parcel)
         // One kept before the widget had parcels still opens.
         val card = WidgetNotes.of(listOf(Note(1, "Shoes", edited = now)))
         assertFalse("parcel" in card.json().decodeToString())
@@ -139,6 +139,32 @@ class NotesWidgetShots {
         assertEquals(4, notes.notes.size)
         for (dark in listOf(false, true)) shot("${if (dark) "dark" else "light"}_6_parcels", 200, 440, dark, views = widget(notes))
     }
+
+    /** The launcher gives a row's view to another note as the list scrolls: nothing of the last one may stay. */
+    private fun cards() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        fun card(n: Note) = NotesWidgetViews.card(app, WidgetNotes.of(listOf(n)).notes.single(), now, zone)
+        val coming = Parcel("X", stage = "in_transit", expected = LocalDate.of(2026, 12, 24), checkedAt = checked)
+        for (tint in listOf(null, NoteTint.entries.first())) {
+            val row = card(Note(1, "", edited = now, tint = tint, parcel = coming)).apply(app, FrameLayout(app))
+            fun shown(id: Int) = row.findViewById<View>(id).visibility == View.VISIBLE
+            assertEquals("Arrives tomorrow", row.findViewById<android.widget.TextView>(R.id.note_parcel_text).text.toString())
+            assertEquals("Parcel: Arrives tomorrow, step 2 of 4", row.contentDescription)
+            val steps = listOf(R.id.note_parcel_step_1, R.id.note_parcel_step_2, R.id.note_parcel_step_3, R.id.note_parcel_step_4)
+            assertEquals(listOf(true, true, false, false), steps.map { row.findViewById<android.widget.ImageView>(it).imageAlpha == 255 })
+            assertEquals(listOf(true, false), listOf(shown(R.id.note_parcel), shown(R.id.note_words)))
+            card(Note(2, "Milk", edited = now, tint = tint)).reapply(app, row)
+            assertEquals(listOf(false, true), listOf(shown(R.id.note_parcel), shown(R.id.note_words)))
+        }
+    }
+
+    @Test
+    fun parcelCard() = cards()
+
+    /** Before Android 12, where the colours are picked as it's drawn. */
+    @Test
+    @Config(sdk = [28])
+    fun parcelCardOnAndroid9() = cards()
 
     @Test
     fun emptyAndPreview() {
