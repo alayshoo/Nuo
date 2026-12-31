@@ -86,7 +86,8 @@ data class WidgetNotes(val notes: List<Card>) {
         private const val MaxLine = 120
 
         fun of(all: List<Note>): WidgetNotes = WidgetNotes(
-            all.filter { it.shelf == NoteShelf.Notes && !it.isBlank }
+            // A note with nothing but its parcel has nothing to show here: parcels aren't kept in the open part.
+            all.filter { it.shelf == NoteShelf.Notes && !it.copy(parcel = null).isBlank }
                 .sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.edited })
                 .take(MaxNotes)
                 .map { n ->

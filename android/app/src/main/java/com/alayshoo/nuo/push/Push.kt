@@ -19,8 +19,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Pushes through Firebase Cloud Messaging, so they arrive with the app
- * closed (see the server's `push`): Nuo's notifications, and calendar
- * reminders. Each kind has its own channel, which the user can set apart
+ * closed (see the server's `push`): Nuo's notifications, calendar
+ * reminders, and what happens to parcels. Each kind has its own channel, which the user can set apart
  * in Android's settings. The app registers this phone's FCM token with the
  * server each time it opens; with the app closed Android shows a push
  * itself, in the channel the push names, and with it open
@@ -33,13 +33,17 @@ object Push {
     /** Calendar reminders. */
     const val CALENDAR_CHANNEL = "calendar"
 
+    /** A parcel's news. */
+    const val PARCELS_CHANNEL = "parcels"
+
     /**
-     * Each kind's accent colour: the brand teal, and the palette's magenta.
+     * Each kind's accent colour: the brand teal, the palette's magenta, and a parcel's brown.
      * The server's pushes name the same colours and icons (`Queue` in its
      * `push`), for when Android draws them; change them together.
      */
     private const val COLOR = 0xFF006574.toInt()
     private const val CALENDAR_COLOR = 0xFFD6407F.toInt()
+    private const val PARCELS_COLOR = 0xFFB4690E.toInt()
 
     /** The channels pushes arrive in; made once, harmless again. */
     fun ensureChannels(context: Context) {
@@ -52,6 +56,9 @@ object Push {
                 },
                 NotificationChannel(CALENDAR_CHANNEL, context.getString(R.string.push_calendar_channel), NotificationManager.IMPORTANCE_HIGH).apply {
                     description = context.getString(R.string.push_calendar_channel_description)
+                },
+                NotificationChannel(PARCELS_CHANNEL, context.getString(R.string.push_parcels_channel), NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = context.getString(R.string.push_parcels_channel_description)
                 },
             ),
         )
@@ -84,6 +91,11 @@ object Push {
         if (!allowed(context)) return
         ensureChannels(context)
         val calendar = channel == CALENDAR_CHANNEL
+        val (icon, color) = when (channel) {
+            CALENDAR_CHANNEL -> R.drawable.ic_tab_calendar to CALENDAR_COLOR
+            PARCELS_CHANNEL -> R.drawable.ic_parcel to PARCELS_COLOR
+            else -> R.drawable.ic_tab_nuo to COLOR
+        }
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             data.forEach { (k, v) -> putExtra(k, v) }
@@ -92,9 +104,9 @@ object Push {
         val tap = PendingIntent.getActivity(
             context, "$channel-$id".hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, if (calendar) CALENDAR_CHANNEL else CHANNEL)
-            .setSmallIcon(if (calendar) R.drawable.ic_tab_calendar else R.drawable.ic_tab_nuo)
-            .setColor(if (calendar) CALENDAR_COLOR else COLOR)
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(icon)
+            .setColor(color)
             .apply { if (calendar) setCategory(NotificationCompat.CATEGORY_REMINDER) }
             .setContentTitle(title)
             .apply { if (!body.isNullOrBlank()) setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body)) }

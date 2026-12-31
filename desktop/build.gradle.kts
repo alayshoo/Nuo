@@ -15,13 +15,13 @@ val phoneCode = "com/alayshoo/nuo"
  * are answered by the stand-ins in src/main/kotlin/shims.
  */
 val shared = listOf(
-    "ui/calendar/*", "ui/notes/*", "ui/links/*", "ui/components/*", "ui/theme/*",
+    "ui/calendar/*", "ui/notes/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
     "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt",
     "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt",
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
 )
-val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt")
+val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
 
 /** `R`, as the shared code names drawables and fonts: a number for each, and the file it stands for. */
 abstract class Resources : DefaultTask() {

@@ -39,6 +39,8 @@ pub enum Queue {
     Nuo,
     /// Calendar reminders.
     Calendar,
+    /// Something happened to a parcel.
+    Parcels,
 }
 
 impl Queue {
@@ -46,18 +48,21 @@ impl Queue {
         match self {
             Queue::Nuo => "notifications",
             Queue::Calendar => "calendar_reminders",
+            Queue::Parcels => "parcel_news",
         }
     }
     fn deliveries(self) -> &'static str {
         match self {
             Queue::Nuo => "push_deliveries",
             Queue::Calendar => "calendar_reminder_deliveries",
+            Queue::Parcels => "parcel_news_deliveries",
         }
     }
     fn column(self) -> &'static str {
         match self {
             Queue::Nuo => "notification_id",
             Queue::Calendar => "reminder_id",
+            Queue::Parcels => "news_id",
         }
     }
     /// The Android channel it's shown in, as the app names it.
@@ -65,6 +70,7 @@ impl Queue {
         match self {
             Queue::Nuo => "nuo",
             Queue::Calendar => "calendar",
+            Queue::Parcels => "parcels",
         }
     }
     /// The app's drawable shown as its icon. The names and colours are the
@@ -74,6 +80,7 @@ impl Queue {
         match self {
             Queue::Nuo => "ic_tab_nuo",
             Queue::Calendar => "ic_tab_calendar",
+            Queue::Parcels => "ic_parcel",
         }
     }
     /// Its accent colour, `#rrggbb`.
@@ -81,6 +88,7 @@ impl Queue {
         match self {
             Queue::Nuo => "#006574",
             Queue::Calendar => "#D6407F",
+            Queue::Parcels => "#B4690E",
         }
     }
 }
@@ -102,6 +110,12 @@ impl Key {
     pub fn calendar(id: i64) -> Self {
         Key {
             queue: Queue::Calendar,
+            id,
+        }
+    }
+    pub fn parcel(id: i64) -> Self {
+        Key {
+            queue: Queue::Parcels,
             id,
         }
     }
@@ -316,10 +330,11 @@ pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 }
 
 /// Pushes still to send: calendar reminders (see `reminders::pending`),
-/// then notifications not pushed, tried fewer than [`MAX_ATTEMPTS`] times,
+/// parcels' news, then notifications not pushed, tried fewer than [`MAX_ATTEMPTS`] times,
 /// sent within [`PUSH_WITHIN_MS`], not read.
 pub fn pending(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Outgoing>> {
     let mut out = crate::reminders::pending(conn, now)?;
+    out.extend(crate::parcels::pending(conn, now)?);
     let nuo = conn
         .prepare(
             "SELECT id, conversation_id, title, body FROM notifications
@@ -768,6 +783,7 @@ mod tests {
         c.execute_batch(crate::notifications::MIGRATION).unwrap();
         c.execute_batch(MIGRATION).unwrap();
         c.execute_batch(crate::reminders::MIGRATION).unwrap();
+        c.execute_batch(crate::parcels::PUSH_MIGRATION).unwrap();
         c
     }
 
