@@ -74,6 +74,9 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** Reporting an issue, from a shake of the phone or Settings. */
     val reports = com.alayshoo.nuo.report.IssueReports(app)
 
+    /** Newer versions of the app. */
+    val updates = com.alayshoo.nuo.update.Updates.of(app)
+
     val session = Session(
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
@@ -125,6 +128,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         if (com.alayshoo.nuo.widget.NotesWidget.placed === fillWidget) com.alayshoo.nuo.widget.NotesWidget.placed = null
         // The background timer goes with this: nothing else would wipe the master key.
         session.lockApp()
+        updates.left()
     }
 
     /**
@@ -152,7 +156,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     /** Locks the app again after a while away: the master key leaves memory, and a fingerprint opens it. */
-    val relock = Relock(viewModelScope) { session.lockApp() }
+    val relock = Relock(viewModelScope) { session.lockApp(); updates.left() }
 }
 
 /** A FragmentActivity, since the fingerprint prompt is a fragment. */
@@ -200,7 +204,7 @@ class MainActivity : FragmentActivity() {
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
                         openNote = model.openNote, onNoteShown = { model.openNote = null },
                         dictate = model.dictate, onDictateShown = { model.dictateShown() },
-                        reports = model.reports,
+                        reports = model.reports, updates = model.updates,
                     )
                 }
                 // Over everything, so connecting and unlocking can be reported too.
@@ -234,11 +238,14 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         model.dropOldDictate()
         model.relock.back()
+        // After that, which may lock: it's in use from here on.
+        model.updates.opened()
     }
 
     override fun onResume() {
         super.onResume()
         model.resumed.value = this
+        model.updates.inFront = true
         launchPendingScreenLock()
         // Back after a while, the ledger may have changed on the server.
         model.session.refreshIfStale()
@@ -246,6 +253,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         if (model.resumed.value === this) model.resumed.value = null
+        model.updates.inFront = false
         super.onPause()
     }
 

@@ -90,7 +90,42 @@ pub struct AppState {
     pub background: Arc<crate::tasks::Background>,
     /// Threads running at once.
     threads: Arc<tokio::sync::Semaphore>,
+    /// What's under way, for a restart to wait for (see [`AppState::hold_quiet`]).
+    work: Arc<Work>,
 }
+
+/// Turns, compactions and requests under way, and when one last came or ended.
+#[derive(Default)]
+struct Work {
+    turns: std::sync::atomic::AtomicUsize,
+    asked: Mutex<Option<std::time::Instant>>,
+}
+
+/// A turn or a request, counted in [`Work`] while this lives.
+struct Turning(Arc<Work>);
+
+impl Turning {
+    fn new(state: &AppState) -> Self {
+        state
+            .work
+            .turns
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(state.work.clone())
+    }
+}
+
+impl Drop for Turning {
+    fn drop(&mut self) {
+        *self.0.asked.lock().unwrap() = Some(std::time::Instant::now());
+        self.0
+            .turns
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How long no device has to have asked for anything before the server
+/// moves to a newer version: it's away for a few seconds.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The agent of the moment. Built at unlock and after every settings
 /// change, dropped at lock, so the API key is in memory only while the
@@ -128,6 +163,56 @@ impl AppState {
             push: Arc::default(),
             background: Arc::default(),
             threads: Arc::new(tokio::sync::Semaphore::new(MAX_THREADS)),
+            work: Arc::default(),
+        }
+    }
+
+    /// If nothing is going on, a hold that keeps it so: no turn starts, and
+    /// nothing is unlocked, locked or set, while it's kept.
+    pub async fn hold_quiet(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let hold = self.agents.changing.lock().await;
+        let quiet = self.work.turns.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && self.chat_compacting.lock().unwrap().is_empty()
+            && self
+                .work
+                .asked
+                .lock()
+                .unwrap()
+                .is_none_or(|t| t.elapsed() >= QUIET);
+        quiet.then_some(hold)
+    }
+
+    /// Open the vaults that were open in the version before this one, and
+    /// go on as after an unlock (see `restart`).
+    pub async fn resume(&self, keys: crate::restart::Keys) {
+        if keys.is_empty() {
+            return;
+        }
+        let _one = self.agents.changing.lock().await;
+        let vaults = self.vaults.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (domain, key) in keys {
+                // Left locked: the phone opens it with the rest.
+                if let Err(e) = vaults.unlock(domain, &key, false) {
+                    tracing::warn!(domain = domain.as_str(), error = %e, "not open after the update");
+                }
+            }
+        })
+        .await;
+        self.rebuild_agent().await;
+        self.wake_syncs();
+    }
+
+    /// The vaults are open: what waits for them can go on.
+    fn wake_syncs(&self) {
+        if let Some(fx) = &self.fx {
+            fx.wake();
+        }
+        if let Some(links) = &self.links {
+            links.wake();
+        }
+        if let Some(parcels) = &self.parcels {
+            parcels.wake();
         }
     }
 
@@ -383,6 +468,8 @@ fn device(state: &AppState, req: &Request) -> Result<PairedDevice, ApiError> {
 
 /// Lets the phone through, and no computer.
 async fn require_phone(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    // Writing out a recording, say, can take minutes: it's waited for.
+    let _under_way = Turning::new(&state);
     match device(&state, &req) {
         Ok(PairedDevice::Phone) => next.run(req).await,
         Ok(_) => ApiError::PhoneOnly.into_response(),
@@ -392,6 +479,7 @@ async fn require_phone(State(state): State<AppState>, req: Request, next: Next) 
 
 /// Lets any paired device through.
 async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let _under_way = Turning::new(&state);
     match device(&state, &req) {
         Ok(_) => next.run(req).await,
         Err(e) => e.into_response(),
@@ -400,6 +488,8 @@ async fn require_device(State(state): State<AppState>, req: Request, next: Next)
 
 #[derive(Serialize)]
 struct Status {
+    /// The server's own.
+    version: &'static str,
     /// False until the server is set up (from the app, `/v1/setup`).
     initialized: bool,
     vaults: Vec<VaultStatus>,
@@ -428,6 +518,7 @@ struct VaultStatus {
 
 async fn status(State(state): State<AppState>) -> Json<Status> {
     Json(Status {
+        version: env!("CARGO_PKG_VERSION"),
         initialized: state.vaults.is_initialized(),
         vaults: Domain::ALL
             .into_iter()
@@ -738,15 +829,7 @@ async fn unlock(
     // match what is open.
     state.rebuild_agent().await;
     unlocked?;
-    if let Some(fx) = &state.fx {
-        fx.wake();
-    }
-    if let Some(links) = &state.links {
-        links.wake();
-    }
-    if let Some(parcels) = &state.parcels {
-        parcels.wake();
-    }
+    state.wake_syncs();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1691,7 +1774,7 @@ async fn compact_now(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<CompactResponse>, ApiError> {
-    let agent = ready_agent(&state).await?;
+    let (agent, turning) = ready_agent(&state).await?;
     let busy = match Busy::acquire(&state, id) {
         Err(ApiError::ConversationBusy) if state.chat_compacting.lock().unwrap().contains(&id) => {
             return Ok(Json(CompactResponse { compacting: true }));
@@ -1716,6 +1799,7 @@ async fn compact_now(
         return Ok(Json(CompactResponse { compacting: false }));
     };
     tokio::spawn(async move {
+        let _turning = turning;
         let _marked = marked;
         compact(state, agent, id, plan, busy).await;
     });
@@ -1865,25 +1949,25 @@ async fn start_turn(
 }
 
 /// The agent, with every vault unlocked, as anything that calls the model
-/// about a conversation needs.
-async fn ready_agent(state: &AppState) -> Result<Arc<Agent>, ApiError> {
+/// about a conversation needs; and the count of it as work under way, to
+/// keep until it's done.
+async fn ready_agent(state: &AppState) -> Result<(Arc<Agent>, Turning), ApiError> {
     if !state.vaults.is_initialized() {
         return Err(ApiError::Vault(VaultError::NotInitialized));
     }
     // Waits out an unlock, lock or settings change in progress, so the
     // vaults' state and the agent are read together: a chat just after
     // unlocking finds the agent built, and one during a lock says locked.
+    let _settled = state.agents.changing.lock().await;
+    // Counted while that's held, so a restart sees it or it sees the restart.
+    let turning = Turning::new(state);
+    if Domain::ALL
+        .into_iter()
+        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
     {
-        let _settled = state.agents.changing.lock().await;
-        if Domain::ALL
-            .into_iter()
-            .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-        {
-            return Err(ApiError::Vault(VaultError::Locked));
-        }
-        state.agent()
+        return Err(ApiError::Vault(VaultError::Locked));
     }
-    .ok_or(ApiError::AgentUnavailable)
+    Ok((state.agent().ok_or(ApiError::AgentUnavailable)?, turning))
 }
 
 /// What starts a turn other than a message from the user.
@@ -1905,7 +1989,7 @@ async fn start_turn_for(
     events: Option<EventSink>,
     wake: Option<Wake>,
 ) -> Result<TurnTask, ApiError> {
-    let agent = ready_agent(&state).await?;
+    let (agent, turning) = ready_agent(&state).await?;
     let message = body.message.trim().to_string();
     if (message.is_empty() && body.attachments.is_empty() && wake.is_none())
         || message.chars().count() > MAX_MESSAGE_CHARS
@@ -1931,6 +2015,7 @@ async fn start_turn_for(
     // the handler is dropped but the turn (already paid for) still finishes
     // and is stored, and the conversation stays busy until then.
     Ok(tokio::spawn(async move {
+        let _turning = turning;
         // Dropped in reverse: free before unmarked, so a message waiting on it goes.
         let _checking = checking;
         let busy = busy;

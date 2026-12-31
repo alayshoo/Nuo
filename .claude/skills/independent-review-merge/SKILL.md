@@ -15,6 +15,8 @@ Versions are MAJOR.MINOR.PATCH. The Android app and the server each have their o
 - **Server:** `version` in `server/Cargo.toml`, and the same number for `nuo-server` in `server/Cargo.lock` (CI builds with `--locked`, so it fails if they differ).
 - **Windows app:** nothing to do. CI numbers it (`packageVersion` in `desktop/build.gradle.kts`), as its installer only replaces a lower version. A PR that changes only `desktop/` raises nothing.
 
+Devices update themselves by these numbers: a change merged without raising its own doesn't reach the phone or the server.
+
 Raise one number, once per PR, by the biggest change in it, and set the numbers after it to 0:
 
 | Number | When | Example |
