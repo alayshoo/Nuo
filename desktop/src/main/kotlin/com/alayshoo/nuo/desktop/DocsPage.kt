@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -264,14 +263,17 @@ private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Bool
     }
 }
 
-/** The rows of a menu, each closing it. */
+/** The rows of a menu, each closing it: close together, as they're for a mouse and not a finger. */
 internal class MenuItems(private val close: () -> Unit) {
     @Composable
-    fun item(icon: Int, what: String, act: () -> Unit) = DropdownMenuItem(
-        text = { Text(what, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = { Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-        onClick = { close(); act() },
-    )
+    fun item(icon: Int, what: String, act: () -> Unit) = Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(30.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { close(); act() }.padding(start = 9.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(what, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+    }
 }
 
 /** [content] with a [menu] where it's right-clicked. */
