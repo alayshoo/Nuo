@@ -162,6 +162,10 @@ class DocsTest {
         val old = kept!!.copy(name = ""); kept = old
         page(old, false).done()
         assertEquals(old, kept)
+        // Named, given another picture and binned elsewhere since it was kept, it stays as it is there.
+        val there = old.copy(name = "Trip", body = "![](attachments/b.png)", files = listOf(used, unused), trashed = true)
+        page(old, false).apply { write(TextFieldValue("Lisbon"), true); keep(); kept = there; done() }
+        assertEquals(there, kept)
         // Deleted elsewhere since it was kept, it isn't brought back for a name.
         page(old, false).apply { write(TextFieldValue("Lisbon"), true); keep(); kept = null; done() }
         assertNull(kept)

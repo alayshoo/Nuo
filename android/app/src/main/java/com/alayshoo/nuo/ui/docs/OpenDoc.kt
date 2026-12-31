@@ -96,8 +96,9 @@ internal class OpenDoc(
 
     /** Keeps the note as its page closes: named by its first line if it has no name, and without the files it doesn't speak of any more (one in a stretch of code left open is still its own). */
     fun done(then: (() -> Unit)? = null) {
-        // One deleted elsewhere isn't brought back only to be named.
-        if (value.text != base.body || files != base.files || written && stored() != null) {
+        // Kept already, only while it's still as it was here: one deleted elsewhere isn't brought back
+        // only to be named, nor one changed and binned there given back its old name and files.
+        if (value.text != base.body || files != base.files || written && stored()?.let { same(it, base) } == true) {
             if (name.isBlank()) name = firstWords(value.text)
             filesIn(value.text).let { used -> files = files.filter { it.name in used || it.name.substringAfterLast('/') in value.text } }
         }
