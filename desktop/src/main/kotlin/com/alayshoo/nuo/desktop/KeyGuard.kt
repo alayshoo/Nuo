@@ -40,7 +40,11 @@ class QuantumSafe(private val hello: KeyGuard, private val over: KeyGuard = Wind
 
     override fun open(wrapped: ByteArray, window: Long) = hello.open(if (bare(wrapped)) wrapped else over.open(wrapped, window), window)
 
-    override fun renewed(wrapped: ByteArray): ByteArray? = if (bare(wrapped)) over.wrap(wrapped, 0) else null
+    override fun renewed(wrapped: ByteArray): ByteArray? {
+        if (!bare(wrapped)) return null
+        // Opened once before it takes the place of the only good one.
+        return over.wrap(wrapped, 0).takeIf { over.open(it, 0).contentEquals(wrapped) }
+    }
 
     /** From before this: Hello's own, exactly as long as its RSA key. Wrapped again it's always longer. */
     private fun bare(wrapped: ByteArray) = wrapped.size == HelloKeyBytes

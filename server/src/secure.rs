@@ -252,7 +252,8 @@ async fn by_link(mut req: Request, next: Next, plain_http: bool, told: &AtomicBo
     let mut res = if plain_http || hello {
         if !hello && !told.swap(true, Ordering::Relaxed) {
             tracing::warn!(
-                "a device is still on plain HTTP: update its app, then set plain_http = false"
+                "a call came in plain HTTP: if it is from an app not updated yet, update it, then set \
+                 plain_http = false; if it is from your own https proxy, leave it on"
             );
         }
         next.run(req).await

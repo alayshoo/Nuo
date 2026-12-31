@@ -48,6 +48,12 @@ class QuantumSafeTest {
     fun aKeyFromBeforeOpensAndIsWrappedAgain() = check(SignIn)
 
     @Test
+    fun aWrapThatDoesntOpenAgainNeverReplacesAGoodOne() {
+        val broken = object : KeyGuard by SignIn { override fun open(wrapped: ByteArray, window: Long) = ByteArray(QuantumSafe.HelloKeyBytes) }
+        assertNull(QuantumSafe(Hello, broken).renewed(Hello.wrap(key, 0)))
+    }
+
+    @Test
     fun soItDoesUnderTheRealWindowsSignIn() {
         assumeTrue(onWindows)
         check(WindowsSignIn())

@@ -37,7 +37,7 @@ class MemoryServerKey(@Volatile override var fingerprint: String? = null) : Serv
 /** What answered has another key than the server this device was paired with. Nothing was sent to it. */
 class OtherServer : Unreachable(IOException("another server's key"), sent = false)
 
-/** The server is from before encrypted connections, and a passphrase's key or a pairing code isn't sent without one. */
+/** The server is from before encrypted connections, and no device is set up or paired without one. */
 class ServerTooOld : Exception("the server has no post-quantum encryption")
 
 /**
@@ -55,7 +55,7 @@ class ServerTooOld : Exception("the server has no post-quantum encryption")
  * that is checked as the system does, and none of this applies.
  */
 internal class SecureLink(private val key: ServerKey) {
-    /** Found to be from before encryption, so it isn't asked at every call. The next [DeviceApi] asks again. */
+    /** Found to be from before encryption, so it isn't asked at every call. Its answers say when that changes. */
     @Volatile private var old = false
     private val secured = ConcurrentHashMap<OkHttpClient, OkHttpClient>()
     private val known = KeyCheck { key.fingerprint ?: throw CertificateException("no key kept") }
@@ -63,9 +63,16 @@ internal class SecureLink(private val key: ServerKey) {
     /** Makes the call [req], with [via]'s timeouts. Off the main thread. */
     fun send(req: Request, via: OkHttpClient, mustEncrypt: Boolean = false): Response {
         if (req.url.isHttps) return via.newCall(req).execute()
-        if (!encrypted(req.url)) {
+        val encrypted = try {
+            encrypted(req.url)
+        } catch (e: IOException) {
+            // The call itself never left.
+            throw Unreachable(e, sent = false)
+        }
+        if (!encrypted) {
             if (mustEncrypt) throw ServerTooOld()
-            return via.newCall(req).execute()
+            // Updated meanwhile: the next call is encrypted.
+            return via.newCall(req).execute().also { if (it.header(Offer) != null) old = false }
         }
         val client = secured.getOrPut(via) { secure(via, known) }
         return checked(known) { client.newCall(req.newBuilder().url(tls(req.url)).build()).execute() }
@@ -77,7 +84,7 @@ internal class SecureLink(private val key: ServerKey) {
         if (old) return false
         val hello = Request.Builder().url(url.newBuilder().encodedPath("/healthz").query(null).build()).build()
         // Asked in the open: there's nothing in it. Only the header counts, whatever the status.
-        val offered = DeviceApi.client.newCall(hello).execute().use { it.header("nuo-secure") != null }
+        val offered = DeviceApi.client.newCall(hello).execute().use { it.header(Offer) != null }
         if (!offered) {
             old = true
             return false
@@ -154,6 +161,8 @@ internal class SecureLink(private val key: ServerKey) {
     }
 
     companion object {
+        /** On every plain answer of a server that takes encrypted connections. */
+        const val Offer = "nuo-secure"
         const val KeyExchange = "X25519MLKEM768"
         const val Signature = "mldsa65"
 

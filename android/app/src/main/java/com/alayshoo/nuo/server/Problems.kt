@@ -5,7 +5,7 @@ internal class SignedOut : Exception()
 
 /** What went wrong with the calendar, the notes or the server itself, in words for the user. */
 internal fun describeProblem(e: Throwable): String = when (e) {
-    is OtherServer -> "What answered isn't the server this device was paired with, so nothing was sent to it. If you set the server up anew, or its tls_key.der was lost, forget it here and pair again."
+    is OtherServer -> "What answered isn't the server this device was paired with, so nothing was sent to it. Check that Tailscale is on. If you set the server up anew, or its tls_key.der was lost, pair this device with it again."
     is ServerTooOld -> "Your server has no post-quantum encryption yet. Update it to the latest version, then try again."
     is Unreachable -> "Couldn't reach the server. Check the address, and that Tailscale is on."
     is ServerError -> when (e.code) {
@@ -14,7 +14,7 @@ internal fun describeProblem(e: Throwable): String = when (e) {
         "calendar_not_found" -> "That isn't on the server any more."
         "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
         "note_not_found" -> "That note isn't on the server any more."
-        "secure_only" -> "The server takes encrypted connections only. Update this app to the latest version."
+        "secure_only" -> "The server takes encrypted connections only. Update this app; behind a proxy of your own, set plain_http = true on the server."
         "locked" -> "The server is locked."
         // No error code: the server has no such route, so it's older than the app.
         "http_404" -> "Your server doesn't have this yet. Update it to the latest version, then try again."

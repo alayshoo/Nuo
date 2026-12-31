@@ -118,13 +118,28 @@ class DeskSession(
     /** The files are read and written one at a time, in order. */
     private val disk = Dispatchers.IO.limitedParallelism(1)
 
-    /** Kept with the pairing. Learned during a call, off the main thread, by a computer paired before the server had one. */
-    private val keptServerKey = object : ServerKey {
+    /** Goes up when this computer is unpaired. */
+    @Volatile private var pairing = 0
+    private var wiping = false
+
+    /**
+     * The kept key, as one [ComputerApi] uses it. A computer paired before the
+     * server had one learns it during a call, off the main thread. A call
+     * still on its way when this computer is unpaired goes on with the key it
+     * had, and what it learns isn't kept.
+     */
+    private inner class KeptServerKey : ServerKey {
+        private val of = pairing
+        @Volatile private var mine = serverKey
         override var fingerprint: String?
-            get() = serverKey
+            get() = mine
             set(value) {
-                serverKey = value
-                scope.launch { if (guard != null && demo == null) runCatching { save() } }
+                mine = value
+                scope.launch {
+                    if (of != pairing) return@launch
+                    serverKey = value
+                    if (guard != null && demo == null) runCatching { save() }
+                }
             }
     }
 
@@ -201,7 +216,7 @@ class DeskSession(
         withContext(disk) { clearFiles() }
         val token = api.pair(code, name)
         serverKey = met.fingerprint
-        this.api = ComputerApi(api.base, token, keptServerKey)
+        this.api = ComputerApi(api.base, token, KeptServerKey())
         this.address = api.base
         this.name = name
         key = ByteArray(32).also(SecureRandom()::nextBytes)
@@ -240,7 +255,7 @@ class DeskSession(
             throw KeyGuard.GuardFailed("What this computer kept can't be read. Pair it again from your phone.")
         }
         key = opened
-        api = ComputerApi(address, token.decodeToString(), keptServerKey)
+        api = ComputerApi(address, token.decodeToString(), KeptServerKey())
         // Paired before Hello's part was made safe from quantum computers: it is now, without another prompt.
         runCatching { withContext(Dispatchers.IO) { by.renewed(wrapped!!) } }.getOrNull()?.let { wrapped = it; runCatching { save() } }
         phase = DeskPhase.Ready
@@ -272,8 +287,12 @@ class DeskSession(
 
     private suspend fun wipe(note: String?) {
         close()
+        // From here nothing is saved: it would come back after it was deleted.
+        pairing++
+        wiping = true
         val left = withContext(disk + NonCancellable) { runCatching { clearFiles() }.exceptionOrNull() }
         guard = null; wrapped = null; serverKey = null
+        wiping = false
         phase = DeskPhase.Pair(if (left == null) note else "Some of what Nuo kept here couldn't be deleted. Without its key it can't be read; it goes when you pair again.")
     }
 
@@ -292,6 +311,7 @@ class DeskSession(
     }
 
     private suspend fun save() {
+        if (wiping) return
         val o = buildJsonObject {
             put("address", address); put("name", name)
             serverKey?.let { put("server_key", it) }

@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,7 +19,7 @@ import org.junit.Test
 
 /** When calls are encrypted, and when they aren't made at all. The encryption itself needs a real server: NUO_E2E_URL. */
 class SecureLinkTest {
-    private class Plain(secure: Boolean) : AutoCloseable {
+    private class Plain(@Volatile var secure: Boolean) : AutoCloseable {
         val asked = CopyOnWriteArrayList<String>()
         private val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { ex ->
@@ -77,6 +78,52 @@ class SecureLinkTest {
             // key_share: its one share is for that group too. supported_versions: TLS 1.3 alone.
             assertEquals("11ec", extensions.getValue(51).substring(4, 8))
             assertEquals("020304", extensions[43])
+        }
+    }
+
+    @Test
+    fun aServerUpdatedMeanwhileIsNoticed() {
+        Plain(secure = false).use { s ->
+            val api = ServerApi(s.url, "token", MemoryServerKey())
+            runBlocking { api.healthy() }
+            s.secure = true
+            runBlocking { api.healthy() }
+            s.asked.clear()
+            // From here it tries to encrypt, which this stand-in can't do: the token isn't sent in the open.
+            val next = thread { runBlocking { runCatching { api.status() } } }
+            next.join(1_500)
+            assertEquals(listOf("/healthz"), s.asked.toList())
+        }
+    }
+
+    /** Signed out, then started again: the address is tried by itself, and must not make another server trusted. */
+    @Test
+    fun aRestartWhileSignedOutTrustsNoNewKeyUntilTheUserSaysSo() = runBlocking {
+        val url = System.getenv("NUO_E2E_URL")
+        assumeTrue("NUO_E2E_URL not set", url != null)
+        val wrong = "ab".repeat(32)
+        val store = MemoryCredentialStore(DeviceApi.normalize(url!!)).apply { serverKey.fingerprint = wrong }
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + one)
+        try {
+            val session = Session(store, JvmArgon2, scope)
+            suspend fun act(f: () -> Unit) {
+                kotlinx.coroutines.withContext(one) { f() }
+                kotlinx.coroutines.withTimeout(20_000) { while (kotlinx.coroutines.withContext(one) { session.busy }) kotlinx.coroutines.delay(10) }
+            }
+            act { session.start() }
+            assertTrue("${session.phase}", session.phase is Phase.Connect)
+            assertTrue("${session.error}", "isn't the server" in session.error!!)
+            assertEquals(wrong, store.serverKey.fingerprint)
+
+            // Told, the user goes on: the new key is kept.
+            act { session.connect(url) }
+            assertTrue("${session.phase} ${session.error}", session.phase is Phase.Setup || session.phase is Phase.Pair)
+            assertEquals(64, store.serverKey.fingerprint!!.length)
+            assertFalse(store.serverKey.fingerprint == wrong)
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+            one.close()
         }
     }
 
