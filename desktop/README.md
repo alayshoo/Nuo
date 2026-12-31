@@ -66,7 +66,7 @@ Read shows the page with nothing to change but its boxes. Settings lists the sho
 - A folder can be shared as a whole, with what's put in it later; what's moved out
   of it stops being a file. A doc or a folder in it can be left out.
 - Right-click a folder or a doc in the sidebar to share, export, rename, move or bin it.
-  Drag a doc to another folder to move it there, or to the word Folders to have it in none.
+  Drag a doc or a folder to another folder to move it there, or to the word Folders to have it in none.
 - A file can be up to 20 MB, and a doc up to a million characters. Past 40,000,
   bold, links and the like inside a line stay as they're typed while writing, to keep
   that quick; headings, lists, tables and Read are as always.

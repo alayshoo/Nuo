@@ -146,6 +146,8 @@ internal sealed interface Asked {
     class Move(val key: String) : Asked
     class Rename(val key: String) : Asked
     class MoveFolder(val folder: String) : Asked
+    /** [folder] would become [to], where there's one already. */
+    class JoinFolder(val folder: String, val to: String) : Asked
     class RenameFolder(val folder: String) : Asked
     class Share(val key: String) : Asked
     class ShareFolder(val folder: String) : Asked
@@ -174,6 +176,17 @@ internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val
         desk.change(key) { it.copy(folder = folder) }
         // Said, as it's a file any app can read from now on.
         if (shared.covers(folder) && key !in shared.paths) keys.notice = "Moved to “${folder.substringAfterLast('/')}”, which is shared on this computer."
+    }
+
+    /** Puts a folder, with all that's in it, in the folder [into]; "" is the top. */
+    fun moveFolder(folder: String, into: String) {
+        val to = if (into.isEmpty()) folder.substringAfterLast('/') else "$into/${folder.substringAfterLast('/')}"
+        // Not into itself.
+        if (to == folder || into == folder || into.startsWith("$folder/")) return
+        if (desk.inside(folder).any { (to + it.folder.removePrefix(folder)).let { f -> Doc.tidyFolder(f) != f } }) { keys.notice = "That's too many folders inside each other."; return }
+        if (desk.inside(to).any { it.folder != folder && !it.folder.startsWith("$folder/") }) { ask(Asked.JoinFolder(folder, to)); return }
+        if (shared.covers(into) && !shared.covers(folder)) keys.notice = "Moved to “${into.substringAfterLast('/')}”, which is shared on this computer."
+        renameFolder(folder, to)
     }
 
     fun bin(key: String) { desk.toBin(key); keys.notice = "Moved to the bin." }
@@ -206,28 +219,35 @@ internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val
     }
 }
 
-/** A doc on its way to another folder, held by the mouse. */
-private class Carried(val doc: Doc, val at: Offset)
+/** A doc or a folder on its way to another folder. [folder]: which one it is, if it's a folder. */
+private data class Load(val key: String, val title: String, val folder: String? = null) {
+    /** Whether [f] goes along with it. */
+    fun has(f: String) = folder != null && (f == folder || f.startsWith("$folder/"))
+}
 
-/** Where docs can be dropped, and the one being carried there. Places are measured from the window's corner. */
+/** A [load] held by the mouse. */
+private class Carried(val load: Load, val at: Offset)
+
+/** Where docs and folders can be dropped, and what is being carried there. Places are measured from the window's corner. */
 private class Carrying {
     var now by mutableStateOf<Carried?>(null)
     /** Each row, with the folder it's of or in. */
     val rows = HashMap<String, Pair<String, LayoutCoordinates>>()
     /** The folder the mouse is over; "" is the top, null none. */
     val over: String? by derivedStateOf {
-        val at = now?.at ?: return@derivedStateOf null
-        rows.values.firstOrNull { (_, c) -> c.isAttached && c.boundsInRoot().contains(at) }?.first
+        val c = now ?: return@derivedStateOf null
+        // A folder can't be put in itself.
+        rows.values.firstOrNull { (_, row) -> row.isAttached && row.boundsInRoot().contains(c.at) }?.first?.takeIf { !c.load.has(it) }
     }
 }
 
-/** The doc in this row can be picked up and dropped on a folder, or on a doc in it. */
+/** What this row is of can be picked up and dropped on a folder, or on a doc in it. */
 @Composable
-private fun Modifier.carried(carrying: Carrying, doc: Doc, onDrop: (String) -> Unit): Modifier {
-    val held by rememberUpdatedState(doc)
+private fun Modifier.carried(carrying: Carrying, load: Load, onDrop: (String) -> Unit): Modifier {
+    val held by rememberUpdatedState(load)
     val drop by rememberUpdatedState(onDrop)
     var place by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    DisposableEffect(Unit) { onDispose { if (carrying.now?.doc?.key == held.key) carrying.now = null } }
+    DisposableEffect(Unit) { onDispose { if (carrying.now?.load?.key == held.key) carrying.now = null } }
     return onGloballyPositioned { place = it }.pointerInput(Unit) {
         awaitEachGesture {
             // Before the row, which would take the end of it for a click.
@@ -320,7 +340,10 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
             key("f$f") {
                 val shut = f in desk.folded
                 DisposableEffect(Unit) { onDispose { carrying.rows.remove("f$f") } }
-                Box(Modifier.onGloballyPositioned { carrying.rows["f$f"] = f to it }) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
+                Box(
+                    Modifier.onGloballyPositioned { carrying.rows["f$f"] = f to it }.graphicsLayer { alpha = if (carrying.now?.load?.has(f) == true) 0.4f else 1f }
+                        .carried(carrying, Load("f$f", f.substringAfterLast('/'), f)) { acts.moveFolder(f, it) },
+                ) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
                 if (!shut) level(f, deep + 1)
             }
         }
@@ -328,8 +351,8 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
             key(n.key) {
                 DisposableEffect(Unit) { onDispose { carrying.rows.remove(n.key) } }
                 Box(
-                    Modifier.onGloballyPositioned { carrying.rows[n.key] = at to it }.graphicsLayer { alpha = if (carrying.now?.doc?.key == n.key) 0.4f else 1f }
-                        .carried(carrying, n) { acts.move(n.key, it) },
+                    Modifier.onGloballyPositioned { carrying.rows[n.key] = at to it }.graphicsLayer { alpha = if (carrying.now?.load?.let { it.key == n.key || it.has(at) } == true) 0.4f else 1f }
+                        .carried(carrying, Load(n.key, n.title)) { acts.move(n.key, it) },
                 ) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { desk.show(n.key) } }
             }
         }
@@ -338,9 +361,9 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState
         // In a window of its own, as the sidebar ends where the page begins.
         Popup(remember(c.at) { AtMouse(c.at.round()) }) {
             Row(Modifier.padding(12.dp).shadow(6.dp, CircleShape).background(colors.surfaceContainerHigh, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp).testTag("carried"), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_file), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                Icon(painterResource(if (c.load.folder != null) R.drawable.ic_archive else R.drawable.ic_file), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(7.dp))
-                Text(c.doc.title, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+                Text(c.load.title, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
             }
         }
     }
@@ -528,9 +551,14 @@ private fun Card(acts: DocActs, a: Asked, close: () -> Unit) {
             val others = DocsDesk.folders(store.notes).filter { it != a.folder && !it.startsWith("${a.folder}/") }
             FolderCard("Move “$name” to a folder", a.folder.substringBeforeLast('/', ""), others, "Move") { f ->
                 close()
-                // Not into itself.
-                if (f != a.folder && !f.startsWith("${a.folder}/")) acts.renameFolder(a.folder, Doc.tidyFolder("$f/$name"))
+                acts.moveFolder(a.folder, f)
             }
+        }
+        is Asked.JoinFolder -> {
+            val name = a.to.substringAfterLast('/')
+            SmallTitle("Join the two “$name” folders?")
+            SmallText("There's a “$name” in ${a.to.substringBeforeLast('/', "").substringAfterLast('/').let { if (it.isEmpty()) "the top folders" else "“$it”" }} already. What's in both ends up together.")
+            SmallButtons("Join", close) { close(); acts.renameFolder(a.folder, a.to) }
         }
         is Asked.RenameFolder -> {
             val above = a.folder.substringBeforeLast('/', "")

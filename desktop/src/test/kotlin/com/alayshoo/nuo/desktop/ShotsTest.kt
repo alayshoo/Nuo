@@ -536,9 +536,31 @@ class ShotsTest {
         waitForIdle()
     }
 
+    private fun DesktopComposeUiTest.letGo() { onNodeWithTag("sidebar").performMouseInput { release() }; waitForIdle() }
+
+    @Test fun aFolderIsDraggedIntoAnother() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        onNodeWithTag("side-Docs").performClick(); waitForIdle()
+        carry("folder-Work/Suppliers", "folder-Travel"); shot("folder-drag"); letGo()
+        assertEquals("Travel/Suppliers", folderOf("Paper stock")); assertEquals("Work", folderOf("Press maintenance"))
+        // Not into itself, nor into what's in it.
+        carry("folder-Travel", "doc-Paper stock"); letGo()
+        assertEquals("Travel/Suppliers", folderOf("Paper stock"))
+        carry("folder-Travel/Suppliers", "folders"); letGo()
+        assertEquals("Suppliers", folderOf("Paper stock"))
+        // Where there's one by its name, it asks first.
+        s.docs.save(com.alayshoo.nuo.server.Doc(com.alayshoo.nuo.server.Doc.newKey(), "Other", "Work/Suppliers", "x"), null); waitForIdle()
+        carry("folder-Suppliers", "doc-Press maintenance"); letGo(); shot("folder-join")
+        assertEquals("Suppliers", folderOf("Paper stock"))
+        onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
+        // A click still folds it.
+        onNodeWithTag("folder-Work").performClick(); waitForIdle()
+        onNodeWithTag("doc-Press maintenance").assertDoesNotExist()
+    }
+
     @Test fun aDocIsDraggedToAnotherFolder() = page { s ->
         fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
-        fun DesktopComposeUiTest.letGo() { onNodeWithTag("sidebar").performMouseInput { release() }; waitForIdle() }
         long("Lisbon in spring")
         carry("doc-Douro weekend", "folder-Work/Suppliers"); shot("doc-drag"); letGo()
         assertEquals("Work/Suppliers", folderOf("Douro weekend"))
