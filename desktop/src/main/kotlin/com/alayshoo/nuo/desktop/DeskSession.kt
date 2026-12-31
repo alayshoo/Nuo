@@ -14,11 +14,11 @@ import com.alayshoo.nuo.server.MemoryServerKey
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
 import com.alayshoo.nuo.server.NotesFiles
-import com.alayshoo.nuo.server.LongNotesStore
+import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.NotesStore
-import com.alayshoo.nuo.server.OfflineLongNotes
-import com.alayshoo.nuo.server.SealedLongNotes
-import com.alayshoo.nuo.server.ServerLongNotes
+import com.alayshoo.nuo.server.OfflineDocs
+import com.alayshoo.nuo.server.SealedDocs
+import com.alayshoo.nuo.server.ServerDocs
 import com.alayshoo.nuo.server.OfflineCalendar
 import com.alayshoo.nuo.server.OfflineCalendarSeal
 import com.alayshoo.nuo.server.OfflineNotes
@@ -82,7 +82,7 @@ data class DeskSettings(
 )
 
 /** Made-up data in place of the server's. */
-class DemoStores(val calendar: CalendarStore, val notes: NotesStore, val longNotes: LongNotesStore)
+class DemoStores(val calendar: CalendarStore, val notes: NotesStore, val docs: DocsStore)
 
 /**
  * This computer's side of the server: pairing, locking, and the calendar and
@@ -98,8 +98,8 @@ class DeskSession(
     var window: () -> Long = { 0L },
     /** Made-up data, open at once, to look at the app with. */
     private val demo: DemoStores? = null,
-    /** Where shared long notes are as files. */
-    sharedRoot: File = File(System.getProperty("user.home"), "Nuo notes"),
+    /** Where shared docs are as files. */
+    sharedRoot: File = File(System.getProperty("user.home"), "Nuo docs"),
 ) {
     var phase: DeskPhase by mutableStateOf(DeskPhase.Pair())
         private set
@@ -198,16 +198,16 @@ class DeskSession(
         unlocked = { key != null },
     )
 
-    private val longFiles = SealedLongNotes(File(dir, "long-notes"), ::DiskFile) { use ->
+    private val docFiles = SealedDocs(File(dir, "docs"), ::DiskFile) { use ->
         val k = key?.copyOf() ?: throw SignedOut()
         // Written even if the app locks meanwhile.
         withContext(disk + NonCancellable) { try { use(k) } finally { k.fill(0) } }
     }
 
-    val longNotes: LongNotesStore = demo?.longNotes ?: LongNotesStore(
-        OfflineLongNotes(
-            object : ServerLongNotes() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block) },
-            longFiles,
+    val docs: DocsStore = demo?.docs ?: DocsStore(
+        OfflineDocs(
+            object : ServerDocs() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block) },
+            docFiles,
             describe = ::describe,
         ),
         scope,
@@ -217,9 +217,9 @@ class DeskSession(
 
     private val sharedFile = file("shared-notes")
     private var demoShared: JsonObject? = null
-    /** The long notes that are files on this computer too. */
+    /** The docs that are files on this computer too. */
     internal val shared = SharedFolder(
-        if (demo != null) File(dir, "Nuo notes") else sharedRoot, longNotes, scope,
+        if (demo != null) File(dir, "Nuo docs") else sharedRoot, docs, scope,
         load = { if (demo != null) demoShared else read(sharedFile, SharedSeal) { it } },
         save = { o -> if (demo != null) demoShared = o else write(sharedFile, SharedSeal) { o } },
     )
@@ -313,7 +313,7 @@ class DeskSession(
 
     /** Waits for the changes just made to be on the disk. A write that hangs isn't waited for long. */
     suspend fun written() {
-        withTimeoutOrNull(3_000) { while (calendar.saving || notes.saving || longNotes.saving) delay(10) }
+        withTimeoutOrNull(3_000) { while (calendar.saving || notes.saving || docs.saving) delay(10) }
     }
 
     private fun close() {
@@ -321,7 +321,7 @@ class DeskSession(
         shared.stop()
         calendar.reset()
         notes.reset()
-        longNotes.reset()
+        docs.reset()
         key?.fill(0)
         key = null
         api = null
@@ -348,7 +348,7 @@ class DeskSession(
         if (demo != null) return
         // All of them tried: one that's held doesn't leave the others behind.
         val left = listOf(tokenFile, calendarCopy, calendarChanges, notesCopy, notesChanges, sharedFile, DiskFile(about)).mapNotNull { runCatching { it.clear() }.exceptionOrNull() } +
-            listOfNotNull(runCatching { longFiles.clear() }.exceptionOrNull())
+            listOfNotNull(runCatching { docFiles.clear() }.exceptionOrNull())
         guard?.forget()
         left.firstOrNull()?.let { throw it }
     }

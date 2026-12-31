@@ -33,7 +33,7 @@ pub enum Domain {
     Settings,
     /// Calendars and their events, Nuo's own and those fetched from links.
     Calendar,
-    /// The long notes, and the files in them.
+    /// The docs, and the files in them.
     Documents,
 }
 

@@ -28,11 +28,11 @@ import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.MemoryCalendarBackend
 import com.alayshoo.nuo.server.MemoryNotesFiles
 import com.alayshoo.nuo.server.MemoryNotesServer
-import com.alayshoo.nuo.server.LongNotesStore
-import com.alayshoo.nuo.server.MemoryLongNotesFiles
+import com.alayshoo.nuo.server.DocsStore
+import com.alayshoo.nuo.server.MemoryDocsFiles
 import com.alayshoo.nuo.server.NotesStore
-import com.alayshoo.nuo.server.OfflineLongNotes
-import com.alayshoo.nuo.ui.longnotes.DemoLongNotes
+import com.alayshoo.nuo.server.OfflineDocs
+import com.alayshoo.nuo.ui.docs.DemoDocs
 import com.alayshoo.nuo.server.OfflineNotes
 import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.notes.DemoNotes
@@ -70,7 +70,7 @@ private class OnlyOne(dir: File) {
 internal fun demo(scope: CoroutineScope, at: LocalDateTime = LocalDateTime.now()) = DemoStores(
     CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope),
     NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
-    LongNotesStore(OfflineLongNotes(DemoLongNotes.server(at), MemoryLongNotesFiles()), scope),
+    DocsStore(OfflineDocs(DemoDocs.server(at), MemoryDocsFiles()), scope),
 )
 
 fun main(args: Array<String>) {
@@ -145,7 +145,7 @@ fun main(args: Array<String>) {
             // Back from another window: what changed elsewhere meanwhile is fetched.
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.longNotes.refreshIfStale() } }
+                    override fun windowGainedFocus(e: WindowEvent) { if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.docs.refreshIfStale() } }
                     override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }

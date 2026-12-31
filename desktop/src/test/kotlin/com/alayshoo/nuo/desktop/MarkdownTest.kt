@@ -2,14 +2,14 @@ package com.alayshoo.nuo.desktop
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import com.alayshoo.nuo.ui.longnotes.MdEdit
-import com.alayshoo.nuo.ui.longnotes.MdKind
-import com.alayshoo.nuo.ui.longnotes.linkPath
-import com.alayshoo.nuo.ui.longnotes.mdLines
-import com.alayshoo.nuo.ui.longnotes.mdSpans
-import com.alayshoo.nuo.ui.longnotes.filesIn
-import com.alayshoo.nuo.ui.longnotes.plain
-import com.alayshoo.nuo.ui.longnotes.preview
+import com.alayshoo.nuo.ui.docs.MdEdit
+import com.alayshoo.nuo.ui.docs.MdKind
+import com.alayshoo.nuo.ui.docs.linkPath
+import com.alayshoo.nuo.ui.docs.mdLines
+import com.alayshoo.nuo.ui.docs.mdSpans
+import com.alayshoo.nuo.ui.docs.filesIn
+import com.alayshoo.nuo.ui.docs.plain
+import com.alayshoo.nuo.ui.docs.preview
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

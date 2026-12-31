@@ -1,7 +1,7 @@
 ---
 name: notes
-description: The user's notes and lists in the Notes tab: colours, pins, archive and bin, links to events and tasks, and the parcels they track; and their long notes, Markdown documents in folders. Load it to read, jot down, tick off, tidy or link notes, to make a task or reminder for one, or to track a parcel.
-tools: notes_query, propose_note_changes, long_notes_query
+description: The user's notes and lists in the Notes tab: colours, pins, archive and bin, links to events and tasks, and the parcels they track; and their docs, Markdown documents in folders. Load it to read, jot down, tick off, tidy or link notes, to make a task or reminder for one, or to track a parcel.
+tools: notes_query, propose_note_changes, docs_query
 ---
 # Notes
 
@@ -30,13 +30,13 @@ You can read the user's notes with `notes_query` and change them with `propose_n
 - `{"search": "porto"}`: titles, text and list lines, across the wall and the archive.
 - `{"id": 3}`: one note with all its text. Lists of many notes cut long text short, marked `[cut`. Read a note by id before you rewrite its text or list, since what you send replaces it whole.
 
-## Long notes
+## Docs
 
-The user also keeps **long notes**: Markdown documents in folders, written on their computer. `long_notes_query` finds and reads them; you can't change them, so offer to put something in a note instead, or give them the text to paste.
+The user also keeps **docs**: Markdown documents in folders, which they write in the app. `docs_query` finds and reads them; you can't change them, so offer to put something in a note instead, or give them the text to paste.
 
-- `{}` lists them, `{"folder": "Work"}` those in a folder, `{"search": "roof quote"}` those with all these words. Lists give no text: read a note by id.
+- `{}` lists them, `{"folder": "Work"}` those in a folder, `{"search": "roof quote"}` those with all these words. Lists give no text: read a doc by id.
 - `{"id": 5}`: its text, up to 20,000 characters at a time; `more` says how to go on.
-- Asked for something they wrote down, look in both: a search of the notes and one of the long notes. Say which note it came from.
+- Asked for something they wrote down, look in both: a search of the notes and one of the docs. Say which note or doc it came from.
 - They may show pictures (`![](attachments/x.png)`), which you can't see: say so if the answer may be in one.
 
 ## Changing

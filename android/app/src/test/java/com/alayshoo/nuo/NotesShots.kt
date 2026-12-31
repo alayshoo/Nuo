@@ -15,7 +15,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
@@ -24,11 +26,14 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,34 +60,80 @@ class NotesShots {
         compose.mainClock.advanceTimeBy(ms)
     }
 
-    /** The long notes, written on the computer: found from the menu, and read with their pictures. */
+    /** The docs: found from the menu, read with their pictures, and written, a paragraph showing its marks only while the caret is in it. */
     @Test
-    fun longNotes() {
+    fun docs() {
         var dark by mutableStateOf(false)
+        val session = com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger)
+        fun doc(name: String) = session.docs.notes.first { it.name == name }
         compose.mainClock.autoAdvance = false
-        compose.setContent {
-            NuoTheme(dark = dark) {
-                NuoShell(remember { com.alayshoo.nuo.server.Session.demo(com.alayshoo.nuo.finance.DemoLedger.ledger) }, initial = Destination.Notes)
-            }
-        }
+        compose.setContent { NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Notes) } }
         advance(2_000)
         compose.onNodeWithContentDescription("Menu").performClick(); advance(1_500)
-        save("long_1_menu")
-        compose.onNodeWithText("Long notes").performClick(); advance(1_500)
-        save("long_2_list")
-        compose.onNodeWithTag("long-Douro weekend").performClick(); advance(1_000)
+        save("docs_1_menu")
+        compose.onNodeWithText("Docs").performClick(); advance(1_500)
+        save("docs_2_list")
+        compose.onNodeWithTag("doc-Douro weekend").performClick(); advance(1_000)
         // Its picture is made ready off the main thread.
         repeat(20) { Thread.sleep(50); advance(50) }
         compose.onNodeWithTag("note-picture").assertExists()
-        save("long_3_read")
+        save("docs_3_read")
+        compose.onNodeWithContentDescription("Write").performClick(); advance(1_000)
+        repeat(10) { Thread.sleep(50); advance(50) }
+        save("docs_4_write")
+        compose.onNodeWithTag("doc-editor").performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, 30f)) }; advance(1_000)
+        save("docs_5_write_in")
         dark = true; advance(1_500)
-        save("long_3_read_dark")
+        save("docs_5_write_in_dark")
         dark = false; advance(1_500)
         compose.onNodeWithContentDescription("Back").performClick(); advance(1_000)
-        compose.onNodeWithTag("long-page").assertDoesNotExist()
+        compose.onNodeWithTag("doc-page").assertDoesNotExist()
+
+        // A box ticked with a finger, in the text.
         compose.onNodeWithTag("notes-search").performTextInput("rollers"); advance(500)
-        compose.onNodeWithTag("long-Press maintenance").performClick(); advance(1_000)
-        save("long_4_read_lists")
+        compose.onNodeWithTag("doc-Press maintenance").performClick(); advance(1_000)
+        compose.onNodeWithContentDescription("Write").performClick(); advance(1_000)
+        save("docs_6_write_lists")
+        val before = doc("Press maintenance").body
+        val at = before.indexOf("- [ ] Check")
+        val r = (compose.onNodeWithTag("doc-editor").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!).let { get -> mutableListOf<androidx.compose.ui.text.TextLayoutResult>().also { get(it) }.first() }.getCursorRect(at)
+        compose.onNodeWithTag("doc-editor").performTouchInput { click(androidx.compose.ui.geometry.Offset(r.left + 9.dp.toPx(), r.center.y)) }; advance(2_000)
+        assertEquals(before.replace("- [ ] Check", "- [x] Check"), doc("Press maintenance").body)
+        compose.onNodeWithContentDescription("Back").performClick(); advance(1_000)
+        compose.onNodeWithTag("notes-search").performTextReplacement(""); advance(500)
+
+        // A new one, written with the row over the keyboard.
+        compose.onNodeWithContentDescription("New doc").performClick(); advance(1_000)
+        compose.onNodeWithTag("doc-title").performTextInput("Packing")
+        compose.onNodeWithTag("doc-title").performImeAction(); advance(500)
+        compose.onNodeWithTag("doc-editor").assertIsFocused()
+        compose.onNodeWithContentDescription("Tasks").performClick(); advance(200)
+        compose.onNodeWithTag("doc-editor").performTextInput("Charger"); advance(200)
+        compose.onNodeWithTag("doc-editor").performTextInput("\n"); advance(200)
+        compose.onNodeWithTag("doc-editor").performTextInput("Rain "); advance(200)
+        compose.onNodeWithContentDescription("Bold").performClick(); advance(200)
+        compose.onNodeWithTag("doc-editor").performTextInput("coat"); advance(1_500)
+        save("docs_7_new")
+        assertEquals("- [ ] Charger\n- [ ] Rain **coat**", doc("Packing").body)
+        compose.onNodeWithContentDescription("Undo").performClick(); advance(1_500)
+        assertEquals("- [ ] Charger\n- [ ] Rain ****", doc("Packing").body)
+        compose.onNodeWithContentDescription("Redo").performClick(); advance(500)
+
+        compose.onNodeWithContentDescription("More").performClick(); advance(1_000)
+        compose.onNodeWithText("Move to a folder").performClick(); advance(1_000)
+        save("docs_8_move")
+        compose.onNodeWithTag("folder-field").performTextReplacement("Travel")
+        compose.onNodeWithTag("small-act").performClick(); advance(1_000)
+        assertEquals("Travel", doc("Packing").folder)
+        compose.onNodeWithContentDescription("More").performClick(); advance(1_000)
+        compose.onNodeWithText("Move to the bin").performClick(); advance(1_500)
+        assertTrue(doc("Packing").trashed)
+        compose.onNodeWithTag("doc-page").assertDoesNotExist()
+        compose.onNodeWithTag("doc-list").performTouchInput { swipeUp() }; advance(1_500)
+        compose.onNodeWithTag("docs-bin").performClick(); advance(1_000)
+        save("docs_9_bin")
+        compose.onAllNodesWithText("Put back")[0].performClick(); advance(1_000)
+        assertEquals(1, session.docs.notes.count { it.trashed })
     }
 
     @Test

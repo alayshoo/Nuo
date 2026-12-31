@@ -2538,7 +2538,7 @@ pub async fn run_background(state: AppState) {
     }
 }
 
-/// Every vault is open. The long notes' may still be to come: a server updated
+/// Every vault is open. The docs' may still be to come: a server updated
 /// on its own is handed the keys of the vaults there were, and makes that one
 /// the next time the phone unlocks it. Until then the rest goes on without it.
 fn all_unlocked(vaults: &Vaults) -> bool {
@@ -3558,7 +3558,7 @@ async fn note_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// --- Long notes ----------------------------------------------------------------
+// --- Docs ----------------------------------------------------------------
 
 impl From<crate::documents::DocumentError> for ApiError {
     fn from(e: crate::documents::DocumentError) -> Self {
@@ -3605,7 +3605,7 @@ struct SinceQuery {
     epoch: Option<String>,
 }
 
-/// The long notes changed after what a device has, the bin's too.
+/// The docs changed after what a device has, the bin's too.
 async fn documents_since(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<SinceQuery>, axum::extract::rejection::QueryRejection>,
@@ -3622,7 +3622,7 @@ async fn documents_since(
     .map(Json)
 }
 
-/// Makes a long note; sent again with the same `key`, it's the one made then.
+/// Makes a doc; sent again with the same `key`, it's the one made then.
 async fn document_create(
     State(state): State<AppState>,
     q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
@@ -3640,7 +3640,7 @@ async fn document_create(
     .map(Json)
 }
 
-/// Changes a long note: a field left out stays as it is.
+/// Changes a doc: a field left out stays as it is.
 async fn document_change(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
@@ -3653,7 +3653,7 @@ async fn document_change(
         .map(Json)
 }
 
-/// Deletes a long note for good. 204 when done.
+/// Deletes a doc for good. 204 when done.
 async fn document_delete(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
@@ -3664,7 +3664,7 @@ async fn document_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Takes a file a long note is about to show, as its bytes. 204 when kept.
+/// Takes a file a doc is about to show, as its bytes. 204 when kept.
 async fn document_file_put(
     State(state): State<AppState>,
     hash: Result<Path<String>, PathRejection>,
@@ -4498,11 +4498,11 @@ pub enum ApiError {
     NoteNotFound,
     /// A note that doesn't make sense: why.
     InvalidNote(String),
-    /// No such long note.
+    /// No such doc.
     DocumentNotFound,
-    /// A long note that doesn't make sense: why.
+    /// A doc that doesn't make sense: why.
     InvalidDocument(String),
-    /// A long note shows a file that was never sent: its hash.
+    /// A doc shows a file that was never sent: its hash.
     DocumentFileMissing(String),
     /// No tracking number, or not a sound one: why.
     InvalidParcel(String),

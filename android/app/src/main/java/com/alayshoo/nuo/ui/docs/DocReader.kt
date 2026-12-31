@@ -1,4 +1,4 @@
-package com.alayshoo.nuo.ui.longnotes
+package com.alayshoo.nuo.ui.docs
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -66,11 +66,13 @@ import com.alayshoo.nuo.ui.chat.cells
 import com.alayshoo.nuo.ui.theme.Figtree
 import com.alayshoo.nuo.ui.theme.Poppins
 
-/** How a long note is set, the same while it's written and read. */
+/** How a doc is set, the same while it's written and read. */
 object NoteType {
     /** Every row as tall as the next, the first and last too. */
     private val Even = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     val Body = TextStyle(fontFamily = Figtree, fontSize = 16.sp, lineHeight = 26.sp, lineHeightStyle = Even)
+    /** In a table. */
+    val Cell = TextStyle(fontFamily = Figtree, fontSize = 14.sp, lineHeight = 20.sp, lineHeightStyle = Even)
     val Code = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 22.sp)
 
     fun heading(level: Int): TextStyle = when (level) {
@@ -184,13 +186,13 @@ internal fun mdParts(body: String): List<MdPart> = buildList {
 }
 
 /**
- * A long note as it reads. [picture] finds what a path in it shows, or null.
+ * A doc as it reads. [picture] finds what a path in it shows, or null.
  * With [onTick] its tasks can be ticked where they stand (the place in the
  * text); without, they're only shown. [onFile]: a link to a file beside the
  * note was clicked.
  */
 @Composable
-fun NoteReader(
+fun DocReader(
     body: String,
     picture: suspend (path: String) -> ImageBitmap?,
     modifier: Modifier = Modifier,
@@ -202,7 +204,7 @@ fun NoteReader(
 ) {
     val parts = remember(body) { mdParts(body) }
     val styles = mdStyles()
-    LazyColumn(modifier.testTag("note-reader"), contentPadding = padding, horizontalAlignment = Alignment.CenterHorizontally) {
+    LazyColumn(modifier.testTag("doc-reader"), contentPadding = padding, horizontalAlignment = Alignment.CenterHorizontally) {
         if (head != null) item(key = "head") { Box(Modifier.widthIn(max = width).fillMaxWidth()) { head() } }
         itemsIndexed(parts) { _, p -> Box(Modifier.widthIn(max = width).fillMaxWidth()) { Part(p, styles, picture, onTick, onFile) } }
     }

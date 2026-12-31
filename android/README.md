@@ -102,9 +102,9 @@ Three ways: the menu, a tap on the month in the title (`ViewMenu`), and holding 
 
 Times of day are written without a leading zero everywhere, 7:30 rather than 07:30, notifications and Nuo's own words included: use `hm()`.
 
-## Long notes
+## Docs
 
-Written in the Windows app and read here: the Notes tab's menu has them by folder, with search. The phone keeps them all, sealed, so they read without the server; a picture is fetched the first time it's shown. The sync (`server/LongNotes.kt`) and the reader (`ui/longnotes`) are the same code on both.
+Markdown documents in folders, the same ones the Windows app has: the Notes tab's menu opens them. A doc opens to read; the pencil is to write, with the marks a phone's keyboard hides in a row over it, and pictures from the gallery (turned upright, and without their EXIF, as in the chat). The phone keeps them all, sealed, so they're there without the server; a picture is fetched the first time it's shown. The sync (`server/Docs.kt`, `server/DocsStore.kt`), the reader and the editor (`ui/docs`) are the same code on both; only `DocsTab.kt` is the phone's own.
 
 ## The calendar offline
 

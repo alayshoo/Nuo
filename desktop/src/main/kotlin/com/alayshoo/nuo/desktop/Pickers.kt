@@ -3,7 +3,7 @@ package com.alayshoo.nuo.desktop
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import com.alayshoo.nuo.server.LongNote
+import com.alayshoo.nuo.server.Doc
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -29,7 +29,7 @@ internal sealed interface Dropped {
     class Picture(val image: Image) : Dropped
 }
 
-/** The computer's own parts a long note needs: its clipboard, its file windows. Tests put others in their place. */
+/** The computer's own parts a doc needs: its clipboard, its file windows. Tests put others in their place. */
 internal open class DeskFiles {
     /** What the clipboard has that isn't words; null leaves the paste to the field. */
     open fun clipboard(): Dropped? = runCatching { dropped(Toolkit.getDefaultToolkit().systemClipboard.getContents(null) ?: return null, words = true) }.getOrNull()
@@ -64,7 +64,7 @@ internal fun dropped(t: Transferable, words: Boolean): Dropped? = when {
 /** Each file dropped, by name, as bytes; one too large for a note comes without. */
 internal suspend fun Dropped.read(): List<Pair<String, ByteArray?>> = withContext(Dispatchers.IO) {
     when (this@read) {
-        is Dropped.Files -> files.map { f -> f.name to if (f.length() in 1..LongNote.MaxFileBytes) runCatching { f.readBytes() }.getOrNull() else null }
+        is Dropped.Files -> files.map { f -> f.name to if (f.length() in 1..Doc.MaxFileBytes) runCatching { f.readBytes() }.getOrNull() else null }
         is Dropped.Picture -> listOf("picture.png" to runCatching {
             val b = image as? BufferedImage ?: BufferedImage(image.getWidth(null), image.getHeight(null), BufferedImage.TYPE_INT_ARGB).also { it.createGraphics().run { drawImage(image, 0, 0, null); dispose() } }
             ByteArrayOutputStream().also { ImageIO.write(b, "png", it) }.toByteArray().takeIf { it.isNotEmpty() }

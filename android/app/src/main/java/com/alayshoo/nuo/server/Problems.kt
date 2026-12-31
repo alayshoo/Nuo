@@ -15,7 +15,7 @@ internal fun describeProblem(e: Throwable): String = when (e) {
         "invalid_note" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
         "invalid_parcel", "parcels_away" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server couldn't look that up."
         "invalid_document" -> e.detail?.replaceFirstChar { it.uppercase() } ?: "The server didn't accept that."
-        "document_not_found" -> "That long note isn't on the server any more."
+        "document_not_found" -> "That doc isn't on the server any more."
         "note_not_found" -> "That note isn't on the server any more."
         "secure_only" -> "The server takes encrypted connections only. Update this app; behind a proxy of your own, set plain_http = true on the server."
         "locked" -> "The server is locked."

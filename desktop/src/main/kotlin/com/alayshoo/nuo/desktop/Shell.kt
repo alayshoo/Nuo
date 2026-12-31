@@ -82,7 +82,7 @@ import java.time.YearMonth
 import kotlinx.coroutines.delay
 
 /** What fills the window beside the sidebar. */
-internal enum class Place { Calendar, Notes, Long, Calendars, Settings }
+internal enum class Place { Calendar, Notes, Docs, Calendars, Settings }
 
 private val RowTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp)
 private val Label = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 16.sp)
@@ -98,13 +98,13 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
             delay(60_000L - now.second * 1_000L)
             now = LocalDateTime.now(clock)
             // Left open all day, it goes on showing what's changed elsewhere.
-            calendars.refreshIfStale(); store.refreshIfStale(); session.longNotes.refreshIfStale()
+            calendars.refreshIfStale(); store.refreshIfStale(); session.docs.refreshIfStale()
         }
     }
     val today = now.toLocalDate()
     LaunchedEffect(calendars, today) { calendars.open(today, clock.millis()) }
-    LaunchedEffect(store) { store.open(); session.longNotes.open() }
-    val long = remember(session) { LongDesk(session.longNotes) }
+    LaunchedEffect(store) { store.open(); session.docs.open() }
+    val long = remember(session) { com.alayshoo.nuo.ui.docs.DocsDesk(session.docs) }
     val longSearch = remember { FocusRequester() }
     LaunchedEffect(session) { session.shared.start() }
     // The same list as long as it says the same, so a sync that changes nothing leaves the views alone.
@@ -135,10 +135,10 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
         keys.withControl.clear()
         keys.withControl[Key.One to false] = { go(Place.Calendar) }
         keys.withControl[Key.Two to false] = { go(Place.Notes) }
-        keys.withControl[Key.Three to false] = { go(Place.Long) }
+        keys.withControl[Key.Three to false] = { go(Place.Docs) }
         keys.withControl[Key.Comma to false] = { go(Place.Settings) }
         keys.withControl[Key.L to false] = { keys.leaving(session::lock) }
-        keys.withControl[Key.R to false] = { calendars.reload(); store.reload(); session.longNotes.reload() }
+        keys.withControl[Key.R to false] = { calendars.reload(); store.reload(); session.docs.reload() }
         keys.withControl[Key.F to false] = { go(Place.Notes) { searches++ } }
         keys.withControl[Key.N to false] = { if (place == Place.Notes) noteToOpen = NoteAsk.New(list = false) else go(Place.Calendar) { newEvents++ } }
         keys.withControl[Key.N to true] = { go(Place.Notes) { noteToOpen = NoteAsk.New(list = true) } }
@@ -157,9 +157,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 }
                 SideRow(R.drawable.ic_tab_calendar, "Calendar", place == Place.Calendar || place == Place.Calendars) { go(Place.Calendar) }
                 SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
-                SideRow(R.drawable.ic_file, "Long notes", place == Place.Long) { go(Place.Long) }
+                SideRow(R.drawable.ic_file, "Docs", place == Place.Docs) { go(Place.Docs) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    if (place == Place.Long) LongTree(long, session.shared, longSearch)
+                    if (place == Place.Docs) DocsTree(long, session.shared, longSearch)
                     else if (place == Place.Notes) {
                         SideLabel("Shelves")
                         SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { shelf = NotesView.All } }
@@ -174,7 +174,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                         SideRow(R.drawable.ic_tune, "Manage calendars", place == Place.Calendars, quiet = true) { go(Place.Calendars) }
                     }
                 }
-                val waiting = calendars.waiting + store.waiting + session.longNotes.waiting
+                val waiting = calendars.waiting + store.waiting + session.docs.waiting
                 if (waiting > 0) Text(
                     if (waiting == 1) "1 change to send" else "$waiting changes to send",
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
@@ -198,9 +198,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                         onOpenEvent = { eventToOpen = it; place = Place.Calendar },
                         onLink = { linking = LinkFrom.FromNote(it) },
                     )
-                    Place.Long -> LongPage(long, session.shared, keys, today, clock.zone, longSearch)
+                    Place.Docs -> DocsPage(long, session.shared, keys, today, clock.zone, longSearch)
                     Place.Calendars -> Centred { CalendarsScreen(calendars.calendars, calendars, clock.millis(), onBack = { place = Place.Calendar }) }
-                    Place.Settings -> Centred { SettingsPage(session, calendars.waiting + store.waiting + session.longNotes.waiting) }
+                    Place.Settings -> Centred { SettingsPage(session, calendars.waiting + store.waiting + session.docs.waiting) }
                 }
             }
             }

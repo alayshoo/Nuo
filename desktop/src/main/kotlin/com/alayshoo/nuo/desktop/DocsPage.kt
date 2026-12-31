@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package com.alayshoo.nuo.desktop
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,7 +13,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,13 +38,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,34 +83,38 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.activity.compose.BackHandler
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.server.Doc
 import com.alayshoo.nuo.server.LedgerSync
-import com.alayshoo.nuo.server.LongNote
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
+import com.alayshoo.nuo.ui.docs.BinList
+import com.alayshoo.nuo.ui.docs.DocEditor
+import com.alayshoo.nuo.ui.docs.DocReader
+import com.alayshoo.nuo.ui.docs.DocWidth
+import com.alayshoo.nuo.ui.docs.DocsDesk
+import com.alayshoo.nuo.ui.docs.FolderCard
+import com.alayshoo.nuo.ui.docs.MdEdit
+import com.alayshoo.nuo.ui.docs.MdKind
+import com.alayshoo.nuo.ui.docs.OpenDoc
+import com.alayshoo.nuo.ui.docs.Pictures
+import com.alayshoo.nuo.ui.docs.Small
+import com.alayshoo.nuo.ui.docs.SmallButtons
+import com.alayshoo.nuo.ui.docs.SmallText
+import com.alayshoo.nuo.ui.docs.SmallTitle
+import com.alayshoo.nuo.ui.docs.matching
+import com.alayshoo.nuo.ui.docs.mdLines
 import com.alayshoo.nuo.ui.finance.SyncBadge
 import com.alayshoo.nuo.ui.finance.SyncProblem
-import com.alayshoo.nuo.ui.longnotes.MdEdit
-import com.alayshoo.nuo.ui.longnotes.MdKind
-import com.alayshoo.nuo.ui.longnotes.NoteReader
-import com.alayshoo.nuo.ui.longnotes.mdLines
-import com.alayshoo.nuo.ui.longnotes.preview
 import com.alayshoo.nuo.ui.theme.Poppins
 import java.io.File
-import java.text.Normalizer
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val PageWidth = 760.dp
 private val Title = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, lineHeight = 42.sp)
 
 /** What a small card over the page asks. */
@@ -118,9 +125,9 @@ private sealed interface Asked {
     class Forever(val keys: List<String>) : Asked
 }
 
-/** The long notes' part of the sidebar: every folder and note, or what a search finds. */
+/** The docs' part of the sidebar: every folder and note, or what a search finds. */
 @Composable
-internal fun LongTree(desk: LongDesk, shared: SharedFolder, search: FocusRequester) {
+internal fun DocsTree(desk: DocsDesk, shared: SharedFolder, search: FocusRequester) {
     val colors = MaterialTheme.colorScheme
     val notes = desk.store.notes.filter { !it.trashed }
     Spacer(Modifier.height(12.dp))
@@ -131,17 +138,17 @@ internal fun LongTree(desk: LongDesk, shared: SharedFolder, search: FocusRequest
         Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(9.dp))
         Box(Modifier.weight(1f)) {
-            if (desk.query.isEmpty()) Text("Search long notes", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1)
+            if (desk.query.isEmpty()) Text("Search docs", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1)
             BasicTextField(
                 desk.query, { desk.query = it }, singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier.fillMaxWidth().focusRequester(search).testTag("long-search"),
+                modifier = Modifier.fillMaxWidth().focusRequester(search).testTag("doc-search"),
             )
         }
         if (desk.query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { desk.query = "" }, Modifier.size(30.dp), iconSize = 14.dp)
     }
     if (desk.query.isNotBlank()) {
         val found = remember(notes, desk.query) { notes.matching(desk.query) }
-        SideLabel(if (found.isEmpty()) "Nothing found" else if (found.size == 1) "1 note" else "${found.size} notes")
+        SideLabel(if (found.isEmpty()) "Nothing found" else if (found.size == 1) "1 doc" else "${found.size} docs")
         found.take(200).forEach { (n, line) ->
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (desk.open?.key == n.key) colors.secondaryContainer else Color.Transparent)
@@ -155,9 +162,9 @@ internal fun LongTree(desk: LongDesk, shared: SharedFolder, search: FocusRequest
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Box(Modifier.weight(1f)) { SideLabel("Folders") }
-        NuoIconButton(R.drawable.ic_plus, "New long note", { desk.start() }, Modifier.size(30.dp).testTag("new-long"), iconSize = 16.dp)
+        NuoIconButton(R.drawable.ic_plus, "New doc", { desk.start() }, Modifier.size(30.dp).testTag("new-doc"), iconSize = 16.dp)
     }
-    val folders = remember(notes) { LongDesk.folders(notes) }
+    val folders = remember(notes) { DocsDesk.folders(notes) }
     val byFolder = remember(notes) { notes.groupBy { it.folder }.mapValues { (_, l) -> l.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }) } }
     @Composable
     fun level(at: String, deep: Int) {
@@ -169,11 +176,11 @@ internal fun LongTree(desk: LongDesk, shared: SharedFolder, search: FocusRequest
             }
         }
         byFolder[at].orEmpty().forEach { n ->
-            key(n.key) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "long-${n.title}") { desk.show(n.key) } }
+            key(n.key) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}") { desk.show(n.key) } }
         }
     }
     level("", 0)
-    desk.open?.let { o -> if (o.isNew && desk.note(o.key) == null) TreeRow(o.name.ifBlank { "New note" }, 0, selected = true, tag = "long-new") {} }
+    desk.open?.let { o -> if (o.isNew && desk.note(o.key) == null) TreeRow(o.name.ifBlank { "New doc" }, 0, selected = true, tag = "doc-new") {} }
     Spacer(Modifier.height(10.dp))
     SideRow(R.drawable.ic_trash, "Bin", desk.bin, desk.store.notes.count { it.trashed }, quiet = true) { desk.showBin() }
 }
@@ -193,33 +200,15 @@ private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Bool
         else Icon(painterResource(R.drawable.ic_file), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(if (folder) 9.dp else 7.dp))
         Text(name, style = if (folder) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (onPlus != null && hovered) NuoIconButton(R.drawable.ic_plus, "New note in $name", onPlus, Modifier.size(26.dp), iconSize = 13.dp)
+        if (onPlus != null && hovered) NuoIconButton(R.drawable.ic_plus, "New doc in $name", onPlus, Modifier.size(26.dp), iconSize = 13.dp)
         if (shared) Icon(painterResource(R.drawable.ic_computer), "Shared on this computer", tint = colors.primary, modifier = Modifier.padding(end = 8.dp).size(14.dp))
     }
 }
 
-/** Notes with every word of [query] in them, however accented, with where the first is; those with it in their name first. */
-internal fun List<LongNote>.matching(query: String): List<Pair<LongNote, String>> {
-    val words = query.plainly().split(' ').filter { it.isNotEmpty() }
-    if (words.isEmpty()) return emptyList()
-    return mapNotNull { n ->
-        val name = n.title.plainly()
-        val body = n.body.plainly()
-        if (words.any { it !in name && it !in body }) return@mapNotNull null
-        // Without its accents the text can be of another length: the line it's on is found, not the letter.
-        val at = words.map { body.indexOf(it) }.filter { it >= 0 }.minOrNull()
-        val line = at?.let { a -> n.body.split('\n').getOrNull(body.substring(0, a).count { it == '\n' }) }
-        Triple(n, line?.let { com.alayshoo.nuo.ui.longnotes.plain(it.trim().trimStart('#', '>', '-', '*', '+', ' ')).take(140) } ?: preview(n.body, n.name), words.all { it in name })
-    }.sortedWith(compareByDescending<Triple<LongNote, String, Boolean>> { it.third }.thenByDescending { it.first.edited }).map { it.first to it.second }
-}
-
-private val Accents = Regex("\\p{Mn}+")
-private fun String.plainly() = Normalizer.normalize(this, Normalizer.Form.NFD).replace(Accents, "").lowercase()
-
-/** The long note being written or read, and the bin. */
+/** The doc being written or read, and the bin. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, today: LocalDate, zone: ZoneId, search: FocusRequester, files: DeskFiles = DeskFiles()) {
+internal fun DocsPage(desk: DocsDesk, shared: SharedFolder, keys: Shortcuts, today: LocalDate, zone: ZoneId, search: FocusRequester, files: DeskFiles = DeskFiles()) {
     val colors = MaterialTheme.colorScheme
     val store = desk.store
     val scope = rememberCoroutineScope()
@@ -248,7 +237,7 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
     }
     DisposableEffect(Unit) { onDispose { desk.done(); keys.nothingOpen(); keys.onPage.clear() } }
 
-    fun export(notes: List<LongNote>, name: String) {
+    fun export(notes: List<Doc>, name: String) {
         desk.keep {
             val to = files.folder("Export to a folder") ?: return@keep
             // As they are now that what was on the page is kept.
@@ -263,14 +252,14 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
         }
     }
 
-    Box(Modifier.fillMaxSize().testTag("long-notes")) {
+    Box(Modifier.fillMaxSize().testTag("docs")) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(ToolRow).padding(start = 24.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     if (desk.bin) Text("Bin", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                     else if (open != null) Text(
                         open.folder.replace("/", "  /  ").ifEmpty { "No folder" }, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).clip(CircleShape).clickable(enabled = !open.isNew || open.value.text.isNotBlank(), onClickLabel = "Move to a folder") { desk.keep { asked = Asked.Move(open.key) } }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("long-folder"),
+                        modifier = Modifier.weight(1f, fill = false).clip(CircleShape).clickable(enabled = !open.isNew || open.value.text.isNotBlank(), onClickLabel = "Move to a folder") { desk.keep { asked = Asked.Move(open.key) } }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("doc-folder"),
                     )
                     if (open != null && !desk.bin && open.key in shared.paths) SharedMark(shared.paths.getValue(open.key), files)
                 }
@@ -286,7 +275,7 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
                         onExport = { export(listOfNotNull(desk.note(open.key)), open.name.ifBlank { "Untitled" }) },
                         onMove = { desk.keep { if (desk.note(open.key) != null) asked = Asked.Move(open.key) } },
                         onRenameFolder = open.folder.takeIf { it.isNotEmpty() }?.let { f -> { asked = Asked.RenameFolder(f) } },
-                        onExportAll = { export(store.notes.filter { !it.trashed }, "Nuo notes $today") },
+                        onExportAll = { export(store.notes.filter { !it.trashed }, "Nuo docs $today") },
                         onBin = { desk.toBin(open.key); keys.notice = "Moved to the bin." },
                     )
                 }
@@ -302,7 +291,7 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
         }
         Small(asked, { asked = null }) { a ->
             when (a) {
-                is Asked.Move -> FolderCard("Move to a folder", desk.note(a.key)?.folder.orEmpty(), LongDesk.folders(store.notes), "Move") { f -> asked = null; desk.change(a.key) { it.copy(folder = f) } }
+                is Asked.Move -> FolderCard("Move to a folder", desk.note(a.key)?.folder.orEmpty(), DocsDesk.folders(store.notes), "Move") { f -> asked = null; desk.change(a.key) { it.copy(folder = f) } }
                 is Asked.RenameFolder -> FolderCard("Rename the folder", a.folder, emptyList(), "Rename") { f -> asked = null; desk.renameFolder(a.folder, f) }
                 is Asked.Share -> {
                     SmallTitle("Share on this computer?")
@@ -311,7 +300,7 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
                     SmallButtons("Share", { asked = null }) { asked = null; scope.launch { shared.share(a.key) } }
                 }
                 is Asked.Forever -> {
-                    SmallTitle(if (a.keys.size == 1) "Delete “${desk.note(a.keys[0])?.title}” for good?" else "Delete ${a.keys.size} notes for good?")
+                    SmallTitle(if (a.keys.size == 1) "Delete “${desk.note(a.keys[0])?.title}” for good?" else "Delete ${a.keys.size} docs for good?")
                     SmallText("There's no way back from this.")
                     SmallButtons("Delete", { asked = null }, danger = true) { asked = null; store.delete(a.keys) }
                 }
@@ -323,10 +312,10 @@ internal fun LongPage(desk: LongDesk, shared: SharedFolder, keys: Shortcuts, tod
 }
 
 /** Puts what was pasted or dropped where the caret is. */
-private suspend fun put(desk: LongDesk, keys: Shortcuts, what: Dropped) {
+private suspend fun put(desk: DocsDesk, keys: Shortcuts, what: Dropped) {
     val o = desk.open ?: return
     for ((name, bytes) in what.read()) {
-        if (bytes == null) { keys.notice = "“$name” is too large or can't be read: files up to ${LongNote.MaxFileBytes / (1024 * 1024)} MB go in a note."; continue }
+        if (bytes == null) { keys.notice = "“$name” is too large or can't be read: files up to ${Doc.MaxFileBytes / (1024 * 1024)} MB go in a doc."; continue }
         val md = desk.attach(name, bytes) ?: return
         if (desk.open !== o) return
         val picture = md.startsWith("!")
@@ -336,31 +325,12 @@ private suspend fun put(desk: LongDesk, keys: Shortcuts, what: Dropped) {
     }
 }
 
-/** The pictures of a note, made ready to draw once each. */
-private class Pictures(private val desk: LongDesk, private val open: OpenLong) {
-    val ready = mutableStateMapOf<String, ImageBitmap>()
-    private val failed = HashSet<String>()
-
-    private fun hash(path: String) = open.files.firstOrNull { it.name == path }?.hash
-    fun at(path: String): ImageBitmap? = hash(path)?.let { ready[it] }
-
-    suspend fun load(path: String): ImageBitmap? {
-        val h = hash(path) ?: return null
-        ready[h]?.let { return it }
-        if (h in failed) return null
-        val bytes = desk.store.file(h) ?: return null
-        val b = decode(bytes)
-        if (b == null) failed += h else ready[h] = b
-        return b
-    }
-}
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun NotePage(desk: LongDesk, open: OpenLong, keys: Shortcuts, files: DeskFiles, finding: Boolean, finds: Int, onFound: () -> Unit) {
+private fun NotePage(desk: DocsDesk, open: OpenDoc, keys: Shortcuts, files: DeskFiles, finding: Boolean, finds: Int, onFound: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    val pictures = remember(open) { Pictures(desk, open) }
+    val pictures = remember(open) { Pictures(desk, open, ::decode) }
     val load: suspend (String) -> ImageBitmap? = remember(open, open.files) { { pictures.load(it) } }
     val scroll = rememberScrollState()
     val body = remember { FocusRequester() }
@@ -368,8 +338,8 @@ private fun NotePage(desk: LongDesk, open: OpenLong, keys: Shortcuts, files: Des
     fun edit(v: androidx.compose.ui.text.input.TextFieldValue, typing: Boolean) { if (open.write(v, typing)) desk.typed++ }
 
     if (desk.reading) {
-        NoteReader(
-            open.value.text, load, Modifier.fillMaxSize(), PaddingValues(start = 40.dp, end = 40.dp, bottom = 80.dp), PageWidth,
+        DocReader(
+            open.value.text, load, Modifier.fillMaxSize(), PaddingValues(start = 40.dp, end = 40.dp, bottom = 80.dp), DocWidth,
             onTick = { at -> edit(open.value.copy(text = MdEdit.tick(open.value.text, at)), typing = false) },
             onFile = { path ->
                 open.files.firstOrNull { it.name == path }?.let { f ->
@@ -430,24 +400,25 @@ private fun NotePage(desk: LongDesk, open: OpenLong, keys: Shortcuts, files: Des
 
     BoxWithConstraints(Modifier.fillMaxSize().dragAndDropTarget({ e -> runCatching { dropped(e.awtTransferable, words = false) != null }.getOrDefault(true) }, target)) {
         val high = maxHeight
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        val inView = remember { com.alayshoo.nuo.ui.docs.CaretInView() }
+        CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides inView) { Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             BasicTextField(
                 open.name, { open.name = it.replace('\n', ' '); desk.typed++ },
                 textStyle = Title.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary), singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onAny = { body.requestFocus() }),
-                modifier = Modifier.widthIn(max = PageWidth).fillMaxWidth().padding(bottom = 14.dp).focusRequester(name)
+                modifier = Modifier.widthIn(max = DocWidth).fillMaxWidth().padding(bottom = 14.dp).focusRequester(name)
                     .onPreviewKeyEvent { e -> (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionDown || e.key == Key.Enter)).also { if (it) body.requestFocus() } }
-                    .testTag("long-title"),
+                    .testTag("doc-title"),
                 decorationBox = { f -> Box { if (open.name.isEmpty()) Text("Title", style = Title, color = colors.onSurfaceVariant.copy(alpha = 0.5f)); f() } },
             )
-            LongEditor(
+            DocEditor(
                 open.value, { edit(it, typing = true) }, pictures::at,
-                Modifier.widthIn(max = PageWidth).focusRequester(body),
+                Modifier.widthIn(max = DocWidth).focusRequester(body).onSizeChanged { inView.field = it.height },
                 onEdit = { edit(it, typing = false) }, onKey = ::key, onLayout = { layout = it },
                 found = found, foundAt = foundAt, minHeight = (high - 140.dp).coerceAtLeast(120.dp),
             )
             Spacer(Modifier.height(80.dp))
-        }
+        } }
         if (over) Box(Modifier.fillMaxSize().padding(8.dp).border(2.dp, colors.primary, RoundedCornerShape(16.dp)).background(colors.primary.copy(alpha = 0.06f), RoundedCornerShape(16.dp)))
         if (finding) FindBar(sought, { sought = it }, if (sought.isEmpty()) "" else if (found.isEmpty()) "None" else "${foundAt + 1} of ${found.size}", finds, ::turn, Modifier.align(Alignment.TopEnd).padding(end = 24.dp)) {
             // Back to the text, where it was found.
@@ -477,7 +448,7 @@ private fun FindBar(sought: String, onSought: (String) -> Unit, count: String, a
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(200.dp)) {
-            if (sought.isEmpty()) Text("Find in this note", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (sought.isEmpty()) Text("Find in this doc", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             BasicTextField(
                 sought, onSought, singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("find").onPreviewKeyEvent { e -> (e.type == KeyEventType.KeyDown && e.key == Key.Enter).also { if (it) onTurn(if (e.isShiftPressed) -1 else 1) } },
@@ -533,8 +504,8 @@ private fun PageMenu(
         NuoMenu(open, { open = false }, alignEnd = true) {
             item(R.drawable.ic_image, "Add a picture or file", onAttach)
             if (shared) item(R.drawable.ic_computer, "Stop sharing here", onUnshare) else item(R.drawable.ic_computer, "Share on this computer", onShare)
-            item(R.drawable.ic_share, "Export this note", onExport)
-            item(R.drawable.ic_download, "Export all long notes", onExportAll)
+            item(R.drawable.ic_share, "Export this doc", onExport)
+            item(R.drawable.ic_download, "Export all docs", onExportAll)
             item(R.drawable.ic_archive, "Move to a folder", onMove)
             if (onRenameFolder != null) item(R.drawable.ic_edit, "Rename its folder", onRenameFolder)
             item(R.drawable.ic_trash, "Move to the bin", onBin)
@@ -549,91 +520,9 @@ private fun Welcome(none: Boolean, loaded: Boolean, onNew: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(bottom = 80.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(painterResource(R.drawable.ic_file), null, tint = colors.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(40.dp))
         Spacer(Modifier.height(14.dp))
-        Text(if (none) "Longer notes, in Markdown, live here." else "Pick a note, or start one.", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+        Text(if (none) "Your Markdown docs live here." else "Pick a doc, or start one.", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
         Spacer(Modifier.height(18.dp))
-        NewButton("New long note", "welcome-new", onNew)
+        NewButton("New doc", "welcome-new", onNew)
     }
 }
 
-@Composable
-private fun BinList(notes: List<LongNote>, zone: ZoneId, onRestore: (LongNote) -> Unit, onDelete: (List<String>) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val day = remember { DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).testTag("long-bin"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.widthIn(max = PageWidth).fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (notes.isEmpty()) "The bin is empty." else "Long notes in the bin go for good after ${LongNote.BinDays} days.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-            if (notes.isNotEmpty()) TextPill("Empty bin", colors.primary) { onDelete(notes.map { it.key }) }
-        }
-        notes.forEach { n ->
-            key(n.key) {
-                Row(Modifier.widthIn(max = PageWidth).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(n.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val on = day.format(Instant.ofEpochMilli(n.edited).atZone(zone))
-                        Text(listOf(n.folder, "changed $on").filter { it.isNotEmpty() }.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    TextPill("Put back", colors.primary) { onRestore(n) }
-                    TextPill("Delete", colors.error) { onDelete(listOf(n.key)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TextPill(what: String, color: Color, onClick: () -> Unit) =
-    Text(what, style = MaterialTheme.typography.labelLarge, color = color, modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp))
-
-/** A small card over the page, for one question. */
-@Composable
-private fun <T : Any> BoxScope.Small(what: T?, onDismiss: () -> Unit, width: Dp = 440.dp, content: @Composable (T) -> Unit) {
-    com.alayshoo.nuo.ui.calendar.Scrim(what != null, onDismiss)
-    if (what == null) return
-    BackHandler(onBack = onDismiss)
-    val shape = RoundedCornerShape(24.dp)
-    Column(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = width).fillMaxWidth().shadow(24.dp, shape).clip(shape).background(MaterialTheme.colorScheme.surface).clickable(remember { MutableInteractionSource() }, indication = null) {}.padding(24.dp).testTag("small-card")) { content(what) }
-}
-
-@Composable
-private fun SmallTitle(text: String) = Text(text, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-
-@Composable
-private fun SmallText(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(top = 10.dp))
-
-@Composable
-private fun SmallButtons(act: String, onCancel: () -> Unit, danger: Boolean = false, onAct: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-        TextPill("Cancel", colors.onSurfaceVariant, onCancel)
-        Spacer(Modifier.width(8.dp))
-        Text(act, style = MaterialTheme.typography.labelLarge, color = if (danger) colors.onError else colors.onPrimary, modifier = Modifier.clip(CircleShape).background(if (danger) colors.error else colors.primary).clickable(role = Role.Button, onClick = onAct).padding(horizontal = 20.dp, vertical = 10.dp).testTag("small-act"))
-    }
-}
-
-/** A folder to type, or one there already to pick. */
-@Composable
-private fun FolderCard(title: String, now: String, folders: List<String>, act: String, onPick: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var typed by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(now, TextRange(0, now.length))) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    fun done() = onPick(LongNote.tidyFolder(typed.text))
-    SmallTitle(title)
-    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(46.dp).clip(CircleShape).background(colors.surfaceContainer).padding(horizontal = 18.dp), contentAlignment = Alignment.CenterStart) {
-        if (typed.text.isEmpty()) Text("Such as Work/Ideas; empty for none", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        BasicTextField(
-            typed, { typed = it }, singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("folder-field").onPreviewKeyEvent { e -> (e.type == KeyEventType.KeyDown && e.key == Key.Enter).also { if (it) done() } },
-        )
-    }
-    if (folders.isNotEmpty()) Column(Modifier.padding(top = 10.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-        folders.forEach { f ->
-            Row(Modifier.fillMaxWidth().clip(CircleShape).clickable { onPick(f) }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_archive), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(f.replace("/", "  /  "), style = MaterialTheme.typography.bodyMedium, color = if (f == now) colors.primary else colors.onSurface)
-            }
-        }
-    }
-    SmallButtons(act, { onPick(now) }, onAct = ::done)
-}

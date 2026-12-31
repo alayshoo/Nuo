@@ -231,9 +231,9 @@ private fun Shell(
     val notesStore = session.notes
     val notes = notesStore.notes
     var notesView by remember { mutableStateOf<com.alayshoo.nuo.ui.notes.NotesView>(com.alayshoo.nuo.ui.notes.NotesView.All) }
-    val longNotes = session.longNotes
-    // The long notes in the Notes tab, in place of the wall.
-    var onLong by rememberSaveable { mutableStateOf(false) }
+    val docs = session.docs
+    // The docs in the Notes tab, in place of the wall.
+    var inDocs by rememberSaveable { mutableStateOf(false) }
     // Crossing between a note and the calendar: what the other side is asked to open.
     var noteToOpen by remember { mutableStateOf<Long?>(null) }
     var eventToOpen by remember { mutableStateOf<com.alayshoo.nuo.ui.calendar.CalEvent?>(null) }
@@ -256,9 +256,9 @@ private fun Shell(
     val asked = request.takeIf { ready }
     androidx.compose.runtime.LaunchedEffect(calendars, today, ready) { if (ready) calendars.open(today, clock.millis()) }
     androidx.compose.runtime.LaunchedEffect(notesStore, ready) { if (ready) notesStore.open() }
-    androidx.compose.runtime.LaunchedEffect(longNotes, ready) { if (ready) longNotes.open() }
+    androidx.compose.runtime.LaunchedEffect(docs, ready) { if (ready) docs.open() }
     // One asked for from the calendar or the widget is on the wall.
-    androidx.compose.runtime.LaunchedEffect(noteToOpen) { if (noteToOpen != null) onLong = false }
+    androidx.compose.runtime.LaunchedEffect(noteToOpen) { if (noteToOpen != null) inDocs = false }
     // Whether the Home Screen widget leaves titles out; null where there's no widget to set.
     var widgetHides by remember { mutableStateOf(session.shared?.hideTitles) }
     var calendarsOpen by rememberSaveable { mutableStateOf(false) }
@@ -395,7 +395,7 @@ private fun Shell(
         if (menuOpen) setMenu(false)
         linking = null
         notesView = com.alayshoo.nuo.ui.notes.NotesView.All
-        onLong = false
+        inDocs = false
         current = Destination.Notes
         noteToOpen = when (tappedNote) {
             com.alayshoo.nuo.widget.NoteRequest.Tab -> null
@@ -693,7 +693,7 @@ private fun Shell(
                         )
                     },
                     notes = {
-                        if (onLong) com.alayshoo.nuo.ui.longnotes.LongNotesTab(longNotes, onOpenMenu = { setMenu(true) })
+                        if (inDocs) com.alayshoo.nuo.ui.docs.DocsTab(docs, onOpenMenu = { setMenu(true) })
                         else com.alayshoo.nuo.ui.notes.NotesTab(
                             notes = notesShown,
                             view = notesView,
@@ -995,11 +995,11 @@ private fun Shell(
                 } else if (current == Destination.Notes) {
                     NotesDrawer(
                         view = notesView,
-                        onView = { notesView = it; onLong = false; setMenu(false) },
+                        onView = { notesView = it; inDocs = false; setMenu(false) },
                         notes = notes,
-                        longNotes = longNotes.notes.count { !it.trashed },
-                        onLong = onLong,
-                        onLongNotes = { onLong = true; setMenu(false) },
+                        docs = docs.notes.count { !it.trashed },
+                        inDocs = inDocs,
+                        onDocs = { inDocs = true; setMenu(false) },
                         modifier = drawerModifier,
                     )
                 } else if (current == Destination.Finance) {

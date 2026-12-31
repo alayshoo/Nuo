@@ -1,5 +1,5 @@
-//! The user's long notes: Markdown documents in folders, with the files
-//! (pictures, mostly) they show. In the app they are "long notes"; here,
+//! The user's docs: Markdown documents in folders, with the files
+//! (pictures, mostly) they show. In the app they are "docs"; here,
 //! documents, to tell them from the notes on the wall (`notepad`).
 //!
 //! They have a vault of their own, so their files never hold up the calendar.

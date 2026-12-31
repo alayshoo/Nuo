@@ -1,13 +1,13 @@
 # Nuo for Windows
 
-The calendar, the notes and long Markdown notes, on a computer. No chat, finances or health: a
+The calendar, the notes and Markdown docs, on a computer. No chat, finances or health: a
 computer is paired for these alone, and the server refuses it the rest.
 
 ## Stack
 
 Kotlin and Compose Multiplatform. The calendar, the notes, and the sync and
-reading view of the long notes are the phone's own code, compiled from
-`../android` (see `shared` in `build.gradle.kts`), so a change there shows up in both. Android calls that code makes are answered by
+editor of the docs are the phone's own code, compiled from `../android` (see
+`shared` in `build.gradle.kts`), so a change there shows up in both. Android calls that code makes are answered by
 the stand-ins in `src/main/kotlin/shims`. What's here is the window, the
 sidebar and pages laid out for a wide screen, and pairing and locking.
 
@@ -30,7 +30,7 @@ TLS (doc 02), with nothing to set up.
 
 ## What's kept on the computer
 
-- `%LOCALAPPDATA%\NuoDesktop` has a copy of the calendar, notes and long notes, and the
+- `%LOCALAPPDATA%\NuoDesktop` has a copy of the calendar, notes and docs, and the
   changes not sent yet, sealed under a random key made on this computer.
   The passphrase and the server's master key never come to it.
 - Windows Hello guards that key, or the Windows sign-in if you choose so. Hello
@@ -43,29 +43,30 @@ TLS (doc 02), with nothing to set up.
 - It locks with Windows, when the computer sleeps, after a while without the
   mouse or a key (settings), and with Ctrl+L. A note being written is kept,
   unless it's too long or the disk is full; an event form not saved yet isn't.
-- Long notes you share are the exception: see below.
+- Docs you share are the exception: see below.
 - Removed on the phone, it deletes all this the next time it reaches the server.
 - The window is left out of screenshots and shared screens, unless you turn
   that off.
 
-## Long notes
+## Docs
 
 Markdown files in folders, with pictures and other files, for anything too long
-for the wall. They're edited as Markdown, styled as you write, with pictures
-shown in the text; Read shows the finished page. Settings lists the shortcuts.
+for the wall. The text is Markdown, but looks as it reads: only the paragraph the
+caret is in shows its marks (a table, or a stretch of code, shows all of its own).
+Read shows the page with nothing to change but its boxes. Settings lists the shortcuts.
 
-- They're sealed like everything else. "Export this note" and "Export all long notes" save them as
+- They're sealed like everything else. "Export this doc" and "Export all docs" save them as
   plain `.md` files with their attachments beside them.
-- "Share on this computer" also keeps a long note as a real `.md` in `Nuo notes`,
+- "Share on this computer" also keeps a doc as a real `.md` in `Nuo docs`,
   in your user folder, where any program can read it. A change made on
   either side reaches the other: the file's when Nuo is open and unlocked. If both
-  changed, both are kept. Deleting the file only stops sharing the note,
-  and a new `.md` put there becomes a long note.
+  changed, both are kept. Deleting the file only stops sharing the doc,
+  and a new `.md` put there becomes a doc.
   Sharing is set on each computer.
-- A file can be up to 20 MB, and a note up to a million characters. Past 40,000,
-  bold, links and the like inside a line aren't styled while writing, to keep
-  typing quick; headings, lists and Read are as always.
-- The phone shows them to read. In the chat, Nuo can find and read them, but
+- A file can be up to 20 MB, and a doc up to a million characters. Past 40,000,
+  bold, links and the like inside a line stay as they're typed while writing, to keep
+  that quick; headings, lists, tables and Read are as always.
+- The phone reads and writes them too. In the chat, Nuo can find and read them, but
   not change them.
 
 Notes can track a parcel as on the phone. Lookups go through the server; the

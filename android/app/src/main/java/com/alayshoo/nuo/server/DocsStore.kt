@@ -13,19 +13,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * The long notes on screen, kept on this device (see [OfflineLongNotes]): a
+ * The docs on screen, kept on this device (see [OfflineDocs]): a
  * change shows at once, is kept here, and goes to the server a few seconds
  * after the last one, or once it can be reached.
  */
-class LongNotesStore(
-    private val backend: OfflineLongNotes,
+class DocsStore(
+    private val backend: OfflineDocs,
     private val scope: CoroutineScope,
     private val describe: (Throwable) -> String = { it.message ?: "Something went wrong." },
     private val unlocked: () -> Boolean = { true },
     private val sendAfterMs: Long = 3_000,
 ) {
     /** All of them, the bin's too. */
-    var notes: List<LongNote> by mutableStateOf(emptyList())
+    var notes: List<Doc> by mutableStateOf(emptyList())
         private set
     var loaded by mutableStateOf(false)
         private set
@@ -59,8 +59,8 @@ class LongNotesStore(
         reload()
     }
 
-    /** Keeps [n], changed from [from] (see [OfflineLongNotes.save]). [onKept] hears whether it was. */
-    fun save(n: LongNote, from: LongNote? = notes.firstOrNull { it.key == n.key }, onKept: (Boolean) -> Unit = {}) {
+    /** Keeps [n], changed from [from] (see [OfflineDocs.save]). [onKept] hears whether it was. */
+    fun save(n: Doc, from: Doc? = notes.firstOrNull { it.key == n.key }, onKept: (Boolean) -> Unit = {}) {
         if (!opened) return onKept(false)
         // What's on screen follows at once; the backend's own list, once it's kept, is what counts.
         notes = if (notes.any { it.key == n.key }) notes.map { if (it.key == n.key) n else it } else notes + n
@@ -68,7 +68,7 @@ class LongNotesStore(
     }
 
     /** Several at once, as when a folder is renamed. */
-    fun saveAll(list: List<LongNote>) {
+    fun saveAll(list: List<Doc>) {
         val was = notes.associateBy { it.key }
         val new = list.associateBy { it.key }
         notes = notes.map { new[it.key] ?: it }
@@ -177,8 +177,8 @@ class LongNotesStore(
                     val n = backend.waiting
                     syncProblem = describe(e) + when (n) {
                         0 -> ""
-                        1 -> " 1 long note you changed is kept on $ThisDevice, and is sent once it can be."
-                        else -> " $n long notes you changed are kept on $ThisDevice, and are sent once they can be."
+                        1 -> " 1 doc you changed is kept on $ThisDevice, and is sent once it can be."
+                        else -> " $n docs you changed are kept on $ThisDevice, and are sent once they can be."
                     }
                     if (n > 0) retry = scope.launch {
                         delay(minOf(30_000L shl minOf(retries, 5), 600_000L))

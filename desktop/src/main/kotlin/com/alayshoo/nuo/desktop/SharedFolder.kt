@@ -3,13 +3,13 @@ package com.alayshoo.nuo.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.alayshoo.nuo.server.LongNote
-import com.alayshoo.nuo.server.LongNotesStore
+import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.bool
 import com.alayshoo.nuo.server.sha256
 import com.alayshoo.nuo.server.str
-import com.alayshoo.nuo.ui.longnotes.filesIn
+import com.alayshoo.nuo.ui.docs.filesIn
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -34,7 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * The long notes shared with this computer: each is also a Markdown file in
+ * The docs shared with this computer: each is also a Markdown file in
  * [root], with its pictures beside it, that any app can open. Both ways are
  * kept the same while Nuo is open and unlocked: a change to the note goes to
  * its file, and a change to the file to its note. If both changed, the note
@@ -48,7 +48,7 @@ import kotlinx.serialization.json.put
  */
 internal class SharedFolder(
     val root: File,
-    private val store: LongNotesStore,
+    private val store: DocsStore,
     private val scope: CoroutineScope,
     private val load: suspend () -> JsonObject?,
     private val save: suspend (JsonObject) -> Unit,
@@ -156,7 +156,7 @@ internal class SharedFolder(
         })
     }
 
-    private fun free(n: LongNote, own: String?): String {
+    private fun free(n: Doc, own: String?): String {
         val taken = entries.values.filter { it.key != n.key }.map { it.path.lowercase() }.toSet()
         return NoteFiles.path(n) { p -> p.lowercase() in taken || !p.equals(own, true) && File(root, p).exists() }
     }
@@ -202,16 +202,16 @@ internal class SharedFolder(
                 val to = new.entries.firstOrNull { (_, file) -> text(file)?.digest == e.digest }
                 if (to == null) {
                     entries.remove(e.key); tidy(e.files)
-                    notice = "“${n.title}” isn't shared any more: its file was deleted. The note is still here."
+                    notice = "“${n.title}” isn't shared any more: its file was deleted. The doc is still here."
                 } else {
                     new.remove(to.key)
-                    val moved = n.copy(name = LongNote.tidyName(to.value.nameWithoutExtension), folder = LongNote.tidyFolder(to.key.substringBeforeLast('/', "")))
+                    val moved = n.copy(name = Doc.tidyName(to.value.nameWithoutExtension), folder = Doc.tidyFolder(to.key.substringBeforeLast('/', "")))
                     if (kept(moved, n)) entries[e.key] = e.copy(path = to.key, name = moved.name, folder = moved.folder)
                 }
                 continue
             }
             val said = text(f)
-            if (said == null) { trouble = "“${e.path}” can't be read as text, so it isn't kept the same as its note."; continue }
+            if (said == null) { trouble = "“${e.path}” can't be read as text, so it isn't kept the same as its doc."; continue }
             val mine = sha256(n.body.toByteArray())
             when {
                 said.digest == mine -> {}
@@ -223,7 +223,7 @@ internal class SharedFolder(
                 }
                 else -> {
                     // Both changed: neither is lost.
-                    val other = LongNote(LongNote.newKey(), LongNote.tidyName(n.title.take(180) + " (other version)"), n.folder, said.text, collect(f, said.text, n.files))
+                    val other = Doc(Doc.newKey(), Doc.tidyName(n.title.take(180) + " (other version)"), n.folder, said.text, collect(f, said.text, n.files))
                     if (!kept(other, null)) continue
                     notice = "“${n.title}” was changed here and in its file. The file's text is kept as “${other.name}”."
                 }
@@ -244,12 +244,12 @@ internal class SharedFolder(
             val stamp = withContext(Dispatchers.IO) { NoteFiles.stamp(f) }
             if (unsettled[path] != stamp) { settled[path] = stamp; continue }
             val said = text(f)
-            if (said == null) { trouble = "“$path” can't be read as text, so it isn't a note here."; settled[path] = stamp; continue }
-            val name = LongNote.tidyName(f.nameWithoutExtension)
-            val folder = LongNote.tidyFolder(path.substringBeforeLast('/', ""))
+            if (said == null) { trouble = "“$path” can't be read as text, so it isn't a doc here."; settled[path] = stamp; continue }
+            val name = Doc.tidyName(f.nameWithoutExtension)
+            val folder = Doc.tidyFolder(path.substringBeforeLast('/', ""))
             // One that was shared before, as before this computer was paired again: the same note, not another.
             val same = store.notes.firstOrNull { it.key !in entries && !it.trashed && it.body == said.text && NoteFiles.safe(it.title) == NoteFiles.safe(name) && NoteFiles.folder(it.folder) == NoteFiles.folder(folder) }
-            val n = same ?: LongNote(LongNote.newKey(), name, folder, said.text, collect(f, said.text, emptyList()))
+            val n = same ?: Doc(Doc.newKey(), name, folder, said.text, collect(f, said.text, emptyList()))
             if (same == null && !kept(n, null)) continue
             entries[n.key] = Shared(n.key, path, said.digest, n.name, n.folder, said.crlf, emptyMap())
             pictures(entries.getValue(n.key))
@@ -260,7 +260,7 @@ internal class SharedFolder(
     }
 
     /** Has the file say what [n] does, where [n] is; [said] is what's there now. */
-    private suspend fun put(e: Shared, n: LongNote, said: Text?) {
+    private suspend fun put(e: Shared, n: Doc, said: Text?) {
         val digest = sha256(n.body.toByteArray())
         val moved = e.digest.isEmpty() || n.name != e.name || n.folder != e.folder
         val path = if (moved) free(n, e.path.takeIf { e.digest.isNotEmpty() }) else e.path
@@ -323,7 +323,7 @@ internal class SharedFolder(
         val used = filesIn(text)
         val out = had.filter { it.name in used }.toMutableList()
         for (path in used) {
-            if (out.any { it.name == path } || path.startsWith("#") || out.size >= LongNote.MaxFiles) continue
+            if (out.any { it.name == path } || path.startsWith("#") || out.size >= Doc.MaxFiles) continue
             // Another note isn't an attachment.
             if (path.endsWith(".md", true) || path.length > 300) continue
             val f = NoteFiles.inside(root, md.parentFile, path) ?: continue
@@ -335,7 +335,7 @@ internal class SharedFolder(
     }
 
     private suspend fun add(f: File): String? {
-        val bytes = withContext(Dispatchers.IO) { if (f.isFile && f.length() in 1..LongNote.MaxFileBytes) runCatching { f.readBytes() }.getOrNull() else null } ?: return null
+        val bytes = withContext(Dispatchers.IO) { if (f.isFile && f.length() in 1..Doc.MaxFileBytes) runCatching { f.readBytes() }.getOrNull() else null } ?: return null
         return store.addFile(bytes)
     }
 
@@ -367,12 +367,12 @@ internal class SharedFolder(
         val stamp = NoteFiles.stamp(f)
         read[f.path]?.let { if (it.first == stamp) return@withContext it.second }
         // Bigger than any note, it isn't read at all.
-        val bytes = if (f.length() > LongNote.MaxBody * 4L + 3) null else f.readBytes()
+        val bytes = if (f.length() > Doc.MaxBody * 4L + 3) null else f.readBytes()
         val t = bytes?.let(NoteFiles::text)?.let { Text(it, bytes.toString(Charsets.ISO_8859_1).contains("\r\n")) }
         // A file just written may change again within the same tick of its clock.
         if (System.currentTimeMillis() - f.lastModified() > 2_000) read[f.path] = stamp to t else read.remove(f.path)
         t
     }
 
-    private suspend fun kept(n: LongNote, from: LongNote?): Boolean = suspendCancellableCoroutine { c -> store.save(n, from) { ok -> if (c.isActive) c.resume(ok) } }
+    private suspend fun kept(n: Doc, from: Doc?): Boolean = suspendCancellableCoroutine { c -> store.save(n, from) { ok -> if (c.isActive) c.resume(ok) } }
 }

@@ -157,17 +157,17 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
         done(request("DELETE", "/v1/notes/$id"))
     }
 
-    // Long notes.
+    // Docs.
 
-    /** The long notes changed after [rev] of the vault [epoch], and those deleted. */
-    suspend fun longNotes(epoch: String?, rev: Long): JsonObject = request("GET", "/v1/documents?since=$rev" + epoch?.let { "&epoch=$it" }.orEmpty()).jsonObject
+    /** The docs changed after [rev] of the vault [epoch], and those deleted. */
+    suspend fun docs(epoch: String?, rev: Long): JsonObject = request("GET", "/v1/documents?since=$rev" + epoch?.let { "&epoch=$it" }.orEmpty()).jsonObject
 
     /** Sent again with the same [key], it isn't made twice. */
-    suspend fun createLongNote(body: JsonObject, key: String): JsonObject = request("POST", "/v1/documents" + keyed(key), body).jsonObject
+    suspend fun createDoc(body: JsonObject, key: String): JsonObject = request("POST", "/v1/documents" + keyed(key), body).jsonObject
 
-    suspend fun changeLongNote(id: Long, patch: JsonObject): JsonObject = request("PATCH", "/v1/documents/$id", patch).jsonObject
+    suspend fun changeDoc(id: Long, patch: JsonObject): JsonObject = request("PATCH", "/v1/documents/$id", patch).jsonObject
 
-    suspend fun deleteLongNote(id: Long) {
+    suspend fun deleteDoc(id: Long) {
         done(request("DELETE", "/v1/documents/$id"))
     }
 

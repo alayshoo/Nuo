@@ -1,8 +1,8 @@
 package com.alayshoo.nuo.desktop
 
-import com.alayshoo.nuo.server.LongNote
+import com.alayshoo.nuo.server.Doc
 import com.alayshoo.nuo.server.sha256
-import com.alayshoo.nuo.ui.longnotes.filesIn
+import com.alayshoo.nuo.ui.docs.filesIn
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -15,7 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Long notes as plain files: `.md`, in folders, with what they show beside them. */
+/** Docs as plain files: `.md`, in folders, with what they show beside them. */
 internal object NoteFiles {
     private val Reserved = Regex("(?i)(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\\..*)?")
 
@@ -29,7 +29,7 @@ internal object NoteFiles {
     fun folder(f: String): String = f.split('/').filter { it.isNotEmpty() }.joinToString("/", transform = ::safe)
 
     /** Where a note goes: a path from the root that [taken] doesn't have, however it's written. */
-    fun path(n: LongNote, taken: (String) -> Boolean): String {
+    fun path(n: Doc, taken: (String) -> Boolean): String {
         val dir = folder(n.folder).let { if (it.isEmpty()) "" else "$it/" }
         val stem = safe(n.title)
         return generateSequence(1) { it + 1 }.map { i -> dir + stem + (if (i == 1) "" else " ($i)") + ".md" }.first { !taken(it) }
@@ -48,7 +48,7 @@ internal object NoteFiles {
 
     /** What a text file says, with plain line breaks; null if it isn't text a note can be. */
     fun text(bytes: ByteArray): String? = try {
-        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').takeIf { '\u0000' !in it && it.codePointCount(0, it.length) <= LongNote.MaxBody }
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').takeIf { '\u0000' !in it && it.codePointCount(0, it.length) <= Doc.MaxBody }
     } catch (e: CharacterCodingException) { null }
 
     /** Written whole or not at all. */
@@ -68,7 +68,7 @@ internal object NoteFiles {
      * Writes [notes] as files in a new folder in [into], or a note with
      * nothing beside it as just its file. Nothing already there is changed.
      */
-    suspend fun export(notes: List<LongNote>, into: File, name: String, file: suspend (hash: String) -> ByteArray?): Exported {
+    suspend fun export(notes: List<Doc>, into: File, name: String, file: suspend (hash: String) -> ByteArray?): Exported {
         fun free(stem: String, ext: String) = generateSequence(1) { it + 1 }.map { File(into, stem + (if (it == 1) "" else " ($it)") + ext) }.first { !it.exists() }
         val alone = notes.singleOrNull()?.takeIf { n -> n.files.none { it.name in filesIn(n.body) } }
         if (alone != null) return withContext(Dispatchers.IO) {

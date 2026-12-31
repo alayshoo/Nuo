@@ -1,10 +1,10 @@
-package com.alayshoo.nuo.ui.longnotes
+package com.alayshoo.nuo.ui.docs
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.alayshoo.nuo.ui.chat.TableDivider
 
-// Markdown as the long notes read it, a line at a time: the editor styles the text where it stands, and the reading view
+// Markdown as the docs read it, a line at a time: the editor styles the text where it stands, and the reading view
 // draws it. A single line break is one, as people write notes, not a space as in strict Markdown.
 
 /** What a line is. */
@@ -270,6 +270,12 @@ object MdEdit {
         val l = mdLine(s)
         val bare = if (l.kind is MdKind.Heading) s.substring(l.content) else s
         if (l.kind == MdKind.Heading(level)) bare else "#".repeat(level) + " " + bare
+    }
+
+    /** From plain to the largest heading, down to the third, and to plain again. */
+    fun nextHeading(v: TextFieldValue): TextFieldValue {
+        val level = (mdLine(lineAt(v.text, v.selection.min).let { v.text.substring(it.first, it.last + 1) }).kind as? MdKind.Heading)?.level ?: 0
+        return if (level >= 3) heading(v, level) else heading(v, level + 1)
     }
 
     /** Makes the lines a list with [mark] (`- `, `- [ ] `, `1. ` or `> `), or, if they are one, plain again. */

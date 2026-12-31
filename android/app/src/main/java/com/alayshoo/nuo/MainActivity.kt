@@ -81,7 +81,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         KeystoreCredentialStore(app), cache = FileLedgerCache(app), calendarFile = PrivateSealedFile(app, "calendar.sealed"),
         calendarCopyFile = PrivateSealedFile(app, "calendar-copy.sealed"), calendarChangesFile = PrivateSealedFile(app, "calendar-changes.sealed"),
         notesCopyFile = PrivateSealedFile(app, "notes-copy.sealed"), notesChangesFile = PrivateSealedFile(app, "notes-changes.sealed"),
-        longNotesDir = java.io.File(app.noBackupFilesDir, "long-notes"),
+        docsDir = java.io.File(app.noBackupFilesDir, "docs"),
         chatFile = PrivateSealedFile(app, "chats.sealed"),
         healthKept = { key -> com.alayshoo.nuo.health.SealedHealthStore(app, key) },
         shared = WidgetCalendar.orNull(app), sharedNotes = com.alayshoo.nuo.widget.WidgetNotesShared.orNull(app), scope = viewModelScope,

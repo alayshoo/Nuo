@@ -1,11 +1,11 @@
 package com.alayshoo.nuo.desktop
 
-import com.alayshoo.nuo.server.LongNote
-import com.alayshoo.nuo.server.MemoryLongNotesFiles
-import com.alayshoo.nuo.server.MemoryLongNotesServer
+import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.MemoryDocsFiles
+import com.alayshoo.nuo.server.MemoryDocsServer
 import com.alayshoo.nuo.server.NoteFile
-import com.alayshoo.nuo.server.OfflineLongNotes
-import com.alayshoo.nuo.server.SealedLongNotes
+import com.alayshoo.nuo.server.OfflineDocs
+import com.alayshoo.nuo.server.SealedDocs
 import com.alayshoo.nuo.server.Unreachable
 import java.io.File
 import java.nio.file.Files
@@ -17,20 +17,20 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Long notes kept here and synced: nothing written is lost, whatever happens between two devices and a server. */
-class LongNotesTest {
-    private val server = MemoryLongNotesServer()
+/** Docs kept here and synced: nothing written is lost, whatever happens between two devices and a server. */
+class DocsTest {
+    private val server = MemoryDocsServer()
 
-    private inner class Device(val files: MemoryLongNotesFiles = MemoryLongNotesFiles()) {
-        var notes = OfflineLongNotes(server, files)
+    private inner class Device(val files: MemoryDocsFiles = MemoryDocsFiles()) {
+        var notes = OfflineDocs(server, files)
         fun all() = runBlocking { notes.notes().orEmpty() }
         fun texts() = all().also { l -> assertEquals("each once", l.size, l.map { it.name }.toSet().size) }.associate { it.name to it.body }
         fun one(name: String) = all().single { it.name == name }
-        fun write(name: String, body: String, folder: String = "") = runBlocking { notes.save(LongNote(LongNote.newKey(), name, folder, body), null) }
+        fun write(name: String, body: String, folder: String = "") = runBlocking { notes.save(Doc(Doc.newKey(), name, folder, body), null) }
         fun edit(name: String, body: String) = one(name).let { runBlocking { notes.save(it.copy(body = body), it) } }
         fun sync() = runBlocking { notes.sync() }
         fun away() = assertTrue(runCatching { sync() }.exceptionOrNull() is Unreachable)
-        fun again() { notes = OfflineLongNotes(server, files) }
+        fun again() { notes = OfflineDocs(server, files) }
     }
 
     private fun there() = server.docs.values.associate { it.note.name to it.note.body }
@@ -112,7 +112,7 @@ class LongNotesTest {
     @Test fun aServerSetUpAgainOrRestoredIsGivenWhatItLost() {
         val a = Device(); val b = Device()
         a.write("Old", "old"); a.sync()
-        val backup = server.docs.values.map { MemoryLongNotesServer.Doc(it.id, it.key, it.note, it.rev) }
+        val backup = server.docs.values.map { MemoryDocsServer.Kept(it.id, it.key, it.note, it.rev) }
         val rev = server.rev
         a.edit("Old", "newer"); a.write("New", "new"); a.sync(); b.sync()
         // Restored from before both changes.
@@ -133,7 +133,7 @@ class LongNotesTest {
         val cat = ByteArray(5_000) { it.toByte() }
         runBlocking {
             val hash = a.notes.addFile(cat)
-            a.notes.save(LongNote(LongNote.newKey(), "Cats", body = "![](attachments/cat.png)", files = listOf(NoteFile("attachments/cat.png", hash))), null)
+            a.notes.save(Doc(Doc.newKey(), "Cats", body = "![](attachments/cat.png)", files = listOf(NoteFile("attachments/cat.png", hash))), null)
             a.sync(); b.sync()
             assertTrue(b.files.files.isEmpty())
             assertArrayEquals(cat, b.notes.file(b.one("Cats").files.single().hash))
@@ -149,11 +149,11 @@ class LongNotesTest {
     @Test fun onTheDiskNothingCanBeReadWithoutTheKey() = runBlocking {
         val dir = Files.createTempDirectory("long").toFile()
         val key = ByteArray(32) { 7 }
-        fun open(k: ByteArray) = OfflineLongNotes(server, SealedLongNotes(File(dir, "n"), ::DiskFile) { it(k) })
+        fun open(k: ByteArray) = OfflineDocs(server, SealedDocs(File(dir, "n"), ::DiskFile) { it(k) })
         val picture = "a picture of a cat".toByteArray()
         open(key).run {
             val hash = addFile(picture)
-            save(LongNote(LongNote.newKey(), "Secret plan", "Hidden", "the words", listOf(NoteFile("cat.png", hash))), null)
+            save(Doc(Doc.newKey(), "Secret plan", "Hidden", "the words", listOf(NoteFile("cat.png", hash))), null)
             sync()
         }
         val written = dir.walk().filter { it.isFile }.toList()
@@ -173,7 +173,7 @@ class LongNotesTest {
         File(dir, "n/notes").listFiles()!!.single().writeBytes(ByteArray(50))
         open(key).run { sync(); assertEquals("the words", notes()!!.single().body) }
         assertNull("another key opens nothing", open(ByteArray(32)).notes())
-        SealedLongNotes(File(dir, "n"), ::DiskFile) { it(key) }.clear()
+        SealedDocs(File(dir, "n"), ::DiskFile) { it(key) }.clear()
         assertTrue(dir.walk().none { it.isFile })
     }
 }

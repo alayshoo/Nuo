@@ -1,25 +1,27 @@
-package com.alayshoo.nuo.desktop
+package com.alayshoo.nuo.ui.docs
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import com.alayshoo.nuo.server.LongNote
-import com.alayshoo.nuo.server.LongNotesStore
+import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.sha256
-import com.alayshoo.nuo.ui.longnotes.MdKind
-import com.alayshoo.nuo.ui.longnotes.filesIn
-import com.alayshoo.nuo.ui.longnotes.mdLines
-import com.alayshoo.nuo.ui.longnotes.plain
+import java.text.Normalizer
 
 /** What was written before, to go back to. Letters typed one after the other are one step, up to the next word. */
 internal class History(private val now: () -> Long = System::currentTimeMillis) {
-    private val back = ArrayDeque<TextFieldValue>()
-    private val on = ArrayDeque<TextFieldValue>()
+    private val back = mutableStateListOf<TextFieldValue>()
+    private val on = mutableStateListOf<TextFieldValue>()
     private var typedAt = 0L
+
+    // removeLast is another function on newer Androids.
+    private fun MutableList<TextFieldValue>.takeLast() = if (isEmpty()) null else removeAt(lastIndex)
 
     /** [was] is about to become [new]. */
     fun note(was: TextFieldValue, new: TextFieldValue, typing: Boolean) {
@@ -29,25 +31,27 @@ internal class History(private val now: () -> Long = System::currentTimeMillis) 
         typedAt = if (letter) at else 0
         on.clear()
         if (same) return
-        back.addLast(was)
-        while (back.size > 1 && (back.size > 500 || back.sumOf { it.text.length.toLong() } > 20_000_000)) back.removeFirst()
+        back.add(was)
+        while (back.size > 1 && (back.size > 500 || back.sumOf { it.text.length.toLong() } > 20_000_000)) back.removeAt(0)
     }
 
-    fun undo(now: TextFieldValue): TextFieldValue? = back.removeLastOrNull()?.also { on.addLast(now); typedAt = 0 }
-    fun redo(now: TextFieldValue): TextFieldValue? = on.removeLastOrNull()?.also { back.addLast(now); typedAt = 0 }
+    val canUndo: Boolean get() = back.isNotEmpty()
+    val canRedo: Boolean get() = on.isNotEmpty()
+    fun undo(now: TextFieldValue): TextFieldValue? = back.takeLast()?.also { on.add(now); typedAt = 0 }
+    fun redo(now: TextFieldValue): TextFieldValue? = on.takeLast()?.also { back.add(now); typedAt = 0 }
 }
 
 /**
- * The long note on the page. It's saved one save at a time, with the note as
+ * The doc on the page. It's saved one save at a time, with the note as
  * last kept or opened ([base]) to tell what changed: what synced in meanwhile
- * isn't written over (see OfflineLongNotes.save). What couldn't be kept is
+ * isn't written over (see OfflineDocs.save). What couldn't be kept is
  * still here, and what was to follow, such as closing the page, doesn't happen.
  */
-internal class OpenLong(
-    start: LongNote,
+internal class OpenDoc(
+    start: Doc,
     new: Boolean,
-    private val stored: () -> LongNote?,
-    private val save: (LongNote, from: LongNote?, onKept: (Boolean) -> Unit) -> Unit,
+    private val stored: () -> Doc?,
+    private val save: (Doc, from: Doc?, onKept: (Boolean) -> Unit) -> Unit,
 ) {
     val key = start.key
     var isNew by mutableStateOf(new)
@@ -65,8 +69,8 @@ internal class OpenLong(
     private var again = false
     private val after = mutableListOf<() -> Unit>()
 
-    private val page: LongNote get() = base.copy(name = LongNote.tidyName(name), body = value.text, files = files)
-    private fun same(a: LongNote, b: LongNote) = a.copy(edited = b.edited) == b
+    private val page: Doc get() = base.copy(name = Doc.tidyName(name), body = value.text, files = files)
+    private fun same(a: Doc, b: Doc) = a.copy(edited = b.edited) == b
 
     /** Typed, or changed by a shortcut. True if the text did. */
     fun write(v: TextFieldValue, typing: Boolean): Boolean {
@@ -80,6 +84,8 @@ internal class OpenLong(
         return changed
     }
 
+    val canUndo: Boolean get() = history.canUndo
+    val canRedo: Boolean get() = history.canRedo
     fun undo(): Boolean = history.undo(value)?.let { value = it; true } ?: false
     fun redo(): Boolean = history.redo(value)?.let { value = it; true } ?: false
 
@@ -134,12 +140,12 @@ internal class OpenLong(
 
     private fun firstWords(text: String): String =
         mdLines(text.take(4_000)).firstOrNull { it.kind != MdKind.Blank && it.kind !is MdKind.Image && it.kind != MdKind.Fence && it.kind != MdKind.Rule }
-            ?.let { l -> LongNote.tidyName(plain(text.substring(l.content, l.end)).take(60)) }.orEmpty()
+            ?.let { l -> Doc.tidyName(plain(text.substring(l.content, l.end)).take(60)) }.orEmpty()
 }
 
-/** The long notes in the window: the list in the sidebar, and the one open beside it. */
-internal class LongDesk(val store: LongNotesStore) {
-    var open by mutableStateOf<OpenLong?>(null)
+/** The docs in the window: the list in the sidebar, and the one open beside it. */
+internal class DocsDesk(val store: DocsStore) {
+    var open by mutableStateOf<OpenDoc?>(null)
         private set
     var query by mutableStateOf("")
     var bin by mutableStateOf(false)
@@ -150,7 +156,7 @@ internal class LongDesk(val store: LongNotesStore) {
     /** Goes up as what's on the page changes, so it's kept a moment after. */
     var typed by mutableStateOf(0)
 
-    fun note(key: String): LongNote? = store.notes.firstOrNull { it.key == key }
+    fun note(key: String): Doc? = store.notes.firstOrNull { it.key == key }
 
     fun keep(then: (() -> Unit)? = null) { open.let { if (it == null) then?.invoke() else it.keep(then) } }
     fun done(then: () -> Unit = {}) { open.let { if (it == null) then() else it.done(then) } }
@@ -160,22 +166,23 @@ internal class LongDesk(val store: LongNotesStore) {
         done {
             note(key)?.let { n ->
                 bin = false
-                open = OpenLong(n, false, { note(key) }, store::save)
+                open = OpenDoc(n, false, { note(key) }, store::save)
             }
         }
     }
 
     fun start(folder: String = open?.takeIf { !bin }?.folder.orEmpty()) = done {
-        val n = LongNote(LongNote.newKey(), "", folder)
+        val n = Doc(Doc.newKey(), "", folder)
         bin = false; reading = false; query = ""
-        open = OpenLong(n, true, { note(n.key) }, store::save)
+        open = OpenDoc(n, true, { note(n.key) }, store::save)
     }
 
     fun close() { open = null }
+    fun closeBin() { bin = false }
     fun showBin() = done { open = null; bin = true }
 
     /** Changes a note beside what's written in it, once that's kept. */
-    fun change(key: String, what: (LongNote) -> LongNote) {
+    fun change(key: String, what: (Doc) -> Doc) {
         fun act() { note(key)?.let { n -> store.save(what(n), n) } }
         if (open?.key == key) keep(::act) else act()
     }
@@ -186,7 +193,7 @@ internal class LongDesk(val store: LongNotesStore) {
 
     /** [from] and all that's in it, as [to]. */
     fun renameFolder(from: String, to: String) = keep {
-        store.saveAll(store.notes.filter { it.folder == from || it.folder.startsWith("$from/") }.map { it.copy(folder = LongNote.tidyFolder(to + it.folder.removePrefix(from))) })
+        store.saveAll(store.notes.filter { it.folder == from || it.folder.startsWith("$from/") }.map { it.copy(folder = Doc.tidyFolder(to + it.folder.removePrefix(from))) })
     }
 
     /** Puts a file with the note that's open: the Markdown for it, or null if it couldn't be kept. */
@@ -210,7 +217,44 @@ internal class LongDesk(val store: LongNotesStore) {
         }
 
         /** Every folder there is, those only holding other folders too. */
-        fun folders(notes: List<LongNote>): List<String> = notes.filter { !it.trashed && it.folder.isNotEmpty() }
+        fun folders(notes: List<Doc>): List<String> = notes.filter { !it.trashed && it.folder.isNotEmpty() }
             .flatMap { n -> n.folder.split('/').runningReduce { a, b -> "$a/$b" } }.distinct().sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it })
+    }
+}
+
+/** Notes with every word of [query] in them, however accented, with where the first is; those with it in their name first. */
+internal fun List<Doc>.matching(query: String): List<Pair<Doc, String>> {
+    val words = query.plainly().split(' ').filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    return mapNotNull { n ->
+        val name = n.title.plainly()
+        val body = n.body.plainly()
+        if (words.any { it !in name && it !in body }) return@mapNotNull null
+        // Without its accents the text can be of another length: the line it's on is found, not the letter.
+        val at = words.map { body.indexOf(it) }.filter { it >= 0 }.minOrNull()
+        val line = at?.let { a -> n.body.split('\n').getOrNull(body.substring(0, a).count { it == '\n' }) }
+        Triple(n, line?.let { plain(it.trim().trimStart('#', '>', '-', '*', '+', ' ')).take(140) } ?: preview(n.body, n.name), words.all { it in name })
+    }.sortedWith(compareByDescending<Triple<Doc, String, Boolean>> { it.third }.thenByDescending { it.first.edited }).map { it.first to it.second }
+}
+
+private val Accents = Regex("\\p{Mn}+")
+private fun String.plainly() = Normalizer.normalize(this, Normalizer.Form.NFD).replace(Accents, "").lowercase()
+
+/** The pictures of a note, made ready to draw once each. */
+internal class Pictures(private val desk: DocsDesk, private val open: OpenDoc, private val decode: suspend (ByteArray) -> ImageBitmap?) {
+    val ready = mutableStateMapOf<String, ImageBitmap>()
+    private val failed = HashSet<String>()
+
+    private fun hash(path: String) = open.files.firstOrNull { it.name == path }?.hash
+    fun at(path: String): ImageBitmap? = hash(path)?.let { ready[it] }
+
+    suspend fun load(path: String): ImageBitmap? {
+        val h = hash(path) ?: return null
+        ready[h]?.let { return it }
+        if (h in failed) return null
+        val bytes = desk.store.file(h) ?: return null
+        val b = decode(bytes)
+        if (b == null) failed += h else ready[h] = b
+        return b
     }
 }

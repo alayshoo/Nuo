@@ -20,14 +20,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-/** A file a long note shows: [name] is its path from the note, as the Markdown links to it, and [hash] its SHA-256. */
+/** A file a doc shows: [name] is its path from the note, as the Markdown links to it, and [hash] its SHA-256. */
 data class NoteFile(val name: String, val hash: String)
 
 /**
- * A long note: Markdown, in a [folder] (`Work/Ideas`, or empty). [key] is
+ * A doc: Markdown, in a [folder] (`Work/Ideas`, or empty). [key] is
  * this device's own name for it, which stays the same once it's synced.
  */
-data class LongNote(
+data class Doc(
     val key: String,
     val name: String,
     val folder: String = "",
@@ -60,7 +60,7 @@ data class LongNote(
 }
 
 /**
- * A long note as this device has it: [base] as the server last sent it, and
+ * A doc as this device has it: [base] as the server last sent it, and
  * [mine] with what changed here since, if anything did.
  */
 internal data class KeptNote(
@@ -68,54 +68,54 @@ internal data class KeptNote(
     /** The server's id, once it has it. */
     val id: Long? = null,
     val rev: Long = 0,
-    val base: LongNote? = null,
-    val mine: LongNote? = null,
+    val base: Doc? = null,
+    val mine: Doc? = null,
     /** Deleted for good here, which the server doesn't know yet. */
     val gone: Boolean = false,
     /** What it's made with on the server, so that one sent twice is made once. */
     val sendKey: String = UUID.randomUUID().toString(),
     /** What making it there was first tried with. Tried again it's sent just so, and what changed since goes after. */
-    val tried: LongNote? = null,
+    val tried: Doc? = null,
     /** The server wouldn't take [mine]: not sent again until it changes. */
     val refused: Boolean = false,
 ) {
-    val shown: LongNote? get() = if (gone) null else mine ?: base
+    val shown: Doc? get() = if (gone) null else mine ?: base
     val waiting: Boolean get() = (gone || mine != null) && !refused
     val files: List<NoteFile> get() = base?.files.orEmpty() + mine?.files.orEmpty() + tried?.files.orEmpty()
 
     fun json(): JsonObject = buildJsonObject {
         put("key", key); put("id", id); put("rev", rev); put("gone", gone); put("send_key", sendKey); put("refused", refused)
-        put("base", base?.let(LongNotesJson::body) ?: JsonNull); put("mine", mine?.let(LongNotesJson::body) ?: JsonNull); put("tried", tried?.let(LongNotesJson::body) ?: JsonNull)
+        put("base", base?.let(DocsJson::body) ?: JsonNull); put("mine", mine?.let(DocsJson::body) ?: JsonNull); put("tried", tried?.let(DocsJson::body) ?: JsonNull)
     }
 
     companion object {
         fun parse(o: JsonObject): KeptNote {
             val key = o.str("key")
-            fun note(k: String) = (o[k] as? JsonObject)?.let { LongNotesJson.note(it, key) }
+            fun note(k: String) = (o[k] as? JsonObject)?.let { DocsJson.note(it, key) }
             return KeptNote(key, o.longOrNull("id"), o.long("rev"), note("base"), note("mine"), o.bool("gone"), o.str("send_key"), note("tried"), o.bool("refused"))
         }
     }
 }
 
-/** Long notes as the server writes them. */
-internal object LongNotesJson {
+/** Docs as the server writes them. */
+internal object DocsJson {
     fun files(f: List<NoteFile>) = JsonArray(f.map { buildJsonObject { put("name", it.name); put("hash", it.hash) } })
 
-    fun body(n: LongNote): JsonObject = buildJsonObject {
+    fun body(n: Doc): JsonObject = buildJsonObject {
         put("name", n.name); put("folder", n.folder); put("body", n.body); put("files", files(n.files)); put("trashed", n.trashed); put("updated_at", n.edited)
     }
 
-    fun note(o: JsonObject, key: String) = LongNote(
+    fun note(o: JsonObject, key: String) = Doc(
         key, o.str("name"), o.str("folder"), o.str("body"),
         (o["files"] as? JsonArray).orEmpty().map { it.jsonObject }.map { NoteFile(it.str("name"), it.str("hash")) },
         o.bool("trashed"), o.longOrNull("updated_at") ?: 0,
     )
 
     /** What to make it with. */
-    fun sent(n: LongNote) = JsonObject(body(n) - "updated_at")
+    fun sent(n: Doc) = JsonObject(body(n) - "updated_at")
 
     /** What changed from [was] to [now], with what the text was made from, so the server can tell when another device changed it meanwhile. */
-    fun patch(was: LongNote, now: LongNote): JsonObject = buildJsonObject {
+    fun patch(was: Doc, now: Doc): JsonObject = buildJsonObject {
         if (now.name != was.name) put("name", now.name)
         if (now.folder != was.folder) put("folder", now.folder)
         if (now.files != was.files) put("files", files(now.files))
@@ -126,8 +126,8 @@ internal object LongNotesJson {
 
 internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-/** Where long notes are kept on this device, sealed. What can't be written throws. */
-interface LongNotesFiles {
+/** Where docs are kept on this device, sealed. What can't be written throws. */
+interface DocsFiles {
     /** The server's epoch and how far this device has read. */
     suspend fun place(): JsonObject?
     suspend fun keepPlace(place: JsonObject)
@@ -140,8 +140,8 @@ interface LongNotesFiles {
     suspend fun dropFilesBut(hashes: Set<String>)
 }
 
-/** The long notes on the server. */
-interface LongNotesServer {
+/** The docs on the server. */
+interface DocsServer {
     /** What changed after [rev] of the vault [epoch]: see server/src/documents.rs. */
     suspend fun changes(epoch: String?, rev: Long): JsonObject
     suspend fun create(key: String, body: JsonObject): JsonObject
@@ -151,19 +151,19 @@ interface LongNotesServer {
     suspend fun file(hash: String): ByteArray
 }
 
-abstract class ServerLongNotes : LongNotesServer {
+abstract class ServerDocs : DocsServer {
     protected abstract suspend fun <T> call(block: suspend (DeviceApi) -> T): T
 
-    override suspend fun changes(epoch: String?, rev: Long) = call { it.longNotes(epoch, rev) }
-    override suspend fun create(key: String, body: JsonObject) = call { it.createLongNote(body, key) }
-    override suspend fun change(id: Long, patch: JsonObject) = call { it.changeLongNote(id, patch) }
-    override suspend fun delete(id: Long) = call { it.deleteLongNote(id) }
+    override suspend fun changes(epoch: String?, rev: Long) = call { it.docs(epoch, rev) }
+    override suspend fun create(key: String, body: JsonObject) = call { it.createDoc(body, key) }
+    override suspend fun change(id: Long, patch: JsonObject) = call { it.changeDoc(id, patch) }
+    override suspend fun delete(id: Long) = call { it.deleteDoc(id) }
     override suspend fun putFile(hash: String, bytes: ByteArray) = call { it.putNoteFile(hash, bytes) }
     override suspend fun file(hash: String) = call { it.noteFile(hash) }
 }
 
 /**
- * The long notes on this device: each as the server last sent it, with what
+ * The docs on this device: each as the server last sent it, with what
  * changed here since. A change is kept here first, so they work the same with
  * the server away. [sync] sends what changed, however many edits it took, and
  * then fetches only what changed on the server.
@@ -174,9 +174,9 @@ abstract class ServerLongNotes : LongNotesServer {
  *
  * Used from one thread, the store's.
  */
-class OfflineLongNotes(
-    private val server: LongNotesServer,
-    private val files: LongNotesFiles,
+class OfflineDocs(
+    private val server: DocsServer,
+    private val files: DocsFiles,
     private val describe: (Throwable) -> String = ::describeProblem,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -224,8 +224,8 @@ class OfflineLongNotes(
 
     fun refusedRead() { refused = emptyList() }
 
-    /** Every long note, the bin's too; null until there is one or the server said there's none. */
-    suspend fun notes(): List<LongNote>? {
+    /** Every doc, the bin's too; null until there is one or the server said there's none. */
+    suspend fun notes(): List<Doc>? {
         load()
         if (epoch == null && kept.isEmpty()) return null
         return kept.values.mapNotNull { it.shown }
@@ -253,7 +253,7 @@ class OfflineLongNotes(
      * only what differs between the two changes. A text changed here
      * meanwhile, as by a sync the page hadn't shown, is kept beside it.
      */
-    suspend fun save(n: LongNote, from: LongNote?) {
+    suspend fun save(n: Doc, from: Doc?) {
         load()
         check(n)
         val k = kept[n.key]
@@ -276,21 +276,21 @@ class OfflineLongNotes(
         put(k.copy(mine = differs(next.copy(edited = edited), k.base), refused = false))
     }
 
-    private suspend fun putBeside(n: LongNote) {
-        val key = LongNote.newKey()
-        put(KeptNote(key, mine = n.copy(key = key, name = LongNote.tidyName(n.name.take(LongNote.MaxName - Other.length) + Other), edited = now())))
+    private suspend fun putBeside(n: Doc) {
+        val key = Doc.newKey()
+        put(KeptNote(key, mine = n.copy(key = key, name = Doc.tidyName(n.name.take(Doc.MaxName - Other.length) + Other), edited = now())))
     }
 
     /** [n], if it isn't what the server has. */
-    private fun differs(n: LongNote, base: LongNote?) = n.takeIf { base == null || it.copy(edited = base.edited) != base }
+    private fun differs(n: Doc, base: Doc?) = n.takeIf { base == null || it.copy(edited = base.edited) != base }
 
-    private fun check(n: LongNote) {
+    private fun check(n: Doc) {
         fun long(s: String, max: Int) = s.length > max && s.codePointCount(0, s.length) > max
         val why = when {
-            long(n.name, LongNote.MaxName) -> "The name is too long: up to ${LongNote.MaxName} characters."
-            long(n.folder, LongNote.MaxFolder) -> "The folder's name is too long: up to ${LongNote.MaxFolder} characters."
-            long(n.body, LongNote.MaxBody) -> "The note is too long: up to a million characters."
-            n.files.size > LongNote.MaxFiles -> "That's too many files in one note: up to ${LongNote.MaxFiles}."
+            long(n.name, Doc.MaxName) -> "The name is too long: up to ${Doc.MaxName} characters."
+            long(n.folder, Doc.MaxFolder) -> "The folder's name is too long: up to ${Doc.MaxFolder} characters."
+            long(n.body, Doc.MaxBody) -> "The note is too long: up to a million characters."
+            n.files.size > Doc.MaxFiles -> "That's too many files in one note: up to ${Doc.MaxFiles}."
             else -> return
         }
         throw IllegalStateException(why)
@@ -306,7 +306,7 @@ class OfflineLongNotes(
     /** Keeps a file for a note to show: its hash. It goes to the server with the note. */
     suspend fun addFile(bytes: ByteArray): String {
         load()
-        if (bytes.isEmpty() || bytes.size > LongNote.MaxFileBytes) throw IllegalStateException("That file is too large: up to ${LongNote.MaxFileBytes / (1024 * 1024)} MB.")
+        if (bytes.isEmpty() || bytes.size > Doc.MaxFileBytes) throw IllegalStateException("That file is too large: up to ${Doc.MaxFileBytes / (1024 * 1024)} MB.")
         return sha256(bytes).also { files.keepFile(it, bytes) }
     }
 
@@ -360,9 +360,9 @@ class OfflineLongNotes(
                 files.file(hash)?.let { server.putFile(hash, it) }
                 still(s)
             }
-            val answer = if (k.id == null) server.create(k.sendKey, LongNotesJson.sent(sent)) else server.change(k.id, LongNotesJson.patch(k.base!!, sent))
+            val answer = if (k.id == null) server.create(k.sendKey, DocsJson.sent(sent)) else server.change(k.id, DocsJson.patch(k.base!!, sent))
             still(s)
-            val made = LongNotesJson.note(answer, k.key)
+            val made = DocsJson.note(answer, k.key)
             // With what was changed here while it was on its way.
             val now = kept[k.key] ?: return true
             // Made earlier and changed there since: what's here still starts from what it was made with, and the next fetch brings the rest.
@@ -376,7 +376,7 @@ class OfflineLongNotes(
             still(s)
             when (e.code) {
                 // Deleted there while it was changed here: the change wins, as a new note.
-                "document_not_found" -> put((kept[k.key] ?: return true).copy(id = null, rev = 0, base = null, sendKey = LongNote.newKey()))
+                "document_not_found" -> put((kept[k.key] ?: return true).copy(id = null, rev = 0, base = null, sendKey = Doc.newKey()))
                 "document_file_missing" -> {
                     val hash = e.detail.orEmpty()
                     val own = files.file(hash)
@@ -384,7 +384,7 @@ class OfflineLongNotes(
                     if (own != null) server.putFile(hash, own)
                     // Neither has it: the note goes without it.
                     else {
-                        fun LongNote.without() = copy(files = files.filter { it.hash != hash })
+                        fun Doc.without() = copy(files = files.filter { it.hash != hash })
                         put(now.copy(mine = now.mine?.without(), tried = now.tried?.without()))
                     }
                 }
@@ -402,7 +402,7 @@ class OfflineLongNotes(
     }
 
     /** [now], changed here from [sent] while that was being sent, on top of [base], what it made of it. */
-    private fun onto(now: LongNote, sent: LongNote, base: LongNote) = base.copy(
+    private fun onto(now: Doc, sent: Doc, base: Doc) = base.copy(
         name = if (now.name != sent.name) now.name else base.name,
         folder = if (now.folder != sent.folder) now.folder else base.folder,
         body = if (now.body != sent.body) now.body else base.body,
@@ -445,8 +445,8 @@ class OfflineLongNotes(
                             val had = n.base ?: n.tried ?: n.mine
                             n.copy(id = id, rev = 0, base = had, mine = n.mine?.let { differs(it, had) }, tried = null).also { put(it) }
                         }
-                val key = k?.key ?: LongNote.newKey()
-                val base = LongNotesJson.note(d, key)
+                val key = k?.key ?: Doc.newKey()
+                val base = DocsJson.note(d, key)
                 when {
                     k == null -> put(KeptNote(key, id, at, base))
                     // Changed here since: it goes as the change is sent, which says what it was made from.
@@ -458,7 +458,7 @@ class OfflineLongNotes(
             }
             for (id in (r["gone"] as JsonArray).map { (it as JsonPrimitive).content.toLong() }) {
                 val k = kept.values.firstOrNull { it.id == id } ?: continue
-                if (k.mine == null) drop(k.key) else put(k.copy(id = null, rev = 0, base = null, sendKey = LongNote.newKey()))
+                if (k.mine == null) drop(k.key) else put(k.copy(id = null, rev = 0, base = null, sendKey = Doc.newKey()))
             }
             still(s)
             epoch = from
@@ -490,13 +490,13 @@ class OfflineLongNotes(
     }
 }
 
-/** The long notes sealed on the disk, each and every file of theirs on its own: a change writes only what it changes. */
-class SealedLongNotes(
+/** The docs sealed on the disk, each and every file of theirs on its own: a change writes only what it changes. */
+class SealedDocs(
     private val dir: File,
     private val on: (File) -> SealedFile,
     /** Runs what it's given off the main thread, one at a time, with the key, which it then puts away. */
     private val withKey: suspend (use: (ByteArray) -> Any?) -> Any?,
-) : LongNotesFiles {
+) : DocsFiles {
     private val notes = File(dir, "notes")
     private val files = File(dir, "files")
     private val place get() = File(dir, "place.sealed")
@@ -532,7 +532,7 @@ class SealedLongNotes(
 
     /** Under a keyed name: its plain hash would tell anyone with the same picture that it's here. */
     private fun named(hash: String, k: ByteArray): File {
-        val name = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal("nuo long note file name v1 $hash".toByteArray()) }
+        val name = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal("nuo doc file name v1 $hash".toByteArray()) }
         return File(files, name.joinToString("") { "%02x".format(it) } + ".sealed")
     }
 
@@ -544,13 +544,13 @@ class SealedLongNotes(
     }
 
     private companion object {
-        val Notes = Seal("nuo long notes v1")
-        val Files = Seal("nuo long note files v1")
+        val Notes = Seal("nuo docs v1")
+        val Files = Seal("nuo doc files v1")
     }
 }
 
-/** Long notes in memory, for a demo and for tests. */
-class MemoryLongNotesFiles : LongNotesFiles {
+/** Docs in memory, for a demo and for tests. */
+class MemoryDocsFiles : DocsFiles {
     var place: JsonObject? = null
     val notes = LinkedHashMap<String, JsonObject>()
     val files = HashMap<String, ByteArray>()
@@ -565,12 +565,12 @@ class MemoryLongNotesFiles : LongNotesFiles {
 }
 
 /** The server's part, in memory and as it does it (server/src/documents.rs). */
-class MemoryLongNotesServer(seed: List<LongNote> = emptyList(), private val now: () -> Long = System::currentTimeMillis) : LongNotesServer {
-    class Doc(val id: Long, val key: String?, var note: LongNote, var rev: Long)
+class MemoryDocsServer(seed: List<Doc> = emptyList(), private val now: () -> Long = System::currentTimeMillis) : DocsServer {
+    class Kept(val id: Long, val key: String?, var note: Doc, var rev: Long)
 
     var epoch = "epoch-one-0123456789"
     var rev = 0L
-    val docs = LinkedHashMap<Long, Doc>()
+    val docs = LinkedHashMap<Long, Kept>()
     val gone = LinkedHashMap<Long, Long>()
     val files = HashMap<String, ByteArray>()
     private var next = 1L
@@ -584,18 +584,18 @@ class MemoryLongNotesServer(seed: List<LongNote> = emptyList(), private val now:
 
     init { seed.forEach { add(it, null) } }
 
-    private fun add(n: LongNote, key: String?) = Doc(next++, key, n, nextRev()).also { docs[it.id] = it }
+    private fun add(n: Doc, key: String?) = Kept(next++, key, n, nextRev()).also { docs[it.id] = it }
     private fun reach() { if (away) throw Unreachable(IOException("away")) }
     private fun heard() { if (deaf) throw Unreachable(IOException("lost")) }
-    private fun json(d: Doc) = JsonObject(LongNotesJson.body(d.note) + mapOf("id" to JsonPrimitive(d.id), "rev" to JsonPrimitive(d.rev), "key" to JsonPrimitive(d.key)))
-    private fun has(n: LongNote) { n.files.firstOrNull { it.hash !in files }?.let { throw ServerError(409, "document_file_missing", it.hash) } }
+    private fun json(d: Kept) = JsonObject(DocsJson.body(d.note) + mapOf("id" to JsonPrimitive(d.id), "rev" to JsonPrimitive(d.rev), "key" to JsonPrimitive(d.key)))
+    private fun has(n: Doc) { n.files.firstOrNull { it.hash !in files }?.let { throw ServerError(409, "document_file_missing", it.hash) } }
 
     override suspend fun changes(epoch: String?, rev: Long): JsonObject {
         reach()
         val fresh = epoch != this.epoch || rev > this.rev || rev <= 0
         val from = if (fresh) 0 else rev
         return buildJsonObject {
-            put("epoch", this@MemoryLongNotesServer.epoch); put("rev", this@MemoryLongNotesServer.rev); put("fresh", fresh); put("more", false)
+            put("epoch", this@MemoryDocsServer.epoch); put("rev", this@MemoryDocsServer.rev); put("fresh", fresh); put("more", false)
             put("documents", JsonArray(docs.values.filter { it.rev > from }.map(::json)))
             put("gone", JsonArray(gone.filterValues { it > from }.keys.map(::JsonPrimitive)))
         }
@@ -604,7 +604,7 @@ class MemoryLongNotesServer(seed: List<LongNote> = emptyList(), private val now:
     override suspend fun create(key: String, body: JsonObject): JsonObject {
         reach()
         val d = docs.values.firstOrNull { it.key == key } ?: run {
-            val n = LongNotesJson.note(body, "").copy(edited = now())
+            val n = DocsJson.note(body, "").copy(edited = now())
             has(n)
             add(n, key)
         }
@@ -617,7 +617,7 @@ class MemoryLongNotesServer(seed: List<LongNote> = emptyList(), private val now:
         val d = docs[id] ?: throw ServerError(404, "document_not_found", null)
         val text = patch.strOrNull("body")
         if (text != null && text != d.note.body && patch.strOrNull("was") != sha256(d.note.body.toByteArray())) add(d.note.copy(name = d.note.name + " (other version)"), null)
-        val n = LongNotesJson.note(JsonObject(LongNotesJson.body(d.note) + (patch - "was")), "")
+        val n = DocsJson.note(JsonObject(DocsJson.body(d.note) + (patch - "was")), "")
         has(n)
         if (n != d.note) { d.note = n.copy(edited = if (n.body != d.note.body || n.name != d.note.name) now() else d.note.edited); d.rev = nextRev() }
         heard()

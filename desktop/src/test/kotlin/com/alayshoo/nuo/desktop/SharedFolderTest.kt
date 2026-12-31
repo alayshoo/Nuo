@@ -1,11 +1,11 @@
 package com.alayshoo.nuo.desktop
 
-import com.alayshoo.nuo.server.LongNote
-import com.alayshoo.nuo.server.LongNotesStore
-import com.alayshoo.nuo.server.MemoryLongNotesFiles
-import com.alayshoo.nuo.server.MemoryLongNotesServer
+import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.DocsStore
+import com.alayshoo.nuo.server.MemoryDocsFiles
+import com.alayshoo.nuo.server.MemoryDocsServer
 import com.alayshoo.nuo.server.NoteFile
-import com.alayshoo.nuo.server.OfflineLongNotes
+import com.alayshoo.nuo.server.OfflineDocs
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
@@ -23,17 +23,17 @@ import org.junit.Test
 /** A shared note and its file, changed from both sides. */
 class SharedFolderTest {
     private val dir = Files.createTempDirectory("shared").toFile()
-    private val root = File(dir, "Nuo notes")
-    private val store = LongNotesStore(OfflineLongNotes(MemoryLongNotesServer(), MemoryLongNotesFiles()), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply { open() }
+    private val root = File(dir, "Nuo docs")
+    private val store = DocsStore(OfflineDocs(MemoryDocsServer(), MemoryDocsFiles()), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply { open() }
     private var state: JsonObject? = null
     private fun folder() = SharedFolder(root, store, CoroutineScope(Dispatchers.Unconfined), { state }, { state = it })
     private var shared = folder()
 
     private fun look(times: Int = 1) = runBlocking { repeat(times) { shared.pass() } }
     private fun add(name: String, body: String, folder: String = "", files: List<NoteFile> = emptyList()): String =
-        LongNote.newKey().also { store.save(LongNote(it, name, folder, body, files), null) }
+        Doc.newKey().also { store.save(Doc(it, name, folder, body, files), null) }
     private fun note(key: String) = store.notes.single { it.key == key }
-    private fun edit(key: String, what: (LongNote) -> LongNote) = store.save(what(note(key)))
+    private fun edit(key: String, what: (Doc) -> Doc) = store.save(what(note(key)))
     private fun share(key: String) = runBlocking { shared.share(key) }
     private fun files() = root.walk().filter { it.isFile }.map { it.relativeTo(root).invariantSeparatorsPath }.toSortedSet().toList()
     private fun picture(text: String) = runBlocking { store.addFile(text.toByteArray())!! }
@@ -134,10 +134,10 @@ class SharedFolderTest {
         val cat = NoteFile("attachments/cat.png", picture("cat"))
         add("Cats", "![](attachments/cat.png)", "A", listOf(cat, NoteFile("unused.png", cat.hash))); add("Plain", "words", "A/B"); add("Lost", "![](x.png)", "", listOf(NoteFile("x.png", "0".repeat(64))))
         val out = File(dir, "out").apply { mkdirs() }
-        val all = NoteFiles.export(store.notes, out, "Nuo notes", store::file)
+        val all = NoteFiles.export(store.notes, out, "Nuo docs", store::file)
         fun under(f: File) = f.walk().filter { it.isFile }.map { it.relativeTo(f).invariantSeparatorsPath }.sorted().toList()
         assertEquals(listOf("A/B/Plain.md", "A/Cats.md", "A/attachments/cat.png", "Lost.md"), under(all.to)); assertEquals(listOf("Lost: x.png"), all.missing)
-        assertEquals("Nuo notes (2)", NoteFiles.export(store.notes, out, "Nuo notes", store::file).to.name)
+        assertEquals("Nuo docs (2)", NoteFiles.export(store.notes, out, "Nuo docs", store::file).to.name)
         val plain = store.notes.single { it.name == "Plain" }
         assertEquals(listOf("Plain.md", "Plain (2).md"), List(2) { NoteFiles.export(listOf(plain), out, "Plain", store::file).to.name })
         assertEquals(listOf("Cats.md", "attachments/cat.png"), under(NoteFiles.export(store.notes.filter { it.name == "Cats" }, out, "Cats", store::file).to))

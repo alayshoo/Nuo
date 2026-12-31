@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -407,45 +410,51 @@ class ShotsTest {
     }
 
     private fun DesktopComposeUiTest.long(title: String) {
-        onNodeWithTag("side-Long notes").performClick(); waitForIdle()
-        onNodeWithTag("long-$title").performClick(); waitForIdle()
+        onNodeWithTag("side-Docs").performClick(); waitForIdle()
+        onNodeWithTag("doc-$title").performClick(); waitForIdle()
         // Its picture is made ready off the main thread.
         Thread.sleep(400); waitForIdle()
     }
 
-    private fun DesktopComposeUiTest.press(key: Key, tag: String = "long-editor", shift: Boolean = false) =
+    private fun DesktopComposeUiTest.press(key: Key, tag: String = "doc-editor", shift: Boolean = false) =
         onNodeWithTag(tag).performKeyInput { keyDown(Key.CtrlLeft); if (shift) keyDown(Key.ShiftLeft); pressKey(key); if (shift) keyUp(Key.ShiftLeft); keyUp(Key.CtrlLeft) }
 
-    @Test fun longNotes() = page { s ->
-        onNodeWithTag("side-Long notes").performClick(); shot("long-empty")
-        long("Douro weekend"); shot("long-write")
-        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("long-read")
+    @Test fun docs() = page { s ->
+        onNodeWithTag("side-Docs").performClick(); shot("doc-empty")
+        long("Douro weekend"); shot("doc-write")
+        // In the first paragraph, whose marks show; and then in the table.
+        onNodeWithTag("doc-editor").performMouseInput { click(androidx.compose.ui.geometry.Offset(600f, 20f)) }; waitForIdle(); shot("doc-write-in")
+        // Clicked into, the page stays where it was.
+        onNodeWithTag("doc-title").assertIsDisplayed()
+        assertTrue(onNodeWithTag("doc-title").getUnclippedBoundsInRoot().top > 0.dp)
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("doc-read")
         onNodeWithText("Write").performClick()
-        long("Press maintenance"); shot("long-write-lists")
-        onNodeWithText("Read").performClick(); shot("long-read-lists")
-        onNodeWithTag("long-Quotes for the new cutter").performClick(); shot("long-read-table")
-        onNodeWithText("Write").performClick()
-        onNodeWithTag("long-search").performTextInput("river"); shot("long-search")
+        long("Press maintenance"); shot("doc-write-lists")
+        onNodeWithText("Read").performClick(); shot("doc-read-lists")
+        onNodeWithTag("doc-Quotes for the new cutter").performClick(); shot("doc-read-table")
+        onNodeWithText("Write").performClick(); waitForIdle(); shot("doc-write-table")
+        onNodeWithTag("doc-editor").performMouseInput { click(androidx.compose.ui.geometry.Offset(60f, 80f)) }; waitForIdle(); shot("doc-write-table-in")
+        onNodeWithTag("doc-search").performTextInput("river"); shot("doc-search")
         onNodeWithTag("found-Douro weekend").performClick()
         onNodeWithContentDescription("Clear search").performClick()
-        onNodeWithContentDescription("More").performClick(); shot("long-menu")
-        onNodeWithText("Move to a folder").performClick(); waitForIdle(); shot("long-move")
+        onNodeWithContentDescription("More").performClick(); shot("doc-menu")
+        onNodeWithText("Move to a folder").performClick(); waitForIdle(); shot("doc-move")
         onNodeWithTag("folder-field").performTextInput("Travel/Portugal"); onNodeWithTag("small-act").performClick(); waitForIdle()
-        assertEquals("Travel/Portugal", s.longNotes.notes.single { it.name == "Douro weekend" }.folder)
-        onNodeWithTag("side-Bin").performClick(); shot("long-bin")
+        assertEquals("Travel/Portugal", s.docs.notes.single { it.name == "Douro weekend" }.folder)
+        onNodeWithTag("side-Bin").performClick(); shot("doc-bin")
         onNodeWithText("Put back").performClick(); waitForIdle()
-        assertTrue(s.longNotes.notes.none { it.trashed })
+        assertTrue(s.docs.notes.none { it.trashed })
     }
 
-    @Test fun aLongNoteIsWrittenKeptAndUndone() = page { s ->
-        fun note(name: String) = s.longNotes.notes.single { it.name == name }
-        onNodeWithTag("side-Long notes").performClick()
-        onNodeWithTag("new-long").performClick(); waitForIdle()
-        onNodeWithTag("long-title").performTextInput("Ideas")
-        onNodeWithTag("long-title").performKeyInput { pressKey(Key.Enter) }; waitForIdle()
-        onNodeWithTag("long-editor").assertIsFocused()
-        onNodeWithTag("long-editor").performTextInput("- one"); onNodeWithTag("long-editor").performKeyInput { pressKey(Key.Enter) }
-        onNodeWithTag("long-editor").performTextInput("two")
+    @Test fun aDocIsWrittenKeptAndUndone() = page { s ->
+        fun note(name: String) = s.docs.notes.single { it.name == name }
+        onNodeWithTag("side-Docs").performClick()
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-title").performTextInput("Ideas")
+        onNodeWithTag("doc-title").performKeyInput { pressKey(Key.Enter) }; waitForIdle()
+        onNodeWithTag("doc-editor").assertIsFocused()
+        onNodeWithTag("doc-editor").performTextInput("- one"); onNodeWithTag("doc-editor").performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("doc-editor").performTextInput("two")
         mainClock.advanceTimeBy(1_500); waitForIdle()
         assertEquals("- one\n- two", note("Ideas").body)
         press(Key.Z); press(Key.Z); waitForIdle(); mainClock.advanceTimeBy(1_500); waitForIdle()
@@ -455,45 +464,45 @@ class ShotsTest {
         onNodeWithTag("side-Calendar").performClick(); waitForIdle()
         assertEquals("- one\n- two", note("Ideas").body)
         // One with no name takes its first words.
-        onNodeWithTag("side-Long notes").performClick()
-        onNodeWithTag("new-long").performClick(); waitForIdle()
-        onNodeWithTag("long-editor").performTextInput("## Only *words*")
-        onNodeWithTag("long-Ideas").performClick(); waitForIdle()
+        onNodeWithTag("side-Docs").performClick()
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-editor").performTextInput("## Only *words*")
+        onNodeWithTag("doc-Ideas").performClick(); waitForIdle()
         assertEquals("## Only *words*", note("Only words").body)
         // One with nothing in it never was.
-        val before = s.longNotes.notes.size
-        onNodeWithTag("new-long").performClick(); waitForIdle()
-        onNodeWithTag("long-Ideas").performClick(); waitForIdle()
-        assertEquals(before, s.longNotes.notes.size)
+        val before = s.docs.notes.size
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-Ideas").performClick(); waitForIdle()
+        assertEquals(before, s.docs.notes.size)
     }
 
-    @Test fun findingInALongNote() = page {
+    @Test fun findingInADoc() = page {
         long("Douro weekend")
-        onNodeWithTag("long-editor").performClick()
+        onNodeWithTag("doc-editor").performClick()
         // The window hands Ctrl F to the page, which a test has no window for: see Main.
         keys.onPage.getValue(Key.F to false)(); waitForIdle()
         onNodeWithTag("find").assertIsFocused()
         onNodeWithTag("find").performTextInput("the"); waitForIdle(); mainClock.advanceTimeBy(1_000)
         onNodeWithTag("find").performKeyInput { pressKey(Key.Enter) }; waitForIdle(); mainClock.advanceTimeBy(1_000)
-        shot("long-find")
+        shot("doc-find")
     }
 
-    @Test fun aLongNoteIsSharedWithTheComputer() = page { s ->
+    @Test fun aDocIsSharedWithTheComputer() = page { s ->
         long("Douro weekend")
         onNodeWithContentDescription("More").performClick()
-        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("long-share")
+        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("doc-share")
         onNodeWithTag("small-act").performClick()
         waitUntil(timeoutMillis = 5_000) { s.shared.paths.isNotEmpty() && s.shared.paths.values.all { it.exists() } }
-        shot("long-shared")
+        shot("doc-shared")
         assertTrue(s.shared.paths.values.single().readText().startsWith("Two nights"))
         assertTrue(File(s.shared.root, "Travel/attachments/hills.png").exists())
         onNodeWithTag("side-Settings").performClick(); shot("settings-shared")
     }
 
-    @Test fun longNotesInTheDark() = page(dark = true) {
-        long("Douro weekend"); shot("long-write-dark")
-        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("long-read-dark")
+    @Test fun docsInTheDark() = page(dark = true) {
+        long("Douro weekend"); shot("doc-write-dark")
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("doc-read-dark")
     }
 
-    @Test fun longNotesInASmallWindow() = page(width = 900, height = 560) { long("Douro weekend"); shot("long-small") }
+    @Test fun docsInASmallWindow() = page(width = 900, height = 560) { long("Douro weekend"); shot("doc-small") }
 }

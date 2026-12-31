@@ -1,7 +1,7 @@
-package com.alayshoo.nuo.ui.longnotes
+package com.alayshoo.nuo.ui.docs
 
-import com.alayshoo.nuo.server.LongNote
-import com.alayshoo.nuo.server.MemoryLongNotesServer
+import com.alayshoo.nuo.server.Doc
+import com.alayshoo.nuo.server.MemoryDocsServer
 import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.sha256
 import java.io.ByteArrayOutputStream
@@ -10,18 +10,18 @@ import java.time.ZoneId
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
-/** Made-up long notes, for the demo and for screenshots. */
-object DemoLongNotes {
-    fun server(now: LocalDateTime): MemoryLongNotesServer {
+/** Made-up docs, for the demo and for screenshots. */
+object DemoDocs {
+    fun server(now: LocalDateTime): MemoryDocsServer {
         val picture = hills()
         val hash = sha256(picture)
-        return MemoryLongNotesServer(notes(now, hash)).apply { files[hash] = picture }
+        return MemoryDocsServer(notes(now, hash)).apply { files[hash] = picture }
     }
 
-    private fun notes(now: LocalDateTime, hills: String): List<LongNote> {
+    private fun notes(now: LocalDateTime, hills: String): List<Doc> {
         fun at(hoursAgo: Long) = now.minusHours(hoursAgo).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         fun note(name: String, folder: String, hoursAgo: Long, body: String, files: List<NoteFile> = emptyList(), trashed: Boolean = false) =
-            LongNote("demo-${name.lowercase().replace(' ', '-')}", name, folder, body.trimIndent(), files, trashed, at(hoursAgo))
+            Doc("demo-${name.lowercase().replace(' ', '-')}", name, folder, body.trimIndent(), files, trashed, at(hoursAgo))
         return listOf(
             note("Douro weekend", "Travel", 2, Douro, listOf(NoteFile("attachments/hills.png", hills))),
             note("Lisbon in spring", "Travel", 24 * 9, "Miradouros first, museums if it rains."),

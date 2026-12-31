@@ -6061,7 +6061,7 @@ async fn without_the_tracking_service_a_parcel_waits() {
     );
 }
 
-/// Long notes: made on a computer with a picture, synced by revision, changed
+/// Docs: made on a computer with a picture, synced by revision, changed
 /// on two devices at once, and read by the model.
 #[tokio::test]
 async fn long_notes_sync_with_their_files() {
@@ -6169,7 +6169,7 @@ async fn long_notes_sync_with_their_files() {
 }
 
 /// A server that updated itself has the keys of the vaults there were, not of
-/// the long notes': chat goes on, and the phone's next unlock makes theirs.
+/// the docs': chat goes on, and the phone's next unlock makes theirs.
 #[tokio::test]
 async fn a_vault_new_in_an_update_holds_nothing_else_up() {
     let h = harness(true);
