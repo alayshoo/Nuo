@@ -55,9 +55,12 @@ data class Doc(
 
         /** A folder as typed, made one the server takes: names with / between them. */
         fun tidyFolder(s: String): String = s.split('/', '\\').map { p -> p.filterNot { it.isISOControl() || it == ':' }.trim() }
-            .filterNot { it.isEmpty() || it == "." || it == ".." }.joinToString("/").take(MaxFolder).trimEnd('/', ' ')
+            .filterNot { it.isEmpty() || it == "." || it == ".." }.joinToString("/").cut(MaxFolder).trimEnd('/', ' ')
     }
 }
+
+/** The first [max] letters, never half an emoji: no file can be named with one. */
+internal fun String.cut(max: Int): String = take(max).let { if (it.length < length && it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1) else it }
 
 /**
  * A doc as this device has it: [base] as the server last sent it, and
@@ -278,7 +281,7 @@ class OfflineDocs(
 
     private suspend fun putBeside(n: Doc) {
         val key = Doc.newKey()
-        put(KeptNote(key, mine = n.copy(key = key, name = Doc.tidyName(n.name.take(Doc.MaxName - Other.length) + Other), edited = now())))
+        put(KeptNote(key, mine = n.copy(key = key, name = Doc.tidyName(n.name.cut(Doc.MaxName - Other.length) + Other), edited = now())))
     }
 
     /** [n], if it isn't what the server has. */

@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.alayshoo.nuo.server.Doc
 import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.NoteFile
+import com.alayshoo.nuo.server.cut
 import com.alayshoo.nuo.server.sha256
 import java.text.Normalizer
 
@@ -57,6 +58,8 @@ internal class OpenDoc(
     var isNew by mutableStateOf(new)
         private set
     private var base = start
+    /** Something written here was kept already, as it is a moment after each change. */
+    private var written = false
     var name by mutableStateOf(start.name)
     var value by mutableStateOf(TextFieldValue(start.body))
         private set
@@ -93,7 +96,8 @@ internal class OpenDoc(
 
     /** Keeps the note as its page closes: named by its first line if it has no name, and without the files it doesn't speak of any more (one in a stretch of code left open is still its own). */
     fun done(then: (() -> Unit)? = null) {
-        if (value.text != base.body || files != base.files) {
+        // One deleted elsewhere isn't brought back only to be named.
+        if (value.text != base.body || files != base.files || written && stored() != null) {
             if (name.isBlank()) name = firstWords(value.text)
             filesIn(value.text).let { used -> files = files.filter { it.name in used || it.name.substringAfterLast('/') in value.text } }
         }
@@ -119,6 +123,7 @@ internal class OpenDoc(
         save(sent, base.takeIf { !isNew && stored() != null }) { kept ->
             saving = false
             if (kept) {
+                if (sent.body != base.body || sent.files != base.files) written = true
                 base = sent
                 isNew = false
                 if (again || after.isNotEmpty()) step()
@@ -140,7 +145,7 @@ internal class OpenDoc(
 
     private fun firstWords(text: String): String =
         mdLines(text.take(4_000)).firstOrNull { it.kind != MdKind.Blank && it.kind !is MdKind.Image && it.kind != MdKind.Fence && it.kind != MdKind.Rule }
-            ?.let { l -> Doc.tidyName(plain(text.substring(l.content, l.end)).take(60)) }.orEmpty()
+            ?.let { l -> Doc.tidyName(plain(text.substring(l.content, l.end)).cut(60)) }.orEmpty()
 }
 
 /** The docs in the window: the list in the sidebar, and the one open beside it. */
