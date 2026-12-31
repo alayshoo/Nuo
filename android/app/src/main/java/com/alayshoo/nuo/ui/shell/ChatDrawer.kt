@@ -469,7 +469,7 @@ private fun ChatRow(title: String, computer: Boolean, selected: Boolean, onClick
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                // It has the calendar and the notes only, whoever writes in it.
+                // It has the calendar, the notes and the docs only, whoever writes in it.
                 if (computer) {
                     Spacer(Modifier.width(10.dp))
                     Icon(painterResource(R.drawable.ic_computer), "From your computer", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))

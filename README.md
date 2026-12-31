@@ -18,7 +18,7 @@ A private personal AI agent for health and finances. It runs on a small self-man
 | Folder | What |
 |---|---|
 | [`android`](android) | The Nuo app (Kotlin, Compose) |
-| [`desktop`](desktop) | The calendar and notes on Windows (Kotlin, Compose), paired from the phone |
+| [`desktop`](desktop) | The calendar, notes and Markdown docs on Windows (Kotlin, Compose), paired from the phone |
 | [`server`](server) | `nuo-server` (Rust): API, encrypted vaults, LLM gateway |
 
 ## Related

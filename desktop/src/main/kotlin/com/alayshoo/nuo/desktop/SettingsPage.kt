@@ -74,6 +74,16 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
                 )
             }
         }
+        if (session.shared.paths.isNotEmpty()) {
+            Section("Shared docs")
+            Card {
+                val n = session.shared.paths.size
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Words(if (n == 1) "1 doc is a file here too" else "$n docs are files here too", "In ${session.shared.root}. Any app on this computer can read them, even while Nuo is locked.")
+                    Pill("Open folder") { DeskFiles().show(session.shared.root) }
+                }
+            }
+        }
         Section("This computer")
         Card {
             Fact("Name", session.name)
@@ -83,15 +93,22 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
         }
         ConfirmPill(
             "Unpair this computer",
-            "This deletes what's kept here" + when (waiting) { 0 -> "."; 1 -> ", with 1 change your server doesn't have yet."; else -> ", with $waiting changes your server doesn't have yet." },
+            "This deletes what's kept here" + when (waiting) { 0 -> "."; 1 -> ", with 1 change your server doesn't have yet."; else -> ", with $waiting changes your server doesn't have yet." } + (if (session.shared.paths.isEmpty()) "" else " The files of shared docs stay."),
             enabled = !session.busy, onConfirm = session::unpair,
         )
         Text("Then remove it on your phone too, in settings, under Computers.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
         Section("Keyboard")
         Card {
             listOf(
-                "Calendar, notes" to "Ctrl 1, Ctrl 2", "Chat with Nuo" to "Ctrl 3", "New event or note" to "Ctrl N", "New list" to "Ctrl Shift N", "Search notes" to "Ctrl F",
+                "Chat with Nuo" to "Ctrl 3", "Calendar, notes, docs" to "Ctrl 1, 2, 4", "New event or note" to "Ctrl N", "New list" to "Ctrl Shift N", "Search notes" to "Ctrl F",
                 "Today" to "T", "Back and on" to "← →", "Day, week, month, agenda" to "D W M A", "Sync" to "Ctrl R", "Lock" to "Ctrl L", "Close what's open" to "Esc",
+            ).forEach { (what, keys) -> Fact(what, keys) }
+        }
+        Section("Writing a doc")
+        Card {
+            listOf(
+                "Bold, italic, code" to "Ctrl B, I, E", "Struck out, highlighted" to "Ctrl Shift X, H", "Link" to "Ctrl K", "Numbers, dots, tasks" to "Ctrl Shift 7, 8, 9", "Quote" to "Ctrl Shift .",
+                "In or out in a list" to "Tab, Shift Tab", "Find in the doc" to "Ctrl F", "Search docs" to "Ctrl Shift F", "Write or read" to "Ctrl P", "Open a link" to "Ctrl click",
             ).forEach { (what, keys) -> Fact(what, keys) }
         }
         Spacer(Modifier.height(12.dp))

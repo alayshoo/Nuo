@@ -384,7 +384,7 @@ private const val UndoMs = 6_000L
 
 /** Search across titles, text and list lines; [small] beside a computer's buttons, and as tall as [height] says. */
 @Composable
-internal fun SearchPill(query: String, height: Dp = 52.dp, small: Boolean = false, onQuery: (String) -> Unit) {
+internal fun SearchPill(query: String, hint: String = "Search your notes", height: Dp = 52.dp, small: Boolean = false, onQuery: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val style = if (small) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
     Row(
@@ -399,7 +399,7 @@ internal fun SearchPill(query: String, height: Dp = 52.dp, small: Boolean = fals
         Icon(painterResource(R.drawable.ic_search), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(if (small) 18.dp else 20.dp))
         Spacer(Modifier.width(if (small) 10.dp else 12.dp))
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Search your notes", style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,

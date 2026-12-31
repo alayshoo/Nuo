@@ -88,7 +88,7 @@ pub struct Found {
 /// The FTS5 query for what someone typed: each word (or "quoted phrase")
 /// as a literal, so no character of theirs is read as query syntax. Words
 /// of 3 or more characters match by prefix. None if nothing searchable.
-fn fts_query(text: &str, joiner: &str) -> Option<String> {
+pub(crate) fn fts_query(text: &str, joiner: &str) -> Option<String> {
     let mut terms = Vec::new();
     for (i, part) in text.split('"').enumerate() {
         let words: Vec<String> = part

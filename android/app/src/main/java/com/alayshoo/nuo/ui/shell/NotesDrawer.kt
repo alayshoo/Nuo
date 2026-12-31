@@ -41,7 +41,7 @@ private val DrawerShape = RoundedCornerShape(topEnd = Inset + RowHeight / 2, bot
 private val TileTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 
 /**
- * The menu behind the burger on the Notes tab: the wall and reminders,
+ * The menu behind the burger on the Notes tab: the wall and the docs,
  * then the archive and the bin.
  */
 @Composable
@@ -49,6 +49,10 @@ fun NotesDrawer(
     view: NotesView,
     onView: (NotesView) -> Unit,
     notes: List<Note>,
+    /** How many docs there are, and whether they're what's shown. */
+    docs: Int = 0,
+    inDocs: Boolean = false,
+    onDocs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -61,12 +65,13 @@ fun NotesDrawer(
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PageRow(R.drawable.ic_tab_notes, "Notes", live.size, view == NotesView.All) { onView(NotesView.All) }
+                PageRow(R.drawable.ic_tab_notes, "Notes", live.size, view == NotesView.All && !inDocs) { onView(NotesView.All) }
+                PageRow(R.drawable.ic_file, "Docs", docs, inDocs, onDocs)
             }
         }
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            PageRow(R.drawable.ic_archive, "Archive", null, view == NotesView.Archive) { onView(NotesView.Archive) }
-            PageRow(R.drawable.ic_trash, "Bin", null, view == NotesView.Trash) { onView(NotesView.Trash) }
+            PageRow(R.drawable.ic_archive, "Archive", null, view == NotesView.Archive && !inDocs) { onView(NotesView.Archive) }
+            PageRow(R.drawable.ic_trash, "Bin", null, view == NotesView.Trash && !inDocs) { onView(NotesView.Trash) }
         }
     }
 }

@@ -2,8 +2,8 @@
 //! every API call needs a paired device's token.
 //!
 //! There is one phone, which can do everything, and any number (up to
-//! [`MAX_COMPUTERS`]) of computers, which reach the calendar and the notes
-//! only (see `api::router`).
+//! [`MAX_COMPUTERS`]) of computers, which reach the calendar, the notes, the docs
+//! and their own chats only (see `api::router`).
 //!
 //! The phone gets its token at setup or by pairing with the master key
 //! (`/v1/setup`, `/v1/pair`). Pairing again replaces it, which revokes the

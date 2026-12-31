@@ -74,8 +74,8 @@ pub enum Kind {
     Side,
     /// A task's thread: tools that [`Tool::needs_user`] are not offered.
     Thread,
-    /// A side chat started on a computer. Computers reach the calendar and
-    /// the notes only, and read all of these chats: so nothing else may get
+    /// A side chat started on a computer. Computers reach the calendar,
+    /// the notes and the docs only, and read all of these chats: so nothing else may get
     /// into one, whoever writes in it, but the memories and skills the user
     /// lets computers see.
     Computer,

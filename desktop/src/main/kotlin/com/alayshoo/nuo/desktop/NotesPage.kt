@@ -272,7 +272,7 @@ internal fun NotesPage(
                         val placed = row.measure(c.copy(minWidth = w, maxWidth = w))
                         layout(w, placed.height) { placed.place(0, 0) }
                     }.toolRow(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, ToolHeight, small = true) { query = it } }
+                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, height = ToolHeight, small = true) { query = it } }
                     Spacer(Modifier.width(12.dp))
                     SyncBadge(store.sync, { if (store.sync == LedgerSync.Failed && store.syncProblem != null) explaining = true else store.reload() })
                     AnimatedVisibility(
