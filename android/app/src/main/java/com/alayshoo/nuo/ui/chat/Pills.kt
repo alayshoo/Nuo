@@ -57,7 +57,7 @@ internal fun MemoryField(
     )
     BasicTextField(
         value = value,
-        onValueChange = onValue,
+        onValueChange = com.alayshoo.nuo.ui.components.lostIfClosed(value, onValue),
         singleLine = singleLine,
         enabled = enabled,
         textStyle = style,

@@ -263,7 +263,7 @@ private fun NumberField(value: String, onValue: (String) -> Unit, hint: String, 
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
-                value, onValue, singleLine = true,
+                value, com.alayshoo.nuo.ui.components.lostIfClosed(value, onValue), singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),

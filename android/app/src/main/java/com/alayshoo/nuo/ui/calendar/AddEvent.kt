@@ -133,6 +133,7 @@ internal fun AddEventSheet(
         if (form.calendar == 0L) mine.firstOrNull()?.let { form.calendar = it.id; form.tint = it.tint }
     }
     val open = draft != null
+    com.alayshoo.nuo.ui.components.LostIfClosed(open, "The event isn't saved.")
     val listing = open && form.choosing != Choosing.None
     BottomSheet(open, onDismiss, "add-event", fraction = 0.92f, behind = listing) {
         Form(

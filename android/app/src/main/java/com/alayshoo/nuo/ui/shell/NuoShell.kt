@@ -179,8 +179,11 @@ fun NuoShell(
     /** Reporting an issue: told which screen is up, and offered in Settings. */
     reports: com.alayshoo.nuo.report.IssueReports? = null,
     updates: com.alayshoo.nuo.update.Updates? = null,
+    /** What's being written, where more than the shell is up: an issue report is. */
+    unfinished: com.alayshoo.nuo.ui.components.Unfinished = remember { com.alayshoo.nuo.ui.components.Unfinished() },
 ) {
-    CompositionLocalProvider(LocalSession provides session) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
+    if (updates != null) HoldUpdates(updates, session, unfinished)
+    CompositionLocalProvider(LocalSession provides session, com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
 }
 
 @Composable
@@ -589,8 +592,16 @@ private fun Shell(
             )
 
             // The sheet slides right (menu) or left (review) and shrinks towards its bottom edge, which stays on the dock.
-            Box(
-                Modifier
+            UnderBanner(
+                updates, topBand,
+                // Beside the menu, Nuo's side or a review, the banner is part of the sheet: a tap brings that back.
+                cover = when {
+                    menuOpen -> dragModifier.pointerInput("menu") { detectTapGestures { setMenu(false) } }
+                    sideOpen -> sideDragModifier.pointerInput("side") { detectTapGestures { setSide(false) } }
+                    reviewOpen -> reviewDragModifier.pointerInput("review") { detectTapGestures { setReview(null) } }
+                    else -> null
+                },
+                modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         val r = review.value

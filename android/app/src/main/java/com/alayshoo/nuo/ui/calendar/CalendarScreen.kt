@@ -189,6 +189,8 @@ fun CalendarTab(
     // Bumped by Today: the view in front glides back to today.
     var jumps by rememberSaveable { mutableIntStateOf(0) }
     var draft by rememberSaveable { mutableStateOf<LocalDateTime?>(null) }
+    // The form is still open on coming back from another tab.
+    com.alayshoo.nuo.ui.components.LostIfClosed(draft != null, "The event isn't saved.", lasting = "calendar-form")
     // The event or task the form is changing, when it isn't a new one.
     var editing by rememberSaveable { mutableStateOf<CalEvent?>(null) }
     // What another app filled a new one in with. Only read as the form opens, which then keeps it.
