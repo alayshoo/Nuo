@@ -37,7 +37,7 @@ class DemoChats(private val pace: Long = 500, private val now: () -> Long = Syst
         2L to Kept("Packing for Porto", now() - 26 * hour, listOf(
             exchange(3, "What's still open on my packing list?", "Three things: the charger, the rain jacket and the tickets.", "notes_query"),
             exchange(5, "I always forget the charger, keep that in mind for next time.", "Noted: I'll put it first when we pack.", "write_memory")
-                .copy(memoryChanges = listOf(MemoryChange(1, 1, MemoryChange.Action.Created, "Forgets the charger when packing", "agent", 2, 5, now()))),
+                .copy(memoryChanges = listOf(MemoryChange(1, 1, MemoryChange.Action.Created, "Forgets the charger when packing", "agent", 2, 5, now(), computers = true))),
         )),
         3L to Kept("The design review", now() - 75 * hour, listOf(exchange(4, "When is the design review?", "Wednesday at 16:00.", "calendar_query"))),
     )

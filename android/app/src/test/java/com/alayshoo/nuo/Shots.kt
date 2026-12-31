@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
@@ -1636,6 +1637,8 @@ class Shots {
         openConversation()
         findUp("memory-change")
         save("chat_memory_updated")
+        // Switched on for the computers above, so its card says so.
+        compose.onAllNodesWithTag("on-computers", useUnmergedTree = true).onFirst().assertExists()
         compose.onAllNodesWithTag("memory-change").fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top > 250f }.let { compose.onAllNodesWithTag("memory-change")[it].performClick() }
         advance(2_000)
         save("memory_change_updated")

@@ -2090,10 +2090,21 @@ async fn a_computers_chat_has_what_the_user_shares_with_computers() {
         .await;
     assert_eq!(status, StatusCode::OK, "{b}");
     assert_eq!(b["memory_changes"][0]["summary"], "Fridays");
+    assert_eq!(b["memory_changes"][0]["computers"], true);
     let id = b["conversation_id"].as_i64().unwrap();
     let (_, all) = h.authed("GET", "/v1/memories", None).await;
     assert_eq!(all[2]["summary"], "Fridays");
     assert_eq!(all[2]["computers"], true);
+
+    // The card in the chat goes by the switch as it is now.
+    for on in [false, true] {
+        let switch = Some(json!({"computers": on}));
+        h.authed("PATCH", "/v1/memories/3", switch).await;
+        let (_, c) = h
+            .authed("GET", &format!("/v1/conversations/{id}"), None)
+            .await;
+        assert_eq!(c["memory_changes"][0]["computers"], on);
+    }
 
     // No longer shared: gone from the chat, which isn't told why.
     let (status, b) = h

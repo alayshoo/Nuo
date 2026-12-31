@@ -51,6 +51,8 @@ data class MemoryChange(
     val conversationId: Long?,
     val turnId: Long?,
     val at: Long,
+    /** Whether computers' chats have it, as the switch is now. */
+    val computers: Boolean = false,
 ) {
     enum class Action { Created, Updated, Deleted }
 }
@@ -104,6 +106,8 @@ data class SkillChange(
     val conversationId: Long?,
     val turnId: Long?,
     val at: Long,
+    /** Whether computers' chats have it, as the switch is now. */
+    val computers: Boolean = false,
 )
 
 /** A batch of ledger or calendar changes Nuo proposed, and where it stands. */
@@ -209,6 +213,7 @@ object AgentJson {
         },
         o.strOrNull("summary").orEmpty(), o.strOrNull("author") ?: "agent",
         o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun memoryChanges(json: JsonElement?): List<MemoryChange> =
@@ -242,6 +247,7 @@ object AgentJson {
         },
         o.strOrNull("name").orEmpty(), o.strOrNull("description").orEmpty(), o.strOrNull("author") ?: "agent",
         o.longOrNull("conversation_id"), o.longOrNull("turn_id"), o.longOrNull("at") ?: 0,
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     /** Changes to skills; a server from before skills sends none. */

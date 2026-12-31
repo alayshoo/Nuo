@@ -1281,7 +1281,11 @@ class Chats(
     /** Saves a memory written or edited by the person: a new one when [id] is null. */
     suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Result<Memory> = attempt {
         (if (id == null) backend.createMemory(text, summary, pinned, computers) else backend.editMemory(id, text, summary, pinned, computers))
-            .also { quietly { fetchMemories() } }
+            .also { m ->
+                // The cards on screen say it as it is now.
+                exchanges = exchanges.map { e -> e.copy(memoryChanges = e.memoryChanges.map { if (it.memoryId == m.id) it.copy(computers = m.computers) else it }) }
+                quietly { fetchMemories() }
+            }
     }
 
     suspend fun deleteMemory(id: Long): Result<Unit> = attempt {
@@ -1332,7 +1336,10 @@ class Chats(
     /** Saves a skill written or edited by the person: a new one when [id] is null. */
     suspend fun saveSkill(id: Long?, name: String, description: String, instructions: String, computers: Boolean? = null): Result<UserSkill> = attempt {
         (if (id == null) backend.createSkill(name, description, instructions, computers) else backend.editSkill(id, name, description, instructions, computers))
-            .also { quietly { fetchSkills() } }
+            .also { s ->
+                exchanges = exchanges.map { e -> e.copy(skillChanges = e.skillChanges.map { if (it.skillId == s.id) it.copy(computers = s.computers) else it }) }
+                quietly { fetchSkills() }
+            }
     }
 
     suspend fun deleteSkill(id: Long): Result<Unit> = attempt {

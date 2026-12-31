@@ -400,7 +400,7 @@ internal fun SkillChangeDetails(change: SkillChange, chats: Chats, onDone: () ->
         Column(Modifier.weight(1f)) {
             Text(skillTitle(change.name), style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.byline()} · ${moment(change.at)}",
+                "${change.byline()} · ${moment(change.at)}" + if (skill?.computers ?: change.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }

@@ -137,6 +137,7 @@ class ShotsTest {
     @Test fun aChatSaysWhatItRemembered() = chatPage { s, step ->
         s.chats.open(2); step("chat-remembered")
         onNodeWithTag("memory-change", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("on-computers", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun enterSendsAndShiftEnterStartsALine() = chatPage { s, step ->

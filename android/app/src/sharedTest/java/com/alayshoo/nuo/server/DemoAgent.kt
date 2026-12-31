@@ -80,7 +80,7 @@ class DemoAgent(private val now: Long) {
         MemoryChange(
             v.memoryId, v.id,
             when { v.deleted -> MemoryChange.Action.Deleted; earlier -> MemoryChange.Action.Updated; else -> MemoryChange.Action.Created },
-            v.summary, v.author, v.conversationId, v.turnId, v.at,
+            v.summary, v.author, v.conversationId, v.turnId, v.at, v.memoryId in memoriesOnComputers,
         )
     }
 
@@ -191,7 +191,7 @@ class DemoAgent(private val now: Long) {
         SkillChange(
             v.skillId, v.id,
             when { v.deleted -> MemoryChange.Action.Deleted; earlier -> MemoryChange.Action.Updated; else -> MemoryChange.Action.Created },
-            v.name, v.description, v.author, v.conversationId, v.turnId, v.at,
+            v.name, v.description, v.author, v.conversationId, v.turnId, v.at, v.skillId in skillsOnComputers,
         )
     }
 

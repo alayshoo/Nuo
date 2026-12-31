@@ -99,6 +99,8 @@ pub struct Change {
     pub conversation_id: Option<i64>,
     pub turn_id: Option<i64>,
     pub at: i64,
+    /// Whether computers' chats have it, as the switch is now.
+    pub computers: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -469,7 +471,8 @@ SELECT v.skill_id, v.id,
             WHEN v.id = (SELECT min(id) FROM user_skill_versions f WHERE f.skill_id = v.skill_id)
                  THEN 'created'
             ELSE 'updated' END,
-       v.name, v.description, v.author, v.conversation_id, v.turn_id, v.at
+       v.name, v.description, v.author, v.conversation_id, v.turn_id, v.at,
+       coalesce((SELECT computers FROM user_skills WHERE id = v.skill_id), 0)
 FROM user_skill_versions v";
 
 fn change(r: &rusqlite::Row<'_>) -> rusqlite::Result<Change> {
@@ -483,6 +486,7 @@ fn change(r: &rusqlite::Row<'_>) -> rusqlite::Result<Change> {
         conversation_id: r.get(6)?,
         turn_id: r.get(7)?,
         at: r.get(8)?,
+        computers: r.get(9)?,
     })
 }
 

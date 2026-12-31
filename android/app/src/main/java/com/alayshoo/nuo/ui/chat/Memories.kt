@@ -406,7 +406,7 @@ internal fun MemoryChangeDetails(change: MemoryChange, chats: Chats, onDone: () 
         Column(Modifier.weight(1f)) {
             Text(change.summary, style = SheetTitle, color = colors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${change.byline()} · ${moment(change.at)}",
+                "${change.byline()} · ${moment(change.at)}" + if (memory?.computers ?: change.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
             )
         }

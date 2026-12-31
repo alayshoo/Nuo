@@ -72,7 +72,9 @@ internal fun MemoryChip(change: MemoryChange, onClick: (() -> Unit)?) {
             },
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (change.computers) OnComputers()
     }
 }
 
@@ -99,6 +101,18 @@ internal fun SkillChip(change: SkillChange, onClick: (() -> Unit)?) {
             },
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (change.computers) OnComputers()
     }
+}
+
+/** The mark of what computers' chats have too, so what Nuo adds to it doesn't get there unnoticed. */
+@Composable
+private fun OnComputers() {
+    Spacer(Modifier.width(8.dp))
+    Icon(
+        painterResource(R.drawable.ic_computer), "On your computers",
+        tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(16.dp).testTag("on-computers"),
+    )
 }
