@@ -192,7 +192,7 @@ class MainActivity : FragmentActivity() {
         if (!again) {
             (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
             conversationOf(intent)?.let { model.openConversation = it }
-            com.alayshoo.nuo.widget.NoteRequest.of(intent)?.let { model.openNote = it }
+            (com.alayshoo.nuo.widget.NoteRequest.of(intent) ?: parcelNoteOf(intent))?.let { model.openNote = it }
             if (DictateActivity.asked(intent)) model.askDictate()
         }
 
@@ -219,12 +219,15 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         (CalendarRequest.of(intent) ?: reminderOf(intent))?.let { model.request = it }
         conversationOf(intent)?.let { model.openConversation = it }
-        com.alayshoo.nuo.widget.NoteRequest.of(intent)?.let { model.openNote = it }
+        (com.alayshoo.nuo.widget.NoteRequest.of(intent) ?: parcelNoteOf(intent))?.let { model.openNote = it }
         if (DictateActivity.asked(intent)) model.askDictate()
     }
 
     /** A tapped notification's conversation: its push's data, which Android puts in the intent's extras. */
     private fun conversationOf(intent: Intent?): Long? = intent?.getStringExtra("conversation_id")?.toLongOrNull()
+
+    /** A tapped parcel's news: the note that tracks it. */
+    private fun parcelNoteOf(intent: Intent?): Long? = intent?.getStringExtra("note_id")?.toLongOrNull()
 
     /** A tapped calendar reminder: the calendar, on its day. */
     private fun reminderOf(intent: Intent?): CalendarRequest? = intent?.getStringExtra("calendar_day")

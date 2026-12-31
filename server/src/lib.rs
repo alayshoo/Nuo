@@ -19,6 +19,7 @@ pub mod memory;
 pub mod notepad;
 pub mod notes;
 pub mod notifications;
+pub mod parcels;
 pub mod proposals;
 pub mod push;
 pub mod python;

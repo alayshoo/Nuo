@@ -95,6 +95,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE turns ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0",
     // A proposal corrected before the user decided on it.
     crate::proposals::REPLACED_MIGRATION,
+    // What happened to the user's parcels, to push.
+    crate::parcels::PUSH_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

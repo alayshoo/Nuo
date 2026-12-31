@@ -1,6 +1,5 @@
 package com.alayshoo.nuo.ui.chat
 
-import android.content.ClipData
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,13 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -32,21 +28,8 @@ import androidx.compose.ui.unit.dp
 import com.alayshoo.nuo.R
 import com.alayshoo.nuo.ui.components.NuoIconButton
 import com.alayshoo.nuo.ui.components.NuoMenu
+import com.alayshoo.nuo.ui.components.rememberCopy
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-/** Puts text on the phone's clipboard, as ordinary text: the system shows it in its preview. */
-@Composable
-private fun rememberCopy(): (String) -> Unit {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    return remember(clipboard, scope) {
-        { text ->
-            val clip = ClipData.newPlainText("Nuo", text)
-            scope.launch { clipboard.setClipEntry(ClipEntry(clip)) }
-        }
-    }
-}
 
 /**
  * The person's own message: held, it offers to copy [text]. The message is

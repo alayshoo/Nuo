@@ -4,6 +4,8 @@
     <string name="push_channel">Nuo</string>
     <string name="push_calendar_channel">Calendar</string>
     <string name="push_calendar_channel_description">Reminders for your events and tasks.</string>
+    <string name="push_parcels_channel">Parcels</string>
+    <string name="push_parcels_channel_description">When a parcel you track is out for delivery, ready to collect, delivered or held up.</string>
     <string name="push_channel_description">What Nuo found for you while you were away: a check\'s result, a task\'s outcome.</string>
     <string name="update_channel">Updates of Nuo</string>
     <string name="shortcut_dictate">Dictate</string>

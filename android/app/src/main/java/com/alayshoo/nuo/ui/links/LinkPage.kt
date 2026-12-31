@@ -1,9 +1,15 @@
 package com.alayshoo.nuo.ui.links
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,11 +38,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -64,13 +76,14 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
 /**
- * What can be linked to something: the calendar's events and tasks, or
- * notes. Files (a ticket's PDF, say) join here later as a kind of their
+ * What can be linked to something: the calendar's events and tasks, a
+ * parcel, or notes. Files (a ticket's PDF, say) join here later as a kind of their
  * own, with their own list on the same page.
  */
-enum class LinkKind(val label: String) {
-    Calendar("Calendar"),
-    Notes("Notes"),
+enum class LinkKind(val label: String, val icon: Int) {
+    Calendar("Calendar", R.drawable.ic_tab_calendar),
+    Parcel("Parcel", R.drawable.ic_parcel),
+    Notes("Notes", R.drawable.ic_notes),
 }
 
 /** What the link page is linking from. */
@@ -83,10 +96,17 @@ sealed interface LinkFrom {
  * The page behind a chain button: everything of one kind that could be
  * linked, with a search, ticks on what's linked already, and a button to
  * make a new one. A tap links or unlinks right away; back closes it.
- * Several kinds show as tabs along the top.
+ * Several kinds show as a selector along the top, each with its own page;
+ * one that isn't a list draws itself whole, as [other].
+ *
+ * Where a kind has something above its list (the calendar's months), the
+ * search is a button at the top until it's wanted: then its box takes that
+ * place, with the keyboard up, until it's closed.
  */
 @Composable
 fun LinkPage(
+    /** What this links to: "Link to note". */
+    heading: String,
     /** What's being linked, in a few words: the note's or the event's title. */
     subject: String,
     kinds: List<LinkKind>,
@@ -94,8 +114,10 @@ fun LinkPage(
     /** The new button's words for a kind: "New note", say. */
     newLabel: (LinkKind) -> String,
     onNew: (LinkKind) -> Unit,
-    /** Above the list for a kind, under the search: the calendar's months, say. */
-    header: @Composable (LinkKind, query: String) -> Unit = { _, _ -> },
+    /** Above the list for a kind, in the search's place until it's asked for: the calendar's months, say. */
+    header: (@Composable (LinkKind) -> Unit)? = null,
+    /** The whole page for a kind that isn't a list. */
+    other: @Composable (LinkKind) -> Unit = {},
     /** The list for a kind, given the search. */
     list: LazyListScope.(LinkKind, query: String) -> Unit,
     /** Where the list starts, by index, whenever [startKey] changes: today's place in the month, say. */
@@ -107,59 +129,109 @@ fun LinkPage(
 ) {
     var kind by rememberSaveable { mutableStateOf(kinds.first()) }
     var query by rememberSaveable { mutableStateOf("") }
+    // With something above the list, the search waits behind its button.
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val folds = header != null
+    val searching = asked || !folds
     val colors = MaterialTheme.colorScheme
-    BackHandler(active) { if (query.isNotEmpty()) query = "" else onBack() }
+    val motion = MaterialTheme.motionScheme
+    fun closeSearch() { query = ""; asked = false }
+    BackHandler(active) { if (query.isNotEmpty() || asked) closeSearch() else onBack() }
     Column(modifier.fillMaxSize().background(colors.surface).testTag("link-page")) {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             NuoIconButton(R.drawable.ic_back, "Back", onBack)
             Spacer(Modifier.width(4.dp))
             Column(Modifier.weight(1f)) {
-                Text("Link", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                Text(subject, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(heading, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface, maxLines = 1)
+                Text(subject, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (folds && !asked && kind != LinkKind.Parcel) NuoIconButton(R.drawable.ic_search, "Search ${kind.label.lowercase()}", { asked = true })
+        }
+        if (kinds.size > 1) KindSelector(kinds, kind) { if (it != kind) { closeSearch(); kind = it } }
+        if (kind == LinkKind.Parcel) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(top = 20.dp)) { other(kind) }
+            return@Column
+        }
+        if (header == null) SearchPill(query, { query = it }, "Search ${kind.label.lowercase()}", Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        else AnimatedContent(
+            asked, transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+            contentAlignment = Alignment.Center, label = "linkSearch", modifier = Modifier.padding(vertical = 8.dp),
+        ) { open ->
+            // The same height either way, so the list under them stays put.
+            Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
+                if (open) {
+                    val focus = remember { FocusRequester() }
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
+                    SearchPill(query, { query = it }, "Search ${kind.label.lowercase()}", Modifier.padding(horizontal = 20.dp), focus, onClose = ::closeSearch)
+                } else header(kind)
             }
         }
-        if (kinds.size > 1) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                kinds.forEach { k -> Chip(k.label, k == kind) { kind = k } }
-            }
-        }
-        SearchPill(query, { query = it }, "Search ${kind.label.lowercase()}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        header(kind, query)
         val state = rememberLazyListState()
         LaunchedEffect(kind, query.isBlank(), startKey) { state.scrollToItem(startAt(kind, query)) }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().testTag("link-list"),
             state = state,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp),
         ) { list(kind, query) }
-        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)) {
-            Row(
+        // Out of the way while searching: the keyboard has its place.
+        if (!(folds && searching)) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp)) {
+            Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(56.dp)
                     .clip(CircleShape)
                     .background(colors.secondaryContainer)
-                    .clickable(role = Role.Button) { onNew(kind) }
-                    .padding(horizontal = 20.dp),
+                    .clickable(role = Role.Button) { onNew(kind) },
+                contentAlignment = Alignment.Center,
+            ) { Text(newLabel(kind), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.onSecondaryContainer) }
+        }
+    }
+}
+
+/** The kinds side by side across the page, the one shown lifted off the rest. */
+@Composable
+private fun KindSelector(kinds: List<LinkKind>, kind: LinkKind, onKind: (LinkKind) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp).clip(CircleShape).background(colors.surfaceContainer).padding(4.dp),
+    ) {
+        kinds.forEach { k ->
+            val on = k == kind
+            val ink = if (on) colors.primary else colors.onSurfaceVariant
+            Row(
+                Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .then(if (on) Modifier.shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.14f)) else Modifier)
+                    .clip(CircleShape)
+                    .background(if (on) (if (isDark()) Color(0xFF3A3936) else Color.White) else Color.Transparent)
+                    // The one shown takes no tint: under a resting mouse it would no longer stand out.
+                    .clickable(remember { MutableInteractionSource() }, if (on) null else LocalIndication.current, role = Role.Tab) { onKind(k) }
+                    .semantics { selected = on },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                Icon(painterResource(R.drawable.ic_plus), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(newLabel(kind), style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                Icon(painterResource(k.icon), null, tint = ink, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(k.label, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
             }
         }
     }
 }
 
 @Composable
-private fun SearchPill(query: String, onQuery: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
+private fun SearchPill(
+    query: String, onQuery: (String) -> Unit, hint: String, modifier: Modifier = Modifier,
+    focus: FocusRequester? = null,
+    /** Closes the search, for one that was opened; else its cross only clears it. */
+    onClose: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(52.dp)
             .clip(CircleShape)
             .background(colors.surfaceContainer)
             .padding(start = 18.dp, end = 6.dp),
@@ -173,27 +245,11 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit, hint: String, m
                 query, onQuery, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier.fillMaxWidth().testTag("link-search"),
+                modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).testTag("link-search"),
             )
         }
-        if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, iconSize = 18.dp)
-    }
-}
-
-@Composable
-private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier
-            .height(36.dp)
-            .clip(CircleShape)
-            .background(if (on) colors.secondaryContainer else Color.Transparent)
-            .then(if (on) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (on) colors.onSecondaryContainer else colors.onSurfaceVariant, maxLines = 1)
+        if (onClose != null) NuoIconButton(R.drawable.ic_close, "Close search", onClose, iconSize = 18.dp)
+        else if (query.isNotEmpty()) NuoIconButton(R.drawable.ic_close, "Clear search", { onQuery("") }, iconSize = 18.dp)
     }
 }
 
@@ -221,13 +277,12 @@ private fun LinkRow(linked: Boolean, onToggle: () -> Unit, tag: String, mark: @C
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(if (linked) colors.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
             .clickable(role = Role.Checkbox, onClick = onToggle)
             .semantics {
                 contentDescription = (if (linked) "Unlink " else "Link ") + title
                 toggleableState = androidx.compose.ui.state.ToggleableState(linked)
             }
-            .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+            .padding(vertical = 10.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -398,7 +453,7 @@ fun LazyListScope.calendarItems(events: List<CalEvent>, month: YearMonth, query:
         item(key = "day-$day") {
             Text(
                 day.format(DayHead), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 10.dp, top = 12.dp, bottom = 2.dp),
+                modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
             )
         }
         itemsIndexed(list, key = { _, e -> "event-${e.id}" }) { _, e ->

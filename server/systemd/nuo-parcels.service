@@ -1,0 +1,40 @@
+# Looks up where parcels are, for nuo-server (docs/05-home-server.md): Universal Parcel
+# Scraper, which asks the carriers' own sites. It's third-party code that reads what those
+# sites send, so it runs as a user that exists only while it does, can't reach Nuo's
+# vaults, and is reached from this machine only.
+[Unit]
+Description=Nuo's parcel lookups
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+Environment=NODE_ENV=production HOST=127.0.0.1 PORT=8741
+WorkingDirectory=/opt/nuo-parcels
+ExecStart=/opt/nuo-node/bin/node node_modules/.bin/parcel-scraper serve
+Restart=on-failure
+RestartSec=10
+
+InaccessiblePaths=-/var/lib/nuo -/etc/nuo
+# Under WSL2: no Windows drives (all of /mnt but the folder DNS settings are in), and no
+# way to start Windows programs.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl
+InaccessiblePaths=-/run/WSL -/init
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# No MemoryDenyWriteExecute=: Node compiles as it runs.
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

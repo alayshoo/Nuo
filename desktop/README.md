@@ -42,6 +42,9 @@ to reach the server, so it needs to be on the same tailnet.
 - The window is left out of screenshots and shared screens, unless you turn
   that off.
 
+Notes can track a parcel as on the phone. Lookups go through the server; the
+notification that one moved goes to the phone only.
+
 ## Work on it
 
 ```bash

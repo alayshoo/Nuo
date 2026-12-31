@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "nuo-server"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

@@ -28,6 +28,26 @@ pub struct Config {
     pub fx: FxConfig,
     #[serde(default)]
     pub holidays: HolidaysConfig,
+    #[serde(default)]
+    pub parcels: ParcelsConfig,
+}
+
+/// The parcel tracking service, a program of its own (docs/05-home-server.md).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ParcelsConfig {
+    pub enabled: bool,
+    /// Where it listens: this machine, or one only the server can reach.
+    pub url: String,
+}
+
+impl Default for ParcelsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "http://127.0.0.1:8741".into(),
+        }
+    }
 }
 
 /// Public holidays newer than the server's built-in table.
