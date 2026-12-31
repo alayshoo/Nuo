@@ -997,30 +997,35 @@ class ShotsTest {
         onNodeWithTag("chat").assertDoesNotExist()
     }
 
-    /** From one page to the next, there's always something of either to see; the frames land in build/shots/tabs. */
+    /** From one page to the next, there's always something of either to see, and no jump as it starts; the frames land in build/shots/tabs. */
     @Test fun aPageIsNeverBlankOnItsWay() = page { _ ->
         waitForIdle()
         mainClock.autoAdvance = false
         val room = onNodeWithTag("calendar").fetchSemanticsNode().boundsInRoot
         val dir = File(System.getProperty("nuo.shots"), "tabs").apply { mkdirs() }
-        var from = "Calendar"
-        // The last two so soon after each other that the one between is still coming in.
-        for ((to, frames) in listOf("Notes" to 24, "Settings" to 24, "Calendar" to 24, "Notes" to 5, "Calendar" to 24)) {
-            onNodeWithTag("side-$to").performClick()
+        val dots = (room.top.toInt() + 8 until room.bottom.toInt() - 8 step 4).flatMap { y -> (room.left.toInt() + 8 until room.right.toInt() - 8 step 4).map { it to y } }
+        fun differ(a: Int, b: Int) = (0..16 step 8).any { kotlin.math.abs((a shr it and 0xff) - (b shr it and 0xff)) > 12 }
+        var last: List<Int>? = null
+        /** How much the last frame changed. */
+        var before = 0.0
+        // The last ones so soon after each other that the one between is still coming in.
+        listOf("Notes" to 24, "Settings" to 24, "Calendar" to 24, "Notes" to 5, "Settings" to 5, "Calendar" to 24).forEachIndexed { n, (to, frames) ->
+            // By its shortcut: a click takes a few frames itself.
+            keys.withControl.getValue(mapOf("Calendar" to Key.One, "Notes" to Key.Two, "Settings" to Key.Comma).getValue(to) to false)()
             for (f in 0 until frames) {
                 mainClock.advanceTimeByFrame()
                 val picture = captureToImage().toAwtImage()
-                ImageIO.write(picture, "png", File(dir, "$from-$to-%02d.png".format(f)))
+                ImageIO.write(picture, "png", File(dir, "$n-$to-%02d.png".format(f)))
                 val blank = picture.getRGB(room.left.toInt() + 40, room.top.toInt() + 4)
-                var drawn = 0
-                var dots = 0
-                for (y in room.top.toInt() + 8 until room.bottom.toInt() - 8 step 4) for (x in room.left.toInt() + 8 until room.right.toInt() - 8 step 4) {
-                    dots++
-                    if ((0..16 step 8).any { kotlin.math.abs((picture.getRGB(x, y) shr it and 0xff) - (blank shr it and 0xff)) > 12 }) drawn++
-                }
-                assertTrue("$from to $to, frame $f: $drawn of $dots", drawn > dots / 100)
+                val now = dots.map { (x, y) -> picture.getRGB(x, y) }
+                val drawn = now.count { differ(it, blank) }
+                assertTrue("$n to $to, frame $f: $drawn of ${dots.size}", drawn > dots.size / 100)
+                // The page left goes on at most as fast as it was coming in.
+                val step = last?.let { l -> now.indices.sumOf { i -> (0..16 step 8).sumOf { kotlin.math.abs((now[i] shr it and 0xff) - (l[i] shr it and 0xff)) } } / 3.0 / dots.size } ?: 0.0
+                if (f == 0) assertTrue("$n to $to: $step after $before", step < before * 1.5 + 0.5)
+                before = step
+                last = now
             }
-            from = to
         }
     }
 

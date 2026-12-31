@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -69,12 +70,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -84,7 +86,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
@@ -325,41 +326,56 @@ private fun SlidIn(shown: Boolean, modifier: Modifier, content: @Composable () -
     ) { content() }
 }
 
-/** Which page this is, counted from the first, and the way it comes in: from below (1) if it's further down the sidebar, or from above (-1). */
-private class Arrival(val place: Place, val n: Int, val way: Int)
+/**
+ * A page come to: the way it comes in, from below (1) if it's further down the sidebar or from above (-1); the [picture]
+ * drawn of all that's seen as it does; and, until it's in, the picture of what was there [before], null for the first page.
+ */
+private class Arrival(val place: Place, val way: Int, val picture: GraphicsLayer, var before: GraphicsLayer?)
 
 /**
  * The page at [place], dissolving in over the one before. That one is gone at once, as what was being written there is
  * kept as it goes, before anything here can ask for it: what's still seen of it is a picture, so the page is never blank.
+ * The picture is of the page as far as it had come in, so leaving it early shows no jump.
  */
 @Composable
 private fun Arriving(place: Place, content: @Composable (Place) -> Unit) {
-    // The page draws itself into one, while the other has the page before.
-    val pictures = listOf(rememberGraphicsLayer(), rememberGraphicsLayer())
+    val graphics = LocalGraphicsContext.current
     val last = remember { arrayOfNulls<Arrival>(1) }
-    val at = remember(place) { last[0].let { Arrival(place, if (it == null) 0 else it.n + 1, if (it == null || place > it.place) 1 else -1) }.also { last[0] = it } }
-    val density = LocalDensity.current
-    val picture = pictures[at.n % 2]
-    val before = pictures[(at.n + 1) % 2]
+    val at = remember(place) {
+        val was = last[0]
+        Arrival(place, if (was == null || place > was.place) 1 else -1, graphics.createGraphicsLayer(), was?.picture).also { last[0] = it }
+    }
+    // One that's part of a picture still shown lasts as long as that does.
+    fun forget(a: Arrival) { a.before?.let(graphics::releaseGraphicsLayer); a.before = null }
+    DisposableEffect(at) { onDispose { forget(at) } }
+    DisposableEffect(Unit) { onDispose { last[0]?.let { graphics.releaseGraphicsLayer(it.picture) } } }
+
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val here = remember(at) { Animatable(if (at.n == 0) 1f else 0f) }
-    val risen = remember(at) { Animatable(if (at.n == 0) 1f else 0f) }
+    val here = remember(at) { Animatable(if (at.before == null) 1f else 0f) }
+    val risen = remember(at) { Animatable(if (at.before == null) 1f else 0f) }
     LaunchedEffect(at) {
-        if (at.n == 0) return@LaunchedEffect
+        if (at.before == null) return@LaunchedEffect
         // The first frame of a page takes the longest: the way in starts after it, or it would skip ahead.
         withFrameNanos { }
         launch { risen.animateTo(1f, wallSpring()) }
         here.animateTo(1f, fade)
         // Nothing of the page before is held on to.
-        before.record(density, LayoutDirection.Ltr, IntSize(1, 1)) { }
+        forget(at)
     }
     val surface = MaterialTheme.colorScheme.surface
-    Box(Modifier.fillMaxSize().drawBehind { if (here.value < 1f) drawLayer(before) }) {
+    Box(
+        Modifier.fillMaxSize().drawWithContent {
+            at.picture.record {
+                if (here.value < 1f) at.before?.let { drawLayer(it) }
+                this@drawWithContent.drawContent()
+            }
+            drawLayer(at.picture)
+        },
+    ) {
         key(place) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(surface)
-                    .graphicsLayer { translationY = (1f - risen.value) * at.way * 10.dp.toPx() }
-                    .drawWithContent { picture.record { this@drawWithContent.drawContent() }; drawLayer(picture) },
+                    .graphicsLayer { translationY = (1f - risen.value) * at.way * 10.dp.toPx() },
             ) { content(place) }
         }
     }
