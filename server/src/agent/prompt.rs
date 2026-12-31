@@ -123,7 +123,7 @@ fn render(
                 // The user's main chat with Nuo, or any other.
                 "main" => kind == Kind::Main,
                 "side" => kind != Kind::Main,
-                // A side chat started on a computer: the calendar and the notes only.
+                // A side chat started on a computer: the calendar, the notes and the docs only.
                 "computer" => kind == Kind::Computer,
                 "skills" => !skills.is_empty(),
                 "memories" => !listed.is_empty(),

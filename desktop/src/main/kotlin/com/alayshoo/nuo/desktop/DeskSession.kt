@@ -16,7 +16,11 @@ import com.alayshoo.nuo.server.MemoryServerKey
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
 import com.alayshoo.nuo.server.NotesFiles
+import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.NotesStore
+import com.alayshoo.nuo.server.OfflineDocs
+import com.alayshoo.nuo.server.SealedDocs
+import com.alayshoo.nuo.server.ServerDocs
 import com.alayshoo.nuo.server.OfflineCalendar
 import com.alayshoo.nuo.server.OfflineCalendarSeal
 import com.alayshoo.nuo.server.OfflineNotes
@@ -79,6 +83,9 @@ data class DeskSettings(
     val hideFromCapture: Boolean = true,
 )
 
+/** Made-up data in place of the server's. */
+class DemoStores(val calendar: CalendarStore, val notes: NotesStore, val docs: DocsStore)
+
 /**
  * This computer's side of the server: pairing, locking, the calendar and
  * notes kept here for when there's no server, and the chats, which aren't. Everything on the disk is
@@ -92,7 +99,9 @@ class DeskSession(
     /** The app's window, for a prompt to sit over. */
     var window: () -> Long = { 0L },
     /** Made-up data, open at once, to look at the app with. */
-    private val demo: Pair<CalendarStore, NotesStore>? = null,
+    private val demo: DemoStores? = null,
+    /** Where shared docs are as files. */
+    sharedRoot: File = File(System.getProperty("user.home"), "Nuo docs"),
     demoChats: ChatBackend = DemoChats(),
 ) {
     var phase: DeskPhase by mutableStateOf(DeskPhase.Pair())
@@ -158,7 +167,7 @@ class DeskSession(
 
     private fun file(name: String): SealedFile = DiskFile(File(dir, "$name.sealed"))
 
-    val calendar: CalendarStore = demo?.first ?: CalendarStore(
+    val calendar: CalendarStore = demo?.calendar ?: CalendarStore(
         OfflineCalendar(
             object : ServerCalendarBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block) },
             object : CalendarFiles {
@@ -174,7 +183,7 @@ class DeskSession(
         unlocked = { key != null },
     )
 
-    val notes: NotesStore = demo?.second ?: NotesStore(
+    val notes: NotesStore = demo?.notes ?: NotesStore(
         OfflineNotes(
             object : ServerNotesBackend() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block) },
             object : NotesFiles {
@@ -192,9 +201,35 @@ class DeskSession(
         unlocked = { key != null },
     )
 
+    private val docFiles = SealedDocs(File(dir, "docs"), ::DiskFile) { use ->
+        val k = key?.copyOf() ?: throw SignedOut()
+        // Written even if the app locks meanwhile.
+        withContext(disk + NonCancellable) { try { use(k) } finally { k.fill(0) } }
+    }
+
+    val docs: DocsStore = demo?.docs ?: DocsStore(
+        OfflineDocs(
+            object : ServerDocs() { override suspend fun <T> call(block: suspend (DeviceApi) -> T): T = server(block) },
+            docFiles,
+            describe = ::describe,
+        ),
+        scope,
+        ::describe,
+        unlocked = { key != null },
+    )
+
+    private val sharedFile = file("shared-notes")
+    private var demoShared: JsonObject? = null
+    /** The docs that are files on this computer too. */
+    internal val shared = SharedFolder(
+        if (demo != null) File(dir, "Nuo docs") else sharedRoot, docs, scope,
+        load = { if (demo != null) demoShared else read(sharedFile, SharedSeal) { it } },
+        save = { o -> if (demo != null) demoShared = o else write(sharedFile, SharedSeal) { o } },
+    )
+
     /**
-     * The chats started on a computer, this one or another, with the calendar
-     * and the notes: the server shows a computer no others. Read from it each
+     * The chats started on a computer, this one or another, with the calendar,
+     * the notes and the docs: the server shows a computer no others. Read from it each
      * time, and in memory only while the app is unlocked.
      */
     val chats = Chats(
@@ -292,13 +327,15 @@ class DeskSession(
 
     /** Waits for the changes just made to be on the disk. A write that hangs isn't waited for long. */
     suspend fun written() {
-        withTimeoutOrNull(3_000) { while (calendar.saving || notes.saving) delay(10) }
+        withTimeoutOrNull(3_000) { while (calendar.saving || notes.saving || docs.saving) delay(10) }
     }
 
     private fun close() {
         generation++
+        shared.stop()
         calendar.reset()
         notes.reset()
+        docs.reset()
         chats.reset()
         key?.fill(0)
         key = null
@@ -309,6 +346,8 @@ class DeskSession(
     fun unpair() = run { wipe(null) }
 
     private suspend fun wipe(note: String?) {
+        // Removed on the phone, as when it was lost: what was shared goes too. Unpaired here, those files are the user's to keep.
+        if (note != null && demo == null) withTimeoutOrNull(5_000) { runCatching { shared.clear() } }
         close()
         // From here nothing is saved: it would come back after it was deleted.
         pairing++
@@ -323,7 +362,8 @@ class DeskSession(
         // The demo may share its folder with the real thing.
         if (demo != null) return
         // All of them tried: one that's held doesn't leave the others behind.
-        val left = listOf(tokenFile, calendarCopy, calendarChanges, notesCopy, notesChanges, DiskFile(about)).mapNotNull { runCatching { it.clear() }.exceptionOrNull() }
+        val left = listOf(tokenFile, calendarCopy, calendarChanges, notesCopy, notesChanges, sharedFile, DiskFile(about)).mapNotNull { runCatching { it.clear() }.exceptionOrNull() } +
+            listOfNotNull(runCatching { docFiles.clear() }.exceptionOrNull())
         guard?.forget()
         left.firstOrNull()?.let { throw it }
     }
@@ -403,6 +443,7 @@ class DeskSession(
     }
 
     private companion object {
+        val SharedSeal = Seal("nuo computer shared notes v1")
         val TokenSeal = Seal("nuo computer token v1")
 
         fun describe(e: Throwable): String = when {

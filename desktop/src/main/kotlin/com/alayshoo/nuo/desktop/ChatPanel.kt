@@ -111,7 +111,7 @@ private val PanelTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight
 private val Side = 18.dp
 
 /**
- * A chat with Nuo about the calendar and the notes, beside whatever page is
+ * A chat with Nuo about the calendar, the notes and the docs, beside whatever page is
  * up. It shows the chats started on a computer and starts more of them; the
  * phone has them too. [asked] goes up each time it's opened, and
  * [over] is whether it's over the page rather than beside it. [up] is false while it slides away: then it takes no keys.

@@ -62,7 +62,7 @@ internal fun ComputersPage(session: Session) {
     }
 
     Page {
-        item { Intro("A computer you add gets your calendar and notes, and nothing else. It never has your passphrase.") }
+        item { Intro("A computer you add gets your calendar, notes and docs, and nothing else. It never has your passphrase.") }
         item {
             Card {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -146,7 +146,7 @@ private fun ComputerLine(c: Computer, removing: Boolean, onClick: () -> Unit) {
     val added = Instant.ofEpochMilli(c.addedAt).atZone(ZoneId.systemDefault()).format(AddedOn)
     Line(
         if (removing) "Tap again to remove ${c.name}" else c.name,
-        if (removing) "It loses access to your calendar and notes at once." else "Added $added",
+        if (removing) "It loses access to your calendar, notes and docs at once." else "Added $added",
         leading = { IconBadge(R.drawable.ic_computer) },
         onClick = onClick, onClickLabel = if (removing) "Remove" else "Remove this computer",
         warn = removing,

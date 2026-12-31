@@ -13,6 +13,8 @@ pub mod calendar_tools;
 pub mod chart_tool;
 pub mod check_tools;
 pub mod compaction;
+mod doc_sections;
+pub mod document_tools;
 pub mod finance_tools;
 pub mod lenient;
 pub mod memory_tools;
@@ -905,7 +907,7 @@ impl Agent {
         let outcome = match (self.tools.get(name), &parsed) {
             (Some(_), _) if !ctx.kind.has_tool(name, Self::skill_of(name)) => {
                 Err(ToolError::Failed(format!(
-                    "{name} isn't in this chat, which covers the calendar and the notes only"
+                    "{name} isn't in this chat, which covers the calendar, the notes and the docs only"
                 )))
             }
             (Some(t), _) if t.main_only() && ctx.kind != Kind::Main => Err(ToolError::Failed(

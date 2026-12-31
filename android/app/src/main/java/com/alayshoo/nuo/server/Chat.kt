@@ -25,7 +25,7 @@ data class ConversationSummary(
     val unread: Int = 0,
     /** A thread: Nuo's own side conversation, working on this task of its list. Not one of the person's chats. */
     val taskId: Long? = null,
-    /** Started on a computer: Nuo has the calendar and the notes only in it, and every paired computer can read it. */
+    /** Started on a computer: Nuo has the calendar, the notes and the docs only in it, and every paired computer can read it. */
     val computer: Boolean = false,
 )
 

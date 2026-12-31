@@ -16,18 +16,19 @@ val phoneCode = "com/alayshoo/nuo"
  * are answered by the stand-ins in src/main/kotlin/shims.
  */
 val shared = listOf(
-    "ui/calendar/*", "ui/notes/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
-    "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt",
+    "ui/calendar/*", "ui/notes/*", "ui/docs/*", "ui/links/*", "ui/parcels/*", "ui/components/*", "ui/theme/*",
+    "ui/finance/SyncBadge.kt", "ui/finance/Cards.kt", "ui/chat/Pills.kt", "ui/chat/Markdown.kt",
     "server/DeviceApi.kt", "server/LedgerSync.kt", "server/Problems.kt", "server/Sealed.kt", "server/SecureLink.kt",
     "server/CalendarCopy.kt", "server/CalendarJson.kt", "server/CalendarSeal.kt", "server/CalendarStore.kt",
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
+    "server/Docs.kt", "server/DocsStore.kt",
     "server/Chats.kt", "server/Chat.kt", "server/ChatCache.kt", "server/Agent.kt", "server/Bubbles.kt",
     "ui/chat/ChatModel.kt", "ui/chat/ChartModel.kt", "ui/chat/ChoiceModel.kt", "ui/chat/Choices.kt",
     "ui/chat/Markdown.kt", "ui/chat/Reveal.kt", "ui/chat/Steps.kt", "ui/chat/Proposals.kt", "ui/chat/Times.kt", "ui/chat/Learned.kt", "ui/chat/Commands.kt", "ui/chat/Details.kt",
     "ui/nuo/*", "finance/*",
     "update/Release.kt",
 )
-val phoneOnly = listOf("ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
+val phoneOnly = listOf("ui/docs/DocsTab.kt", "ui/calendar/Sheets.kt", "ui/calendar/EventIntents.kt", "ui/theme/HealthColors.kt", "ui/components/Clipboard.kt")
 
 /** `R`, as the shared code names drawables and fonts: a number for each, and the file it stands for. */
 abstract class Resources : DefaultTask() {

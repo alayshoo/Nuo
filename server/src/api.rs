@@ -1,5 +1,5 @@
 //! HTTP API. All but a few routes need a paired device's token: the phone's
-//! for everything, or a computer's for the calendar and the notes.
+//! for everything, or a computer's for the calendar, the notes and the docs.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -388,7 +388,7 @@ pub fn router(state: AppState) -> Router {
         .route_layer(guard(ChatOf::CalendarRecord));
 
     // What a computer reaches too: the calendar, the notes (with their
-    // parcels) and its chats, nothing else. A route added here is open to every paired computer.
+    // parcels), the docs and its chats, nothing else. A route added here is open to every paired computer.
     let shared = Router::new()
         // These two know which device asks: see `ChatBody::from` and the list.
         .route(
@@ -437,6 +437,24 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(note_change)
                 .delete(note_delete)
                 .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents",
+            get(documents_since)
+                .post(document_create)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents/{id}",
+            axum::routing::patch(document_change)
+                .delete(document_delete)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/documents/files/{hash}",
+            get(document_file)
+                .put(document_file_put)
+                .layer(DefaultBodyLimit::max(crate::documents::MAX_FILE_BYTES)),
         )
         .route("/v1/parcels/find", post(parcel_find))
         .route("/v1/parcels/look", post(parcel_look))
@@ -793,7 +811,7 @@ struct PairedComputer {
 }
 
 /// Pair a computer that has the phone's code. It gets a token of its own,
-/// for the calendar and the notes only; the phone stays paired.
+/// for the calendar, the notes and the docs only; the phone stays paired.
 async fn pair_computer(
     State(state): State<AppState>,
     body: Result<Json<PairComputerBody>, JsonRejection>,
@@ -2063,10 +2081,7 @@ async fn ready_agent(state: &AppState) -> Result<(Arc<Agent>, Turning), ApiError
     let _settled = state.agents.changing.lock().await;
     // Counted while that's held, so a restart sees it or it sees the restart.
     let turning = Turning::new(state);
-    if Domain::ALL
-        .into_iter()
-        .any(|d| state.vaults.state(d) != VaultState::Unlocked)
-    {
+    if !all_unlocked(&state.vaults) {
         return Err(ApiError::Vault(VaultError::Locked));
     }
     Ok((state.agent().ok_or(ApiError::AgentUnavailable)?, turning))
@@ -2641,13 +2656,20 @@ pub async fn run_background(state: AppState) {
     }
 }
 
+/// Every vault is open. The docs' may still be to come: a server updated
+/// on its own is handed the keys of the vaults there were, and makes that one
+/// the next time the phone unlocks it. Until then the rest goes on without it.
+fn all_unlocked(vaults: &Vaults) -> bool {
+    Domain::ALL.into_iter().all(|d| match vaults.state(d) {
+        VaultState::Unlocked => true,
+        VaultState::Absent => d == Domain::Documents,
+        VaultState::Locked => false,
+    })
+}
+
 /// The vaults are open and chat is on.
 fn open(state: &AppState) -> bool {
-    state.vaults.is_initialized()
-        && Domain::ALL
-            .into_iter()
-            .all(|d| state.vaults.state(d) == VaultState::Unlocked)
-        && state.agent().is_some()
+    state.vaults.is_initialized() && all_unlocked(&state.vaults) && state.agent().is_some()
 }
 
 /// Start the thread work queued, as many as may run at once, each as a turn
@@ -3657,6 +3679,150 @@ async fn note_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// --- Docs ----------------------------------------------------------------
+
+impl From<crate::documents::DocumentError> for ApiError {
+    fn from(e: crate::documents::DocumentError) -> Self {
+        use crate::documents::DocumentError as E;
+        match e {
+            E::Invalid(why) => ApiError::InvalidDocument(why),
+            E::NotFound => ApiError::DocumentNotFound,
+            E::FileMissing(hash) => ApiError::DocumentFileMissing(hash),
+            E::Db(e) => e.into(),
+        }
+    }
+}
+
+async fn documents_db<R: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<R, crate::documents::DocumentError> + Send + 'static,
+) -> Result<R, ApiError> {
+    vault_db(state, Domain::Documents, move |c| Ok(f(c)?)).await
+}
+
+fn document_id(id: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    id.map(|Path(id)| id)
+        .map_err(|_| ApiError::DocumentNotFound)
+}
+
+fn document_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(b)| b)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))
+}
+
+fn file_hash(hash: Result<Path<String>, PathRejection>) -> Result<String, ApiError> {
+    hash.ok()
+        .map(|Path(h)| h)
+        .filter(|h| crate::documents::is_hash(h))
+        .ok_or(ApiError::FileNotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SinceQuery {
+    #[serde(default)]
+    since: i64,
+    #[serde(default)]
+    epoch: Option<String>,
+}
+
+/// The docs changed after what a device has, the bin's too.
+async fn documents_since(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<SinceQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<crate::documents::Changes>, ApiError> {
+    let q = q
+        .map(|axum::extract::Query(q)| q)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::tidy(c, now)?;
+        Ok(crate::documents::since(c, q.epoch.as_deref(), q.since)?)
+    })
+    .await
+    .map(Json)
+}
+
+/// Makes a doc; sent again with the same `key`, it's the one made then.
+async fn document_create(
+    State(state): State<AppState>,
+    q: Result<axum::extract::Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
+    body: Result<Json<crate::documents::DocumentInput>, JsonRejection>,
+) -> Result<Json<crate::documents::Document>, ApiError> {
+    let key = q
+        .map(|axum::extract::Query(q)| q.key)
+        .map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let i = document_body(body)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::create_once(c, &i, key.as_deref(), now)
+    })
+    .await
+    .map(Json)
+}
+
+/// Changes a doc: a field left out stays as it is.
+async fn document_change(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<crate::documents::DocumentPatch>, JsonRejection>,
+) -> Result<Json<crate::documents::Document>, ApiError> {
+    let (id, p) = (document_id(id)?, document_body(body)?);
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| crate::documents::change(c, id, &p, now))
+        .await
+        .map(Json)
+}
+
+/// Deletes a doc for good. 204 when done.
+async fn document_delete(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let id = document_id(id)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| crate::documents::delete(c, id, now)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes a file a doc is about to show, as its bytes. 204 when kept.
+async fn document_file_put(
+    State(state): State<AppState>,
+    hash: Result<Path<String>, PathRejection>,
+    bytes: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<StatusCode, ApiError> {
+    let hash = file_hash(hash)?;
+    let bytes = bytes.map_err(|e| ApiError::InvalidDocument(e.body_text()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    documents_db(&state, move |c| {
+        crate::documents::put_file(c, &hash, &bytes, now)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn document_file(
+    State(state): State<AppState>,
+    hash: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let hash = file_hash(hash)?;
+    let bytes = documents_db(&state, move |c| crate::documents::file(c, &hash))
+        .await
+        .map_err(|e| match e {
+            ApiError::DocumentNotFound => ApiError::FileNotFound,
+            e => e,
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn calendar_db<R: Send + 'static>(
     state: &AppState,
     f: impl FnOnce(&rusqlite::Connection) -> Result<R, ApiError> + Send + 'static,
@@ -4457,6 +4623,12 @@ pub enum ApiError {
     NoteNotFound,
     /// A note that doesn't make sense: why.
     InvalidNote(String),
+    /// No such doc.
+    DocumentNotFound,
+    /// A doc that doesn't make sense: why.
+    InvalidDocument(String),
+    /// A doc shows a file that was never sent: its hash.
+    DocumentFileMissing(String),
     /// No tracking number, or not a sound one: why.
     InvalidParcel(String),
     /// The tracking service is off or can't be reached.
@@ -4577,6 +4749,15 @@ impl ApiError {
             }
             ApiError::CalendarNotFound => (StatusCode::NOT_FOUND, "calendar_not_found"),
             ApiError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+            ApiError::DocumentNotFound => (StatusCode::NOT_FOUND, "document_not_found"),
+            ApiError::InvalidDocument(why) => {
+                detail = Some(why.clone());
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_document")
+            }
+            ApiError::DocumentFileMissing(hash) => {
+                detail = Some(hash.clone());
+                (StatusCode::CONFLICT, "document_file_missing")
+            }
             ApiError::PhoneOnly => (StatusCode::FORBIDDEN, "phone_only"),
             ApiError::ComputerRemoved => (StatusCode::UNAUTHORIZED, "computer_removed"),
             ApiError::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
