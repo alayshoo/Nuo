@@ -17,6 +17,8 @@ data class Memory(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    /** The chats started on a computer have it too. The person's to say: Nuo isn't told. */
+    val computers: Boolean = false,
 )
 
 /** One state a memory has been in. */
@@ -67,6 +69,8 @@ data class UserSkill(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    /** The chats started on a computer have it too. The person's to say: Nuo isn't told. */
+    val computers: Boolean = false,
 )
 
 /** One state a skill has been in. */
@@ -180,6 +184,7 @@ object AgentJson {
     fun memory(o: JsonObject) = Memory(
         o.long("id"), o.str("text"), o.str("summary"), o.strOrNull("pinned")?.toBoolean() ?: false,
         o.longOrNull("created_at") ?: 0, o.longOrNull("updated_at") ?: 0, o.longOrNull("deleted_at"),
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun memories(json: JsonElement): List<Memory> = json.jsonArray.map { memory(it.jsonObject) }
@@ -212,6 +217,7 @@ object AgentJson {
     fun skill(o: JsonObject) = UserSkill(
         o.long("id"), o.str("name"), o.strOrNull("description").orEmpty(), o.strOrNull("instructions").orEmpty(),
         o.longOrNull("created_at") ?: 0, o.longOrNull("updated_at") ?: 0, o.longOrNull("deleted_at"),
+        o.strOrNull("computers")?.toBoolean() ?: false,
     )
 
     fun skills(json: JsonElement): List<UserSkill> = json.jsonArray.map { skill(it.jsonObject) }

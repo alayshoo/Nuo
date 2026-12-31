@@ -181,7 +181,7 @@ private fun MemoryRow(m: Memory, onClick: () -> Unit) {
             Text(m.text, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(
-                if (gone) "Deleted ${moment(m.deletedAt!!)}" else "Changed ${moment(m.updatedAt)}",
+                if (gone) "Deleted ${moment(m.deletedAt!!)}" else "Changed ${moment(m.updatedAt)}" + if (m.computers) " · On your computers" else "",
                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
             )
         }
@@ -207,16 +207,17 @@ private fun MemoryPage(chats: Chats, id: Long?, onDone: () -> Unit) {
     var summary by rememberSaveable(id) { mutableStateOf("") }
     var text by rememberSaveable(id) { mutableStateOf("") }
     var pinned by rememberSaveable(id) { mutableStateOf(false) }
+    var computers by rememberSaveable(id) { mutableStateOf(false) }
     // The fields take the memory as it loads, and again after each save; an edit in progress survives rotation.
     var seeded by rememberSaveable(id) { mutableStateOf<Long?>(null) }
     if (m != null && seeded != m.updatedAt) {
         seeded = m.updatedAt
-        summary = m.summary; text = m.text; pinned = m.pinned
+        summary = m.summary; text = m.text; pinned = m.pinned; computers = m.computers
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val gone = m?.deletedAt != null
-    val dirty = id == null || m != null && (summary.trim() != m.summary || text.trim() != m.text || pinned != m.pinned)
+    val dirty = id == null || m != null && (summary.trim() != m.summary || text.trim() != m.text || pinned != m.pinned || computers != m.computers)
     val ready = !busy && summary.isNotBlank() && text.isNotBlank() && dirty && !gone && (id == null || m != null)
 
     fun act(block: suspend () -> Result<*>, after: () -> Unit = { reloads++ }) {
@@ -246,6 +247,8 @@ private fun MemoryPage(chats: Chats, id: Long?, onDone: () -> Unit) {
         MemoryField(text, { text = it.take(4000) }, "The details, in plain words", singleLine = false, enabled = !gone)
         Spacer(Modifier.height(12.dp))
         PinRow(pinned, enabled = !gone) { pinned = it }
+        Spacer(Modifier.height(8.dp))
+        ComputersRow(computers, enabled = !gone) { computers = it }
         if (error != null) {
             Spacer(Modifier.height(12.dp))
             Text(error!!, style = MaterialTheme.typography.bodyMedium, color = colors.error, modifier = Modifier.padding(horizontal = 4.dp))
@@ -258,7 +261,7 @@ private fun MemoryPage(chats: Chats, id: Long?, onDone: () -> Unit) {
             }
         } else {
             ActionPill(if (busy) "Saving…" else if (id == null) "Add memory" else "Save", primary = true, enabled = ready) {
-                act({ chats.saveMemory(id, text.trim(), summary.trim(), pinned) }, after = { if (id == null) onDone() else reloads++ })
+                act({ chats.saveMemory(id, text.trim(), summary.trim(), pinned, computers.takeIf { it != (m?.computers ?: false) }) }, after = { if (id == null) onDone() else reloads++ })
             }
             if (id != null) {
                 Spacer(Modifier.height(8.dp))
@@ -322,46 +325,12 @@ private fun verb(v: MemoryVersion, before: MemoryVersion?): String = when {
 
 // In the chat.
 
-/** "Remembered", "Updated memory", "Forgot": what a turn did to a memory, in a word or two. */
-internal fun MemoryChange.label(): String = when (action) {
-    MemoryChange.Action.Created -> "Remembered"
-    MemoryChange.Action.Updated -> "Updated memory"
-    MemoryChange.Action.Deleted -> "Forgot"
-}
-
 /** Who did it, said the way a byline reads: "Updated by Nuo". */
 private fun MemoryChange.byline(): String = when (action) {
     MemoryChange.Action.Created -> "Remembered"
     MemoryChange.Action.Updated -> "Updated"
     MemoryChange.Action.Deleted -> "Forgotten"
 } + " by " + (if (author == "agent") "Nuo" else "you")
-
-/** A quiet line in Nuo's answer: the brain, what happened, and to which memory. Opens the details. */
-@Composable
-internal fun MemoryChip(change: MemoryChange, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(colors.surfaceContainer.copy(alpha = 0.7f))
-            .clickable(role = Role.Button, onClickLabel = "Show the memory", onClick = onClick)
-            .padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp)
-            .testTag("memory-change"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_brain), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = colors.onSecondaryContainer, fontWeight = FontWeight.Medium)) { append(change.label()) }
-                withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append("  ·  ") }
-                withStyle(SpanStyle(color = colors.onSurfaceVariant, textDecoration = if (change.action == MemoryChange.Action.Deleted) TextDecoration.LineThrough else null)) { append(change.summary) }
-            },
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 /**
  * A sheet from the bottom of the chat, over a dimmed backdrop: tapping the
@@ -562,21 +531,30 @@ internal fun TextBlock(label: String, text: AnnotatedString, muted: Boolean = fa
 }
 
 @Composable
-private fun PinRow(pinned: Boolean, enabled: Boolean = true, onPinned: (Boolean) -> Unit) {
+private fun PinRow(pinned: Boolean, enabled: Boolean = true, onPinned: (Boolean) -> Unit) =
+    SwitchRow(R.drawable.ic_pin, "Pinned", "In every chat in full, not only when it matters", pinned, enabled, onPinned)
+
+/** Whether the chats started on a computer have a memory or a skill. Nuo isn't told of it, and can't change it. */
+@Composable
+internal fun ComputersRow(on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
+    SwitchRow(R.drawable.ic_computer, "On your computers", "Also in the chats you start there", on, enabled, onChange)
+
+@Composable
+private fun SwitchRow(icon: Int, title: String, about: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainerHigh)
-            .clickable(enabled = enabled, role = Role.Switch) { onPinned(!pinned) }.padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!on) }.padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_pin), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+        Icon(painterResource(icon), null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("Pinned", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
-            Text("In every chat in full, not only when it matters", style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
+            Text(about, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
         }
         Switch(
-            checked = pinned, onCheckedChange = null, enabled = enabled,
+            checked = on, onCheckedChange = null, enabled = enabled,
             colors = SwitchDefaults.colors(checkedTrackColor = colors.primary, checkedThumbColor = colors.onPrimary, uncheckedTrackColor = colors.surfaceContainer, uncheckedBorderColor = colors.onSurfaceVariant.copy(alpha = 0.5f)),
         )
     }

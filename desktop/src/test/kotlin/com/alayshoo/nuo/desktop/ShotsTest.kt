@@ -133,6 +133,12 @@ class ShotsTest {
         onNodeWithTag("chat").assertDoesNotExist()
     }
 
+    /** What Nuo remembered there is said, and looked into on the phone. */
+    @Test fun aChatSaysWhatItRemembered() = chatPage { s, step ->
+        s.chats.open(2); step("chat-remembered")
+        onNodeWithTag("memory-change", useUnmergedTree = true).assertIsDisplayed()
+    }
+
     @Test fun enterSendsAndShiftEnterStartsALine() = chatPage { s, step ->
         type("One")
         onNodeWithTag("chat-text", useUnmergedTree = true).performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Enter) } }

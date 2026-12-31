@@ -275,6 +275,7 @@ impl Known {
                 }
             }
         }
+        // Deleted, or no longer this chat's to have, which it isn't told.
         let gone: Vec<i64> = next
             .memories
             .keys()
@@ -283,7 +284,10 @@ impl Known {
             .collect();
         for id in gone {
             let k = next.memories.remove(&id).unwrap_or_default();
-            changes.push(format!("- Memory {id} ({}) was deleted.", k.summary));
+            changes.push(format!(
+                "- Memory {id} ({}) is gone: don't rely on it.",
+                k.summary
+            ));
         }
         // Deletions first: a skill deleted and made again under its name
         // is told as gone, then new.
@@ -295,7 +299,7 @@ impl Known {
             .collect();
         for id in gone {
             let k = next.skills.remove(&id).unwrap_or_default();
-            changes.push(format!("- Skill {} was deleted.", k.name));
+            changes.push(format!("- Skill {} is gone: don't follow it.", k.name));
         }
         for s in skills {
             match next.skills.get_mut(&s.id) {
@@ -465,6 +469,7 @@ mod tests {
 
     fn mem(id: i64, summary: &str, text: &str, pinned: bool) -> Memory {
         Memory {
+            computers: false,
             id,
             text: text.into(),
             summary: summary.into(),
@@ -496,6 +501,7 @@ mod tests {
 
     fn skill(id: i64, name: &str, description: &str, instructions: &str) -> UserSkill {
         UserSkill {
+            computers: false,
             id,
             name: name.into(),
             description: description.into(),
@@ -561,7 +567,7 @@ mod tests {
              - Memory 3 changed since you read it: read it again before relying on it.\n\
              - Memory 4 is now: Gym days\n\
              - New memory 6: Car\n\
-             - Memory 5 (Old) was deleted.]"
+             - Memory 5 (Old) is gone: don't rely on it.]"
         );
         assert_eq!(next.note(DAY, &after, &[], &[]).0, None);
         assert_eq!(next.memories[&3].text, None);
@@ -675,7 +681,7 @@ mod tests {
         assert_eq!(
             note.unwrap(),
             "[System: Changed since you last saw it:\n\
-             - Skill old was deleted.\n\
+             - Skill old is gone: don't follow it.\n\
              - Skill payslip changed since you loaded it: load it again before following it.\n\
              - Skill trips is now holidays: Use when planning a trip.\n\
              - New skill gym: Use when logging a workout.]"
@@ -729,7 +735,7 @@ mod tests {
         assert_eq!(
             k.note(DAY, &[], &now, &[]).0.unwrap(),
             "[System: Changed since you last saw it:\n\
-             - Skill review was deleted.\n\
+             - Skill review is gone: don't follow it.\n\
              - New skill review: Use when reviewing.]"
         );
     }

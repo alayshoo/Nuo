@@ -7,6 +7,7 @@ import com.alayshoo.nuo.server.ChatReply
 import com.alayshoo.nuo.server.Conversation
 import com.alayshoo.nuo.server.ConversationSummary
 import com.alayshoo.nuo.server.Exchange
+import com.alayshoo.nuo.server.MemoryChange
 import com.alayshoo.nuo.server.Proposal
 import com.alayshoo.nuo.server.ServerError
 import com.alayshoo.nuo.server.Stop
@@ -33,7 +34,11 @@ class DemoChats(private val pace: Long = 500, private val now: () -> Long = Syst
                 exchange(2, "Tuesday then. Put it in, and start a list of what to buy.", "Both are ready for you to look over: dinner on Tuesday at 19:30, and a shopping list linked to it.", "propose_calendar_changes", listOf(proposal())),
             ),
         ),
-        2L to Kept("Packing for Porto", now() - 26 * hour, listOf(exchange(3, "What's still open on my packing list?", "Three things: the charger, the rain jacket and the tickets.", "notes_query"))),
+        2L to Kept("Packing for Porto", now() - 26 * hour, listOf(
+            exchange(3, "What's still open on my packing list?", "Three things: the charger, the rain jacket and the tickets.", "notes_query"),
+            exchange(5, "I always forget the charger, keep that in mind for next time.", "Noted: I'll put it first when we pack.", "write_memory")
+                .copy(memoryChanges = listOf(MemoryChange(1, 1, MemoryChange.Action.Created, "Forgets the charger when packing", "agent", 2, 5, now()))),
+        )),
         3L to Kept("The design review", now() - 75 * hour, listOf(exchange(4, "When is the design review?", "Wednesday at 16:00.", "calendar_query"))),
     )
 

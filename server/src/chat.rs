@@ -100,6 +100,8 @@ pub const MIGRATIONS: &[&str] = &[
     // Side chats started on a computer: the ones computers see, with the
     // calendar and the notes only (see `Kind::Computer`).
     "ALTER TABLE conversations ADD COLUMN computer INTEGER NOT NULL DEFAULT 0",
+    // The memories and skills those chats have.
+    crate::memory::COMPUTERS_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

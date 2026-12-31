@@ -42,6 +42,13 @@ CREATE INDEX memory_versions_memory ON memory_versions(memory_id, id);
 CREATE INDEX memory_versions_turn ON memory_versions(turn_id);
 ";
 
+/// Whether the chats started on a computer have it: the user's to say, on
+/// the phone. The model is never told, and can't ask for it.
+pub const COMPUTERS_MIGRATION: &str = "
+ALTER TABLE memories ADD COLUMN computers INTEGER NOT NULL DEFAULT 0 CHECK (computers IN (0, 1));
+ALTER TABLE user_skills ADD COLUMN computers INTEGER NOT NULL DEFAULT 0 CHECK (computers IN (0, 1));
+";
+
 /// Live memories at most: past this the model is told to merge.
 pub const MAX_MEMORIES: usize = 50;
 pub const MAX_TEXT_CHARS: usize = 4000;
@@ -59,6 +66,8 @@ pub struct Memory {
     pub updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    /// The chats started on a computer have it too.
+    pub computers: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -105,6 +114,22 @@ pub enum MemoryError {
 pub struct By {
     pub author: Author,
     pub conversation_id: Option<i64>,
+    pub reach: Reach,
+}
+
+/// Which memories and user's skills there are, from where they're asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reach {
+    All,
+    /// In a chat started on a computer: those the user lets computers see,
+    /// and those made in such a chat. The others are as if they didn't exist.
+    Computers,
+}
+
+impl Reach {
+    pub fn has(self, computers: bool) -> bool {
+        self == Reach::All || computers
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,12 +143,13 @@ impl By {
         Self {
             author: Author::User,
             conversation_id: None,
+            reach: Reach::All,
         }
     }
 }
 
 const SELECT: &str =
-    "SELECT id, text, summary, pinned, created_at, updated_at, deleted_at FROM memories";
+    "SELECT id, text, summary, pinned, created_at, updated_at, deleted_at, computers FROM memories";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     Ok(Memory {
@@ -134,6 +160,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         created_at: r.get(4)?,
         updated_at: r.get(5)?,
         deleted_at: r.get(6)?,
+        computers: r.get(7)?,
     })
 }
 
@@ -142,6 +169,13 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Memory>> {
     conn.prepare(&format!("{SELECT} WHERE deleted_at IS NULL ORDER BY id"))?
         .query_map([], row)?
         .collect()
+}
+
+/// Live memories within `reach`, oldest first.
+pub fn list_in(conn: &Connection, reach: Reach) -> rusqlite::Result<Vec<Memory>> {
+    let mut all = list(conn)?;
+    all.retain(|m| reach.has(m.computers));
+    Ok(all)
 }
 
 /// Deleted memories not yet purged, most recently deleted first.
@@ -159,9 +193,9 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Memory>> {
         .optional()
 }
 
-/// A live memory.
-pub fn get_live(conn: &Connection, id: i64) -> rusqlite::Result<Option<Memory>> {
-    Ok(get(conn, id)?.filter(|m| m.deleted_at.is_none()))
+/// A live memory within `reach`.
+pub fn get_live(conn: &Connection, id: i64, reach: Reach) -> rusqlite::Result<Option<Memory>> {
+    Ok(get(conn, id)?.filter(|m| m.deleted_at.is_none() && reach.has(m.computers)))
 }
 
 pub fn versions(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Version>> {
@@ -215,10 +249,13 @@ pub struct Edit {
     pub text: Option<String>,
     pub summary: Option<String>,
     pub pinned: Option<bool>,
+    /// Whether the chats started on a computer have it: the user's to say.
+    pub computers: Option<bool>,
 }
 
 /// Create a memory (`id` None) or change a live one. Returns it as saved
-/// and the id of the version this made.
+/// and the id of the version this made; which chats have it isn't kept in
+/// its versions, so a change to that alone makes none (the id is the last's).
 pub fn write(
     conn: &Connection,
     id: Option<i64>,
@@ -228,7 +265,7 @@ pub fn write(
 ) -> Result<(Memory, i64), MemoryError> {
     let tx = conn.unchecked_transaction()?;
     let current = match id {
-        Some(id) => Some(get_live(conn, id)?.ok_or(MemoryError::NotFound)?),
+        Some(id) => Some(get_live(conn, id, by.reach)?.ok_or(MemoryError::NotFound)?),
         None => None,
     };
     let text = match (&edit.text, &current) {
@@ -246,12 +283,35 @@ pub fn write(
         .or(current.as_ref().map(|m| m.pinned))
         .unwrap_or(false);
     if current.is_none() && list(conn)?.len() >= MAX_MEMORIES {
+        // The count takes in memories a computer's chat isn't to know of.
+        if by.reach == Reach::Computers {
+            return Err(MemoryError::Invalid(
+                "there is no room for another memory: change one that fits instead".into(),
+            ));
+        }
         return Err(MemoryError::Invalid(format!(
             "there are already {MAX_MEMORIES} memories: merge related ones or delete stale ones first"
         )));
     }
     if pinned {
         check_pinned(conn, id.unwrap_or(0), &text)?;
+    }
+    let computers = edit.computers.unwrap_or(match &current {
+        Some(m) => m.computers,
+        None => by.reach == Reach::Computers,
+    });
+    if let Some(m) = &current
+        && m.computers != computers
+    {
+        conn.execute(
+            "UPDATE memories SET computers = ?2 WHERE id = ?1",
+            params![m.id, computers],
+        )?;
+        if (&m.text, &m.summary, m.pinned) == (&text, &summary, pinned) {
+            let version = versions(conn, m.id)?.last().map_or(0, |v| v.id);
+            tx.commit()?;
+            return Ok((get(conn, m.id)?.expect("just written"), version));
+        }
     }
     let id = match current {
         Some(m) => {
@@ -263,9 +323,9 @@ pub fn write(
         }
         None => {
             conn.execute(
-                "INSERT INTO memories (text, summary, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![text, summary, pinned, now],
+                "INSERT INTO memories (text, summary, pinned, created_at, updated_at, computers)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![text, summary, pinned, now, computers],
             )?;
             conn.last_insert_rowid()
         }
@@ -294,6 +354,9 @@ fn check_pinned(conn: &Connection, id: i64, text: &str) -> Result<(), MemoryErro
 /// the id of the version this made.
 pub fn delete(conn: &Connection, id: i64, by: By, now: i64) -> Result<i64, MemoryError> {
     let tx = conn.unchecked_transaction()?;
+    if get_live(conn, id, by.reach)?.is_none() {
+        return Err(MemoryError::NotFound);
+    }
     if conn.execute(
         "UPDATE memories SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
         params![id, now],
@@ -458,6 +521,7 @@ mod tests {
         By {
             author: Author::Agent,
             conversation_id: None,
+            reach: Reach::All,
         }
     }
 
@@ -466,6 +530,7 @@ mod tests {
             text: Some(text.into()),
             summary: Some(summary.into()),
             pinned: None,
+            computers: None,
         }
     }
 
@@ -586,5 +651,67 @@ mod tests {
         assert!(crate::chat::delete(&c, 7).unwrap());
         assert_eq!(list(&c).unwrap().len(), 1);
         assert_eq!(versions(&c, m.id).unwrap()[0].conversation_id, None);
+    }
+
+    /// From a computer's chat, what the user doesn't let computers see is as
+    /// if it didn't exist, and what is made there they see.
+    #[test]
+    fn a_computers_chat_reaches_only_what_computers_may_see() {
+        let c = db();
+        let pc = By {
+            reach: Reach::Computers,
+            ..agent()
+        };
+        let (private, _) = write(&c, None, new("Earns 3 100.", "Pay"), agent(), 1).unwrap();
+        let (own, _) = write(&c, None, new("No calls before 10.", "Calls"), pc, 2).unwrap();
+        assert!(!private.computers && own.computers);
+        let ids = |c: &Connection| -> Vec<i64> {
+            let all = list_in(c, Reach::Computers).unwrap();
+            all.iter().map(|m| m.id).collect()
+        };
+        assert_eq!(ids(&c), [own.id]);
+        assert_eq!(list(&c).unwrap().len(), 2);
+        let id = Some(private.id);
+        assert!(matches!(
+            write(&c, id, new("x", "y"), pc, 3),
+            Err(MemoryError::NotFound)
+        ));
+        assert!(matches!(
+            delete(&c, private.id, pc, 3),
+            Err(MemoryError::NotFound)
+        ));
+
+        // The user's switch alone is no version, and no change to the memory.
+        let on = |on| Edit {
+            computers: Some(on),
+            ..Edit::default()
+        };
+        let (m, v) = write(&c, id, on(true), By::user(), 4).unwrap();
+        assert_eq!((m.computers, m.updated_at), (true, 1));
+        assert_eq!(versions(&c, private.id).unwrap().len(), 1);
+        assert_eq!(versions(&c, private.id).unwrap()[0].id, v);
+        assert_eq!(ids(&c), [private.id, own.id]);
+        // It stays as set through an edit from the phone's chats.
+        let (m, _) = write(&c, id, new("Earns 3 200.", "Pay"), agent(), 5).unwrap();
+        assert!(m.computers);
+        write(&c, id, on(false), By::user(), 6).unwrap();
+        assert_eq!(ids(&c), [own.id]);
+    }
+
+    /// Full of memories it can't see, a computer's chat isn't told how many.
+    #[test]
+    fn a_computers_chat_is_not_told_of_the_others_when_there_is_no_room() {
+        let c = db();
+        for i in 0..MAX_MEMORIES {
+            write(&c, None, new("x", &format!("s{i}")), agent(), 1).unwrap();
+        }
+        let pc = By {
+            reach: Reach::Computers,
+            ..agent()
+        };
+        let e = write(&c, None, new("x", "y"), pc, 2)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no room") && !e.contains("50"), "{e}");
     }
 }

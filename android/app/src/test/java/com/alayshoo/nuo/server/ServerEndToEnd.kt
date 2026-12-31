@@ -61,6 +61,8 @@ class ServerEndToEnd {
         val m = api.createMemory("Pays rent on the 1st.", "Rent day", pinned = false)
         val edited = api.editMemory(m.id, "Pays rent on the 2nd.", "Rent day", pinned = true)
         assertTrue(edited.pinned)
+        // Letting computers have it is no change to what it says: no version of its own.
+        assertTrue(api.editMemory(m.id, edited.text, edited.summary, pinned = true, computers = true).computers)
         api.deleteMemory(m.id)
         assertTrue(api.memories().none { it.id == m.id })
         assertTrue(api.memories(deleted = true).any { it.id == m.id })

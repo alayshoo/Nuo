@@ -2107,15 +2107,11 @@ async fn start_turn_for(
             ctx.kind = Kind::Thread;
         }
         let kind = ctx.kind;
-        let (memories, user_skills) = match kind.remembers() {
-            true => {
-                chat_db(&state, |c| {
-                    Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
-                })
-                .await?
-            }
-            false => Default::default(),
-        };
+        let (memories, user_skills) = chat_db(&state, move |c| {
+            let reach = kind.reach();
+            Ok((memory::list_in(c, reach)?, user_skills::list_in(c, reach)?))
+        })
+        .await?;
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here. After an
         // update of Nuo the prompt is rendered again, or a conversation that
@@ -4053,6 +4049,9 @@ struct MemoryBody {
     summary: Option<String>,
     #[serde(default)]
     pinned: Option<bool>,
+    /// Whether the chats started on a computer have it.
+    #[serde(default)]
+    computers: Option<bool>,
 }
 
 impl From<MemoryBody> for memory::Edit {
@@ -4061,6 +4060,7 @@ impl From<MemoryBody> for memory::Edit {
             text: b.text,
             summary: b.summary,
             pinned: b.pinned,
+            computers: b.computers,
         }
     }
 }
@@ -4638,6 +4638,9 @@ struct SkillBody {
     description: Option<String>,
     #[serde(default)]
     instructions: Option<String>,
+    /// Whether the chats started on a computer have it.
+    #[serde(default)]
+    computers: Option<bool>,
 }
 
 fn skill_body(body: Result<Json<SkillBody>, JsonRejection>) -> Result<user_skills::Edit, ApiError> {
@@ -4646,6 +4649,7 @@ fn skill_body(body: Result<Json<SkillBody>, JsonRejection>) -> Result<user_skill
         name: b.name,
         description: b.description,
         instructions: b.instructions,
+        computers: b.computers,
     })
 }
 

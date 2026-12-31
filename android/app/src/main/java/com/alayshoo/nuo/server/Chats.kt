@@ -55,14 +55,15 @@ interface ChatBackend {
     // Memories and proposals: a backend without them says so.
     suspend fun memories(deleted: Boolean = false): List<Memory> = throw ServerError(404, "not_found", null)
     suspend fun memory(id: Long): MemoryHistory = throw ServerError(404, "memory_not_found", null)
-    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = throw ServerError(404, "not_found", null)
-    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = throw ServerError(404, "memory_not_found", null)
+    // [computers]: whether the chats started on a computer have it; null leaves it as it is.
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean?): Memory = throw ServerError(404, "not_found", null)
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean?): Memory = throw ServerError(404, "memory_not_found", null)
     suspend fun deleteMemory(id: Long): Unit = throw ServerError(404, "memory_not_found", null)
     suspend fun restoreMemory(id: Long, versionId: Long): Memory = throw ServerError(404, "memory_not_found", null)
     suspend fun skills(deleted: Boolean = false): List<UserSkill> = throw ServerError(404, "not_found", null)
     suspend fun skill(id: Long): SkillHistory = throw ServerError(404, "skill_not_found", null)
-    suspend fun createSkill(name: String, description: String, instructions: String): UserSkill = throw ServerError(404, "not_found", null)
-    suspend fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill = throw ServerError(404, "skill_not_found", null)
+    suspend fun createSkill(name: String, description: String, instructions: String, computers: Boolean?): UserSkill = throw ServerError(404, "not_found", null)
+    suspend fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean?): UserSkill = throw ServerError(404, "skill_not_found", null)
     suspend fun deleteSkill(id: Long): Unit = throw ServerError(404, "skill_not_found", null)
     suspend fun restoreSkill(id: Long, versionId: Long): UserSkill = throw ServerError(404, "skill_not_found", null)
     suspend fun proposal(id: Long): Proposal = throw ServerError(404, "proposal_not_found", null)
@@ -1278,8 +1279,8 @@ class Chats(
     suspend fun memoryHistory(id: Long): Result<MemoryHistory> = attempt { backend.memory(id) }
 
     /** Saves a memory written or edited by the person: a new one when [id] is null. */
-    suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean): Result<Memory> = attempt {
-        (if (id == null) backend.createMemory(text, summary, pinned) else backend.editMemory(id, text, summary, pinned))
+    suspend fun saveMemory(id: Long?, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Result<Memory> = attempt {
+        (if (id == null) backend.createMemory(text, summary, pinned, computers) else backend.editMemory(id, text, summary, pinned, computers))
             .also { quietly { fetchMemories() } }
     }
 
@@ -1329,8 +1330,8 @@ class Chats(
     suspend fun skillHistory(id: Long): Result<SkillHistory> = attempt { backend.skill(id) }
 
     /** Saves a skill written or edited by the person: a new one when [id] is null. */
-    suspend fun saveSkill(id: Long?, name: String, description: String, instructions: String): Result<UserSkill> = attempt {
-        (if (id == null) backend.createSkill(name, description, instructions) else backend.editSkill(id, name, description, instructions))
+    suspend fun saveSkill(id: Long?, name: String, description: String, instructions: String, computers: Boolean? = null): Result<UserSkill> = attempt {
+        (if (id == null) backend.createSkill(name, description, instructions, computers) else backend.editSkill(id, name, description, instructions, computers))
             .also { quietly { fetchSkills() } }
     }
 

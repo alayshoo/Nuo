@@ -4,7 +4,8 @@ The calendar and the notes, on a computer, and chats with Nuo about them. No
 finances or health: a computer is paired for these alone, and the server
 refuses it the rest.
 
-A chat started here has only the calendar and the notes, and stays that way.
+A chat started here has the calendar, the notes, and those of Nuo's memories
+and skills you switched on for computers on the phone. It stays that way.
 It opens beside any page (Ctrl+3), on every computer you paired, and on
 the phone, where it's listed with the others. The phone's own chats never
 show here.

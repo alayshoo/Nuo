@@ -199,14 +199,15 @@ impl Tool for LoadSkill {
                 .filter(here)
                 .find(|s| s.name.eq_ignore_ascii_case(name))
             else {
-                if !self.user_skills || !kind.remembers() {
+                if !self.user_skills {
                     return Err(ToolError::InvalidArguments(format!(
                         "no skill {name:?}; there are: {}",
                         ours.collect::<Vec<_>>().join(", ")
                     )));
                 }
                 let (found, theirs) =
-                    super::skill_tools::find(ctx.vaults.clone(), name.to_lowercase()).await?;
+                    super::skill_tools::find(ctx.vaults.clone(), name.to_lowercase(), kind.reach())
+                        .await?;
                 let Some(s) = found else {
                     return Err(ToolError::InvalidArguments(format!(
                         "no skill {name:?}; there are: {}",

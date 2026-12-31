@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     gateway::{FunctionSpec, ToolSpec},
+    memory::Reach,
     python::File,
     vault::{Domain, Vaults},
 };
@@ -75,15 +76,27 @@ pub enum Kind {
     Thread,
     /// A side chat started on a computer. Computers reach the calendar and
     /// the notes only, and read all of these chats: so nothing else may get
-    /// into one, whoever writes in it.
+    /// into one, whoever writes in it, but the memories and skills the user
+    /// lets computers see.
     Computer,
 }
 
 /// Nuo's skills in a chat of [`Kind::Computer`], and the tools there besides theirs.
 const COMPUTER_SKILLS: &[&str] = &["calendar", "notes"];
-/// An allowlist: a new tool isn't there until it is added here. None of
-/// these reads anything of the user's but this conversation's own files.
-const COMPUTER_TOOLS: &[&str] = &["ask_user", "get_time", "load_skill", "read_file"];
+/// An allowlist: a new tool isn't there until it is added here. These read
+/// nothing of the user's but this conversation's own files, and the
+/// memories and skills computers may see (`Kind::reach`).
+const COMPUTER_TOOLS: &[&str] = &[
+    "ask_user",
+    "delete_memory",
+    "delete_skill",
+    "get_time",
+    "load_skill",
+    "read_file",
+    "read_memory",
+    "write_memory",
+    "write_skill",
+];
 
 impl Kind {
     /// Whether Nuo's own skill `name` can be loaded here.
@@ -97,9 +110,12 @@ impl Kind {
             || skill.map_or(COMPUTER_TOOLS.contains(&tool), |s| self.has_skill(s))
     }
 
-    /// Whether Nuo has its memories and the user's skills here.
-    pub fn remembers(self) -> bool {
-        self != Kind::Computer
+    /// Which of its memories and the user's skills Nuo has here.
+    pub fn reach(self) -> Reach {
+        match self {
+            Kind::Computer => Reach::Computers,
+            _ => Reach::All,
+        }
     }
 }
 

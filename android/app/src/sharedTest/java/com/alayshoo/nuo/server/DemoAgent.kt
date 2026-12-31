@@ -13,6 +13,9 @@ class DemoAgent(private val now: Long) {
     private fun ago(days: Int, hours: Int = 0) = now - days * 86_400_000L - hours * 3_600_000L
 
     private val versions = mutableListOf<MemoryVersion>()
+    /** The memories and skills that computers' chats have too. */
+    private val memoriesOnComputers = mutableSetOf(4L)
+    private val skillsOnComputers = mutableSetOf<Long>()
     private var nextVersion = 1L
 
     private fun add(id: Long, text: String, summary: String, pinned: Boolean, at: Long, author: String = "agent", conversation: Long? = null, turn: Long? = null, deleted: Boolean = false): MemoryVersion =
@@ -38,7 +41,7 @@ class DemoAgent(private val now: Long) {
         val vs = versions.filter { it.memoryId == id }.ifEmpty { return null }
         val last = vs.last()
         val live = vs.lastOrNull { !it.deleted } ?: last
-        return Memory(id, live.text, live.summary, live.pinned, vs.first().at, last.at, if (last.deleted) last.at else null)
+        return Memory(id, live.text, live.summary, live.pinned, vs.first().at, last.at, if (last.deleted) last.at else null, id in memoriesOnComputers)
     }
 
     fun memories(deleted: Boolean): List<Memory> =
@@ -46,14 +49,16 @@ class DemoAgent(private val now: Long) {
 
     fun history(id: Long): MemoryHistory = MemoryHistory(memory(id) ?: throw ServerError(404, "memory_not_found", null), versions.filter { it.memoryId == id })
 
-    fun create(text: String, summary: String, pinned: Boolean): Memory {
+    fun create(text: String, summary: String, pinned: Boolean, computers: Boolean?): Memory {
         val id = (versions.maxOfOrNull { it.memoryId } ?: 0) + 1
+        memoriesOnComputers.set(id, computers)
         add(id, text, summary, pinned, System.currentTimeMillis(), author = "user")
         return memory(id)!!
     }
 
-    fun edit(id: Long, text: String, summary: String, pinned: Boolean): Memory {
+    fun edit(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean?): Memory {
         if (memory(id)?.deletedAt != null || memory(id) == null) throw ServerError(404, "memory_not_found", null)
+        memoriesOnComputers.set(id, computers)
         add(id, text, summary, pinned, System.currentTimeMillis(), author = "user")
         return memory(id)!!
     }
@@ -78,6 +83,8 @@ class DemoAgent(private val now: Long) {
             v.summary, v.author, v.conversationId, v.turnId, v.at,
         )
     }
+
+    private fun MutableSet<Long>.set(id: Long, on: Boolean?) { if (on == true) add(id) else if (on == false) remove(id) }
 
     // Skills.
 
@@ -137,7 +144,7 @@ class DemoAgent(private val now: Long) {
         val vs = skillVersions.filter { it.skillId == id }.ifEmpty { return null }
         val last = vs.last()
         val live = vs.lastOrNull { !it.deleted } ?: last
-        return UserSkill(id, live.name, live.description, live.instructions, vs.first().at, last.at, if (last.deleted) last.at else null)
+        return UserSkill(id, live.name, live.description, live.instructions, vs.first().at, last.at, if (last.deleted) last.at else null, id in skillsOnComputers)
     }
 
     fun skills(deleted: Boolean): List<UserSkill> =
@@ -151,16 +158,18 @@ class DemoAgent(private val now: Long) {
         if (skills(false).any { it.name == name && it.id != id }) throw ServerError(422, "invalid_skill", "there is already a skill called \"$name\"")
     }
 
-    fun createSkill(name: String, description: String, instructions: String): UserSkill {
+    fun createSkill(name: String, description: String, instructions: String, computers: Boolean?): UserSkill {
         checkName(name, null)
         val id = (skillVersions.maxOfOrNull { it.skillId } ?: 0) + 1
+        skillsOnComputers.set(id, computers)
         skill(id, name, description, instructions, System.currentTimeMillis(), author = "user")
         return userSkill(id)!!
     }
 
-    fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill {
+    fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean?): UserSkill {
         if (userSkill(id)?.deletedAt != null || userSkill(id) == null) throw ServerError(404, "skill_not_found", null)
         checkName(name, id)
+        skillsOnComputers.set(id, computers)
         skill(id, name, description, instructions, System.currentTimeMillis(), author = "user")
         return userSkill(id)!!
     }

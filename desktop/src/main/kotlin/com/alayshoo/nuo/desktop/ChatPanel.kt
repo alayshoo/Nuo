@@ -81,9 +81,11 @@ import com.alayshoo.nuo.ui.chat.ChatCommand
 import com.alayshoo.nuo.ui.chat.Choices
 import com.alayshoo.nuo.ui.chat.CommandMenu
 import com.alayshoo.nuo.ui.chat.Markdown
+import com.alayshoo.nuo.ui.chat.MemoryChip
 import com.alayshoo.nuo.ui.chat.ProposalCard
 import com.alayshoo.nuo.ui.chat.ProposalChip
 import com.alayshoo.nuo.ui.chat.ProposalReview
+import com.alayshoo.nuo.ui.chat.SkillChip
 import com.alayshoo.nuo.ui.chat.Steps
 import com.alayshoo.nuo.ui.chat.Turn
 import com.alayshoo.nuo.ui.chat.moment
@@ -317,7 +319,7 @@ private fun Welcome(onAsk: (String) -> Unit) {
         Text("Ask about your days and notes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
         Text(
-            "In the chats you start here, Nuo has your calendar and notes and nothing else. You can go on with them on your phone.",
+            "In the chats you start here, Nuo has your calendar, your notes and what you let computers see of its memories. You can go on with them on your phone.",
             style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 280.dp),
         )
         Spacer(Modifier.height(20.dp))
@@ -350,8 +352,13 @@ private fun Answer(turn: Turn.Nuo, latest: Boolean, chats: Chats, onReview: (Pro
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
         if (turn.steps.isNotEmpty() || turn.working) { Steps(turn); Spacer(Modifier.height(4.dp)) }
-        if (turn.decided.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { turn.decided.forEach { p -> ProposalChip(p, onClick = { onReview(p) }) } }
+        if (turn.decided.isNotEmpty() || turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // To look into or undo on the phone, where they're kept.
+                turn.memoryChanges.forEach { MemoryChip(it, onClick = null) }
+                turn.skillChanges.forEach { SkillChip(it, onClick = null) }
+                turn.decided.forEach { p -> ProposalChip(p, onClick = { onReview(p) }) }
+            }
             Spacer(Modifier.height(10.dp))
         }
         turn.answer?.let { SelectionContainer { Markdown(it, Modifier.revealDown(streaming = turn.working, bleed = Side), bleed = Side) } }

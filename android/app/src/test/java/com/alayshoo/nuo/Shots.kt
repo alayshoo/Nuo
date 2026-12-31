@@ -1608,8 +1608,16 @@ class Shots {
         compose.onNodeWithTag("memory").performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 80f, durationMillis = 400) }
         advance(1_500)
         save("memories_history")
+        // Let the computers have it: saved with the rest, and said in the list.
+        compose.onNodeWithText("On your computers").performScrollTo().performClick()
+        advance(500)
+        save("memories_computers")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        advance(1_500)
+        org.junit.Assert.assertEquals(2, (session.chats.memories as com.alayshoo.nuo.server.MemoriesState.Loaded).live.count { it.computers })
         compose.onNodeWithContentDescription("Back").performClick()
         advance(1_500)
+        save("memories_list_computers")
         compose.onNodeWithContentDescription("New memory").performClick()
         advance(1_500)
         // Set, not typed: with the clock held, typing goes to whichever field had focus first.

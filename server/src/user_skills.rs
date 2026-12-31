@@ -17,7 +17,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::memory::{Author, By};
+use crate::memory::{Author, By, Reach};
 
 /// Applied by the chat vault (see `chat::MIGRATIONS`).
 pub const MIGRATION: &str = "
@@ -67,6 +67,8 @@ pub struct UserSkill {
     pub updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    /// The chats started on a computer have it too.
+    pub computers: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -109,7 +111,7 @@ pub enum SkillError {
     Db(#[from] rusqlite::Error),
 }
 
-const SELECT: &str = "SELECT id, name, description, instructions, created_at, updated_at, deleted_at FROM user_skills";
+const SELECT: &str = "SELECT id, name, description, instructions, created_at, updated_at, deleted_at, computers FROM user_skills";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserSkill> {
     Ok(UserSkill {
@@ -120,6 +122,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserSkill> {
         created_at: r.get(4)?,
         updated_at: r.get(5)?,
         deleted_at: r.get(6)?,
+        computers: r.get(7)?,
     })
 }
 
@@ -128,6 +131,13 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<UserSkill>> {
     conn.prepare(&format!("{SELECT} WHERE deleted_at IS NULL ORDER BY id"))?
         .query_map([], row)?
         .collect()
+}
+
+/// Live skills within `reach`, oldest first.
+pub fn list_in(conn: &Connection, reach: Reach) -> rusqlite::Result<Vec<UserSkill>> {
+    let mut all = list(conn)?;
+    all.retain(|s| reach.has(s.computers));
+    Ok(all)
 }
 
 /// Deleted skills not yet purged, most recently deleted first.
@@ -231,11 +241,13 @@ pub struct Edit {
     pub name: Option<String>,
     pub description: Option<String>,
     pub instructions: Option<String>,
+    /// Whether the chats started on a computer have it: the user's to say.
+    pub computers: Option<bool>,
 }
 
 /// Create a skill (`id` None) or change a live one. `reserved`: the names
 /// of Nuo's own skills. Returns it as saved and the id of the version this
-/// made.
+/// made (or its last, as for `memory::write`).
 pub fn write(
     conn: &Connection,
     id: Option<i64>,
@@ -248,7 +260,7 @@ pub fn write(
     let current = match id {
         Some(id) => Some(
             get(conn, id)?
-                .filter(|s| s.deleted_at.is_none())
+                .filter(|s| s.deleted_at.is_none() && by.reach.has(s.computers))
                 .ok_or(SkillError::NotFound)?,
         ),
         None => None,
@@ -270,6 +282,23 @@ pub fn write(
         (None, Some(s)) => s.instructions.clone(),
         (None, None) => return Err(SkillError::Invalid("instructions are required".into())),
     };
+    let computers = edit.computers.unwrap_or(match &current {
+        Some(s) => s.computers,
+        None => by.reach == Reach::Computers,
+    });
+    if let Some(s) = &current
+        && s.computers != computers
+    {
+        conn.execute(
+            "UPDATE user_skills SET computers = ?2 WHERE id = ?1",
+            params![s.id, computers],
+        )?;
+        if (&s.name, &s.description, &s.instructions) == (&name, &description, &instructions) {
+            let version = versions(conn, s.id)?.last().map_or(0, |v| v.id);
+            tx.commit()?;
+            return Ok((get(conn, s.id)?.expect("just written"), version));
+        }
+    }
     // A change that changes nothing would only add a version to the history.
     if current.as_ref().is_some_and(|s| {
         s.name == name && s.description == description && s.instructions == instructions
@@ -278,12 +307,23 @@ pub fn write(
             "nothing to change: the skill already says this".into(),
         ));
     }
-    if by_name(conn, &name)?.is_some_and(|other| Some(other.id) != id) {
+    if let Some(other) = by_name(conn, &name)?.filter(|other| Some(other.id) != id) {
+        // Without saying whose name it is.
+        if !by.reach.has(other.computers) {
+            return Err(SkillError::Invalid(format!(
+                "{name:?} can't be used: choose another name"
+            )));
+        }
         return Err(SkillError::Invalid(format!(
             "there is already a skill named {name:?}"
         )));
     }
     if current.is_none() && list(conn)?.len() >= MAX_SKILLS {
+        if by.reach == Reach::Computers {
+            return Err(SkillError::Invalid(
+                "there is no room for another skill: change one that fits instead".into(),
+            ));
+        }
         return Err(SkillError::Invalid(format!(
             "there are already {MAX_SKILLS} skills: merge related ones or delete stale ones first"
         )));
@@ -299,9 +339,9 @@ pub fn write(
         }
         None => {
             conn.execute(
-                "INSERT INTO user_skills (name, description, instructions, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![name, description, instructions, now],
+                "INSERT INTO user_skills (name, description, instructions, created_at, updated_at, computers)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![name, description, instructions, now, computers],
             )?;
             conn.last_insert_rowid()
         }
@@ -315,6 +355,9 @@ pub fn write(
 /// id of the version this made.
 pub fn delete(conn: &Connection, id: i64, by: By, now: i64) -> Result<i64, SkillError> {
     let tx = conn.unchecked_transaction()?;
+    if get(conn, id)?.is_none_or(|s| !by.reach.has(s.computers)) {
+        return Err(SkillError::NotFound);
+    }
     if conn.execute(
         "UPDATE user_skills SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
         params![id, now],
@@ -476,6 +519,7 @@ mod tests {
         By {
             author: Author::Agent,
             conversation_id: None,
+            reach: Reach::All,
         }
     }
 
@@ -484,6 +528,7 @@ mod tests {
             name: Some(name.into()),
             description: Some("Use when reviewing the month.".into()),
             instructions: Some("1. Totals by category.\n2. Compare with budget.".into()),
+            computers: None,
         }
     }
 
@@ -599,5 +644,43 @@ mod tests {
             write(&c, Some(s), long, RESERVED, agent(), 3),
             Err(SkillError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_computers_chat_reaches_only_what_computers_may_see() {
+        let c = db();
+        let pc = By {
+            reach: Reach::Computers,
+            ..agent()
+        };
+        let edit = |name: &str| Edit {
+            name: Some(name.into()),
+            description: Some("Use when asked".into()),
+            instructions: Some("Do it.".into()),
+            computers: None,
+        };
+        let (private, _) = write(&c, None, edit("budget"), &[], agent(), 1).unwrap();
+        let (own, _) = write(&c, None, edit("packing"), &[], pc, 1).unwrap();
+        assert!(!private.computers && own.computers);
+        assert_eq!(list_in(&c, Reach::Computers).unwrap(), [own]);
+        assert!(matches!(
+            delete(&c, private.id, pc, 2),
+            Err(SkillError::NotFound)
+        ));
+        // The name is taken, but not by what.
+        let e = write(&c, None, edit("budget"), &[], pc, 2).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "\"budget\" can't be used: choose another name"
+        );
+
+        let on = Edit {
+            computers: Some(true),
+            ..Edit::default()
+        };
+        let (s, _) = write(&c, Some(private.id), on, &[], By::user(), 3).unwrap();
+        assert!(s.computers);
+        assert_eq!(versions(&c, s.id).unwrap().len(), 1);
+        assert_eq!(list_in(&c, Reach::Computers).unwrap().len(), 2);
     }
 }

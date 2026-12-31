@@ -434,12 +434,12 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
 
     suspend fun memory(id: Long): MemoryHistory = AgentJson.history(request("GET", "/v1/memories/$id"))
 
-    suspend fun createMemory(text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
-        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    suspend fun createMemory(text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = AgentJson.memory(
+        request("POST", "/v1/memories", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject,
     )
 
-    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean): Memory = AgentJson.memory(
-        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned) }).jsonObject,
+    suspend fun editMemory(id: Long, text: String, summary: String, pinned: Boolean, computers: Boolean? = null): Memory = AgentJson.memory(
+        request("PATCH", "/v1/memories/$id", buildJsonObject { put("text", text); put("summary", summary); put("pinned", pinned); if (computers != null) put("computers", computers) }).jsonObject,
     )
 
     suspend fun deleteMemory(id: Long) {
@@ -455,14 +455,14 @@ class ServerApi(address: String, token: String? = null) : DeviceApi(address, tok
 
     suspend fun skill(id: Long): SkillHistory = AgentJson.skillHistory(request("GET", "/v1/skills/$id"))
 
-    private fun skillBody(name: String, description: String, instructions: String) =
-        buildJsonObject { put("name", name); put("description", description); put("instructions", instructions) }
+    private fun skillBody(name: String, description: String, instructions: String, computers: Boolean?) =
+        buildJsonObject { put("name", name); put("description", description); put("instructions", instructions); if (computers != null) put("computers", computers) }
 
-    suspend fun createSkill(name: String, description: String, instructions: String): UserSkill =
-        AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions)).jsonObject)
+    suspend fun createSkill(name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
+        AgentJson.skill(request("POST", "/v1/skills", skillBody(name, description, instructions, computers)).jsonObject)
 
-    suspend fun editSkill(id: Long, name: String, description: String, instructions: String): UserSkill =
-        AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions)).jsonObject)
+    suspend fun editSkill(id: Long, name: String, description: String, instructions: String, computers: Boolean? = null): UserSkill =
+        AgentJson.skill(request("PATCH", "/v1/skills/$id", skillBody(name, description, instructions, computers)).jsonObject)
 
     suspend fun deleteSkill(id: Long) {
         request("DELETE", "/v1/skills/$id")

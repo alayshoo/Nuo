@@ -521,10 +521,6 @@ impl Agent {
         kind: Kind,
     ) -> String {
         let base = self.base_tools(kind);
-        let (memories, user_skills) = match kind.remembers() {
-            true => (memories, user_skills),
-            false => (&[][..], &[][..]),
-        };
         let skills = self.skills_in(kind);
         prompt::system_prompt(today, &base, &skills, memories, user_skills, kind)
     }

@@ -1999,13 +1999,27 @@ async fn a_computers_chat_has_the_calendar_and_notes_only() {
         names.sort_unstable();
         // Loading the notes skill, the fourth call, adds its tools.
         let expected: &[&str] = match i {
-            0..4 => &["ask_user", "get_time", "load_skill"],
+            0..4 => &[
+                "ask_user",
+                "delete_memory",
+                "delete_skill",
+                "get_time",
+                "load_skill",
+                "read_memory",
+                "write_memory",
+                "write_skill",
+            ],
             _ => &[
                 "ask_user",
+                "delete_memory",
+                "delete_skill",
                 "get_time",
                 "load_skill",
                 "notes_query",
                 "propose_note_changes",
+                "read_memory",
+                "write_memory",
+                "write_skill",
             ],
         };
         assert_eq!(names, expected, "request {i}");
@@ -2031,8 +2045,82 @@ async fn a_computers_chat_has_the_calendar_and_notes_only() {
         assert!(results[i].contains("calendar, notes"), "{}", results[i]);
         assert!(!results[i].contains("web"), "{}", results[i]);
     }
-    for i in [2, results.len() - 1] {
-        assert!(results[i].contains("isn't in this chat"), "{}", results[i]);
+    assert!(
+        results[2].contains("no memory with that id"),
+        "{}",
+        results[2]
+    );
+    let last = results.last().unwrap();
+    assert!(last.contains("isn't in this chat"), "{last}");
+}
+
+/// A computer's chat has the memories and skills the user lets computers
+/// see and those made there, and the model is told of no switch.
+#[tokio::test]
+async fn a_computers_chat_has_what_the_user_shares_with_computers() {
+    let model = scripted(vec![
+        tool_call("c1", "read_memory", json!({"id": 1})),
+        tool_call("c2", "load_skill", json!({"name": "packing"})),
+        tool_call(
+            "c3",
+            "write_memory",
+            json!({"text": "Works from home on Fridays.", "summary": "Fridays"}),
+        ),
+        answer("Packed."),
+        answer("Still here."),
+        answer("On the phone."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), many_tools())));
+    h.unlock().await;
+    let shared = json!({"text": "No calls before 10.", "summary": "Mornings", "computers": true});
+    let packing = json!({"name": "packing", "description": "Use when packing.",
+                         "instructions": "Socks first.", "computers": true});
+    let private = json!({"text": "Earns a salary.", "summary": "Pay and work"});
+    for (uri, body, on) in [
+        ("/v1/memories", shared, true),
+        ("/v1/skills", packing, true),
+        ("/v1/memories", private, false),
+    ] {
+        let (status, b) = h.authed("POST", uri, Some(body)).await;
+        assert_eq!((status, &b["computers"]), (StatusCode::CREATED, &json!(on)));
+    }
+    let (pc, _) = add_computer(&h, "Laptop").await;
+    let (status, b) = h
+        .call("POST", "/v1/chat", Some(&pc), Some(say("Help me pack")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["memory_changes"][0]["summary"], "Fridays");
+    let id = b["conversation_id"].as_i64().unwrap();
+    let (_, all) = h.authed("GET", "/v1/memories", None).await;
+    assert_eq!(all[2]["summary"], "Fridays");
+    assert_eq!(all[2]["computers"], true);
+
+    // No longer shared: gone from the chat, which isn't told why.
+    let (status, b) = h
+        .authed("PATCH", "/v1/memories/1", Some(json!({"computers": false})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let more = json!({"conversation_id": id, "message": "And now?"});
+    h.call("POST", "/v1/chat", Some(&pc), Some(more)).await;
+    let (status, b) = h.authed("POST", "/v1/chat", Some(say("Hi"))).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+
+    let seen = model.seen.lock().unwrap();
+    let sent = |i: usize| serde_json::to_value(&seen[i]).unwrap().to_string();
+    assert!(sent(0).contains("Mornings") && sent(0).contains("Use when packing."));
+    assert!(sent(3).contains("No calls before 10.") && sent(3).contains("Socks first."));
+    assert!(
+        sent(4).contains("Memory 1 (Mornings) is gone"),
+        "{}",
+        sent(4)
+    );
+    for i in 0..5 {
+        assert!(!sent(i).contains("Pay and work"), "request {i}");
+    }
+    // The phone's chat has them all, and neither is told which are shared.
+    assert!(sent(5).contains("Pay and work") && sent(5).contains("Fridays"));
+    for i in 0..6 {
+        assert!(!sent(i).contains("computers"), "request {i}: {}", sent(i));
     }
 }
 
@@ -3282,7 +3370,7 @@ async fn skills_renamed_or_deleted_elsewhere_reach_the_conversation_that_wrote_t
         .unwrap();
     assert_eq!(
         last,
-        "[System: Changed since you last saw it:\n- Skill review was deleted.]\n\nand?"
+        "[System: Changed since you last saw it:\n- Skill review is gone: don't follow it.]\n\nand?"
     );
 
     // A deleted skill can't be edited; an unknown one is 404.

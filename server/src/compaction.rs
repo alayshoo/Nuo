@@ -346,10 +346,8 @@ pub fn finish(
         return Ok(false);
     }
     let kind = crate::chat::kind(&tx, id)?;
-    let (memories, user_skills) = match kind.remembers() {
-        true => (crate::memory::list(&tx)?, crate::user_skills::list(&tx)?),
-        false => Default::default(),
-    };
+    let memories = crate::memory::list_in(&tx, kind.reach())?;
+    let user_skills = crate::user_skills::list_in(&tx, kind.reach())?;
     let proposals = crate::proposals::of_conversation(&tx, id)?;
     let known = crate::chat::frozen(&tx, id)?
         .map(|(_, k)| k)
@@ -799,6 +797,7 @@ mod tests {
             c,
             None,
             crate::memory::Edit {
+                computers: None,
                 text: Some(text.into()),
                 summary: Some(summary.into()),
                 pinned: Some(pinned),
@@ -825,6 +824,7 @@ mod tests {
             c,
             None,
             crate::user_skills::Edit {
+                computers: None,
                 name: Some("budget_review".into()),
                 description: Some("The monthly budget review".into()),
                 instructions: Some("Start with the biggest category.".into()),
@@ -1138,6 +1138,7 @@ mod tests {
             &c,
             Some(payslip.id),
             crate::memory::Edit {
+                computers: None,
                 text: Some("Net on line 10 now.".into()),
                 summary: None,
                 pinned: None,
@@ -1233,6 +1234,7 @@ mod tests {
             &c,
             Some(skill.id),
             crate::user_skills::Edit {
+                computers: None,
                 name: None,
                 description: Some("Use when reviewing the budget".into()),
                 instructions: None,

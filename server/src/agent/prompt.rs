@@ -56,6 +56,7 @@ pub fn system_prompt(
 /// stand in for them, so the text around them and how they are listed do.
 pub fn instructions_digest(tools: &[&str], skills: &[&Skill], kind: Kind) -> String {
     let memory = |id, pinned| Memory {
+        computers: false,
         id,
         text: "text".into(),
         summary: "summary".into(),
@@ -65,6 +66,7 @@ pub fn instructions_digest(tools: &[&str], skills: &[&Skill], kind: Kind) -> Str
         deleted_at: None,
     };
     let user_skill = UserSkill {
+        computers: false,
         id: 1,
         name: "name".into(),
         description: "description".into(),
@@ -207,6 +209,7 @@ mod tests {
 
     fn memory(id: i64, pinned: bool) -> Memory {
         Memory {
+            computers: false,
             id,
             text: format!("Text {id}"),
             summary: format!("Summary {id}"),
@@ -219,6 +222,7 @@ mod tests {
 
     fn user_skill() -> UserSkill {
         UserSkill {
+            computers: false,
             id: 1,
             name: "monthly_review".into(),
             description: "Use when reviewing the month.".into(),
@@ -386,11 +390,13 @@ mod tests {
             &skills,
             &[
                 Memory {
+                    computers: false,
                     text: "Ana, 34, lives in Lisbon. Paid on the 25th.".into(),
                     summary: "Who the user is".into(),
                     ..memory(1, true)
                 },
                 Memory {
+                    computers: false,
                     summary: "How their payslip PDF is laid out".into(),
                     ..memory(2, false)
                 },
