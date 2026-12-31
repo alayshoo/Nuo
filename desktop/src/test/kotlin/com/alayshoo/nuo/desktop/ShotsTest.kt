@@ -97,6 +97,17 @@ class ShotsTest {
         waitForIdle()
     }
 
+    /** The row over the notes is as far from the top as from the sides, with all in it as tall. */
+    @Test fun theNotesRowIsEven() = page { _ ->
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        val page = onNodeWithTag("notes").fetchSemanticsNode().boundsInRoot
+        val new = onNodeWithTag("new-note").fetchSemanticsNode().boundsInRoot
+        assertEquals(page.right - new.right, new.top - page.top, 1f)
+        assertEquals(new.height, onNodeWithText("New list").fetchSemanticsNode().boundsInRoot.height, 1f)
+        shot("notes-row")
+    }
+
     /** The row over the calendar keeps all of its buttons whole beside a chat, however little room is left. */
     @Test fun aChatLeavesTheCalendarsRowWhole() {
         for (width in listOf(1120, 1200, 1280, 1500)) chatPage(width = width, height = 760) { _, step ->
