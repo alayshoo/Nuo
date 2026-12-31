@@ -72,7 +72,12 @@ class NotesShots {
         save("dark_1_grid")
         dark = false; advance(1_500)
 
-        compose.onNodeWithContentDescription("Show as a list").performClick(); advance(1_000)
+        // The cards go to their new places, rather than being there at once.
+        // It's only drawn here when it's saved, and a card leaves as it was last drawn: so once more, in the light.
+        save("light_1_grid")
+        compose.onNodeWithContentDescription("Show as a list").performClick(); advance(110)
+        save("light_2a_to_list")
+        advance(1_000)
         save("light_2_list")
         compose.onNodeWithContentDescription("Show as a grid").performClick(); advance(1_000)
 

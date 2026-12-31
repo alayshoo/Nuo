@@ -214,28 +214,30 @@ fun ChatDrawer(
                         group,
                         style = GroupLabelStyle,
                         color = colors.primary,
-                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+                        modifier = Modifier.animateItem().padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }
                 items(inGroup, key = { it.id }) { chat ->
-                    if (renaming == chat.id) {
-                        RenameRow(chat.title, onDone = { t -> renaming = null; if (t != null && t != chat.title) onRename(chat.id, t) })
-                    } else {
-                        ChatRow(
-                            chat.title, chat.computer, chat.id == selected,
-                            onClick = { onSelect(chat.id) },
-                            onRename = { renaming = chat.id },
-                            onDelete = { onDelete(chat.id) },
-                        )
+                    Box(Modifier.animateItem()) {
+                        if (renaming == chat.id) {
+                            RenameRow(chat.title, onDone = { t -> renaming = null; if (t != null && t != chat.title) onRename(chat.id, t) })
+                        } else {
+                            ChatRow(
+                                chat.title, chat.computer, chat.id == selected,
+                                onClick = { onSelect(chat.id) },
+                                onRename = { renaming = chat.id },
+                                onDelete = { onDelete(chat.id) },
+                            )
+                        }
                     }
                 }
             }
             if (found.isNotEmpty()) {
                 item(key = "found-head") {
-                    Text("In messages", style = GroupLabelStyle, color = colors.primary, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp))
+                    Text("In messages", style = GroupLabelStyle, color = colors.primary, modifier = Modifier.animateItem().padding(start = 16.dp, top = 12.dp, bottom = 2.dp))
                 }
                 items(found, key = { "found-${it.conversationId}" }) { f ->
-                    FoundRow(all.firstOrNull { it.id == f.conversationId }?.title ?: "Chat", f) { onOpenAt(f.conversationId, f.messageId) }
+                    Box(Modifier.animateItem()) { FoundRow(all.firstOrNull { it.id == f.conversationId }?.title ?: "Chat", f) { onOpenAt(f.conversationId, f.messageId) } }
                 }
             }
             if (titlesOnly && q.isNotEmpty()) item(key = "titles-only") {

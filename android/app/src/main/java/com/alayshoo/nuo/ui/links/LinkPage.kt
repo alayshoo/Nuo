@@ -257,24 +257,25 @@ private fun SearchPill(
 @Composable
 private fun LinkMark(linked: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val fill by androidx.compose.animation.core.animateFloatAsState(if (linked) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "linked")
     Box(
         Modifier
             .size(26.dp)
             .clip(CircleShape)
-            .background(if (linked) colors.primary else Color.Transparent)
-            .border(1.6.dp, if (linked) colors.primary else colors.outline, CircleShape),
+            .background(colors.primary.copy(alpha = fill))
+            .border(1.6.dp, androidx.compose.ui.graphics.lerp(colors.outline, colors.primary, fill), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        if (linked) Icon(painterResource(R.drawable.ic_check), null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+        if (fill > 0f) Icon(painterResource(R.drawable.ic_check), null, tint = colors.onPrimary, modifier = Modifier.size(16.dp).graphicsLayer { alpha = fill; scaleX = 0.6f + 0.4f * fill; scaleY = scaleX })
     }
 }
 
 /** One thing that could be linked: what it looks like, what it is, and whether it's linked. */
 @Composable
-private fun LinkRow(linked: Boolean, onToggle: () -> Unit, tag: String, mark: @Composable () -> Unit, title: String, line: String?, done: Boolean = false) {
+private fun LinkRow(linked: Boolean, onToggle: () -> Unit, tag: String, mark: @Composable () -> Unit, title: String, line: String?, done: Boolean = false, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .clickable(role = Role.Checkbox, onClick = onToggle)
@@ -453,7 +454,7 @@ fun LazyListScope.calendarItems(events: List<CalEvent>, month: YearMonth, query:
         item(key = "day-$day") {
             Text(
                 day.format(DayHead), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
+                modifier = Modifier.animateItem().padding(top = 14.dp, bottom = 2.dp),
             )
         }
         itemsIndexed(list, key = { _, e -> "event-${e.id}" }) { _, e ->
@@ -467,6 +468,7 @@ fun LazyListScope.calendarItems(events: List<CalEvent>, month: YearMonth, query:
                 e.id in linked, { onToggle(e) }, "pick-event-${e.id}",
                 mark = { EventMark(e) }, title = e.title,
                 line = (if (e.task) "Task  ·  " else "") + time + (e.place?.let { "  ·  $it" } ?: ""), done = e.done,
+                modifier = Modifier.animateItem(),
             )
         }
     }
@@ -511,6 +513,7 @@ fun LazyListScope.noteItems(notes: List<Note>, query: String, linked: Set<Long>,
             n.id in linked, { onToggle(n) }, "pick-note-${n.id}",
             mark = { NoteMark(n) }, title = first,
             line = listOfNotNull(if (n.shelf == NoteShelf.Archive) "Archived" else null, rest).joinToString("  ·  ").ifEmpty { null },
+            modifier = Modifier.animateItem(),
         )
     }
 }
