@@ -37,6 +37,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
@@ -106,6 +107,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
     LaunchedEffect(store) { store.open(); session.docs.open() }
     val long = remember(session) { com.alayshoo.nuo.ui.docs.DocsDesk(session.docs) }
     val longSearch = remember { FocusRequester() }
+    val docFiles = remember { DeskFiles() }
+    val docScope = rememberCoroutineScope()
+    val docActs = remember(session) { DocActs(long, session.shared, keys, docFiles, docScope) { java.time.LocalDate.now(clock) } }
     LaunchedEffect(session) { session.shared.start() }
     // The same list as long as it says the same, so a sync that changes nothing leaves the views alone.
     val events by remember(calendars, clock) {
@@ -159,7 +163,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
                 SideRow(R.drawable.ic_file, "Docs", place == Place.Docs) { go(Place.Docs) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    if (place == Place.Docs) DocsTree(long, session.shared, longSearch)
+                    if (place == Place.Docs) DocsTree(docActs, longSearch)
                     else if (place == Place.Notes) {
                         SideLabel("Shelves")
                         SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { shelf = NotesView.All } }
@@ -198,7 +202,7 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                         onOpenEvent = { eventToOpen = it; place = Place.Calendar },
                         onLink = { linking = LinkFrom.FromNote(it) },
                     )
-                    Place.Docs -> DocsPage(long, session.shared, keys, today, clock.zone, longSearch)
+                    Place.Docs -> DocsPage(docActs, keys, clock.zone, longSearch, docFiles)
                     Place.Calendars -> Centred { CalendarsScreen(calendars.calendars, calendars, clock.millis(), onBack = { place = Place.Calendar }) }
                     Place.Settings -> Centred { SettingsPage(session, calendars.waiting + store.waiting + session.docs.waiting) }
                 }

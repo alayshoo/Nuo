@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.DesktopComposeUiTest
@@ -497,6 +499,34 @@ class ShotsTest {
         assertTrue(s.shared.paths.values.single().readText().startsWith("Two nights"))
         assertTrue(File(s.shared.root, "Travel/attachments/hills.png").exists())
         onNodeWithTag("side-Settings").performClick(); shot("settings-shared")
+    }
+
+    private fun DesktopComposeUiTest.rightClick(tag: String) { onNodeWithTag(tag).performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(60f, 16f)) }; waitForIdle(); mainClock.advanceTimeBy(500) }
+
+    @Test fun aFolderIsRightClicked() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        onNodeWithTag("side-Docs").performClick()
+        rightClick("folder-Work"); shot("folder-menu")
+        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("folder-share")
+        onNodeWithTag("small-act").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.size == 3 && s.shared.paths.values.all { it.exists() } }
+        waitForIdle(); shot("folder-shared")
+        assertTrue(java.io.File(s.shared.root, "Work/Suppliers/Paper stock.md").exists())
+        rightClick("folder-Work/Suppliers"); onNodeWithText("Rename").performClick(); waitForIdle(); shot("folder-rename")
+        onNodeWithTag("folder-field").performTextReplacement("Vendors"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Work/Vendors", folderOf("Paper stock"))
+        waitUntil(timeoutMillis = 10_000) { mainClock.advanceTimeBy(500); java.io.File(s.shared.root, "Work/Vendors/Paper stock.md").exists() && !java.io.File(s.shared.root, "Work/Suppliers").exists() }
+        rightClick("folder-Work/Vendors"); onNodeWithText("Move to a folder").performClick(); waitForIdle()
+        onNodeWithTag("folder-field").performTextReplacement("Travel"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Travel/Vendors", folderOf("Paper stock"))
+        rightClick("doc-Reading list"); shot("doc-row-menu")
+        onNodeWithText("Rename").performClick(); waitForIdle()
+        onNodeWithTag("folder-field").performTextReplacement("Books"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertTrue(s.docs.notes.any { it.name == "Books" })
+        rightClick("folder-Travel"); onNodeWithText("Move to the bin").performClick(); waitForIdle()
+        assertTrue(s.docs.notes.filter { it.folder.startsWith("Travel") }.all { it.trashed })
+        rightClick("folder-Work"); onNodeWithText("Stop sharing here").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.isEmpty() }
     }
 
     @Test fun docsInTheDark() = page(dark = true) {

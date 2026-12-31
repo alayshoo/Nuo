@@ -111,6 +111,75 @@ class SharedFolderTest {
         assertEquals(listOf("mine.txt"), files())
     }
 
+    private fun shareFolder(f: String) = runBlocking { shared.shareFolder(f) }
+    private fun rename(from: String, to: String) = runBlocking {
+        shared.renaming(from, to) { store.saveAll(store.notes.filter { it.folder == from || it.folder.startsWith("$from/") }.map { it.copy(folder = to + it.folder.removePrefix(from)) }) }
+    }
+
+    @Test fun theFoldersAreTheAppsOwn() {
+        val a = add("A", "a", "Work/House/Roof"); val b = add("B", "b", "Work"); share(a); share(b)
+        assertEquals(listOf("Work/B.md", "Work/House/Roof/A.md"), files())
+        // Moved, it leaves no empty folder behind.
+        edit(a) { it.copy(folder = "Travel") }; look()
+        assertEquals(listOf("Travel/A.md", "Work/B.md"), files())
+        assertFalse(File(root, "Work/House").exists())
+    }
+
+    @Test fun aSharedFolderSharesWhatIsPutInItAndNoMoreThanThat() {
+        val a = add("A", "a", "Work"); add("B", "b", "Work/House"); add("Mine", "m", "Private"); add("Loose", "l", "Workshop")
+        shareFolder("Work")
+        assertEquals(listOf("Work/A.md", "Work/House/B.md"), files())
+        val c = add("C", "c", "Work/New"); look()
+        assertTrue(File(root, "Work/New/C.md").exists())
+        // Out of it, its file goes; back in it, it's there again. The same for the bin.
+        edit(c) { it.copy(folder = "Private") }; look()
+        assertNull(shared.paths[c]); assertFalse(File(root, "Private").exists()); assertNotNull(shared.notice); assertEquals("c", note(c).body)
+        edit(c) { it.copy(folder = "Work") }; look(); assertTrue(File(root, "Work/C.md").exists())
+        edit(c) { it.copy(trashed = true) }; look(); assertFalse(File(root, "Work/C.md").exists())
+        edit(c) { it.copy(trashed = false) }; look(); assertTrue(File(root, "Work/C.md").exists())
+        // Still so after a restart.
+        shared = folder(); add("D", "d", "Work"); look()
+        assertTrue(shared.covers("Work/House")); assertTrue(File(root, "Work/D.md").exists())
+        // One left out stays out, whether by asking or by deleting its file.
+        runBlocking { shared.unshare(a) }; look(3); assertFalse(File(root, "Work/A.md").exists())
+        File(root, "Work/D.md").delete(); look(4); assertFalse(File(root, "Work/D.md").exists())
+        assertEquals(listOf("Work/C.md", "Work/House/B.md"), files())
+        share(a); assertTrue(File(root, "Work/A.md").exists())
+    }
+
+    @Test fun aFolderInASharedOneCanBeLeftOut() {
+        val a = add("A", "a", "Work"); add("B", "b", "Work/House"); share(a)
+        shareFolder("Work"); runBlocking { shared.unshareFolder("Work/House") }
+        add("C", "c", "Work/House"); look(2)
+        assertEquals(listOf("Work/A.md"), files())
+        assertTrue(shared.covers("Work")); assertFalse(shared.covers("Work/House"))
+        runBlocking { shared.unshareFolder("Work") }; look()
+        assertEquals(emptyList<String>(), files()); assertEquals(3, store.notes.size); assertNull(shared.notice)
+        add("D", "d", "Work"); look(); assertEquals(emptyList<String>(), files())
+    }
+
+    @Test fun aSharedFolderRenamedOrMovedStaysShared() {
+        add("A", "a", "Work/House"); shareFolder("Work/House")
+        rename("Work", "Old/Work"); look()
+        assertEquals(listOf("Old/Work/House/A.md"), files()); assertFalse(File(root, "Work").exists())
+        add("B", "b", "Old/Work/House"); look()
+        assertTrue(File(root, "Old/Work/House/B.md").exists())
+        // Into one that isn't shared: what was there already still isn't.
+        add("Secret", "s", "Private"); rename("Old/Work/House", "Private"); look(2)
+        assertEquals(listOf("Private/A.md", "Private/B.md"), files())
+        assertFalse(shared.covers("Private"))
+    }
+
+    @Test fun aFileMovedOutOfASharedFolderIsNotDeleted() {
+        val a = add("A", "text of a", "Work"); shareFolder("Work")
+        File(root, "Else").mkdirs(); File(root, "Work/A.md").renameTo(File(root, "Else/A.md")); look(4)
+        assertEquals("Else", note(a).folder); assertEquals(listOf("Else/A.md"), files()); assertNotNull(shared.paths[a])
+        // What another app wrote in one on its way out is kept first.
+        val b = add("B", "b", "Else/Deep"); shareFolder("Else/Deep")
+        File(root, "Else/Deep/B.md").writeText("b, changed there"); edit(b) { it.copy(folder = "Private") }; look(3)
+        assertEquals("b, changed there", note(b).body); assertEquals(listOf("Else/A.md"), files())
+    }
+
     @Test fun aNewFileBecomesASharedNote() {
         val k = add("A", "a"); share(k)
         File(root, "Trips").mkdirs(); File(root, "Trips/Porto.md").writeText("# Porto"); File(root, ".obsidian").mkdirs(); File(root, ".obsidian/x.md").writeText("no")

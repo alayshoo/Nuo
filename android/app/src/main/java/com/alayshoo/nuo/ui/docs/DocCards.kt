@@ -122,15 +122,15 @@ internal fun SmallButtons(act: String, onCancel: () -> Unit, danger: Boolean = f
 
 /** A folder to type, or one there already to pick. */
 @Composable
-internal fun FolderCard(title: String, now: String, folders: List<String>, act: String, onPick: (String) -> Unit) {
+internal fun FolderCard(title: String, now: String, folders: List<String>, act: String, hint: String = "Such as Work/Ideas; empty for none", tidy: (String) -> String = Doc::tidyFolder, onPick: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var typed by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(now, TextRange(0, now.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    fun done() = onPick(Doc.tidyFolder(typed.text))
+    fun done() = onPick(tidy(typed.text))
     SmallTitle(title)
     Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(46.dp).clip(CircleShape).background(colors.surfaceContainer).padding(horizontal = 18.dp), contentAlignment = Alignment.CenterStart) {
-        if (typed.text.isEmpty()) Text("Such as Work/Ideas; empty for none", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        if (typed.text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         BasicTextField(
             typed, { typed = it }, singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
             modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("folder-field").onPreviewKeyEvent { e -> (e.type == KeyEventType.KeyDown && e.key == Key.Enter).also { if (it) done() } },

@@ -191,8 +191,20 @@ internal class DocsDesk(val store: DocsStore) {
         if (open?.key == key) done { open = null; change(key) { it.copy(trashed = true) } } else change(key) { it.copy(trashed = true) }
     }
 
+    /** The notes in [folder] and below it, but for the bin's. */
+    fun inside(folder: String): List<Doc> = store.notes.filter { !it.trashed && (it.folder == folder || it.folder.startsWith("$folder/")) }
+
+    /** All that's in [folder], to the bin: put back, they're in it again. */
+    fun binFolder(folder: String) {
+        fun act() = store.saveAll(inside(folder).map { it.copy(trashed = true) })
+        if (inside(folder).any { it.key == open?.key }) done { open = null; act() } else act()
+    }
+
     /** [from] and all that's in it, as [to]. */
     fun renameFolder(from: String, to: String) = keep {
+        val shut = folded.filter { it == from || it.startsWith("$from/") }
+        folded.removeAll(shut)
+        folded.addAll(shut.map { Doc.tidyFolder(to + it.removePrefix(from)) })
         store.saveAll(store.notes.filter { it.folder == from || it.folder.startsWith("$from/") }.map { it.copy(folder = Doc.tidyFolder(to + it.folder.removePrefix(from))) })
     }
 

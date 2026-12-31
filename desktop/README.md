@@ -62,12 +62,16 @@ Read shows the page with nothing to change but its boxes. Settings lists the sho
   either side reaches the other: the file's when Nuo is open and unlocked. If both
   changed, both are kept. Deleting the file only stops sharing the doc,
   and a new `.md` put there becomes a doc.
-  Sharing is set on each computer.
+  Its folders there are the app's own. Sharing is set on each computer.
+- A folder can be shared as a whole, with what's put in it later; what's moved out
+  of it stops being a file. A doc or a folder in it can be left out.
+- Right-click a folder or a doc in the sidebar to share, export, rename, move or bin it.
 - A file can be up to 20 MB, and a doc up to a million characters. Past 40,000,
   bold, links and the like inside a line stay as they're typed while writing, to keep
   that quick; headings, lists, tables and Read are as always.
 - The phone reads and writes them too. In the chat, Nuo can find and read them, but
-  not change them.
+  not change them. It opens a long one by its headings,
+  a section at a time.
 
 Notes can track a parcel as on the phone. Lookups go through the server; the
 notification that one moved goes to the phone only.

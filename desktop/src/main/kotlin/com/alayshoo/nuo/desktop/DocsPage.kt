@@ -73,7 +73,15 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.round
+import androidx.compose.foundation.layout.offset
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -118,16 +126,67 @@ import kotlinx.coroutines.launch
 private val Title = TextStyle(fontFamily = Poppins, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, lineHeight = 42.sp)
 
 /** What a small card over the page asks. */
-private sealed interface Asked {
+internal sealed interface Asked {
     class Move(val key: String) : Asked
+    class Rename(val key: String) : Asked
+    class MoveFolder(val folder: String) : Asked
     class RenameFolder(val folder: String) : Asked
     class Share(val key: String) : Asked
+    class ShareFolder(val folder: String) : Asked
     class Forever(val keys: List<String>) : Asked
+}
+
+/** What can be done with a doc or a folder, from its row in the sidebar and from its page. */
+internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val keys: Shortcuts, private val files: DeskFiles, private val scope: CoroutineScope, private val today: () -> LocalDate) {
+    /** The card over the page. */
+    var asked by mutableStateOf<Asked?>(null)
+
+    /** Asks about a doc, once what's on the page is kept. */
+    fun ask(key: String, what: (String) -> Asked) = desk.keep { if (desk.note(key) != null) asked = what(key) }
+    fun ask(what: Asked) = desk.keep { asked = what }
+
+    fun unshare(key: String) { scope.launch { shared.unshare(key) } }
+    fun unshareFolder(folder: String) { scope.launch { shared.unshareFolder(folder) } }
+    fun share(key: String) { scope.launch { shared.share(key) } }
+    fun shareFolder(folder: String) { scope.launch { shared.shareFolder(folder) } }
+
+    fun renameFolder(from: String, to: String) { if (to != from) scope.launch { shared.renaming(from, to) { desk.renameFolder(from, to) } } }
+
+    fun bin(key: String) { desk.toBin(key); keys.notice = "Moved to the bin." }
+    fun binFolder(folder: String) {
+        val n = desk.inside(folder).size
+        desk.binFolder(folder)
+        keys.notice = if (n == 1) "Moved 1 doc to the bin." else "Moved $n docs to the bin."
+    }
+
+    fun showFolder(folder: String) = files.show(File(shared.root, NoteFiles.folder(folder)))
+
+    fun export(key: String) = desk.note(key)?.let { export(listOf(it), it.title) }
+    fun exportFolder(folder: String) = export(desk.inside(folder), folder.substringAfterLast('/'), below = folder.length)
+    fun exportAll() = export(desk.store.notes.filter { !it.trashed }, "Nuo docs ${today()}")
+
+    /** [below]: how much of each one's folder the name of the export already says. */
+    private fun export(notes: List<Doc>, name: String, below: Int = 0) {
+        desk.keep {
+            val to = files.folder("Export to a folder") ?: return@keep
+            // As they are now that what was on the page is kept.
+            val now = notes.mapNotNull { desk.note(it.key) }.map { it.copy(folder = it.folder.drop(below).trimStart('/')) }
+            scope.launch {
+                keys.notice = try {
+                    val e = NoteFiles.export(now, to, name, desk.store::file)
+                    files.show(e.to)
+                    if (e.missing.isEmpty()) "Exported to ${e.to.name}." else "Exported, but ${if (e.missing.size == 1) "1 file" else "${e.missing.size} files"} couldn't be fetched: ${e.missing.take(3).joinToString(", ")}."
+                } catch (x: java.io.IOException) { "That couldn't be written there: ${x.message}" }
+            }
+        }
+    }
 }
 
 /** The docs' part of the sidebar: every folder and note, or what a search finds. */
 @Composable
-internal fun DocsTree(desk: DocsDesk, shared: SharedFolder, search: FocusRequester) {
+internal fun DocsTree(acts: DocActs, search: FocusRequester) {
+    val desk = acts.desk
+    val shared = acts.shared
     val colors = MaterialTheme.colorScheme
     val notes = desk.store.notes.filter { !it.trashed }
     Spacer(Modifier.height(12.dp))
@@ -150,13 +209,13 @@ internal fun DocsTree(desk: DocsDesk, shared: SharedFolder, search: FocusRequest
         val found = remember(notes, desk.query) { notes.matching(desk.query) }
         SideLabel(if (found.isEmpty()) "Nothing found" else if (found.size == 1) "1 doc" else "${found.size} docs")
         found.take(200).forEach { (n, line) ->
-            Column(
+            WithMenu({ DocMenu(acts, n.key) }) { Column(
                 Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (desk.open?.key == n.key) colors.secondaryContainer else Color.Transparent)
                     .clickable { desk.show(n.key) }.padding(horizontal = 12.dp, vertical = 7.dp).testTag("found-${n.title}"),
             ) {
                 Text(n.title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            } }
         }
         return
     }
@@ -171,12 +230,12 @@ internal fun DocsTree(desk: DocsDesk, shared: SharedFolder, search: FocusRequest
         folders.filter { it.substringBeforeLast('/', "") == at }.forEach { f ->
             key("f$f") {
                 val shut = f in desk.folded
-                TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, tag = "folder-$f", onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) }
+                TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) }
                 if (!shut) level(f, deep + 1)
             }
         }
         byFolder[at].orEmpty().forEach { n ->
-            key(n.key) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}") { desk.show(n.key) } }
+            key(n.key) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { desk.show(n.key) } }
         }
     }
     level("", 0)
@@ -186,7 +245,7 @@ internal fun DocsTree(desk: DocsDesk, shared: SharedFolder, search: FocusRequest
 }
 
 @Composable
-private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Boolean = false, selected: Boolean = false, shared: Boolean = false, tag: String, onPlus: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Boolean = false, selected: Boolean = false, shared: Boolean = false, tag: String, menu: (@Composable MenuItems.() -> Unit)? = null, onPlus: (() -> Unit)? = null, onClick: () -> Unit) = WithMenu(menu) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -205,14 +264,79 @@ private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Bool
     }
 }
 
+/** The rows of a menu, each closing it. */
+internal class MenuItems(private val close: () -> Unit) {
+    @Composable
+    fun item(icon: Int, what: String, act: () -> Unit) = DropdownMenuItem(
+        text = { Text(what, style = MaterialTheme.typography.bodyMedium) },
+        leadingIcon = { Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+        onClick = { close(); act() },
+    )
+}
+
+/** [content] with a [menu] where it's right-clicked. */
+@Composable
+private fun WithMenu(menu: (@Composable MenuItems.() -> Unit)?, content: @Composable () -> Unit) {
+    if (menu == null) return content()
+    var at by remember { mutableStateOf(Offset.Zero) }
+    var open by remember { mutableStateOf(false) }
+    Box(
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    // Before the row, which would take it for a click.
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    if (e.type != PointerEventType.Press || !e.buttons.isSecondaryPressed) continue
+                    e.changes.forEach { it.consume() }
+                    at = e.changes.first().position
+                    open = true
+                }
+            }
+        },
+    ) {
+        content()
+        Box(Modifier.offset { at.round() }) { NuoMenu(open, { open = false }) { MenuItems { open = false }.menu() } }
+    }
+}
+
+@Composable
+private fun MenuItems.FolderMenu(acts: DocActs, folder: String) {
+    val shared = acts.shared.covers(folder)
+    item(R.drawable.ic_plus, "New doc here") { acts.desk.folded.remove(folder); acts.desk.start(folder) }
+    if (shared) {
+        item(R.drawable.ic_file, "Show its files") { acts.showFolder(folder) }
+        item(R.drawable.ic_computer, "Stop sharing here") { acts.unshareFolder(folder) }
+    } else item(R.drawable.ic_computer, "Share on this computer") { acts.ask(Asked.ShareFolder(folder)) }
+    item(R.drawable.ic_share, "Export this folder") { acts.exportFolder(folder) }
+    item(R.drawable.ic_edit, "Rename") { acts.ask(Asked.RenameFolder(folder)) }
+    item(R.drawable.ic_archive, "Move to a folder") { acts.ask(Asked.MoveFolder(folder)) }
+    item(R.drawable.ic_trash, "Move to the bin") { acts.binFolder(folder) }
+}
+
+@Composable
+private fun MenuItems.DocMenu(acts: DocActs, key: String) {
+    ShareItem(acts, key)
+    item(R.drawable.ic_share, "Export this doc") { acts.export(key) }
+    item(R.drawable.ic_edit, "Rename") { acts.ask(key, Asked::Rename) }
+    item(R.drawable.ic_archive, "Move to a folder") { acts.ask(key, Asked::Move) }
+    item(R.drawable.ic_trash, "Move to the bin") { acts.bin(key) }
+}
+
+@Composable
+private fun MenuItems.ShareItem(acts: DocActs, key: String) {
+    if (key in acts.shared.paths) item(R.drawable.ic_computer, "Stop sharing here") { acts.unshare(key) }
+    else item(R.drawable.ic_computer, "Share on this computer") { acts.ask(key, Asked::Share) }
+}
+
 /** The doc being written or read, and the bin. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun DocsPage(desk: DocsDesk, shared: SharedFolder, keys: Shortcuts, today: LocalDate, zone: ZoneId, search: FocusRequester, files: DeskFiles = DeskFiles()) {
+internal fun DocsPage(acts: DocActs, keys: Shortcuts, zone: ZoneId, search: FocusRequester, files: DeskFiles) {
+    val desk = acts.desk
+    val shared = acts.shared
     val colors = MaterialTheme.colorScheme
     val store = desk.store
     val scope = rememberCoroutineScope()
-    var asked by remember { mutableStateOf<Asked?>(null) }
     var explaining by remember { mutableStateOf(false) }
     var finding by remember { mutableStateOf(false) }
     var finds by remember { mutableIntStateOf(0) }
@@ -237,21 +361,6 @@ internal fun DocsPage(desk: DocsDesk, shared: SharedFolder, keys: Shortcuts, tod
     }
     DisposableEffect(Unit) { onDispose { desk.done(); keys.nothingOpen(); keys.onPage.clear() } }
 
-    fun export(notes: List<Doc>, name: String) {
-        desk.keep {
-            val to = files.folder("Export to a folder") ?: return@keep
-            // As they are now that what was on the page is kept.
-            val now = notes.mapNotNull { desk.note(it.key) }
-            scope.launch {
-                keys.notice = try {
-                    val e = NoteFiles.export(now, to, name, store::file)
-                    files.show(e.to)
-                    if (e.missing.isEmpty()) "Exported to ${e.to.name}." else "Exported, but ${if (e.missing.size == 1) "1 file" else "${e.missing.size} files"} couldn't be fetched: ${e.missing.take(3).joinToString(", ")}."
-                } catch (x: java.io.IOException) { "That couldn't be written there: ${x.message}" }
-            }
-        }
-    }
-
     Box(Modifier.fillMaxSize().testTag("docs")) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(ToolRow).padding(start = 24.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -259,7 +368,7 @@ internal fun DocsPage(desk: DocsDesk, shared: SharedFolder, keys: Shortcuts, tod
                     if (desk.bin) Text("Bin", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                     else if (open != null) Text(
                         open.folder.replace("/", "  /  ").ifEmpty { "No folder" }, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).clip(CircleShape).clickable(enabled = !open.isNew || open.value.text.isNotBlank(), onClickLabel = "Move to a folder") { desk.keep { asked = Asked.Move(open.key) } }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("doc-folder"),
+                        modifier = Modifier.weight(1f, fill = false).clip(CircleShape).clickable(enabled = !open.isNew || open.value.text.isNotBlank(), onClickLabel = "Move to a folder") { acts.ask(open.key, Asked::Move) }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("doc-folder"),
                     )
                     if (open != null && !desk.bin && open.key in shared.paths) SharedMark(shared.paths.getValue(open.key), files)
                 }
@@ -267,47 +376,68 @@ internal fun DocsPage(desk: DocsDesk, shared: SharedFolder, keys: Shortcuts, tod
                 if (open != null && !desk.bin) {
                     Spacer(Modifier.width(6.dp))
                     WriteOrRead(desk.reading) { desk.reading = it }
-                    PageMenu(
-                        shared = open.key in shared.paths,
-                        onAttach = { desk.reading = false; val picked = files.pick(); if (picked.isNotEmpty()) scope.launch { put(desk, keys, Dropped.Files(picked)) } },
-                        onShare = { desk.keep { if (desk.note(open.key) != null) asked = Asked.Share(open.key) } },
-                        onUnshare = { scope.launch { shared.unshare(open.key) } },
-                        onExport = { export(listOfNotNull(desk.note(open.key)), open.name.ifBlank { "Untitled" }) },
-                        onMove = { desk.keep { if (desk.note(open.key) != null) asked = Asked.Move(open.key) } },
-                        onRenameFolder = open.folder.takeIf { it.isNotEmpty() }?.let { f -> { asked = Asked.RenameFolder(f) } },
-                        onExportAll = { export(store.notes.filter { !it.trashed }, "Nuo docs $today") },
-                        onBin = { desk.toBin(open.key); keys.notice = "Moved to the bin." },
-                    )
+                    PageMenu(acts, open) { desk.reading = false; val picked = files.pick(); if (picked.isNotEmpty()) scope.launch { put(desk, keys, Dropped.Files(picked)) } }
                 }
             }
             shared.problem?.let { said ->
                 Text(said, style = MaterialTheme.typography.bodyMedium, color = colors.onErrorContainer, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.errorContainer).padding(horizontal = 16.dp, vertical = 10.dp))
             }
             when {
-                desk.bin -> BinList(store.notes.filter { it.trashed }.sortedByDescending { it.edited }, zone, onRestore = { n -> store.save(n.copy(trashed = false), n) }, onDelete = { asked = Asked.Forever(it) })
+                desk.bin -> BinList(store.notes.filter { it.trashed }.sortedByDescending { it.edited }, zone, onRestore = { n -> store.save(n.copy(trashed = false), n) }, onDelete = { acts.asked = Asked.Forever(it) })
                 open == null -> Welcome(store.notes.none { !it.trashed }, store.loaded, onNew = { desk.start() })
                 else -> key(open.key) { NotePage(desk, open, keys, files, finding, finds, onFound = { finding = false }) }
             }
         }
-        Small(asked, { asked = null }) { a ->
-            when (a) {
-                is Asked.Move -> FolderCard("Move to a folder", desk.note(a.key)?.folder.orEmpty(), DocsDesk.folders(store.notes), "Move") { f -> asked = null; desk.change(a.key) { it.copy(folder = f) } }
-                is Asked.RenameFolder -> FolderCard("Rename the folder", a.folder, emptyList(), "Rename") { f -> asked = null; desk.renameFolder(a.folder, f) }
-                is Asked.Share -> {
-                    SmallTitle("Share on this computer?")
-                    SmallText("Nuo keeps “${desk.note(a.key)?.title}” as a Markdown file too, with its pictures, in\n${shared.root}\nChange it there or here: both stay the same.")
-                    SmallText("Anyone and any app on this computer can read that file, even while Nuo is locked.")
-                    SmallButtons("Share", { asked = null }) { asked = null; scope.launch { shared.share(a.key) } }
-                }
-                is Asked.Forever -> {
-                    SmallTitle(if (a.keys.size == 1) "Delete “${desk.note(a.keys[0])?.title}” for good?" else "Delete ${a.keys.size} docs for good?")
-                    SmallText("There's no way back from this.")
-                    SmallButtons("Delete", { asked = null }, danger = true) { asked = null; store.delete(a.keys) }
-                }
-            }
-        }
+        Small(acts.asked, { acts.asked = null }) { a -> Card(acts, a) { acts.asked = null } }
         SyncProblem(store.unsaved != null, store.unsaved, store.asOf, onRetry = store::reload, onDismiss = store::clearUnsaved, title = "That change wasn't saved", retry = "Sync again")
         SyncProblem(explaining && store.syncProblem != null && store.unsaved == null, store.syncProblem, store.asOf, onRetry = store::reload, onDismiss = { explaining = false })
+    }
+}
+
+@Composable
+private fun Card(acts: DocActs, a: Asked, close: () -> Unit) {
+    val desk = acts.desk
+    val store = desk.store
+    @Composable
+    fun plainly(what: String) {
+        SmallText("$what\n${acts.shared.root}\nChange it there or here: both stay the same.")
+        SmallText("Anyone and any app on this computer can read what's there, even while Nuo is locked.")
+    }
+    when (a) {
+        is Asked.Move -> FolderCard("Move to a folder", desk.note(a.key)?.folder.orEmpty(), DocsDesk.folders(store.notes), "Move") { f -> close(); desk.change(a.key) { it.copy(folder = f) } }
+        is Asked.Rename -> {
+            val now = desk.note(a.key)?.name.orEmpty()
+            FolderCard("Rename the doc", now, emptyList(), "Rename", hint = "Its name", tidy = Doc::tidyName) { to -> close(); if (to.isNotEmpty() && to != now) desk.change(a.key) { it.copy(name = to) } }
+        }
+        is Asked.MoveFolder -> {
+            val name = a.folder.substringAfterLast('/')
+            val others = DocsDesk.folders(store.notes).filter { it != a.folder && !it.startsWith("${a.folder}/") }
+            FolderCard("Move “$name” to a folder", a.folder.substringBeforeLast('/', ""), others, "Move") { f ->
+                close()
+                // Not into itself.
+                if (f != a.folder && !f.startsWith("${a.folder}/")) acts.renameFolder(a.folder, Doc.tidyFolder("$f/$name"))
+            }
+        }
+        is Asked.RenameFolder -> {
+            val above = a.folder.substringBeforeLast('/', "")
+            FolderCard("Rename the folder", a.folder.substringAfterLast('/'), emptyList(), "Rename", hint = "Its name") { f -> close(); if (f.isNotEmpty()) acts.renameFolder(a.folder, Doc.tidyFolder("$above/$f")) }
+        }
+        is Asked.Share -> {
+            SmallTitle("Share on this computer?")
+            plainly("Nuo keeps “${desk.note(a.key)?.title}” as a Markdown file too, with its pictures, in")
+            SmallButtons("Share", close) { close(); acts.share(a.key) }
+        }
+        is Asked.ShareFolder -> {
+            val n = desk.inside(a.folder).size
+            SmallTitle("Share “${a.folder.substringAfterLast('/')}” on this computer?")
+            plainly("Nuo keeps ${if (n == 1) "the doc" else "the $n docs"} in it as Markdown files too, and any you add later, in the same folders as here, in")
+            SmallButtons("Share", close) { close(); acts.shareFolder(a.folder) }
+        }
+        is Asked.Forever -> {
+            SmallTitle(if (a.keys.size == 1) "Delete “${desk.note(a.keys[0])?.title}” for good?" else "Delete ${a.keys.size} docs for good?")
+            SmallText("There's no way back from this.")
+            SmallButtons("Delete", close, danger = true) { close(); store.delete(a.keys) }
+        }
     }
 }
 
@@ -489,26 +619,20 @@ private fun SharedMark(file: File, files: DeskFiles) {
 }
 
 @Composable
-private fun PageMenu(
-    shared: Boolean, onAttach: () -> Unit, onShare: () -> Unit, onUnshare: () -> Unit, onExport: () -> Unit, onMove: () -> Unit, onRenameFolder: (() -> Unit)?, onExportAll: () -> Unit, onBin: () -> Unit,
-) {
+private fun PageMenu(acts: DocActs, doc: OpenDoc, onAttach: () -> Unit) {
     var open by remember { mutableStateOf(false) }
-    @Composable
-    fun item(icon: Int, what: String, act: () -> Unit) = DropdownMenuItem(
-        text = { Text(what, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = { Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-        onClick = { open = false; act() },
-    )
     Box {
         NuoIconButton(R.drawable.ic_more, "More", { open = true }, iconSize = 20.dp)
         NuoMenu(open, { open = false }, alignEnd = true) {
-            item(R.drawable.ic_image, "Add a picture or file", onAttach)
-            if (shared) item(R.drawable.ic_computer, "Stop sharing here", onUnshare) else item(R.drawable.ic_computer, "Share on this computer", onShare)
-            item(R.drawable.ic_share, "Export this doc", onExport)
-            item(R.drawable.ic_download, "Export all docs", onExportAll)
-            item(R.drawable.ic_archive, "Move to a folder", onMove)
-            if (onRenameFolder != null) item(R.drawable.ic_edit, "Rename its folder", onRenameFolder)
-            item(R.drawable.ic_trash, "Move to the bin", onBin)
+            MenuItems { open = false }.run {
+                item(R.drawable.ic_image, "Add a picture or file", onAttach)
+                ShareItem(acts, doc.key)
+                item(R.drawable.ic_share, "Export this doc") { acts.export(doc.key) }
+                item(R.drawable.ic_download, "Export all docs") { acts.exportAll() }
+                item(R.drawable.ic_archive, "Move to a folder") { acts.ask(doc.key, Asked::Move) }
+                if (doc.folder.isNotEmpty()) item(R.drawable.ic_edit, "Rename its folder") { acts.ask(Asked.RenameFolder(doc.folder)) }
+                item(R.drawable.ic_trash, "Move to the bin") { acts.bin(doc.key) }
+            }
         }
     }
 }
