@@ -33,7 +33,8 @@ val onWindows: Boolean = System.getProperty("os.name").startsWith("Windows")
  * Windows Hello's keys are RSA, which a quantum computer breaks: from a copy
  * of the disk it could one day work out this computer's key. So what Hello
  * wrapped is wrapped again under [over], the Windows sign-in, which is AES and
- * hashes only. Opening takes both: the account, then Hello's prompt.
+ * hashes only (but on a computer in a company's domain, where Windows keeps a
+ * spare of it under RSA). Opening takes both: the account, then Hello's prompt.
  */
 class QuantumSafe(private val hello: KeyGuard, private val over: KeyGuard = WindowsSignIn()) : KeyGuard by hello {
     override fun wrap(key: ByteArray, window: Long) = over.wrap(hello.wrap(key, window), window)

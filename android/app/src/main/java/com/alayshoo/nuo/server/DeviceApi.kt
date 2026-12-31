@@ -189,8 +189,8 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
         /**
          * Whether [address] stays inside the tailnet or the local network: a
          * MagicDNS name (no dot, or under ts.net), a Tailscale (100.64.0.0/10) or
-         * private IP, or localhost. Anything else over plain HTTP would send the
-         * master key across the internet unencrypted.
+         * private IP, or localhost. Anywhere else, the server's key would be taken
+         * on trust the first time from whoever answers on the internet.
          */
         fun isPrivate(address: String): Boolean {
             val url = normalize(address)

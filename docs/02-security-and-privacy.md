@@ -106,7 +106,7 @@ What one would break is public-key cryptography: RSA and elliptic curves. Symmet
 |---|---|---|
 | Vaults, copies on the devices, Keystore keys, passphrase | AES-256, HMAC, HKDF, Argon2id | Yes. A weak passphrase is still weak |
 | Devices to server | TLS 1.3 with X25519MLKEM768 and ML-DSA-65 | Yes |
-| A computer's key under Windows Hello | Hello's RSA-2048, wrapped again by the Windows sign-in (DPAPI) | Yes at rest, as far as the Windows password is strong. Hello offers nothing but RSA; a key from before is wrapped again at the next unlock |
+| A computer's key under Windows Hello | Hello's RSA-2048, wrapped again by the Windows sign-in (DPAPI) | Yes at rest, as far as the Windows password is strong, but not on a computer joined to a company's domain, where Windows keeps a spare of the sign-in's key under RSA. Hello offers nothing but RSA; a key from before is wrapped again at the next unlock |
 | Server to OpenRouter, Firebase, calendar links and web pages | TLS, X25519MLKEM768 offered first | Where the other side has it. Not forced, as those that don't would stop working |
 | Phone to OpenRouter (the public list of models) and Google (push) | Android's own TLS | Up to Android. No Nuo data in it: pushes carry no content |
 | Signing in to Firebase, and signing the APK | RSA | No, and it's not ours to choose. Forging them takes a quantum computer at the time; recording them now gains nothing |

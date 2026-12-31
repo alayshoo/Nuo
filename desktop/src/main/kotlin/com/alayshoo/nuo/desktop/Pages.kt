@@ -119,7 +119,7 @@ internal fun PairPage(known: String, note: String?, busy: Boolean, error: String
         if (outside) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "This address isn't on your tailnet. Over plain http, your notes would cross the internet unencrypted. Use the server's Tailscale name, or https.",
+                "This address isn't on your tailnet, so the first time, Nuo can't tell whether it's really your server that answers. Use the server's Tailscale name, or https.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
             )
         }
