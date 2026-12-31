@@ -256,7 +256,8 @@ private val DpSaver = androidx.compose.runtime.saveable.Saver<Dp, Float>({ it.va
  * Moves [scroll] to where a zoom is taking it as the hours are measured at
  * their new height: no sooner, as it can't go past the end of the old one,
  * and no later, as a frame would show them out of place. A scroll still
- * gliding carries on from there.
+ * gliding carries on from there. Made anew each time the hours are composed,
+ * so it's measured even if their height comes back to what it was.
  */
 private fun Modifier.scrollWithZoom(scroll: ScrollState, zoomTo: FloatArray) = layout { measurable, constraints ->
     val hours = measurable.measure(constraints)
