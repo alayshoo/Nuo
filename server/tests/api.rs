@@ -1874,10 +1874,25 @@ async fn a_computer_reaches_nothing_else() {
     let mut refused = 0;
     for path in source.split('"').filter(|s| s.starts_with("/v1/")) {
         let shared = path.starts_with("/v1/notes")
-            || (path.starts_with("/v1/calendar/") && !path.starts_with("/v1/calendar/records/"));
+            || (path.starts_with("/v1/calendar/") && !path.starts_with("/v1/calendar/records/"))
+            || path == "/v1/chat"
+            || path == "/v1/chat/stream"
+            || path == "/v1/conversations";
         if shared || open.contains(&path) {
             continue;
         }
+        // The chats started on a computer, and what was proposed in them;
+        // `a_computers_chats_are_all_it_sees` has more on these.
+        let missing = match path {
+            "/v1/conversations/{id}"
+            | "/v1/conversations/{id}/make_way"
+            | "/v1/conversations/{id}/stop" => Some("conversation_not_found"),
+            "/v1/proposals/{id}" | "/v1/proposals/{id}/approve" | "/v1/proposals/{id}/reject" => {
+                Some("proposal_not_found")
+            }
+            "/v1/calendar/records/{id}/revert" => Some("record_not_found"),
+            _ => None,
+        };
         let uri = path
             .replace("{file_id}", "1")
             .replace("{product_id}", "1")
@@ -1895,11 +1910,11 @@ async fn a_computer_reaches_nothing_else() {
             if status == StatusCode::METHOD_NOT_ALLOWED {
                 continue;
             }
-            assert_eq!(
-                (status, b["error"].as_str()),
-                (StatusCode::FORBIDDEN, Some("phone_only")),
-                "{method} {uri}"
-            );
+            let refusal = match missing {
+                Some(error) => (StatusCode::NOT_FOUND, Some(error)),
+                None => (StatusCode::FORBIDDEN, Some("phone_only")),
+            };
+            assert_eq!((status, b["error"].as_str()), refusal, "{method} {uri}");
             refused += 1;
         }
     }
@@ -1909,6 +1924,270 @@ async fn a_computer_reaches_nothing_else() {
         h.call("GET", "/v1/notes", Some(&pc), None).await.0,
         StatusCode::OK
     );
+}
+
+/// Every tool Nuo can have, but for those that need a sandbox or the web.
+fn many_tools() -> Registry {
+    use nuo_server::agent::*;
+    let mut tools = calendar_tools();
+    tools.register(Arc::new(finance_tools::FinanceQuery));
+    tools.register(Arc::new(finance_tools::ProposeChanges));
+    memory_tools::register(&mut tools);
+    search_tools::register(&mut tools);
+    check_tools::register(&mut tools);
+    time_tool::register(&mut tools);
+    chart_tool::register(&mut tools);
+    ask_tool::register(&mut tools);
+    notify_tool::register(&mut tools);
+    task_tools::register(&mut tools);
+    skill_tools::register(&mut tools);
+    tools
+}
+
+/// The chats started on a computer have the calendar and the notes and
+/// nothing else, on whichever device they go on.
+#[tokio::test]
+async fn a_computers_chat_has_the_calendar_and_notes_only() {
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "finance"})),
+        tool_call("c2", "load_skill", json!({"name": "monthly_review"})),
+        tool_call("c3", "read_memory", json!({"id": 1})),
+        tool_call("c4", "load_skill", json!({"name": "notes"})),
+        answer("Only your calendar and notes here."),
+        tool_call("c5", "search_conversations", json!({"query": "rent"})),
+        answer("Not here."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model.clone(), many_tools())));
+    h.unlock().await;
+    for (uri, body) in [
+        (
+            "/v1/memories",
+            json!({"text": "Earns a salary.", "summary": "Pay and work"}),
+        ),
+        (
+            "/v1/skills",
+            json!({"name": "monthly_review", "description": "Budget review.",
+                   "instructions": "Add up the rent."}),
+        ),
+    ] {
+        let (status, b) = h.authed("POST", uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{b}");
+    }
+    let (pc, _) = add_computer(&h, "Laptop").await;
+    let (status, b) = h
+        .call("POST", "/v1/chat", Some(&pc), Some(say("What do I earn?")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let id = b["conversation_id"].as_i64().unwrap();
+    // The phone goes on with it: it is still a computer's chat.
+    let more = json!({"conversation_id": id, "message": "And the rent?"});
+    let (status, b) = h.authed("POST", "/v1/chat", Some(more)).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+
+    let seen = model.seen.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    for (i, req) in seen.iter().enumerate() {
+        let sent = serde_json::to_value(req).unwrap();
+        let mut names: Vec<&str> = sent["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        // Loading the notes skill, the fourth call, adds its tools.
+        let expected: &[&str] = match i {
+            0..4 => &["ask_user", "get_time", "load_skill"],
+            _ => &[
+                "ask_user",
+                "get_time",
+                "load_skill",
+                "notes_query",
+                "propose_note_changes",
+            ],
+        };
+        assert_eq!(names, expected, "request {i}");
+        let text = sent["messages"].to_string();
+        for secret in ["Pay and work", "Earns a salary", "Budget review", "Add up"] {
+            assert!(!text.contains(secret), "request {i} has {secret:?}");
+        }
+        assert!(text.contains("started in Nuo's app on the user's computer"));
+    }
+    // Refused without naming what there is elsewhere.
+    let results = |i: usize| -> Vec<String> {
+        let sent = serde_json::to_value(&seen[i].messages).unwrap();
+        let tools = sent.as_array().unwrap().iter();
+        tools
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut results: Vec<String> = [results(4), results(6)].concat();
+    results.remove(3);
+    assert!(results.len() >= 4, "{results:?}");
+    for i in [0, 1] {
+        assert!(results[i].contains("calendar, notes"), "{}", results[i]);
+        assert!(!results[i].contains("web"), "{}", results[i]);
+    }
+    for i in [2, results.len() - 1] {
+        assert!(results[i].contains("isn't in this chat"), "{}", results[i]);
+    }
+}
+
+/// Computers see the chats started on one, whichever, and no other.
+#[tokio::test]
+async fn a_computers_chats_are_all_it_sees() {
+    let change = |title: &str| {
+        json!({"summary": title, "changes": [
+            {"op": "create", "event": {"calendar": 2, "title": title, "start": "2026-12-15T13:00"}},
+            {"op": "create", "event": {"calendar": 2, "title": title, "start": "2026-12-16T13:00"}}]})
+    };
+    let tool = "propose_calendar_changes";
+    let model = scripted(vec![
+        tool_call("c1", "load_skill", json!({"name": "calendar"})),
+        tool_call("c2", tool, change("Phone lunch")),
+        tool_call("c3", tool, change("Phone dinner")),
+        answer("Proposed on the phone."),
+        tool_call("c4", "load_skill", json!({"name": "calendar"})),
+        tool_call("c5", tool, change("Laptop lunch")),
+        answer("Proposed on the laptop."),
+        answer("From the desktop."),
+        answer("From the phone."),
+    ]);
+    let h = harness_with(true, Some(agent_with(model, many_tools())));
+    h.unlock().await;
+    let (status, cal) = h
+        .authed(
+            "POST",
+            "/v1/calendar/calendars",
+            Some(json!({"name": "Personal", "tint": "pink"})),
+        )
+        .await;
+    assert_eq!((status, cal["id"].as_i64()), (StatusCode::OK, Some(2)));
+    let (laptop, _) = add_computer(&h, "Laptop").await;
+    let (desktop, _) = add_computer(&h, "Desktop").await;
+
+    let (_, phones) = h.authed("POST", "/v1/chat", Some(say("Plan lunch"))).await;
+    let phone_chat = phones["conversation_id"].as_i64().unwrap();
+    let phone_proposal = phones["proposals"][0]["id"].as_i64().unwrap();
+    // One the phone approved, so that there is a record to undo.
+    let uri = format!(
+        "/v1/proposals/{}/approve",
+        phones["proposals"][1]["id"].as_i64().unwrap()
+    );
+    let (status, approved) = h.authed("POST", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let phone_record = approved["record_id"].as_i64().unwrap();
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let main_chat = main["id"].as_i64().unwrap();
+
+    // Nothing of the phone's can be listed, read, changed or written in.
+    let (status, list) = h
+        .call("GET", "/v1/conversations", Some(&laptop), None)
+        .await;
+    assert_eq!((status, list), (StatusCode::OK, json!([])));
+    for id in [phone_chat, main_chat] {
+        for (method, uri) in [
+            ("GET", format!("/v1/conversations/{id}")),
+            ("PATCH", format!("/v1/conversations/{id}")),
+            ("DELETE", format!("/v1/conversations/{id}")),
+            ("POST", format!("/v1/conversations/{id}/stop?turn=1")),
+            ("POST", format!("/v1/conversations/{id}/make_way?turn=1")),
+            ("POST", "/v1/chat".into()),
+            ("POST", "/v1/chat/stream".into()),
+        ] {
+            let body = match method {
+                "PATCH" => json!({"title": "Mine"}),
+                _ => json!({"conversation_id": id, "message": "Let me in"}),
+            };
+            let (status, b) = h.call(method, &uri, Some(&laptop), Some(body)).await;
+            assert_eq!(
+                (status, b["error"].as_str()),
+                (StatusCode::NOT_FOUND, Some("conversation_not_found")),
+                "{method} {uri}"
+            );
+        }
+    }
+    for (method, uri, error) in [
+        ("GET", format!("/v1/proposals/{phone_proposal}"), "proposal"),
+        (
+            "POST",
+            format!("/v1/proposals/{phone_proposal}/approve"),
+            "proposal",
+        ),
+        (
+            "POST",
+            format!("/v1/proposals/{phone_proposal}/reject"),
+            "proposal",
+        ),
+        (
+            "POST",
+            format!("/v1/calendar/records/{phone_record}/revert"),
+            "record",
+        ),
+    ] {
+        let (status, b) = h.call(method, &uri, Some(&laptop), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(b["error"], format!("{error}_not_found"));
+    }
+    let (_, still) = h
+        .authed("GET", &format!("/v1/proposals/{phone_proposal}"), None)
+        .await;
+    assert_eq!(still["status"], "pending");
+
+    // Its own: written in, approved, undone, and seen from everywhere.
+    let (status, own) = h
+        .call("POST", "/v1/chat", Some(&laptop), Some(say("Plan lunch")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let id = own["conversation_id"].as_i64().unwrap();
+    let uri = format!(
+        "/v1/proposals/{}/approve",
+        own["proposals"][0]["id"].as_i64().unwrap()
+    );
+    let (status, applied) = h.call("POST", &uri, Some(&laptop), None).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let uri = format!("/v1/calendar/records/{}/revert", applied["record_id"]);
+    let (status, _) = h.call("POST", &uri, Some(&laptop), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let one = format!("/v1/conversations/{id}");
+    let more = json!({"conversation_id": id, "message": "Go on"});
+    for token in [&desktop, &h.token] {
+        let (status, b) = h
+            .call("POST", "/v1/chat", Some(token), Some(more.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+        let (status, b) = h.call("GET", &one, Some(token), None).await;
+        assert_eq!((status, &b["computer"]), (StatusCode::OK, &json!(true)));
+    }
+    let ids = async |token: &str| {
+        let (_, b) = h.call("GET", "/v1/conversations", Some(token), None).await;
+        let mut ids: Vec<(i64, bool)> = b
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c["id"].as_i64().unwrap(), c["computer"] == true))
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(ids(&laptop).await, [(id, true)]);
+    assert_eq!(ids(&desktop).await, [(id, true)]);
+    let phones = ids(&h.token).await;
+    assert!(phones.contains(&(id, true)) && phones.contains(&(phone_chat, false)));
+
+    // A computer sends no files.
+    let file = json!({"message": "Look", "attachments": [
+        {"name": "a.txt", "media_type": "text/plain", "data": "aGk="}]});
+    let (status, _) = h.call("POST", "/v1/chat", Some(&laptop), Some(file)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let rename = Some(json!({"title": "Lunches"}));
+    let (status, _) = h.call("PATCH", &one, Some(&desktop), rename).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.call("DELETE", &one, Some(&laptop), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(ids(&desktop).await, []);
 }
 
 #[tokio::test]

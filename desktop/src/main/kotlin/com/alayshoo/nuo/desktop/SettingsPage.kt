@@ -83,7 +83,7 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
         Section("Keyboard")
         Card {
             listOf(
-                "Calendar, notes" to "Ctrl 1, Ctrl 2", "New event or note" to "Ctrl N", "New list" to "Ctrl Shift N", "Search notes" to "Ctrl F",
+                "Calendar, notes" to "Ctrl 1, Ctrl 2", "Chat with Nuo" to "Ctrl 3", "New event or note" to "Ctrl N", "New list" to "Ctrl Shift N", "Search notes" to "Ctrl F",
                 "Today" to "T", "Back and on" to "← →", "Day, week, month, agenda" to "D W M A", "Sync" to "Ctrl R", "Lock" to "Ctrl L", "Close what's open" to "Esc",
             ).forEach { (what, keys) -> Fact(what, keys) }
         }

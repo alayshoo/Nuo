@@ -108,7 +108,7 @@ internal fun PairPage(known: String, note: String?, busy: Boolean, error: String
     val next = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go)
     Door(
         "Pair this computer",
-        "On your phone, open Nuo's settings, then Computers, and ask for a code. This computer gets your calendar and notes, and nothing else.",
+        "On your phone, open Nuo's settings, then Computers, and ask for a code. This computer gets your calendar and notes, and chats with Nuo about them. Nothing else.",
         error, note,
     ) {
         NuoField(address, { address = it.trim() }, "http://nuo-home:8740", keyboard = next, actions = KeyboardActions(onGo = { pair() }), enabled = !busy)

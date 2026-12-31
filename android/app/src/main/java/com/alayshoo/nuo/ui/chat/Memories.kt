@@ -81,11 +81,6 @@ import com.alayshoo.nuo.ui.finance.IconBadge
 import com.alayshoo.nuo.ui.finance.Intro
 import com.alayshoo.nuo.ui.finance.Section
 import com.alayshoo.nuo.ui.finance.SheetTitle
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 // The memories page.
@@ -567,15 +562,6 @@ internal fun TextBlock(label: String, text: AnnotatedString, muted: Boolean = fa
 }
 
 @Composable
-internal fun Banner(text: String) {
-    val colors = MaterialTheme.colorScheme
-    Text(
-        text, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.secondaryContainer.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 10.dp),
-    )
-}
-
-@Composable
 private fun PinRow(pinned: Boolean, enabled: Boolean = true, onPinned: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
@@ -650,23 +636,5 @@ private fun marked(ws: List<String>, keep: BooleanArray, style: SpanStyle): Anno
         withStyle(style) { append(run.trimEnd()) }
         append(run.drop(run.trimEnd().length))
         i = j + 1
-    }
-}
-
-// Times.
-
-private val TimeOfDay = DateTimeFormatter.ofPattern("H:mm", Locale.UK)
-private val DayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
-private val DayMonthYear = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK)
-
-/** "today at 14:02", "yesterday", "3 Dec", "3 Dec 2025". */
-internal fun moment(ms: Long, today: LocalDate = LocalDate.now()): String {
-    val t = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-    val d = t.toLocalDate()
-    return when {
-        d == today -> "today at ${TimeOfDay.format(t)}"
-        d == today.minusDays(1) -> "yesterday"
-        d.year == today.year -> DayMonth.format(t)
-        else -> DayMonthYear.format(t)
     }
 }

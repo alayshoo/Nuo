@@ -1343,10 +1343,6 @@ class Session(
 
         /** What went wrong, in words for the user. */
         fun describe(e: Throwable): String = when (e) {
-            is BadAddress -> "That doesn't look like an address. Try something like nuo-home:8740."
-            is NeedsAuthentication -> "Couldn't open Nuo's key. Try again."
-            is ModelsUnavailable -> "Couldn't reach OpenRouter for its list of models."
-            is NoScreenLock -> "Set a screen lock on this phone first: Nuo keeps its key behind it."
             is ServerError -> when (e.code) {
                 "wrong_passphrase" -> "That passphrase doesn't match this server."
                 "too_many_attempts" -> "Too many tries. Wait a moment, then try again."

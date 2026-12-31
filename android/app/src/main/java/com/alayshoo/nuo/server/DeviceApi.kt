@@ -33,10 +33,11 @@ class Unreachable(cause: Throwable) : Exception(cause.message, cause) {
 }
 
 /** What was typed isn't an address at all. */
-class BadAddress : Exception("not an address")
+class BadAddress : Exception("That doesn't look like an address. Try something like nuo-home:8740.")
 
 /**
- * What any paired device may call: the calendar and the notes. Plain HTTP
+ * What any paired device may call: the calendar, the notes, and chats (a
+ * computer, only those started on one; the server sees to it). Plain HTTP
  * over the tailnet, JSON in and out (server/README.md); every call runs off
  * the main thread. [token] is the device token, sent on every call that
  * needs one.
@@ -142,6 +143,122 @@ open class DeviceApi(address: String, var token: String? = null) {
         done(request("DELETE", "/v1/notes/$id"))
     }
 
+    // The chats.
+
+    /** A chat request: the message, its conversation, and the files sent with it, their bytes in base64. */
+    private fun chatBody(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean = false) = buildJsonObject {
+        put("message", message)
+        conversationId?.let { put("conversation_id", it) }
+        // Only when true: a server from before dictation refuses fields it doesn't know.
+        if (dictated) put("dictated", true)
+        if (attachments.isNotEmpty()) {
+            put(
+                "attachments",
+                JsonArray(
+                    attachments.map { a ->
+                        buildJsonObject {
+                            put("name", a.name)
+                            put("media_type", a.mediaType)
+                            put("data", b64(a.bytes))
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
+    suspend fun conversations(): List<ConversationSummary> = ChatJson.summaries(conversationsJson())
+
+    /** The list as the server sends it, for the phone's copy (see [ChatCache]). */
+    suspend fun conversationsJson(): JsonElement = request("GET", "/v1/conversations")
+
+    suspend fun conversation(id: Long): Conversation = ChatJson.conversation(conversationJson(id))
+
+    /** A conversation as the server sends it, for the phone's copy. */
+    suspend fun conversationJson(id: Long): JsonElement = request("GET", "/v1/conversations/$id")
+
+    /** Another message waits for conversation [id]: Nuo stops after the step it is on, keeping what it did. */
+    suspend fun makeWay(id: Long, turn: Long) {
+        request("POST", "/v1/conversations/$id/make_way?turn=$turn")
+    }
+
+    /** That message was taken back: Nuo goes on. */
+    suspend fun keepGoing(id: Long, turn: Long) {
+        request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")
+    }
+
+    /** The person pressed stop: turn [turn] of conversation [id] ends there, keeping what it did and wrote. */
+    suspend fun stopTurn(id: Long, turn: Long) {
+        request("POST", "/v1/conversations/$id/stop?turn=$turn")
+    }
+
+    /** One turn: Nuo reads, runs its tools and answers, which can take minutes. Null [conversationId] starts a conversation. */
+    suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply {
+        val body = chatBody(conversationId, message, attachments, dictated)
+        return ChatJson.reply(request("POST", "/v1/chat", body, slow = true), message, dictated)
+    }
+
+    /**
+     * The same turn as [chat], streamed: [onEvent] hears what Nuo does as it
+     * does it, on a background thread. A server from before streaming gets
+     * the plain call instead. A stream that breaks off is [Unreachable]:
+     * the turn may still finish, and is stored if it does.
+     */
+    suspend fun chatStream(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false, onEvent: (TurnEvent) -> Unit): ChatReply {
+        val body = chatBody(conversationId, message, attachments, dictated)
+        val req = Request.Builder().url("$base/v1/chat/stream")
+            .header("Accept", "application/x-ndjson")
+            .apply { token?.let { header("Authorization", "Bearer $it") } }
+            .post(body.toString().toRequestBody(JsonType))
+            .build()
+        val outcome = withContext(Dispatchers.IO) {
+            try {
+                streamClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        val err = runCatching { Json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
+                        val code = err?.strOrNull("error")
+                        // No such route: a server from before streaming. Nothing ran, so the plain call is safe.
+                        if (res.code == 404 && code == null) return@withContext null
+                        throw ServerError(res.code, code ?: "http_${res.code}", err?.strOrNull("detail"))
+                    }
+                    val source = res.body.source()
+                    while (true) {
+                        val text = source.readUtf8Line() ?: break
+                        when (val line = ChatJson.line(text)) {
+                            is ChatJson.Line.Event -> onEvent(line.event)
+                            is ChatJson.Line.Done -> return@withContext ChatJson.reply(line.turn, message, dictated)
+                            is ChatJson.Line.Failed -> throw line.error
+                            ChatJson.Line.Nothing -> {}
+                        }
+                    }
+                    throw IOException("the stream ended before the turn did")
+                }
+            } catch (e: IOException) {
+                throw Unreachable(e)
+            }
+        }
+        return outcome ?: chat(conversationId, message, dictated = dictated)
+    }
+
+    suspend fun renameConversation(id: Long, title: String) {
+        request("PATCH", "/v1/conversations/$id", buildJsonObject { put("title", title) })
+    }
+
+    suspend fun deleteConversation(id: Long) {
+        request("DELETE", "/v1/conversations/$id")
+    }
+
+    suspend fun proposal(id: Long): Proposal = AgentJson.proposal(request("GET", "/v1/proposals/$id"))
+
+    suspend fun approveProposal(id: Long): Proposal = AgentJson.proposal(request("POST", "/v1/proposals/$id/approve", slow = true))
+
+    suspend fun rejectProposal(id: Long, note: String?): Proposal =
+        AgentJson.proposal(request("POST", "/v1/proposals/$id/reject", buildJsonObject { note?.let { put("note", it) } }))
+
+    suspend fun revertCalendarRecord(id: Long) {
+        request("POST", "/v1/calendar/records/$id/revert", slow = true)
+    }
+
     /** A deletion answers with nothing: a page of something is from somewhere else, and nothing was deleted. */
     private fun done(answer: JsonElement) {
         if ((answer as? JsonPrimitive)?.content?.isBlank() != true) throw Unreachable(IOException("that wasn't the Nuo server"))
@@ -216,6 +333,9 @@ open class DeviceApi(address: String, var token: String? = null) {
         /** For calls that take minutes. A chat turn not streamed can outlast it; its answer is then watched for. */
         // Never resent behind the app's back: a chat sent twice is answered, and paid for, twice.
         internal val slowClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
+
+        /** For a streamed turn: the server writes at least every 15 s, so a minute of silence means the line is gone. */
+        private val streamClient = client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
     }
 }
 

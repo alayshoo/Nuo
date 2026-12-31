@@ -253,7 +253,11 @@ internal fun ProposalChip(p: Proposal, onClick: () -> Unit) {
  * beside the new one. Approving or rejecting stays at the foot.
  */
 @Composable
-fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun ProposalReview(
+    p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Unit, modifier: Modifier = Modifier,
+    /** It came in from the right, over a chat that went left; false where it takes the chat's place. */
+    beside: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var busy by remember(p.id) { mutableStateOf(false) }
@@ -275,7 +279,7 @@ fun ProposalReview(p: Proposal, chats: Chats, ledger: Ledger?, onClose: () -> Un
         Row(Modifier.fillMaxWidth().height(com.alayshoo.nuo.ui.components.TopBarHeight).padding(start = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             com.alayshoo.nuo.ui.components.NuoIconButton(
                 R.drawable.ic_back, "Back to the chat", onClick = onClose,
-                modifier = Modifier.graphicsLayer { rotationZ = 180f },
+                modifier = Modifier.graphicsLayer { rotationZ = if (beside) 180f else 0f },
             )
             Spacer(Modifier.width(4.dp))
             Text(if (p.madeUnasked) "What changed" else "Review changes", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
@@ -791,4 +795,13 @@ private fun eventEdits(
         }
         add(Triple(label, v(b), v(a)))
     }
+}
+
+@Composable
+internal fun Banner(text: String) {
+    val colors = MaterialTheme.colorScheme
+    Text(
+        text, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.secondaryContainer.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 10.dp),
+    )
 }

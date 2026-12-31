@@ -28,7 +28,7 @@ use crate::health::{self, HealthError};
 use crate::{
     agent::{
         Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
-        tools::{MakeWay, TurnContext, Workspace},
+        tools::{Kind, MakeWay, TurnContext, Workspace},
     },
     auth::{self, Computer, Device as PairedDevice, DeviceAuth, PairError},
     chat,
@@ -222,33 +222,13 @@ pub fn router(state: AppState) -> Router {
             patch(update_transaction).delete(delete_transaction),
         )
         .route(
-            "/v1/chat",
-            post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
-        )
-        .route(
-            "/v1/chat/stream",
-            post(chat_stream).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
-        )
-        .route(
             "/v1/transcribe",
             post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
         )
-        .route("/v1/conversations", get(list_conversations))
         .route("/v1/main", get(get_main))
         .route("/v1/conversations/search", get(search_conversations))
-        .route(
-            "/v1/conversations/{id}",
-            get(get_conversation)
-                .patch(rename_conversation)
-                .delete(delete_conversation),
-        )
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
-        .route(
-            "/v1/conversations/{id}/make_way",
-            post(make_way).delete(keep_going),
-        )
-        .route("/v1/conversations/{id}/stop", post(stop_turn))
         .route("/v1/checks", get(list_checks))
         .route("/v1/tasks", get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task).patch(update_task))
@@ -260,11 +240,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/checks/{id}", axum::routing::delete(cancel_check))
         .route("/v1/proposals", get(pending_proposals))
-        .route("/v1/proposals/{id}", get(get_proposal))
-        .route("/v1/proposals/{id}/approve", post(approve_proposal))
-        .route("/v1/proposals/{id}/reject", post(reject_proposal))
         .route("/v1/finance/records/{id}/revert", post(revert_record))
-        .route("/v1/calendar/records/{id}/revert", post(cal_revert))
         .route("/v1/computers", get(list_computers))
         .route("/v1/computers/code", post(computer_code))
         .route("/v1/computers/{id}", axum::routing::delete(remove_computer))
@@ -290,9 +266,45 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/skills/{id}/restore", post(restore_skill))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_phone));
 
-    // What a computer reaches too: the calendar and the notes, nothing else.
-    // A route added here is open to every paired computer.
+    // The chats started on a computer, which computers reach too, and what
+    // was proposed in them. A computer asking for another chat, or for what
+    // was proposed in one, is told there is no such one.
+    let guard = |of: ChatOf| middleware::from_fn_with_state((state.clone(), of), require_chat);
+    let chats = Router::new()
+        .route(
+            "/v1/conversations/{id}",
+            get(get_conversation)
+                .patch(rename_conversation)
+                .delete(delete_conversation),
+        )
+        .route(
+            "/v1/conversations/{id}/make_way",
+            post(make_way).delete(keep_going),
+        )
+        .route("/v1/conversations/{id}/stop", post(stop_turn))
+        .route_layer(guard(ChatOf::Conversation));
+    let proposed = Router::new()
+        .route("/v1/proposals/{id}", get(get_proposal))
+        .route("/v1/proposals/{id}/approve", post(approve_proposal))
+        .route("/v1/proposals/{id}/reject", post(reject_proposal))
+        .route_layer(guard(ChatOf::Proposal));
+    let records = Router::new()
+        .route("/v1/calendar/records/{id}/revert", post(cal_revert))
+        .route_layer(guard(ChatOf::CalendarRecord));
+
+    // What a computer reaches too: the calendar, the notes, and its chats,
+    // nothing else. A route added here is open to every paired computer.
     let shared = Router::new()
+        // These two know which device asks: see `ChatBody::from` and the list.
+        .route(
+            "/v1/chat",
+            post(chat).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/chat/stream",
+            post(chat_stream).layer(DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
+        .route("/v1/conversations", get(list_conversations))
         .route("/v1/calendar/calendars", get(cal_list).post(cal_create))
         .route(
             "/v1/calendar/calendars/{id}",
@@ -347,6 +359,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(open)
         .merge(shared)
+        .merge(chats)
+        .merge(proposed)
+        .merge(records)
         .merge(phone)
         .with_state(state)
 }
@@ -378,11 +393,74 @@ async fn require_phone(State(state): State<AppState>, req: Request, next: Next) 
     }
 }
 
-/// Lets any paired device through.
-async fn require_device(State(state): State<AppState>, req: Request, next: Next) -> Response {
+/// Lets any paired device through, and tells the handler which.
+async fn require_device(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     match device(&state, &req) {
-        Ok(_) => next.run(req).await,
+        Ok(d) => {
+            req.extensions_mut().insert(d);
+            next.run(req).await
+        }
         Err(e) => e.into_response(),
+    }
+}
+
+/// What a route's `{id}` is of, to find the chat it belongs to.
+#[derive(Clone, Copy)]
+enum ChatOf {
+    Conversation,
+    Proposal,
+    CalendarRecord,
+}
+
+impl ChatOf {
+    /// What a computer is told of an `{id}` it may not see: as if there were none.
+    fn not_found(self) -> ApiError {
+        match self {
+            ChatOf::Conversation => ApiError::ConversationNotFound,
+            ChatOf::Proposal => ApiError::ProposalNotFound,
+            ChatOf::CalendarRecord => ApiError::RecordNotFound,
+        }
+    }
+}
+
+/// Lets the phone through, and a computer only to a chat started on one.
+async fn require_chat(
+    State((state, of)): State<(AppState, ChatOf)>,
+    id: Result<Path<i64>, PathRejection>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let allowed = match device(&state, &req) {
+        Ok(PairedDevice::Phone) => Ok(()),
+        Ok(_) => match id {
+            Ok(Path(id)) => computer_reaches(&state, of, id).await,
+            Err(_) => Err(of.not_found()),
+        },
+        Err(e) => Err(e),
+    };
+    match allowed {
+        Ok(()) => next.run(req).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Fine if `id` is, or was proposed in, a chat started on a computer.
+async fn computer_reaches(state: &AppState, of: ChatOf, id: i64) -> Result<(), ApiError> {
+    let chat = match of {
+        ChatOf::Conversation => Some(id),
+        ChatOf::Proposal => chat_db(state, move |c| proposals::get(c, id))
+            .await?
+            .map(|p| p.conversation_id),
+        ChatOf::CalendarRecord => calendar_db(state, move |c| {
+            Ok(crate::calendar::changes::proposal_of_record(c, id)?)
+        })
+        .await?
+        .map(|(_, chat, _)| chat),
+    };
+    let chat = chat.ok_or_else(|| of.not_found())?;
+    match chat_db(state, move |c| chat::kind(c, chat)).await? {
+        Kind::Computer => Ok(()),
+        _ => Err(of.not_found()),
     }
 }
 
@@ -806,9 +884,30 @@ struct ChatBody {
     /// Files sent with the message (photos, PDFs, CSVs).
     #[serde(default)]
     attachments: Vec<UploadBody>,
+    /// Sent from a computer (see [`ChatBody::from`]): a new conversation is a
+    /// computer's.
+    #[serde(skip)]
+    computer: bool,
     /// The person spoke the message, and `/v1/transcribe` wrote it out.
     #[serde(default)]
     dictated: bool,
+}
+
+impl ChatBody {
+    /// The request as `device` may make it: a computer writes only in chats
+    /// started on one, and sends no files.
+    async fn from(mut self, state: &AppState, device: PairedDevice) -> Result<Self, ApiError> {
+        if device != PairedDevice::Phone {
+            if !self.attachments.is_empty() {
+                return Err(ApiError::BadRequest);
+            }
+            if let Some(id) = self.conversation_id {
+                computer_reaches(state, ChatOf::Conversation, id).await?;
+            }
+            self.computer = true;
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1630,12 +1729,10 @@ async fn compact(
     let zone = agent.zone();
     let stored = chat_db(&state, move |c| {
         let today = crate::agent::prompt::today(zone);
-        let render = |memories: &[crate::memory::Memory],
-                      user_skills: &[crate::user_skills::UserSkill],
-                      main: bool,
-                      thread: bool| {
-            agent.system_prompt(&today, memories, user_skills, main, thread)
-        };
+        let render =
+            |memories: &[crate::memory::Memory],
+             user_skills: &[crate::user_skills::UserSkill],
+             kind: Kind| { agent.system_prompt(&today, memories, user_skills, kind) };
         crate::compaction::finish(
             c,
             &plan,
@@ -1661,8 +1758,10 @@ async fn compact(
 /// conversation lives in the chat vault and the agent's tools read the rest.
 async fn chat(
     State(state): State<AppState>,
+    Extension(device): Extension<PairedDevice>,
     Json(body): Json<ChatBody>,
 ) -> Result<Json<ChatResponse>, ApiError> {
+    let body = body.from(&state, device).await?;
     let task = start_turn(state, body, None).await?;
     finished(task).await.map(Json)
 }
@@ -1678,8 +1777,10 @@ async fn chat(
 /// refusal comes as an `error` line).
 async fn chat_stream(
     State(state): State<AppState>,
+    Extension(device): Extension<PairedDevice>,
     Json(body): Json<ChatBody>,
 ) -> Result<Response, ApiError> {
+    let body = body.from(&state, device).await?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<bytes::Bytes>();
     let events: EventSink = {
         let tx = tx.clone();
@@ -1873,7 +1974,13 @@ async fn start_turn_for(
             match body.conversation_id {
                 None => (
                     Vec::new(),
-                    TurnContext::default(),
+                    TurnContext {
+                        kind: match body.computer {
+                            true => Kind::Computer,
+                            false => Kind::Side,
+                        },
+                        ..TurnContext::default()
+                    },
                     Default::default(),
                     None,
                     Vec::new(),
@@ -1891,8 +1998,7 @@ async fn start_turn_for(
                             workspace: Workspace::stored(files, left_out),
                             skills: chat::loaded_skills(c, id)?,
                             file_texts: chat::file_texts(c, id)?,
-                            main: chat::is_main(c, id)?,
-                            thread: chat::is_thread(c, id)?,
+                            kind: chat::kind(c, id)?,
                             ..TurnContext::default()
                         },
                         chat::file_names(c, id)?,
@@ -1926,11 +2032,19 @@ async fn start_turn_for(
         ctx.background = Some(state.background.clone());
         ctx.conversation_id = body.conversation_id;
         // A thread's replies go to the main chat as a report, not to the user.
-        ctx.thread |= matches!(wake, Some(Wake::Thread(_)));
-        let (memories, user_skills) = chat_db(&state, |c| {
-            Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
-        })
-        .await?;
+        if matches!(wake, Some(Wake::Thread(_))) {
+            ctx.kind = Kind::Thread;
+        }
+        let kind = ctx.kind;
+        let (memories, user_skills) = match kind.remembers() {
+            true => {
+                chat_db(&state, |c| {
+                    Ok((crate::memory::list(c)?, crate::user_skills::list(c)?))
+                })
+                .await?
+            }
+            false => Default::default(),
+        };
         // The system prompt its first turn rendered, and a note for what
         // changed since; a conversation without one is frozen here. After an
         // update of Nuo the prompt is rendered again, or a conversation that
@@ -1939,19 +2053,20 @@ async fn start_turn_for(
         ctx.zone = zone;
         let today = crate::agent::prompt::today(zone);
         let fresh = frozen.is_none();
-        let instructions = agent.instructions_digest(ctx.main, ctx.thread);
+        let instructions = agent.instructions_digest(kind);
         let mut frozen = match frozen {
             Some((system_prompt, known)) => {
                 let (note, known) = known.note(&today, &memories, &user_skills, &proposals);
                 let system_prompt = if known.instructions.as_ref() == Some(&instructions) {
                     system_prompt
                 } else {
-                    agent.system_prompt(&today, &memories, &user_skills, ctx.main, ctx.thread)
+                    agent.system_prompt(&today, &memories, &user_skills, kind)
                 };
                 chat::Frozen {
                     system_prompt,
                     known,
                     note,
+                    kind,
                 }
             }
             // A conversation from before prompts were frozen says when it
@@ -1967,15 +2082,10 @@ async fn start_turn_for(
                         .note(&today, &memories, &user_skills, &proposals);
                 known.instructions = Some(instructions.clone());
                 chat::Frozen {
-                    system_prompt: agent.system_prompt(
-                        &start,
-                        &memories,
-                        &user_skills,
-                        ctx.main,
-                        ctx.thread,
-                    ),
+                    system_prompt: agent.system_prompt(&start, &memories, &user_skills, kind),
                     known,
                     note,
+                    kind,
                 }
             }
         };
@@ -1994,7 +2104,7 @@ async fn start_turn_for(
         // The main chat is told what the user changed in its task list (a
         // conversation starting now knows the list as it is).
         let mut task_note = None;
-        if ctx.main {
+        if kind == Kind::Main {
             let after = frozen.known.task_note;
             let (changes, last) = chat_db(&state, move |c| {
                 Ok((
@@ -2201,8 +2311,13 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
 
 async fn list_conversations(
     State(state): State<AppState>,
+    Extension(device): Extension<PairedDevice>,
 ) -> Result<Json<Vec<chat::ConversationSummary>>, ApiError> {
-    Ok(Json(chat_db(&state, chat::list).await?))
+    let mut all = chat_db(&state, chat::list).await?;
+    if device != PairedDevice::Phone {
+        all.retain(|c| c.computer);
+    }
+    Ok(Json(all))
 }
 
 #[derive(Deserialize)]
@@ -2419,6 +2534,7 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
         conversation_id: run.thread_id,
         message: String::new(),
         attachments: Vec::new(),
+        computer: false,
         dictated: false,
     };
     let task_id = run.task_id;
@@ -2556,6 +2672,7 @@ pub async fn run_reports(state: &AppState) -> bool {
         conversation_id: Some(main),
         message: String::new(),
         attachments: Vec::new(),
+        computer: false,
         dictated: false,
     };
     let outcome =
@@ -2683,6 +2800,7 @@ pub async fn run_due_checks(state: &AppState) -> usize {
             conversation_id: Some(check.conversation_id),
             message: String::new(),
             attachments: Vec::new(),
+            computer: false,
             dictated: false,
         };
         let outcome =

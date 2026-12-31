@@ -1701,7 +1701,7 @@ class Chats(
             // A server from before files in chat refuses a message that carries some.
             e is ServerError && e.code == "http_422" -> "The server couldn't take that message. If it had files, update your server to the latest version."
             e is ServerError && e.code in setOf("invalid_memory", "invalid_skill", "proposal_stale", "revert_conflict") ->
-                e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Your finances changed since Nuo proposed this: $it" else it }
+                e.detail?.replaceFirstChar { it.uppercase() }?.let { if (e.code == "proposal_stale") "Things changed since Nuo proposed this: $it" else it }
                     ?: "The server didn't accept that."
             e is ServerError && e.code == "proposal_decided" && e.detail == "replaced" -> Corrected
             e is ServerError && e.code == "proposal_decided" -> "This was already decided."
@@ -1714,7 +1714,7 @@ class Chats(
             e is ServerError && e.code == "not_revertable" -> "These changes can't be undone from here."
             e is ServerError && (e.code == "not_found" || e.code == "http_404") -> "Your server doesn't know about this yet. Update it to the latest version."
             e is Unreachable && e.maybeSent -> Lost
-            else -> Session.describe(e)
+            else -> describeProblem(e)
         }
     }
 }

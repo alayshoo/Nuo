@@ -8,6 +8,8 @@ import com.alayshoo.nuo.server.CalendarChanges
 import com.alayshoo.nuo.server.CalendarCopy
 import com.alayshoo.nuo.server.CalendarFiles
 import com.alayshoo.nuo.server.CalendarStore
+import com.alayshoo.nuo.server.ChatBackend
+import com.alayshoo.nuo.server.Chats
 import com.alayshoo.nuo.server.DeviceApi
 import com.alayshoo.nuo.server.NoteChanges
 import com.alayshoo.nuo.server.NotesCopy
@@ -73,8 +75,8 @@ data class DeskSettings(
 )
 
 /**
- * This computer's side of the server: pairing, locking, and the calendar and
- * notes kept here for when there's no server. Everything on the disk is
+ * This computer's side of the server: pairing, locking, the calendar and
+ * notes kept here for when there's no server, and the chats, which aren't. Everything on the disk is
  * sealed under a key of this computer's own, held by [guards]; the server is
  * unlocked only from the phone.
  */
@@ -86,6 +88,7 @@ class DeskSession(
     var window: () -> Long = { 0L },
     /** Made-up data, open at once, to look at the app with. */
     private val demo: Pair<CalendarStore, NotesStore>? = null,
+    demoChats: ChatBackend = DemoChats(),
 ) {
     var phase: DeskPhase by mutableStateOf(DeskPhase.Pair())
         private set
@@ -154,6 +157,17 @@ class DeskSession(
         scope,
         ::describe,
         unlocked = { key != null },
+    )
+
+    /**
+     * The chats started on a computer, this one or another, with the calendar
+     * and the notes: the server shows a computer no others. Read from it each
+     * time, and in memory only while the app is unlocked.
+     */
+    val chats = Chats(
+        if (demo != null) demoChats else ServerChats { server(it) },
+        scope,
+        onCalendarChanged = { calendar.reload(); notes.reload() },
     )
 
     init {
@@ -241,6 +255,7 @@ class DeskSession(
         generation++
         calendar.reset()
         notes.reset()
+        chats.reset()
         key?.fill(0)
         key = null
         api = null

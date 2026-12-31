@@ -39,6 +39,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::{
+    agent::tools::Kind,
     gateway::Message,
     memory::Memory,
     notes::{KnownMemory, KnownSkill, digest},
@@ -306,9 +307,9 @@ pub struct Summary {
     pub cost_usd: f64,
 }
 
-/// Renders a system prompt from these memories and user's skills, for the
-/// main chat (true) or a side chat.
-pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], bool, bool) -> String + 'a;
+/// Renders a system prompt from these memories and user's skills, for this
+/// kind of conversation.
+pub type Render<'a> = dyn Fn(&[Memory], &[UserSkill], Kind) -> String + 'a;
 
 /// What [`finish`] needs besides the summary.
 #[derive(Clone)]
@@ -323,7 +324,7 @@ pub struct Context<'a> {
     /// Characters of memories and the user's skills kept word for word.
     pub keep_chars: usize,
     /// The system prompt rendered now, from today's memories and user's
-    /// skills, for the main chat (true) or a side chat: it replaces the
+    /// skills, for its kind of conversation: it replaces the
     /// conversation's, so the instructions and lists in it are current.
     pub render: &'a Render<'a>,
 }
@@ -344,8 +345,11 @@ pub fn finish(
     if !still {
         return Ok(false);
     }
-    let memories = crate::memory::list(&tx)?;
-    let user_skills = crate::user_skills::list(&tx)?;
+    let kind = crate::chat::kind(&tx, id)?;
+    let (memories, user_skills) = match kind.remembers() {
+        true => (crate::memory::list(&tx)?, crate::user_skills::list(&tx)?),
+        false => Default::default(),
+    };
     let proposals = crate::proposals::of_conversation(&tx, id)?;
     let known = crate::chat::frozen(&tx, id)?
         .map(|(_, k)| k)
@@ -391,10 +395,17 @@ pub fn finish(
 
     let mut text = format!(
         "[System: The start of this conversation was summarized to keep it short. This \
-         summary replaces those messages for you; the user still sees them all. To read them \
-         word for word, use read_conversation with conversation_id {id} (they end at message \
-         {}). Notes in the messages after this one are older than this summary.]\n\n{}",
-        plan.through_message_id,
+         summary replaces those messages for you; the user still sees them all.{} Notes in the \
+         messages after this one are older than this summary.]\n\n{}",
+        // Other conversations, and so that tool, aren't in a computer's chat.
+        match kind {
+            Kind::Computer => String::new(),
+            _ => format!(
+                " To read them word for word, use read_conversation with conversation_id {id} \
+                 (they end at message {}).",
+                plan.through_message_id
+            ),
+        },
         summary.text.trim()
     );
     let files = files(&tx, id, cx.zone)?;
@@ -410,8 +421,9 @@ pub fn finish(
     text.push_str(&proposals_section(&proposals));
     // The main chat's task list, as it stands. It doesn't say what the user
     // closed or wrote there meanwhile: the next turn's note still does.
-    let main = crate::chat::is_main(&tx, id)?;
-    if main && let Some(tasks) = crate::tasks::checkpoint_section(&tx)? {
+    if kind == Kind::Main
+        && let Some(tasks) = crate::tasks::checkpoint_section(&tx)?
+    {
         text.push_str(&format!("\n\n{tasks}"));
     }
     let system: Vec<&(String, String)> = cx
@@ -473,8 +485,7 @@ pub fn finish(
 
     // The system prompt, rendered again: the instructions, the date and
     // the lists of memories and skills in it are current from here on.
-    let thread = crate::chat::is_thread(&tx, id)?;
-    let system_prompt = (cx.render)(&memories, &user_skills, main, thread);
+    let system_prompt = (cx.render)(&memories, &user_skills, kind);
 
     // What it knows now is what the new prompt and the checkpoint say,
     // plus what it read in the turns kept: notes from here on say what
@@ -766,6 +777,7 @@ mod tests {
             system_prompt: prompt,
             known,
             note,
+            kind: Kind::Side,
         };
         save_turn(c, id, message, false, &[], None, "m", 0, &t, &frozen, None)
             .unwrap()
@@ -877,7 +889,8 @@ mod tests {
     }
 
     /// A stand-in for the agent's system prompt: what it was rendered from.
-    fn render(memories: &[Memory], skills: &[UserSkill], main: bool, _thread: bool) -> String {
+    fn render(memories: &[Memory], skills: &[UserSkill], kind: Kind) -> String {
+        let main = kind == Kind::Main;
         let memories: Vec<i64> = memories.iter().map(|m| m.id).collect();
         let skills: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         format!("prompt: main {main}, memories {memories:?}, skills {skills:?}")
@@ -890,6 +903,26 @@ mod tests {
             skills,
             keep_chars,
             render: &render,
+        }
+    }
+
+    /// Even if some had got in: its summary brings back no memories, no
+    /// user's skills, and no word of the other conversations.
+    #[test]
+    fn a_computers_chat_is_compacted_without_what_it_cannot_see() {
+        let c = db();
+        let (id, _, _) = long_conversation(&c);
+        c.execute("UPDATE conversations SET computer = 1", [])
+            .unwrap();
+        let plan = plan(&c, id, 40, Default::default()).unwrap().unwrap();
+        assert!(finish(&c, &plan, &summary("A trip."), &cx(&[], 10_000)).unwrap());
+        let (prompt, known) = crate::chat::frozen(&c, id).unwrap().unwrap();
+        assert_eq!(prompt, "prompt: main false, memories [], skills []");
+        assert!(known.memories.is_empty() && known.skills.is_empty());
+        let after = history(&c, id).unwrap();
+        let first = after[0].content.as_deref().unwrap();
+        for absent in ["read_conversation", "Payslip layout", "budget_review"] {
+            assert!(!first.contains(absent), "{first}");
         }
     }
 

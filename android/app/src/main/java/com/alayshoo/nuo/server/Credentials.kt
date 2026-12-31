@@ -23,13 +23,13 @@ import javax.crypto.spec.GCMParameterSpec
 class Credentials(val token: String, val masterKey: ByteArray)
 
 /** The Keystore key needs a fingerprint, face or screen lock first. */
-class NeedsAuthentication : Exception()
+class NeedsAuthentication : Exception("Couldn't open Nuo's key. Try again.")
 
 /** Biometrics or the screen lock changed, so the Keystore threw the key away; the passphrase is needed again. */
 class KeyInvalidated : Exception()
 
 /** The phone has no screen lock, so there is nothing to bind the key to. */
-class NoScreenLock : Exception()
+class NoScreenLock : Exception("Set a screen lock on this phone first: Nuo keeps its key behind it.")
 
 /**
  * Where the phone keeps the server's address and its credentials. The address
