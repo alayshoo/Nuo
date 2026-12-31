@@ -79,6 +79,23 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.offset
 import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.platform.testTag
@@ -151,6 +168,14 @@ internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val
 
     fun renameFolder(from: String, to: String) { if (to != from) scope.launch { shared.renaming(from, to) { desk.renameFolder(from, to) } } }
 
+    /** Puts a doc in [folder], where it was dropped. */
+    fun move(key: String, folder: String) {
+        if (desk.note(key)?.folder == folder) return
+        desk.change(key) { it.copy(folder = folder) }
+        // Said, as it's a file any app can read from now on.
+        if (shared.covers(folder) && key !in shared.paths) keys.notice = "Moved to “${folder.substringAfterLast('/')}”, which is shared on this computer."
+    }
+
     fun bin(key: String) { desk.toBin(key); keys.notice = "Moved to the bin." }
     fun binFolder(folder: String) {
         val n = desk.inside(folder).size
@@ -181,14 +206,75 @@ internal class DocActs(val desk: DocsDesk, val shared: SharedFolder, private val
     }
 }
 
+/** A doc on its way to another folder, held by the mouse. */
+private class Carried(val doc: Doc, val at: Offset)
+
+/** Where docs can be dropped, and the one being carried there. Places are measured from the window's corner. */
+private class Carrying {
+    var now by mutableStateOf<Carried?>(null)
+    /** Each row, with the folder it's of or in. */
+    val rows = HashMap<String, Pair<String, LayoutCoordinates>>()
+    /** The folder the mouse is over; "" is the top, null none. */
+    val over: String? by derivedStateOf {
+        val at = now?.at ?: return@derivedStateOf null
+        rows.values.firstOrNull { (_, c) -> c.isAttached && c.boundsInRoot().contains(at) }?.first
+    }
+}
+
+/** The doc in this row can be picked up and dropped on a folder, or on a doc in it. */
+@Composable
+private fun Modifier.carried(carrying: Carrying, doc: Doc, onDrop: (String) -> Unit): Modifier {
+    val held by rememberUpdatedState(doc)
+    val drop by rememberUpdatedState(onDrop)
+    var place by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    DisposableEffect(Unit) { onDispose { if (carrying.now?.doc?.key == held.key) carrying.now = null } }
+    return onGloballyPositioned { place = it }.pointerInput(Unit) {
+        awaitEachGesture {
+            // Before the row, which would take the end of it for a click.
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+            try {
+                while (true) {
+                    val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    // A hand that shakes a little as it clicks carries nothing.
+                    if (carrying.now == null && (c.position - down.position).getDistance() < 6.dp.toPx()) { if (c.pressed) continue else break }
+                    c.consume()
+                    if (!c.pressed) {
+                        val to = carrying.over
+                        carrying.now = null
+                        if (to != null) drop(to)
+                        break
+                    }
+                    place?.takeIf { it.isAttached }?.let { carrying.now = Carried(held, it.localToRoot(c.position)) }
+                }
+            } finally { carrying.now = null }
+        }
+    }
+}
+
 /** The docs' part of the sidebar: every folder and note, or what a search finds. */
 @Composable
-internal fun DocsTree(acts: DocActs, search: FocusRequester) {
+internal fun DocsTree(acts: DocActs, search: FocusRequester, scroll: ScrollState) {
     val desk = acts.desk
     val shared = acts.shared
     val colors = MaterialTheme.colorScheme
     val notes = desk.store.notes.filter { !it.trashed }
-    Spacer(Modifier.height(12.dp))
+    val carrying = remember { Carrying() }
+    var top by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Spacer(Modifier.height(12.dp).onGloballyPositioned { top = it })
+    val folderOver = carrying.over
+    // A closed folder opens when a doc is held over it.
+    LaunchedEffect(folderOver) { if (!folderOver.isNullOrEmpty() && folderOver in desk.folded) { delay(700); desk.folded.remove(folderOver) } }
+    // Near the top or the bottom the list goes on.
+    val near = with(LocalDensity.current) { 28.dp.toPx() }
+    val way by remember {
+        derivedStateOf {
+            val y = carrying.now?.at?.y
+            val from = top?.takeIf { it.isAttached }?.positionInRoot()?.y?.plus(scroll.value)
+            if (y == null || from == null) 0 else if (y < from + near) -1 else if (y > from + scroll.viewportSize - near) 1 else 0
+        }
+    }
+    LaunchedEffect(way) { while (way != 0 && scroll.scrollBy(way * near / 4) != 0f) withFrameNanos { } }
     Row(
         Modifier.fillMaxWidth().height(38.dp).clip(CircleShape).background(colors.surfaceContainerHigh).padding(start = 13.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +304,11 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester) {
         }
         return
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (folderOver == "") colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+            .onGloballyPositioned { carrying.rows["top"] = "" to it }.testTag("folders"),
+        verticalAlignment = Alignment.Bottom,
+    ) {
         Box(Modifier.weight(1f)) { SideLabel("Folders") }
         NuoIconButton(R.drawable.ic_plus, "New doc", { desk.start() }, Modifier.size(30.dp).testTag("new-doc"), iconSize = 16.dp)
     }
@@ -229,12 +319,29 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester) {
         folders.filter { it.substringBeforeLast('/', "") == at }.forEach { f ->
             key("f$f") {
                 val shut = f in desk.folded
-                TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) }
+                DisposableEffect(Unit) { onDispose { carrying.rows.remove("f$f") } }
+                Box(Modifier.onGloballyPositioned { carrying.rows["f$f"] = f to it }) { TreeRow(f.substringAfterLast('/'), deep, folder = true, shut = shut, shared = shared.covers(f), over = folderOver == f, tag = "folder-$f", menu = { FolderMenu(acts, f) }, onPlus = { desk.folded.remove(f); desk.start(f) }) { if (shut) desk.folded.remove(f) else desk.folded.add(f) } }
                 if (!shut) level(f, deep + 1)
             }
         }
         byFolder[at].orEmpty().forEach { n ->
-            key(n.key) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { desk.show(n.key) } }
+            key(n.key) {
+                DisposableEffect(Unit) { onDispose { carrying.rows.remove(n.key) } }
+                Box(
+                    Modifier.onGloballyPositioned { carrying.rows[n.key] = at to it }.graphicsLayer { alpha = if (carrying.now?.doc?.key == n.key) 0.4f else 1f }
+                        .carried(carrying, n) { acts.move(n.key, it) },
+                ) { TreeRow(n.title, deep, selected = desk.open?.key == n.key && !desk.bin, shared = n.key in shared.paths, tag = "doc-${n.title}", menu = { DocMenu(acts, n.key) }) { desk.show(n.key) } }
+            }
+        }
+    }
+    carrying.now?.let { c ->
+        // In a window of its own, as the sidebar ends where the page begins.
+        Popup(remember(c.at) { AtMouse(c.at.round()) }) {
+            Row(Modifier.padding(12.dp).shadow(6.dp, CircleShape).background(colors.surfaceContainerHigh, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp).testTag("carried"), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_file), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(c.doc.title, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+            }
         }
     }
     level("", 0)
@@ -243,14 +350,19 @@ internal fun DocsTree(acts: DocActs, search: FocusRequester) {
     SideRow(R.drawable.ic_trash, "Bin", desk.bin, desk.store.notes.count { it.trashed }, quiet = true) { desk.showBin() }
 }
 
+/** Just off the mouse, which stays over what's under it. */
+private class AtMouse(private val at: IntOffset) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize) = at + IntOffset(2, 2)
+}
+
 @Composable
-private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Boolean = false, selected: Boolean = false, shared: Boolean = false, tag: String, menu: (@Composable MenuItems.() -> Unit)? = null, onPlus: (() -> Unit)? = null, onClick: () -> Unit) = WithMenu(menu) {
+private fun TreeRow(name: String, deep: Int, folder: Boolean = false, shut: Boolean = false, selected: Boolean = false, shared: Boolean = false, over: Boolean = false, tag: String, menu: (@Composable MenuItems.() -> Unit)? = null, onPlus: (() -> Unit)? = null, onClick: () -> Unit) = WithMenu(menu) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
         Modifier.padding(vertical = 1.dp).fillMaxWidth().height(32.dp).clip(CircleShape)
-            .background(if (selected) colors.secondaryContainer else if (hovered) colors.onSurface.copy(alpha = 0.05f) else Color.Transparent)
+            .background(if (over) colors.primary.copy(alpha = 0.14f) else if (selected) colors.secondaryContainer else if (hovered) colors.onSurface.copy(alpha = 0.05f) else Color.Transparent)
             .hoverable(interaction).clickable(onClick = onClick).padding(start = (12 + deep * 16).dp, end = 4.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {

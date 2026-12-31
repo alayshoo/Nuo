@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -25,7 +26,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
@@ -527,6 +527,41 @@ class ShotsTest {
         assertTrue(s.docs.notes.filter { it.folder.startsWith("Travel") }.all { it.trashed })
         rightClick("folder-Work"); onNodeWithText("Stop sharing here").performClick()
         waitUntil(timeoutMillis = 5_000) { s.shared.paths.isEmpty() }
+    }
+
+    /** Presses on [doc] and holds it over [to], from the middle of one to the middle of the other. */
+    private fun DesktopComposeUiTest.carry(doc: String, to: String) {
+        val by = onNodeWithTag(to).fetchSemanticsNode().boundsInRoot.center - onNodeWithTag(doc).fetchSemanticsNode().boundsInRoot.center
+        onNodeWithTag(doc).performMouseInput { moveTo(center); press(); moveBy(by * 0.5f); moveBy(by * 0.5f) }
+        waitForIdle()
+    }
+
+    @Test fun aDocIsDraggedToAnotherFolder() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        fun DesktopComposeUiTest.letGo() { onNodeWithTag("sidebar").performMouseInput { release() }; waitForIdle() }
+        long("Lisbon in spring")
+        carry("doc-Douro weekend", "folder-Work/Suppliers"); shot("doc-drag"); letGo()
+        assertEquals("Work/Suppliers", folderOf("Douro weekend"))
+        onNodeWithTag("carried").assertDoesNotExist()
+        onNodeWithTag("doc-title").assertTextContains("Lisbon in spring")
+        // On a doc is in its folder, also for the one that's open; on the heading is in none.
+        carry("doc-Lisbon in spring", "doc-Press maintenance"); letGo()
+        assertEquals("Work", folderOf("Lisbon in spring"))
+        carry("doc-Lisbon in spring", "folders"); letGo()
+        assertEquals("", folderOf("Lisbon in spring"))
+        // Let go elsewhere, it stays.
+        carry("doc-Paper stock", "side-Settings"); letGo()
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
+        // A closed folder opens under it.
+        onNodeWithTag("folder-Work/Suppliers").performClick(); waitForIdle()
+        onNodeWithTag("doc-Paper stock").assertDoesNotExist()
+        carry("doc-Reading list", "folder-Work/Suppliers"); mainClock.advanceTimeBy(1_000); waitForIdle()
+        onNodeWithTag("doc-Paper stock").assertExists(); letGo()
+        assertEquals("Work/Suppliers", folderOf("Reading list"))
+        // A click that shakes is a click.
+        onNodeWithTag("doc-Paper stock").performMouseInput { moveTo(center); press(); moveBy(androidx.compose.ui.geometry.Offset(2f, 2f)); release() }; waitForIdle()
+        onNodeWithTag("doc-title").assertTextContains("Paper stock")
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
     }
 
     @Test fun docsInTheDark() = page(dark = true) {

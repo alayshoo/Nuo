@@ -162,8 +162,9 @@ internal fun Shell(session: DeskSession, keys: Shortcuts, clock: Clock, start: P
                 SideRow(R.drawable.ic_tab_calendar, "Calendar", place == Place.Calendar || place == Place.Calendars) { go(Place.Calendar) }
                 SideRow(R.drawable.ic_tab_notes, "Notes", place == Place.Notes) { go(Place.Notes) }
                 SideRow(R.drawable.ic_file, "Docs", place == Place.Docs) { go(Place.Docs) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    if (place == Place.Docs) DocsTree(docActs, longSearch)
+                val sideScroll = rememberScrollState()
+                Column(Modifier.weight(1f).verticalScroll(sideScroll)) {
+                    if (place == Place.Docs) DocsTree(docActs, longSearch, sideScroll)
                     else if (place == Place.Notes) {
                         SideLabel("Shelves")
                         SideRow(R.drawable.ic_notes, "All notes", shelf == NotesView.All, notes.count { it.shelf == NoteShelf.Notes }) { keys.keep { shelf = NotesView.All } }
