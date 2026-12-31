@@ -1756,6 +1756,7 @@ class Chats(
             e is ServerError && e.code == "http_413" -> "That recording is too long for the server. Try a shorter one."
             // A server from before dictation has no such route.
             e is ServerError && (e.code == "http_404" || e.code == "not_found") -> "Your server can't take dictation yet. Update it to the latest version."
+            e is OtherServer -> describeProblem(e)
             e is Unreachable -> "Lost touch with the server before the recording was written out. Try again."
             else -> describe(e)
         }
