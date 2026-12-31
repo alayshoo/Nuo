@@ -335,7 +335,7 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
                     leading = { IconBadge(R.drawable.ic_server) }, onClick = { onOpen(SettingsRoute.Server) },
                 )
                 Line(
-                    "Computers", "Your calendar and notes on a computer",
+                    "Computers", "Your calendar, notes and docs on a computer",
                     leading = { IconBadge(R.drawable.ic_computer) }, onClick = { onOpen(SettingsRoute.Computers) },
                 )
             }

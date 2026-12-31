@@ -36,7 +36,7 @@ open class Unreachable(cause: Throwable, sent: Boolean = true) : Exception(cause
 class BadAddress : Exception("That doesn't look like an address. Try something like nuo-home:8740.")
 
 /**
- * What any paired device may call: the calendar, the notes, and chats (a
+ * What any paired device may call: the calendar, the notes, the docs, and chats (a
  * computer, only those started on one; the server sees to it). JSON in and
  * out (server/README.md), over the tailnet and encrypted inside it (see
  * [SecureLink]); every call runs off the main thread. [token] is the device
@@ -157,6 +157,26 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
     suspend fun deleteNote(id: Long) {
         done(request("DELETE", "/v1/notes/$id"))
     }
+
+    // Docs.
+
+    /** The docs changed after [rev] of the vault [epoch], and those deleted. */
+    suspend fun docs(epoch: String?, rev: Long): JsonObject = request("GET", "/v1/documents?since=$rev" + epoch?.let { "&epoch=$it" }.orEmpty()).jsonObject
+
+    /** Sent again with the same [key], it isn't made twice. */
+    suspend fun createDoc(body: JsonObject, key: String): JsonObject = request("POST", "/v1/documents" + keyed(key), body).jsonObject
+
+    suspend fun changeDoc(id: Long, patch: JsonObject): JsonObject = request("PATCH", "/v1/documents/$id", patch).jsonObject
+
+    suspend fun deleteDoc(id: Long) {
+        done(request("DELETE", "/v1/documents/$id"))
+    }
+
+    suspend fun putNoteFile(hash: String, bytes: ByteArray) = call("PUT", "/v1/documents/files/$hash", bytes.toRequestBody(BytesType), slow = true) { res ->
+        if (res.code != 204) throw IOException("that wasn't the Nuo server")
+    }
+
+    suspend fun noteFile(hash: String): ByteArray = call("GET", "/v1/documents/files/$hash", null, slow = true) { it.body.bytes() }
 
     // The chats.
 
@@ -284,26 +304,33 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
     }
 
     protected suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true, slow: Boolean = false, secret: Boolean = false): JsonElement =
+        call(method, path, body?.toString()?.toRequestBody(JsonType), auth, slow, secret) { res ->
+            val text = res.body.string()
+            val json = res.header("Content-Type")?.startsWith("application/json") == true
+            if (text.isBlank() || !json) JsonPrimitive(text) else Json.parseToJsonElement(text)
+        }
+
+    /** A call whose answer, when it's not an error, [read] makes something of. */
+    private suspend fun <T> call(method: String, path: String, body: okhttp3.RequestBody?, auth: Boolean = true, slow: Boolean = false, secret: Boolean = false, read: (okhttp3.Response) -> T): T =
         withContext(Dispatchers.IO) {
             val req = try {
                 Request.Builder()
                     .url(base + path)
                     .header("Accept", "application/json")
                     .apply { if (auth) token?.let { header("Authorization", "Bearer $it") } }
-                    .method(method, body?.toString()?.toRequestBody(JsonType) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
+                    .method(method, body ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
                     .build()
             } catch (e: IllegalArgumentException) {
                 throw BadAddress()
             }
             try {
                 send(req, if (slow) slowClient else client, secret).use { res ->
-                    val text = res.body.string()
                     if (!res.isSuccessful) {
+                        val text = res.body.string()
                         val err = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                         throw ServerError(res.code, err?.strOrNull("error") ?: "http_${res.code}", err?.strOrNull("detail"))
                     }
-                    val json = res.header("Content-Type")?.startsWith("application/json") == true
-                    if (text.isBlank() || !json) JsonPrimitive(text) else Json.parseToJsonElement(text)
+                    read(res)
                 }
             } catch (e: IOException) {
                 throw Unreachable(e)
@@ -342,6 +369,7 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
         fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
         internal val JsonType = "application/json".toMediaType()
+        private val BytesType = "application/octet-stream".toMediaType()
 
         // Unlocking runs Argon2 on the server only for a passphrase; a master key is quick. The ledger can be a few MB.
         internal val client = OkHttpClient.Builder()

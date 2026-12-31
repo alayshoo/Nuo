@@ -1,11 +1,27 @@
 package com.alayshoo.nuo.desktop
 
 import com.alayshoo.nuo.server.LedgerSync
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.click
 import androidx.activity.compose.BackStack
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DesktopComposeUiTest
@@ -23,12 +39,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.runDesktopComposeUiTest
@@ -71,8 +85,7 @@ class ShotsTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         return DeskSession(
             Files.createTempDirectory("nuo").toFile(), scope, listOf(object : KeyGuard by NoGuard { override val label = "Windows Hello" }),
-            demo = CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
-                NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+            demo = demo(scope, at),
             demoChats = DemoChats(pace = 0),
         )
     }
@@ -83,10 +96,13 @@ class ShotsTest {
         ImageIO.write(captureToImage().toAwtImage(), "png", File(dir, "$name.png"))
     }
 
+    /** The window's shortcuts, which a test presses itself where only the window hears them. */
+    private val keys = Shortcuts()
+
     private fun page(dark: Boolean = false, width: Int = 1280, height: Int = 820, session: DeskSession = demo(), test: DesktopComposeUiTest.(DeskSession) -> Unit) =
         runDesktopComposeUiTest(width * 2, height * 2) {
             setContent {
-                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(dark) { DeskApp(session, Shortcuts(), clock) } }
+                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(dark) { DeskApp(session, keys, clock) } }
             }
             test(session)
         }
@@ -188,6 +204,33 @@ class ShotsTest {
         onNodeWithTag("side-Chat").performClick(); step(null)
         onNodeWithTag("side-Notes").performClick(); step(null)
         onNodeWithTag("chat").assertDoesNotExist()
+    }
+
+    @Test fun aChatBesideADoc() = chatPage { s, step ->
+        onNodeWithTag("side-Docs").performClick(); step(null)
+        onNodeWithTag("doc-Lisbon in spring").performClick(); step(null)
+        s.chats.open(1); step(null); step("doc-chat")
+        onNodeWithTag("chat").assertIsDisplayed()
+    }
+
+    @Test fun aDocAskedForUnderAChatIsShown() = chatPage(width = 900, height = 560) { _, step ->
+        onNodeWithTag("side-Docs").performClick(); step(null)
+        // The one that's open already, too.
+        repeat(2) {
+            onNodeWithTag("side-Chat").performClick(); step(null)
+            onNodeWithTag("chat").assertIsDisplayed()
+            onNodeWithTag("doc-Lisbon in spring").performClick(); step(null)
+            onNodeWithTag("chat").assertDoesNotExist()
+        }
+    }
+
+    @Test fun aNewDocStartsBesideTheOneOpen() = page { s ->
+        onNodeWithTag("side-Docs").performClick(); waitForIdle()
+        onNodeWithTag("doc-Press maintenance").performClick(); waitForIdle()
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-title").performTextInput("Next year"); waitForIdle()
+        onNodeWithTag("side-Notes").performClick(); waitForIdle()
+        assertEquals("Work", s.docs.notes.single { it.name == "Next year" }.folder)
     }
 
     /** Over the page, a click on nothing in it doesn't reach the calendar beneath. */
@@ -677,5 +720,278 @@ class ShotsTest {
         onNodeWithTag("note-1").performClick(); mainClock.advanceTimeBy(112); shot("note-opening")
         mainClock.advanceTimeBy(1_000)
         onNodeWithContentDescription("Back").performClick(); mainClock.advanceTimeBy(96); shot("note-closing")
+    }
+
+    private fun DesktopComposeUiTest.long(title: String) {
+        onNodeWithTag("side-Docs").performClick(); waitForIdle()
+        onNodeWithTag("doc-$title").performClick(); waitForIdle()
+        // Its picture is made ready off the main thread.
+        Thread.sleep(400); waitForIdle()
+    }
+
+    private fun DesktopComposeUiTest.press(key: Key, tag: String = "doc-editor", shift: Boolean = false) =
+        onNodeWithTag(tag).performKeyInput { keyDown(Key.CtrlLeft); if (shift) keyDown(Key.ShiftLeft); pressKey(key); if (shift) keyUp(Key.ShiftLeft); keyUp(Key.CtrlLeft) }
+
+    @Test fun docs() = page { s ->
+        onNodeWithTag("side-Docs").performClick(); shot("doc-empty")
+        long("Douro weekend"); shot("doc-write")
+        // In the first paragraph, whose marks show; and then in the table.
+        onNodeWithTag("doc-editor").performMouseInput { click(androidx.compose.ui.geometry.Offset(600f, 20f)) }; waitForIdle(); shot("doc-write-in")
+        // Clicked into, the page stays where it was.
+        onNodeWithTag("doc-title").assertIsDisplayed()
+        assertTrue(onNodeWithTag("doc-title").getUnclippedBoundsInRoot().top > 0.dp)
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("doc-read")
+        onNodeWithText("Write").performClick()
+        long("Press maintenance"); shot("doc-write-lists")
+        onNodeWithText("Read").performClick(); shot("doc-read-lists")
+        onNodeWithTag("doc-Quotes for the new cutter").performClick(); shot("doc-read-table")
+        onNodeWithText("Write").performClick(); waitForIdle(); shot("doc-write-table")
+        onNodeWithTag("doc-editor").performMouseInput { click(androidx.compose.ui.geometry.Offset(60f, 80f)) }; waitForIdle(); shot("doc-write-table-in")
+        onNodeWithTag("doc-search").performTextInput("river"); shot("doc-search")
+        onNodeWithTag("found-Douro weekend").performClick()
+        onNodeWithContentDescription("Clear search").performClick()
+        onNodeWithContentDescription("More").performClick(); shot("doc-menu")
+        onNodeWithText("Move to a folder").performClick(); waitForIdle(); shot("doc-move")
+        onNodeWithTag("folder-field").performTextInput("Travel/Portugal"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Travel/Portugal", s.docs.notes.single { it.name == "Douro weekend" }.folder)
+        onNodeWithTag("side-Bin").performClick(); shot("doc-bin")
+        onNodeWithText("Put back").performClick(); waitForIdle()
+        assertTrue(s.docs.notes.none { it.trashed })
+    }
+
+    @Test fun aDocIsWrittenKeptAndUndone() = page { s ->
+        fun note(name: String) = s.docs.notes.single { it.name == name }
+        onNodeWithTag("side-Docs").performClick()
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-title").performTextInput("Ideas")
+        onNodeWithTag("doc-title").performKeyInput { pressKey(Key.Enter) }; waitForIdle()
+        onNodeWithTag("doc-editor").assertIsFocused()
+        onNodeWithTag("doc-editor").performTextInput("- one"); onNodeWithTag("doc-editor").performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("doc-editor").performTextInput("two")
+        mainClock.advanceTimeBy(1_500); waitForIdle()
+        assertEquals("- one\n- two", note("Ideas").body)
+        press(Key.Z); press(Key.Z); waitForIdle(); mainClock.advanceTimeBy(1_500); waitForIdle()
+        assertEquals("- one", note("Ideas").body)
+        press(Key.Y); press(Key.Z, shift = true); waitForIdle()
+        // Leaving keeps it at once.
+        onNodeWithTag("side-Calendar").performClick(); waitForIdle()
+        assertEquals("- one\n- two", note("Ideas").body)
+        // One with no name takes its first words.
+        onNodeWithTag("side-Docs").performClick()
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-editor").performTextInput("## Only *words*")
+        onNodeWithTag("doc-Ideas").performClick(); waitForIdle()
+        assertEquals("## Only *words*", note("Only words").body)
+        // One with nothing in it never was.
+        val before = s.docs.notes.size
+        onNodeWithTag("new-doc").performClick(); waitForIdle()
+        onNodeWithTag("doc-Ideas").performClick(); waitForIdle()
+        assertEquals(before, s.docs.notes.size)
+    }
+
+    @Test fun findingInADoc() = page {
+        long("Douro weekend")
+        onNodeWithTag("doc-editor").performClick()
+        // The window hands Ctrl F to the page, which a test has no window for: see Main.
+        keys.onPage.getValue(Key.F to false)(); waitForIdle()
+        onNodeWithTag("find").assertIsFocused()
+        onNodeWithTag("find").performTextInput("the"); waitForIdle(); mainClock.advanceTimeBy(1_000)
+        onNodeWithTag("find").performKeyInput { pressKey(Key.Enter) }; waitForIdle(); mainClock.advanceTimeBy(1_000)
+        shot("doc-find")
+    }
+
+    @Test fun aDocIsSharedWithTheComputer() = page { s ->
+        long("Douro weekend")
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("doc-share")
+        onNodeWithTag("small-act").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.isNotEmpty() && s.shared.paths.values.all { it.exists() } }
+        shot("doc-shared")
+        assertTrue(s.shared.paths.values.single().readText().startsWith("Two nights"))
+        assertTrue(File(s.shared.root, "Travel/attachments/hills.png").exists())
+        onNodeWithTag("side-Settings").performClick(); shot("settings-shared")
+    }
+
+    private fun DesktopComposeUiTest.rightClick(tag: String) { onNodeWithTag(tag).performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(60f, 16f)) }; waitForIdle(); mainClock.advanceTimeBy(500) }
+
+    @Test fun aFolderIsRightClicked() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        onNodeWithTag("side-Docs").performClick()
+        rightClick("folder-Work"); shot("folder-menu")
+        onNodeWithText("Share on this computer").performClick(); waitForIdle(); shot("folder-share")
+        onNodeWithTag("small-act").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.size == 3 && s.shared.paths.values.all { it.exists() } }
+        waitForIdle(); shot("folder-shared")
+        assertTrue(java.io.File(s.shared.root, "Work/Suppliers/Paper stock.md").exists())
+        rightClick("folder-Work/Suppliers"); onNodeWithText("Rename").performClick(); waitForIdle(); shot("folder-rename")
+        onNodeWithTag("folder-field").performTextReplacement("Vendors"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Work/Vendors", folderOf("Paper stock"))
+        waitUntil(timeoutMillis = 10_000) { mainClock.advanceTimeBy(500); java.io.File(s.shared.root, "Work/Vendors/Paper stock.md").exists() && !java.io.File(s.shared.root, "Work/Suppliers").exists() }
+        rightClick("folder-Work/Vendors"); onNodeWithText("Move to a folder").performClick(); waitForIdle()
+        onNodeWithTag("folder-field").performTextReplacement("Travel"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Travel/Vendors", folderOf("Paper stock"))
+        rightClick("doc-Reading list"); shot("doc-row-menu")
+        onNodeWithText("Rename").performClick(); waitForIdle()
+        onNodeWithTag("folder-field").performTextReplacement("Books"); onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertTrue(s.docs.notes.any { it.name == "Books" })
+        rightClick("folder-Travel"); onNodeWithText("Move to the bin").performClick(); waitForIdle()
+        assertTrue(s.docs.notes.filter { it.folder.startsWith("Travel") }.all { it.trashed })
+        rightClick("folder-Work"); onNodeWithText("Stop sharing here").performClick()
+        waitUntil(timeoutMillis = 5_000) { s.shared.paths.isEmpty() }
+    }
+
+    /** Presses on [doc] and holds it over [to], from the middle of one to the middle of the other. */
+    private fun DesktopComposeUiTest.carry(doc: String, to: String) {
+        val by = onNodeWithTag(to).fetchSemanticsNode().boundsInRoot.center - onNodeWithTag(doc).fetchSemanticsNode().boundsInRoot.center
+        onNodeWithTag(doc).performMouseInput { moveTo(center); press(); moveBy(by * 0.5f); moveBy(by * 0.5f) }
+        waitForIdle()
+    }
+
+    private fun DesktopComposeUiTest.letGo() { onNodeWithTag("sidebar").performMouseInput { release() }; waitForIdle() }
+
+    @Test fun aFolderIsDraggedIntoAnother() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        onNodeWithTag("side-Docs").performClick(); waitForIdle()
+        carry("folder-Work/Suppliers", "folder-Travel"); shot("folder-drag"); letGo()
+        assertEquals("Travel/Suppliers", folderOf("Paper stock")); assertEquals("Work", folderOf("Press maintenance"))
+        // Not into itself, nor into what's in it.
+        carry("folder-Travel", "doc-Paper stock"); letGo()
+        assertEquals("Travel/Suppliers", folderOf("Paper stock"))
+        carry("folder-Travel/Suppliers", "folders"); letGo()
+        assertEquals("Suppliers", folderOf("Paper stock"))
+        // Where there's one by its name, it asks first.
+        s.docs.save(com.alayshoo.nuo.server.Doc(com.alayshoo.nuo.server.Doc.newKey(), "Other", "Work/Suppliers", "x"), null); waitForIdle()
+        carry("folder-Suppliers", "doc-Press maintenance"); letGo(); shot("folder-join")
+        assertEquals("Suppliers", folderOf("Paper stock"))
+        onNodeWithTag("small-act").performClick(); waitForIdle()
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
+        // A click still folds it.
+        onNodeWithTag("folder-Work").performClick(); waitForIdle()
+        onNodeWithTag("doc-Press maintenance").assertDoesNotExist()
+    }
+
+    @Test fun aDocIsDraggedToAnotherFolder() = page { s ->
+        fun folderOf(name: String) = s.docs.notes.single { it.name == name }.folder
+        long("Lisbon in spring")
+        carry("doc-Douro weekend", "folder-Work/Suppliers"); shot("doc-drag"); letGo()
+        assertEquals("Work/Suppliers", folderOf("Douro weekend"))
+        onNodeWithTag("carried").assertDoesNotExist()
+        onNodeWithTag("doc-title").assertTextContains("Lisbon in spring")
+        // On a doc is in its folder, also for the one that's open; on the heading is in none.
+        carry("doc-Lisbon in spring", "doc-Press maintenance"); letGo()
+        assertEquals("Work", folderOf("Lisbon in spring"))
+        carry("doc-Lisbon in spring", "folders"); letGo()
+        assertEquals("", folderOf("Lisbon in spring"))
+        // Let go elsewhere, it stays.
+        carry("doc-Paper stock", "side-Settings"); letGo()
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
+        // A closed folder opens under it.
+        onNodeWithTag("folder-Work/Suppliers").performClick(); waitForIdle()
+        onNodeWithTag("doc-Paper stock").assertDoesNotExist()
+        carry("doc-Reading list", "folder-Work/Suppliers"); mainClock.advanceTimeBy(1_000); waitForIdle()
+        onNodeWithTag("doc-Paper stock").assertExists(); letGo()
+        assertEquals("Work/Suppliers", folderOf("Reading list"))
+        // A click that shakes is a click.
+        onNodeWithTag("doc-Paper stock").performMouseInput { moveTo(center); press(); moveBy(androidx.compose.ui.geometry.Offset(2f, 2f)); release() }; waitForIdle()
+        onNodeWithTag("doc-title").assertTextContains("Paper stock")
+        assertEquals("Work/Suppliers", folderOf("Paper stock"))
+    }
+
+    @Test fun docsInTheDark() = page(dark = true) {
+        long("Douro weekend"); shot("doc-write-dark")
+        onNodeWithText("Read").performClick(); Thread.sleep(300); shot("doc-read-dark")
+    }
+
+    @Test fun docsInASmallWindow() = page(width = 900, height = 560) { long("Douro weekend"); shot("doc-small") }
+
+    /** Where each note on the wall is drawn, by its tag. */
+    private fun DesktopComposeUiTest.cards(): Map<String, Offset> =
+        onAllNodes(SemanticsMatcher("is a note") { n -> n.config.getOrNull(SemanticsProperties.TestTag)?.matches(Regex("note-\\d+")) == true })
+            .fetchSemanticsNodes().associate { it.config[SemanticsProperties.TestTag] to it.positionInRoot }
+
+    /** [act], then frame by frame until it's all still: no card may jump on its way. Returns how many went somewhere else. */
+    private fun DesktopComposeUiTest.glides(what: String, act: () -> Unit): Int {
+        mainClock.autoAdvance = false
+        val frames = mutableListOf(cards())
+        act()
+        repeat(90) { mainClock.advanceTimeByFrame(); frames += cards() }
+        mainClock.autoAdvance = true
+        waitForIdle()
+        assertEquals("$what: still by then", cards(), frames.last())
+        val moved = frames.first().keys.filter { k -> k in frames.last() && (frames.last().getValue(k) - frames.first().getValue(k)).getDistance() > 40 }
+        for (k in moved) {
+            val way = frames.mapNotNull { it[k] }
+            val whole = (way.last() - way.first()).getDistance()
+            way.zipWithNext().forEachIndexed { i, (a, b) -> assertTrue("$what: $k jumped at frame $i of $way", (b - a).getDistance() < whole * 0.3f) }
+        }
+        return moved.size
+    }
+
+    /** However the wall is arranged anew, its cards go to their new places rather than being there at once. */
+    @Test fun theCardsGlideToTheirPlaces() = page { s ->
+        onNodeWithTag("side-Notes").performClick()
+        waitForIdle()
+        assertTrue(glides("a note opens") { onNodeWithTag("note-1").performClick() } > 2)
+        assertTrue(glides("it closes") { onNodeWithContentDescription("Back").performClick() } > 2)
+        assertTrue(glides("one is binned") { s.notes.save(s.notes.notes.first { it.id == 1L }.copy(shelf = NoteShelf.Trash)) } > 0)
+    }
+
+    @Test fun theCardsGlideAsAChatOpens() = page { _ ->
+        onNodeWithTag("side-Notes").performClick()
+        mainClock.autoAdvance = false
+        mainClock.advanceTimeBy(1_000)
+        for (way in listOf("opens", "closes")) {
+            val frames = mutableListOf(cards())
+            onNodeWithTag("side-Chat").performClick()
+            repeat(60) { i -> mainClock.advanceTimeByFrame(); frames += cards(); if (i in listOf(0, 3, 6, 10, 16)) shot("chat-$way-${"%02d".format(i)}") }
+            val moved = frames.first().keys.filter { k -> k in frames.last() && (frames.last().getValue(k) - frames.first().getValue(k)).getDistance() > 40 }
+            assertTrue("$way: $moved", moved.size > 2)
+            for (k in moved) {
+                val at = frames.mapNotNull { it[k] }
+                val whole = (at.last() - at.first()).getDistance()
+                at.zipWithNext().forEach { (a, b) -> assertTrue("$way: $k jumped: $at", (b - a).getDistance() < whole * 0.3f) }
+            }
+        }
+    }
+
+    /** The window's edge dragged in and out: cards keep up with it, and those whose column changes glide there. */
+    @Test fun theCardsKeepUpWithTheWindow() {
+        val session = demo()
+        var width by mutableStateOf(1280.dp)
+        runDesktopComposeUiTest(1280 * 2, 820 * 2) {
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(2f)) { NuoTheme(false) { Box(Modifier.width(width).fillMaxHeight()) { DeskApp(session, Shortcuts(), clock) } } }
+            }
+            onNodeWithTag("side-Notes").performClick()
+            waitForIdle()
+            mainClock.autoAdvance = false
+            var last = cards()
+            var hops = 0
+            repeat(2) { round ->
+                repeat(60) { i ->
+                    val was = onNodeWithTag("note-2").fetchSemanticsNode().size.width
+                    width += if (round == 0) (-5).dp else 5.dp
+                    mainClock.advanceTimeByFrame()
+                    if (onNodeWithTag("note-2").fetchSemanticsNode().size.width.let { kotlin.math.abs(it - was) > 20 }) hops++
+                    val now = cards()
+                    now.forEach { (k, at) -> last[k]?.let { assertTrue("$round, $i: $k went from $it to $at", (at - it).getDistance() < 330) } }
+                    last = now
+                    if (round == 0 && i in 20..40 step 2) shot("resizing-$i")
+                }
+            }
+            assertEquals("the columns changed there and back", 2, hops)
+        }
+    }
+
+    /** Closed, the chat takes no more of what's typed, though it's still on its way out. */
+    @Test fun aChatClosingLetsGoOfTheKeyboard() = chatPage { s, step ->
+        onNodeWithTag("chat-text", useUnmergedTree = true).performClick(); step(null)
+        onNodeWithTag("chat-text", useUnmergedTree = true).assertIsFocused()
+        onNodeWithTag("side-Chat").performClick()
+        repeat(3) { mainClock.advanceTimeByFrame() }
+        onNodeWithTag("chat").assertExists()
+        assertEquals(false, onNodeWithTag("chat-text", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Focused])
+        step(null)
+        onNodeWithTag("chat").assertDoesNotExist()
     }
 }

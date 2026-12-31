@@ -87,7 +87,7 @@ data class ServerSettings(
     val readingModelUsed: String? get() = readingModel ?: chatModel
 }
 
-/** A computer paired with the server, which reaches the calendar and the notes only. [addedAt] is epoch ms. */
+/** A computer paired with the server, which reaches the calendar, the notes and the docs only. [addedAt] is epoch ms. */
 data class Computer(val id: String, val name: String, val addedAt: Long)
 
 /** A one-time code that pairs a computer, until [until] (ms on the clock that keeps going in sleep, whatever the time is set to). */

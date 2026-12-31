@@ -1,5 +1,6 @@
 package com.alayshoo.nuo.ui.chat
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -130,12 +131,12 @@ internal fun ChecksSection(chats: Chats, today: LocalDate = LocalDate.now()) {
             is ChecksState.Failed -> Text(s.message, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             is ChecksState.Loaded ->
                 if (s.checks.isEmpty()) Empty("Nothing waiting. Ask Nuo to look at something later and it shows here.")
-                else s.checks.forEach { c ->
+                else Column(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) { s.checks.forEach { c ->
                     CheckRow(c, today, onCancel = {
                         problem = null
                         scope.launch { chats.cancelCheck(c.id).onFailure { e -> problem = "Couldn't cancel that check. ${com.alayshoo.nuo.server.Session.describe(e)}" } }
                     })
-                }
+                } }
         }
     }
 }

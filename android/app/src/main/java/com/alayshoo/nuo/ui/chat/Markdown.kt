@@ -69,9 +69,9 @@ sealed interface MdBlock {
 private val Bullet = Regex("^\\s*[-*+]\\s+(.*)")
 private val Numbered = Regex("^\\s*\\d+[.)]\\s+(.*)")
 private val HeadingLine = Regex("^(#{1,6})\\s+(.*)")
-private val TableDivider = Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
+internal val TableDivider = Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
 
-private fun cells(line: String): List<String> =
+internal fun cells(line: String): List<String> =
     line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
 
 fun parseMarkdown(source: String): List<MdBlock> = parseLines(source.lines()).map { it.first }
@@ -341,7 +341,7 @@ private fun MdItem(mark: String, text: String) {
  * up with the text around it.
  */
 @Composable
-private fun Bleed(bleed: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun Bleed(bleed: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(
         modifier
             .layout { measurable, constraints ->
@@ -369,7 +369,7 @@ private val MaxCell = 220.dp
  * [MaxCell]); each row is as tall as its tallest cell.
  */
 @Composable
-private fun MdTable(table: MdBlock.Table) {
+internal fun MdTable(table: MdBlock.Table) {
     val colors = MaterialTheme.colorScheme
     val body = MaterialTheme.typography.bodyMedium
     val head = MaterialTheme.typography.labelLarge

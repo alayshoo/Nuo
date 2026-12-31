@@ -87,6 +87,20 @@ fn harness_full(
 }
 
 impl Harness {
+    /// As a server restarted with the keys of the vaults its last version had.
+    fn unlock_all_but_documents(&self) {
+        let master = self
+            .vaults
+            .kdf_params()
+            .unwrap()
+            .master_key(PASSPHRASE.as_bytes())
+            .unwrap();
+        for d in Domain::ALL.into_iter().filter(|d| *d != Domain::Documents) {
+            let key = nuo_server::keys::vault_key(&master, d);
+            self.vaults.unlock(d, key.as_ref(), false).unwrap();
+        }
+    }
+
     /// Pushes go through `push` (a stand-in for Firebase).
     fn with_push(mut self, push: Arc<nuo_server::push::Pusher>) -> Self {
         self.state = self.state.with_push(push);
@@ -305,7 +319,7 @@ async fn before_setup_nothing_unlocks() {
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], false);
     assert_eq!(s["agent"], Value::Null);
-    assert_eq!(h.states().await, ["absent"; 5]);
+    assert_eq!(h.states().await, ["absent"; 6]);
     let (status, b) = h
         .authed(
             "POST",
@@ -329,7 +343,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
     let h = harness(true);
     let (_, s) = h.authed("GET", "/v1/status", None).await;
     assert_eq!(s["initialized"], true);
-    assert_eq!(h.states().await, ["locked"; 5]);
+    assert_eq!(h.states().await, ["locked"; 6]);
 
     let (status, b) = h
         .authed(
@@ -342,7 +356,7 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         (status, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("wrong_passphrase"))
     );
-    assert_eq!(h.states().await, ["locked"; 5]);
+    assert_eq!(h.states().await, ["locked"; 6]);
 
     let (status, _) = h
         .authed(
@@ -352,13 +366,13 @@ async fn one_passphrase_unlocks_and_lock_locks_everything() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked"; 5]);
+    assert_eq!(h.states().await, ["unlocked"; 6]);
 
     assert_eq!(
         h.authed("POST", "/v1/lock", None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(h.states().await, ["locked"; 5]);
+    assert_eq!(h.states().await, ["locked"; 6]);
 }
 
 #[tokio::test]
@@ -379,7 +393,7 @@ async fn the_phone_can_unlock_with_the_master_key() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(h.states().await, ["unlocked"; 5]);
+    assert_eq!(h.states().await, ["unlocked"; 6]);
 
     h.authed("POST", "/v1/lock", None).await;
     let (status, b) = h
@@ -1906,6 +1920,7 @@ async fn a_computer_reaches_nothing_else() {
     let mut refused = 0;
     for path in source.split('"').filter(|s| s.starts_with("/v1/")) {
         let shared = path.starts_with("/v1/notes")
+            || path.starts_with("/v1/documents")
             || path.starts_with("/v1/parcels/")
             || (path.starts_with("/v1/calendar/") && !path.starts_with("/v1/calendar/records/"))
             || path == "/v1/chat"
@@ -1978,16 +1993,16 @@ fn many_tools() -> Registry {
     tools
 }
 
-/// The chats started on a computer have the calendar and the notes and
-/// nothing else, on whichever device they go on.
+/// The chats started on a computer have the calendar, the notes and the
+/// docs and nothing else, on whichever device they go on.
 #[tokio::test]
-async fn a_computers_chat_has_the_calendar_and_notes_only() {
+async fn a_computers_chat_has_the_calendar_notes_and_docs_only() {
     let model = scripted(vec![
         tool_call("c1", "load_skill", json!({"name": "finance"})),
         tool_call("c2", "load_skill", json!({"name": "monthly_review"})),
         tool_call("c3", "read_memory", json!({"id": 1})),
         tool_call("c4", "load_skill", json!({"name": "notes"})),
-        answer("Only your calendar and notes here."),
+        answer("Only your calendar, notes and docs here."),
         tool_call("c5", "search_conversations", json!({"query": "rent"})),
         answer("Not here."),
     ]);
@@ -2045,6 +2060,7 @@ async fn a_computers_chat_has_the_calendar_and_notes_only() {
                 "ask_user",
                 "delete_memory",
                 "delete_skill",
+                "docs_query",
                 "get_time",
                 "load_skill",
                 "notes_query",
@@ -6431,4 +6447,137 @@ async fn without_the_tracking_service_a_parcel_waits() {
         1,
         "asked again soon"
     );
+}
+
+/// Docs: made on a computer with a picture, synced by revision, changed
+/// on two devices at once, and read by the model.
+#[tokio::test]
+async fn docs_sync_with_their_files() {
+    let h = harness(true);
+    h.unlock().await;
+    let (pc, _) = add_computer(&h, "Desk").await;
+    let cat = b"a picture of a cat".to_vec();
+    let hash = nuo_server::documents::digest(&cat);
+    let body = json!({"name": "Cats", "folder": "Home", "body": "![](attachments/cat.png)",
+                      "files": [{"name": "attachments/cat.png", "hash": hash}]});
+    let uri = "/v1/documents?key=doc-abc-123";
+    let (status, b) = h.call("POST", uri, Some(&pc), Some(body.clone())).await;
+    assert_eq!(
+        (status, b["error"].as_str(), b["detail"].as_str()),
+        (
+            StatusCode::CONFLICT,
+            Some("document_file_missing"),
+            Some(hash.as_str())
+        )
+    );
+    let file = |method: &str, hash: &str, bytes: Vec<u8>| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/v1/documents/files/{hash}"))
+            .header(header::AUTHORIZATION, format!("Bearer {pc}"))
+            .body(Body::from(bytes))
+            .unwrap()
+    };
+    let put = h
+        .app
+        .clone()
+        .oneshot(file("PUT", &hash, b"a dog".to_vec()))
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let put = h
+        .app
+        .clone()
+        .oneshot(file("PUT", &hash, cat.clone()))
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+    let (status, made) = h.call("POST", uri, Some(&pc), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (_, again) = h.call("POST", uri, Some(&pc), Some(body)).await;
+    assert_eq!(made, again);
+    let got = h
+        .app
+        .clone()
+        .oneshot(file("GET", &hash, Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), cat);
+    let none = h
+        .app
+        .clone()
+        .oneshot(file("GET", &"0".repeat(64), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+
+    let (_, all) = h.authed("GET", "/v1/documents", None).await;
+    assert_eq!(all["fresh"], true);
+    assert_eq!(all["documents"][0]["name"], "Cats");
+    let (epoch, rev) = (all["epoch"].as_str().unwrap(), &all["rev"]);
+    let next = format!("/v1/documents?since={rev}&epoch={epoch}");
+    let (_, nothing) = h.authed("GET", &next, None).await;
+    assert_eq!(
+        (&nothing["fresh"], &nothing["documents"]),
+        (&json!(false), &json!([]))
+    );
+
+    let one = format!("/v1/documents/{}", made["id"]);
+    let was = nuo_server::documents::digest(b"![](attachments/cat.png)");
+    for text in ["two cats", "three cats"] {
+        let (status, b) = h
+            .authed("PATCH", &one, Some(json!({"body": text, "was": was})))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+    }
+    let (_, new) = h.authed("GET", &next, None).await;
+    let mut texts: Vec<_> = new["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["name"].as_str().unwrap(), d["body"].as_str().unwrap()))
+        .collect();
+    texts.sort();
+    assert_eq!(
+        texts,
+        [("Cats", "three cats"), ("Cats (other version)", "two cats")]
+    );
+    let (status, bad) = h
+        .authed("PATCH", &one, Some(json!({"folder": "../up"})))
+        .await;
+    assert_eq!(
+        (status, bad["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_document"))
+    );
+    let (status, _) = h.authed("DELETE", &one, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, new) = h.authed("GET", &next, None).await;
+    assert_eq!(new["gone"], json!([made["id"]]));
+}
+
+/// A server that updated itself has the keys of the vaults there were, not of
+/// the docs': chat goes on, and the phone's next unlock makes theirs.
+#[tokio::test]
+async fn a_vault_new_in_an_update_holds_nothing_else_up() {
+    let h = harness(true);
+    std::fs::remove_file(h.vaults.path(Domain::Documents)).unwrap();
+    h.unlock_all_but_documents();
+    assert_eq!(
+        h.vaults.state(Domain::Documents),
+        nuo_server::vault::VaultState::Absent
+    );
+    // Not "locked": only that the test has no model.
+    let (_, b) = h
+        .authed("POST", "/v1/chat", Some(json!({"message": "hi"})))
+        .await;
+    assert_ne!(b["error"], "locked", "{b}");
+    let (status, b) = h.authed("GET", "/v1/documents", None).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::LOCKED, Some("locked"))
+    );
+    h.unlock().await;
+    let (status, _) = h.authed("GET", "/v1/documents", None).await;
+    assert_eq!(status, StatusCode::OK);
 }

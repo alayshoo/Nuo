@@ -29,7 +29,11 @@ import com.alayshoo.nuo.server.CalendarStore
 import com.alayshoo.nuo.server.MemoryCalendarBackend
 import com.alayshoo.nuo.server.MemoryNotesFiles
 import com.alayshoo.nuo.server.MemoryNotesServer
+import com.alayshoo.nuo.server.DocsStore
+import com.alayshoo.nuo.server.MemoryDocsFiles
 import com.alayshoo.nuo.server.NotesStore
+import com.alayshoo.nuo.server.OfflineDocs
+import com.alayshoo.nuo.ui.docs.DemoDocs
 import com.alayshoo.nuo.server.OfflineNotes
 import com.alayshoo.nuo.ui.calendar.DemoCalendar
 import com.alayshoo.nuo.ui.notes.DemoNotes
@@ -64,9 +68,11 @@ private class OnlyOne(dir: File) {
 }
 
 /** Made-up events and notes, to look at the app with no server: `--demo`. */
-private fun demo(scope: CoroutineScope) =
-    CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope) to
-        NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(LocalDateTime.now())), MemoryNotesFiles()), scope)
+internal fun demo(scope: CoroutineScope, at: LocalDateTime = LocalDateTime.now()) = DemoStores(
+    CalendarStore(MemoryCalendarBackend { today, now -> DemoCalendar.calendars(now) to DemoCalendar.events(today) }, scope),
+    NotesStore(OfflineNotes(MemoryNotesServer(DemoNotes.notes(at)), MemoryNotesFiles()), scope),
+    DocsStore(OfflineDocs(DemoDocs.server(at), MemoryDocsFiles()), scope),
+)
 
 /** How long without the mouse or a key before Nuo falls asleep. */
 private const val DozeAfterMs = 60_000L
@@ -146,7 +152,7 @@ fun main(args: Array<String>) {
             // Back from another window: what changed elsewhere meanwhile is fetched.
             remember {
                 this.window.addWindowFocusListener(object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) { here(); if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.chats.refreshIfStale() } }
+                    override fun windowGainedFocus(e: WindowEvent) { here(); if (session.phase == DeskPhase.Ready) { session.calendar.refreshIfStale(); session.notes.refreshIfStale(); session.docs.refreshIfStale(); session.chats.refreshIfStale() } }
                     override fun windowLostFocus(e: WindowEvent) = keys.keep(null)
                 })
             }

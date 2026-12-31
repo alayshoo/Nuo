@@ -9,6 +9,7 @@ pub mod checks;
 pub mod clock;
 pub mod compaction;
 pub mod config;
+pub mod documents;
 pub mod finance;
 pub mod fsutil;
 pub mod gateway;

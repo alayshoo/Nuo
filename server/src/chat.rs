@@ -98,7 +98,7 @@ pub const MIGRATIONS: &[&str] = &[
     // What happened to the user's parcels, to push.
     crate::parcels::PUSH_MIGRATION,
     // Side chats started on a computer: the ones computers see, with the
-    // calendar and the notes only (see `Kind::Computer`).
+    // calendar, the notes and the docs only (see `Kind::Computer`).
     "ALTER TABLE conversations ADD COLUMN computer INTEGER NOT NULL DEFAULT 0",
     // The memories and skills those chats have.
     crate::memory::COMPUTERS_MIGRATION,
@@ -1003,7 +1003,7 @@ pub struct ConversationSummary {
     pub unread: i64,
     /// A thread: the task on Nuo's list it works on (see `tasks`).
     pub task_id: Option<i64>,
-    /// Started on a computer: it has the calendar and the notes only.
+    /// Started on a computer: it has the calendar, the notes and the docs only.
     pub computer: bool,
 }
 
@@ -1095,7 +1095,7 @@ pub struct Conversation {
     pub unread: i64,
     /// A thread: the task on Nuo's list it works on (see `tasks`).
     pub task_id: Option<i64>,
-    /// Started on a computer: it has the calendar and the notes only.
+    /// Started on a computer: it has the calendar, the notes and the docs only.
     pub computer: bool,
     pub created_at: i64,
     pub updated_at: i64,

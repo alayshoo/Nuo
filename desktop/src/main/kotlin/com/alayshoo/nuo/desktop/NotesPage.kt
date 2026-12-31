@@ -1,11 +1,14 @@
 package com.alayshoo.nuo.desktop
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -41,8 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.NotesStore
 import com.alayshoo.nuo.ui.calendar.CalEvent
@@ -62,7 +71,11 @@ import com.alayshoo.nuo.ui.notes.SearchPill
 import com.alayshoo.nuo.ui.notes.SectionHead
 import com.alayshoo.nuo.ui.notes.UndoMove
 import com.alayshoo.nuo.ui.notes.changedSince
+import com.alayshoo.nuo.ui.notes.onWall
+import com.alayshoo.nuo.ui.notes.rememberWallMotion
 import com.alayshoo.nuo.ui.notes.shownIn
+import com.alayshoo.nuo.ui.notes.wall
+import com.alayshoo.nuo.ui.notes.wallSpring
 import com.alayshoo.nuo.ui.notes.withoutBlankLines
 import com.alayshoo.nuo.ui.parcels.untracked
 import java.time.LocalDateTime
@@ -189,6 +202,8 @@ internal fun NotesPage(
     onAsked: () -> Unit,
     onOpenEvent: (CalEvent) -> Unit,
     onLink: (Long) -> Unit,
+    /** The page's width once a chat coming in or going beside it is in its place. */
+    room: Dp,
 ) {
     var query by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<OpenNote?>(null) }
@@ -237,47 +252,69 @@ internal fun NotesPage(
 
     var explaining by remember { mutableStateOf(false) }
     LaunchedEffect(store.syncProblem) { if (store.syncProblem == null) explaining = false }
-    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
     BoxWithConstraints(Modifier.fillMaxSize().testTag("notes")) {
         // The note takes a little over half, and leaves at least a column of the wall.
-        val pane = (maxWidth * 0.52f).coerceIn(380.dp, 720.dp).coerceAtMost(maxWidth - 260.dp)
-        // The wall takes its new width at once, and the note slides over what's beside it: following
-        // the note as it moves would lay every card out again, in other columns, at each frame.
-        val wall = if (open == null) maxWidth else maxWidth - pane
+        fun pane(of: Dp) = (of * 0.52f).coerceIn(380.dp, 720.dp).coerceAtMost(of - 260.dp)
+        val across = maxWidth
+        val pane = pane(across)
+        // The wall is laid out once for where the note and the chat will be, and its cards glide there along with
+        // them: following those as they move would lay every card out again, in other columns, at each frame.
+        val wall = if (open == null) room else room - pane(room)
+        // The row over it goes with the note's edge.
+        val out = animateFloatAsState(if (open == null) 0f else 1f, wallSpring(), label = "note")
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.width(wall).fillMaxHeight()) {
-                Row(Modifier.toolRow(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, ToolHeight, small = true) { query = it } }
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    // Read as it's laid out: the page isn't gone through again for each step of the way.
+                    Modifier.layout { row, c ->
+                        val w = (across - pane * out.value).roundToPx()
+                        val placed = row.measure(c.copy(minWidth = w, maxWidth = w))
+                        layout(w, placed.height) { placed.place(0, 0) }
+                    }.toolRow(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).focusRequester(search).testTag("search")) { SearchPill(query, height = ToolHeight, small = true) { query = it } }
                     Spacer(Modifier.width(12.dp))
                     SyncBadge(store.sync, { if (store.sync == LedgerSync.Failed && store.syncProblem != null) explaining = true else store.reload() })
-                    if (view == NotesView.All && open == null) {
-                        Spacer(Modifier.width(6.dp))
-                        Pill("New list") { start(list = true) }
-                        Spacer(Modifier.width(12.dp))
-                        NewButton("New note", "new-note") { start(list = false) }
+                    AnimatedVisibility(
+                        view == NotesView.All && open == null,
+                        enter = fadeIn(motion.defaultEffectsSpec()) + expandHorizontally(wallSpring(IntSize.VisibilityThreshold)),
+                        exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(wallSpring(IntSize.VisibilityThreshold)),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(6.dp))
+                            Pill("New list") { start(list = true) }
+                            Spacer(Modifier.width(12.dp))
+                            NewButton("New note", "new-note") { start(list = false) }
+                        }
                     }
                 }
-                val shown = notes.shownIn(view, query)
-                val pinned = if (view == NotesView.All) shown.filter { it.pinned } else emptyList()
-                val others = shown - pinned.toSet()
+                val shown = remember(notes, view, query) { notes.shownIn(view, query) }
+                val pinned = remember(shown, view) { if (view == NotesView.All) shown.filter { it.pinned } else emptyList() }
+                val others = remember(shown, pinned) { shown - pinned.toSet() }
                 val full = StaggeredGridItemSpan.FullLine
+                // Under the note and as far as a chat is still to go, so cards on their way aren't cut off.
+                val whole = max(room, across)
+                val end = 16.dp + whole - wall
+                val motions = rememberWallMotion()
                 LazyVerticalStaggeredGrid(
                     StaggeredGridCells.Adaptive(220.dp),
-                    Modifier.fillMaxSize().testTag("notes-wall"),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                    Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(whole).fillMaxHeight().testTag("notes-wall")
+                        .wall(motions, listOf(view, pinned.map { it.id }, others.map { it.id }), start = 16.dp, end = end),
+                    motions.state,
+                    contentPadding = PaddingValues(start = 16.dp, end = end, top = 4.dp, bottom = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalItemSpacing = 12.dp,
                 ) {
                     val card: @Composable (Note) -> Unit = { n ->
                         val on = open?.id == n.id
-                        Box(if (on) Modifier.border(2.dp, colors.primary, RoundedCornerShape(20.dp)) else Modifier) { NoteCard(n, events, now, true) { if (!on) show(n) } }
+                        NoteCard(n, events, now, true, motions, open = on) { if (!on) show(n) }
                     }
-                    if (view == NotesView.Trash && shown.isNotEmpty()) item(key = "bin", span = full) { BinLine(store::emptyBin) }
-                    if (shown.isEmpty()) item(key = "empty", span = full) { Empty(view, query) }
+                    if (view == NotesView.Trash && shown.isNotEmpty()) item(key = "bin", span = full) { BinLine(store::emptyBin, Modifier.onWall(motions, "bin")) }
+                    if (shown.isEmpty()) item(key = "empty", span = full) { Empty(view, query, Modifier.onWall(motions, "empty")) }
                     if (pinned.isNotEmpty()) {
-                        item(key = "pinned-head", span = full) { SectionHead("Pinned") }
+                        item(key = "pinned-head", span = full) { SectionHead("Pinned", Modifier.onWall(motions, "pinned-head")) }
                         items(pinned, key = { it.id }) { card(it) }
-                        if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others") }
+                        if (others.isNotEmpty()) item(key = "others-head", span = full) { SectionHead("Others", Modifier.onWall(motions, "others-head")) }
                     }
                     items(others, key = { it.id }) { card(it) }
                 }
@@ -285,8 +322,8 @@ internal fun NotesPage(
             AnimatedVisibility(
                 open != null,
                 Modifier.align(Alignment.CenterEnd),
-                enter = slideInHorizontally(spring(dampingRatio = 1f, stiffness = 500f)) { it },
-                exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 700f)) { it },
+                enter = slideInHorizontally(wallSpring(IntOffset.VisibilityThreshold)) { it },
+                exit = slideOutHorizontally(wallSpring(IntOffset.VisibilityThreshold)) { it },
             ) {
                 // Kept while it closes, so the page doesn't empty as it goes.
                 var last by remember { mutableStateOf(open) }
