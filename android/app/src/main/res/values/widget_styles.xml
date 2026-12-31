@@ -37,6 +37,9 @@
         <item name="android:textSize">13sp</item>
         <item name="android:lineSpacingMultiplier">1.1</item>
     </style>
+    <style name="Widget.NoteParcel" parent="Widget.NoteBody">
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">600</item>
+    </style>
     <style name="Widget.DayName" parent="@android:style/TextAppearance.DeviceDefault">
         <item name="android:textColor">@color/widget_quiet</item>
         <item name="android:textSize">12sp</item>

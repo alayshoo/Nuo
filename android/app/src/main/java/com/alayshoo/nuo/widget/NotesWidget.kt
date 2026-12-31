@@ -17,8 +17,11 @@ import com.alayshoo.nuo.server.SharedNotes
 import com.alayshoo.nuo.ui.notes.Note
 import com.alayshoo.nuo.ui.notes.NoteShelf
 import com.alayshoo.nuo.ui.notes.NoteTint
+import com.alayshoo.nuo.ui.parcels.Parcel
+import com.alayshoo.nuo.ui.parcels.headline
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -27,6 +30,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlin.concurrent.thread
 
 /** What a tap on the notes widget asks for: a note by the server's id, a new one, or the Notes tab. */
@@ -66,6 +72,8 @@ data class WidgetNotes(val notes: List<Card>) {
         val list: Boolean,
         val tint: NoteTint?,
         val pinned: Boolean,
+        /** The parcel it tracks, without its link and what its carrier asked for. */
+        val parcel: Parcel? = null,
     )
 
     fun json(): ByteArray = buildJsonObject {
@@ -74,6 +82,7 @@ data class WidgetNotes(val notes: List<Card>) {
                 put("id", c.id); put("title", c.title); put("body", c.body)
                 put("open", JsonArray(c.open.map(::JsonPrimitive))); put("more", c.more); put("ticked", c.ticked)
                 put("list", c.list); put("tint", c.tint?.let(NotesJson::tintName)); put("pinned", c.pinned)
+                c.parcel?.let { put("parcel", NotesJson.parcel(it)) }
             }
         }))
     }.toString().toByteArray()
@@ -86,8 +95,7 @@ data class WidgetNotes(val notes: List<Card>) {
         private const val MaxLine = 120
 
         fun of(all: List<Note>): WidgetNotes = WidgetNotes(
-            // A note with nothing but its parcel has nothing to show here: parcels aren't kept in the open part.
-            all.filter { it.shelf == NoteShelf.Notes && !it.copy(parcel = null).isBlank }
+            all.filter { it.shelf == NoteShelf.Notes && !it.isBlank }
                 .sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.edited })
                 .take(MaxNotes)
                 .map { n ->
@@ -103,6 +111,7 @@ data class WidgetNotes(val notes: List<Card>) {
                         list = n.isList,
                         tint = n.tint,
                         pinned = n.pinned,
+                        parcel = n.parcel?.copy(url = null, details = emptyMap()),
                     )
                 },
         )
@@ -116,6 +125,7 @@ data class WidgetNotes(val notes: List<Card>) {
                     c.getValue("open").jsonArray.map { it.jsonPrimitive.content }, c.getValue("more").jsonPrimitive.int,
                     c.getValue("ticked").jsonPrimitive.int, c.getValue("list").jsonPrimitive.content.toBoolean(),
                     NotesJson.tint(s("tint").ifEmpty { null }), c.getValue("pinned").jsonPrimitive.content.toBoolean(),
+                    (c["parcel"] as? JsonObject)?.let(NotesJson::parcel),
                 )
             })
         }.getOrNull()
@@ -123,13 +133,23 @@ data class WidgetNotes(val notes: List<Card>) {
 }
 
 /**
+ * [headline] as the widget says it. What it has can be days old, as only the
+ * app fills it: out for delivery on an earlier day isn't "Arrives today".
+ */
+internal fun Parcel.widgetHeadline(now: LocalDateTime, zone: ZoneId): String {
+    val said = checkedAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+    return if (stage == "out_for_delivery" && said != null && said < now.toLocalDate()) "Out for delivery" else headline(now)
+}
+
+/**
  * The notes on the Home Screen. Like the agenda, it draws from the open
- * bucket alone, which the app fills as notes change and sync.
+ * bucket alone, which the app fills as notes change and sync. With a parcel
+ * on it, it redraws at midnight too, as "Arrives tomorrow" becomes today.
  */
 class NotesWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            ActionRedraw, Intent.ACTION_MY_PACKAGE_REPLACED -> off { draw(context) }
+            ActionRedraw, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED -> off { draw(context) }
             else -> super.onReceive(context, intent)
         }
     }
@@ -178,12 +198,18 @@ class NotesWidget : AppWidgetProvider() {
                     .set(AlarmManager.RTC, System.currentTimeMillis() + RetryAfterMs, redrawIntent(context))
                 return
             }
+            val zone = ZoneId.systemDefault()
+            val now = LocalDateTime.now(zone)
             val manager = AppWidgetManager.getInstance(context)
             for (id in ids) {
-                manager.updateAppWidget(id, NotesWidgetViews.of(context, id, notes))
+                manager.updateAppWidget(id, NotesWidgetViews.of(context, id, notes, now, zone))
                 @Suppress("DEPRECATION")
                 if (Build.VERSION.SDK_INT < 31) manager.notifyAppWidgetViewDataChanged(id, R.id.notes_list)
             }
+            // As the agenda's: not a wake-up, and in the shortest window Android gives.
+            if (notes?.notes.orEmpty().any { it.parcel != null }) context.getSystemService(AlarmManager::class.java).setWindow(
+                AlarmManager.RTC, now.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() + 1_000, 10 * 60_000L, redrawIntent(context),
+            )
         }
 
         private fun redrawIntent(context: Context) = PendingIntent.getBroadcast(
