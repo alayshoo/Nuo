@@ -252,7 +252,7 @@ private fun OwnAnswer(text: String, onText: (String) -> Unit, onDone: () -> Unit
         val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
         BasicTextField(
             value = text,
-            onValueChange = onText,
+            onValueChange = com.alayshoo.nuo.ui.components.lostIfClosed(text, onText),
             textStyle = style,
             cursorBrush = SolidColor(colors.onSurface),
             maxLines = 4,

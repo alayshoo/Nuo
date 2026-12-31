@@ -604,7 +604,7 @@ private fun NoteField(note: String, onNote: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     BasicTextField(
-        value = note, onValueChange = onNote, textStyle = style, cursorBrush = SolidColor(colors.onSurface),
+        value = note, onValueChange = com.alayshoo.nuo.ui.components.lostIfClosed(note, onNote), textStyle = style, cursorBrush = SolidColor(colors.onSurface),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("reject-note"),
         decorationBox = { field ->

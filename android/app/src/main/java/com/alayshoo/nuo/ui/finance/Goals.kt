@@ -292,7 +292,7 @@ internal fun Field(value: String, onValue: (String) -> Unit, hint: String, keybo
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     BasicTextField(
         value = value,
-        onValueChange = onValue,
+        onValueChange = com.alayshoo.nuo.ui.components.lostIfClosed(value, onValue),
         singleLine = true,
         textStyle = style,
         keyboardOptions = keyboard,

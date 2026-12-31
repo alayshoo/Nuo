@@ -129,7 +129,6 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
         if (com.alayshoo.nuo.widget.NotesWidget.placed === fillWidget) com.alayshoo.nuo.widget.NotesWidget.placed = null
         // The background timer goes with this: nothing else would wipe the master key.
         session.lockApp()
-        updates.left()
     }
 
     /**
@@ -157,7 +156,7 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     /** Locks the app again after a while away: the master key leaves memory, and a fingerprint opens it. */
-    val relock = Relock(viewModelScope) { session.lockApp(); updates.left() }
+    val relock = Relock(viewModelScope) { session.lockApp() }
 }
 
 /** A FragmentActivity, since the fingerprint prompt is a fragment. */
@@ -198,6 +197,7 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            val unfinished = androidx.compose.runtime.remember { com.alayshoo.nuo.ui.components.Unfinished() }
             NuoTheme {
                 ConnectFlow(session) {
                     NuoShell(
@@ -205,12 +205,14 @@ class MainActivity : FragmentActivity() {
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
                         openNote = model.openNote, onNoteShown = { model.openNote = null },
                         dictate = model.dictate, onDictateShown = { model.dictateShown() },
-                        reports = model.reports, updates = model.updates,
+                        reports = model.reports, updates = model.updates, unfinished = unfinished,
                     )
                 }
                 // Over everything, so connecting and unlocking can be reported too.
-                com.alayshoo.nuo.report.ReportHost(model.reports) {
-                    if (session.phase is com.alayshoo.nuo.server.Phase.Ready) model.reports.screen else "Connecting or unlocking"
+                androidx.compose.runtime.CompositionLocalProvider(com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) {
+                    com.alayshoo.nuo.report.ReportHost(model.reports) {
+                        if (session.phase is com.alayshoo.nuo.server.Phase.Ready) model.reports.screen else "Connecting or unlocking"
+                    }
                 }
             }
         }
@@ -239,7 +241,6 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         model.dropOldDictate()
         model.relock.back()
-        // After that, which may lock: it's in use from here on.
         model.updates.opened()
     }
 
