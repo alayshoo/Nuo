@@ -13,6 +13,7 @@ pub mod calendar_tools;
 pub mod chart_tool;
 pub mod check_tools;
 pub mod compaction;
+mod doc_sections;
 pub mod document_tools;
 pub mod finance_tools;
 pub mod lenient;

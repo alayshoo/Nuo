@@ -630,6 +630,23 @@ pub fn find(
     Ok((total, found.into_iter().take(limit).collect()))
 }
 
+/// What [`marked`] puts before each match.
+pub const MARK: char = '\u{1}';
+
+/// The text of a document with a [`MARK`] before every word of it that
+/// `search` matches; none if it doesn't.
+pub fn marked(c: &Connection, id: i64, search: &str) -> rusqlite::Result<Option<String>> {
+    let Some(q) = crate::search::fts_query(search, " ") else {
+        return Ok(None);
+    };
+    c.prepare_cached(
+        "SELECT highlight(document_search, 1, char(1), '') FROM document_search
+         WHERE document_search MATCH ?1 AND rowid = ?2",
+    )?
+    .query_row(params![q, id], |r| r.get(0))
+    .optional()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
