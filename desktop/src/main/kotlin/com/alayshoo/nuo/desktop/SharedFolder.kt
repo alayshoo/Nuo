@@ -8,6 +8,7 @@ import com.alayshoo.nuo.server.DocsStore
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.NoteFile
 import com.alayshoo.nuo.server.bool
+import com.alayshoo.nuo.server.cut
 import com.alayshoo.nuo.server.sha256
 import com.alayshoo.nuo.server.str
 import com.alayshoo.nuo.ui.docs.filesIn
@@ -318,7 +319,7 @@ internal class SharedFolder(
                 }
                 else -> {
                     // Both changed: neither is lost.
-                    val other = Doc(Doc.newKey(), Doc.tidyName(n.title.take(180) + " (other version)"), n.folder, said.text, collect(f, said.text, n.files))
+                    val other = Doc(Doc.newKey(), Doc.tidyName(n.title.cut(180) + " (other version)"), n.folder, said.text, collect(f, said.text, n.files))
                     if (!kept(other, null)) continue
                     notice = "“${n.title}” was changed here and in its file. The file's text is kept as “${other.name}”."
                 }

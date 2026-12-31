@@ -205,8 +205,16 @@ impl Rule {
             s += &format!(" on {}", days.join(", "));
         }
         if !self.by_month_day.is_empty() {
-            let days: Vec<String> = self.by_month_day.iter().map(i32::to_string).collect();
-            s += &format!(" on day {}", days.join(", "));
+            let days: Vec<String> = self
+                .by_month_day
+                .iter()
+                .map(|d| match *d {
+                    -1 => "the last day".into(),
+                    d if d < 0 => format!("the {} from last day", ordinal(-d)),
+                    d => format!("day {d}"),
+                })
+                .collect();
+            s += &format!(" on {}", days.join(", "));
         }
         if let Some(c) = self.count {
             s += &format!(", {c} times");
@@ -447,6 +455,22 @@ mod tests {
         .into_iter()
         .map(|t| t.format("%Y-%m-%dT%H:%M").to_string())
         .collect()
+    }
+
+    #[test]
+    fn days_of_the_month_are_said_in_words() {
+        let said = |days: serde_json::Value| {
+            rule(serde_json::json!({"freq": "monthly", "by_month_day": days})).describe()
+        };
+        assert_eq!(said(serde_json::json!([15])), "every month on day 15");
+        assert_eq!(
+            said(serde_json::json!([1, -1])),
+            "every month on day 1, the last day"
+        );
+        assert_eq!(
+            said(serde_json::json!([-2])),
+            "every month on the 2nd from last day"
+        );
     }
 
     #[test]

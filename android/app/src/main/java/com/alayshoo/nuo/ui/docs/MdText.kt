@@ -255,7 +255,8 @@ object MdEdit {
     }
 
     fun indent(v: TextFieldValue): TextFieldValue {
-        val one = lineAt(v.text, v.selection.min) == lineAt(v.text, v.selection.max)
+        // By where they begin: any two empty ranges are equal, so two blank lines would pass for one.
+        val one = lineAt(v.text, v.selection.min).first == lineAt(v.text, v.selection.max).first
         val l = lineAt(v.text, v.selection.min).let { mdLine(v.text.substring(it.first, it.last + 1)) }
         // In plain words, Tab is only some space.
         if (one && l.kind !is MdKind.Bullet && l.kind !is MdKind.Numbered) {
