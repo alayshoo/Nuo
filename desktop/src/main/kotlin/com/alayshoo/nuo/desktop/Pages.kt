@@ -49,11 +49,12 @@ internal val PageTitle = TextStyle(fontFamily = Poppins, fontWeight = FontWeight
 
 /** The app: whichever page its session is on. */
 @Composable
-fun DeskApp(session: DeskSession, keys: Shortcuts, clock: java.time.Clock = java.time.Clock.systemDefaultZone()) {
+fun DeskApp(session: DeskSession, keys: Shortcuts, clock: java.time.Clock = java.time.Clock.systemDefaultZone(), updates: DeskUpdates? = null) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
     // Beside so much of Nuo's greys, Material's own lilac ones stand out: a note with no colour is its card's grey.
     MaterialTheme(colors.copy(surfaceContainerLow = colors.surfaceContainer, surfaceContainerHighest = colors.surfaceContainer, outline = colors.onSurfaceVariant)) {
+        Box(Modifier.fillMaxSize()) {
         AnimatedContent(
             session.phase,
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
@@ -67,6 +68,8 @@ fun DeskApp(session: DeskSession, keys: Shortcuts, clock: java.time.Clock = java
                 DeskPhase.Locked -> LockedPage(session.busy, session.error, session::unlock, session::unpair)
                 DeskPhase.Ready -> Shell(session, keys, clock)
             }
+        }
+        if (updates != null) UpdateCard(updates, Modifier.align(Alignment.BottomEnd))
         }
     }
 }

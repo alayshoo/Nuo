@@ -75,6 +75,7 @@ internal fun SettingsPage(session: DeskSession, waiting: Int) {
             Fact("Name", session.name)
             Fact("Server", session.address.substringAfter("://"))
             Fact("Encryption", encryption(session.address, session.serverKey))
+            WindowsInstaller.build?.let { Fact("Nuo", "build $it") }
         }
         ConfirmPill(
             "Unpair this computer",

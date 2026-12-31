@@ -224,6 +224,38 @@ impl Harness {
     }
 }
 
+/// Another version taking over from this one goes on with the same vaults
+/// open, and nothing it was given is left in the old one.
+#[tokio::test]
+async fn a_new_version_takes_over_with_the_vaults_open() {
+    let h = harness(true);
+    assert!(h.state.hold_quiet().await.is_some(), "nothing going on");
+    h.unlock().await;
+    assert!(
+        h.state.hold_quiet().await.is_none(),
+        "a device asked for something just now"
+    );
+    let keys = h.vaults.lock_keeping_keys();
+    assert!(h.states().await.iter().all(|s| s == "locked"));
+    assert!(h.vaults.lock_keeping_keys().is_empty());
+
+    let vaults = Arc::new(Vaults::new(h._dir.path()));
+    let auth = DeviceAuth::new(h._dir.path());
+    let state = AppState::new(vaults.clone(), auth, Arc::new(|_: &Settings| None));
+    state.resume(keys).await;
+    let after = Harness {
+        app: router(state.clone()),
+        state,
+        vaults,
+        token: h.token.clone(),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    assert!(after.states().await.iter().all(|s| s == "unlocked"));
+    // Locked again by the phone, no key is left to hand on.
+    after.authed("POST", "/v1/lock", None).await;
+    assert!(after.vaults.lock_keeping_keys().is_empty());
+}
+
 #[tokio::test]
 async fn healthz_is_open() {
     let h = harness(false);

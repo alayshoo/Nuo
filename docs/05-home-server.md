@@ -76,7 +76,7 @@ cargo build --release
 sudo install -m 0755 target/release/nuo-server /usr/local/bin/
 ```
 
-Alternatively, download the `nuo-server-linux-x86_64` artifact from the "Server" GitHub Actions run.
+Alternatively, download the binary from the newest "Nuo server" [release](https://github.com/alayshoo/nuo/releases) and install it under the same name, `/usr/local/bin/nuo-server`. It's built on Ubuntu 24.04 and needs that or newer.
 
 ```sh
 sudo useradd --system --home /var/lib/nuo --shell /usr/sbin/nologin nuo
@@ -150,6 +150,28 @@ WantedBy=multi-user.target
 sudo systemctl daemon-reload
 sudo systemctl enable --now nuo
 journalctl -u nuo -f
+```
+
+**Updates, by themselves (recommended).** Every new version of the server on `main` is published as a release, `server-<version>`. To install them at boot and twice a day:
+
+```sh
+sudo install -m 0644 systemd/nuo-update.service systemd/nuo-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nuo-update.timer
+sudo systemctl start nuo-update            # the first time, to see it work
+journalctl -u nuo-update
+```
+
+- It takes only a higher version, signed with the key the phone's app is signed with. It runs the new binary first, against your config, and leaves the old one in place if that fails.
+- The running server sees the new file and moves over to it once no turn is running and no device has asked for anything for 20 seconds. It's away for a second or two, and **the vaults stay open**: it hands their keys to the new version in memory (doc 02). Were that to fail, it comes back locked, as after a reboot, until you open the app.
+- It does the same for a binary you install by hand, so `systemctl restart nuo`, which locks the vaults, isn't needed.
+- The app shows the server's version in Settings, Server.
+- The version before is kept as `nuo-server.previous`. To go back to it, stop the timer first, or it updates again. A vault a newer version has changed can't be opened by an older one, which then says so. Before 0.6.0 there was no post-quantum encryption: see Upgrades below before going back that far.
+
+```sh
+sudo systemctl disable --now nuo-update.timer
+sudo cp /usr/local/bin/nuo-server.previous /usr/local/bin/.nuo-server && sudo mv /usr/local/bin/.nuo-server /usr/local/bin/nuo-server
+sudo systemctl restart nuo
 ```
 
 **Public holidays, kept current (optional).** The server has a table of every country's holidays built in. To refresh it at every boot and once a week, from the newest [`holidays`](https://github.com/vacanza/holidays) package:

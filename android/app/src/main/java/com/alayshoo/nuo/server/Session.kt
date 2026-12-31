@@ -411,6 +411,15 @@ class Session(
         phase = Phase.Connect("")
     }
 
+    /** The server's own version; null while it can't be asked, or if it's too old to say. */
+    suspend fun serverVersion(): String? = if (demoMode) null else try {
+        api?.status()?.version
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
     /** Drops the master key and everything loaded with it. */
     private fun closeLocally() {
         generation++

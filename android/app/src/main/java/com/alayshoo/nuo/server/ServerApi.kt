@@ -30,7 +30,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Base64
 /** Each vault's state, and whether the server has been set up. */
-data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?) {
+data class ServerStatus(val initialized: Boolean, val vaults: Map<String, String>, val chatModel: String?, /** Null from a server too old to say. */ val version: String? = null) {
     val financeUnlocked: Boolean get() = vaults["finance"] == "unlocked"
 }
 
@@ -160,6 +160,7 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
             initialized = o.bool("initialized"),
             vaults = o["vaults"]!!.jsonArray.associate { it.jsonObject.str("domain") to it.jsonObject.str("state") },
             chatModel = (o["agent"] as? JsonObject)?.strOrNull("model"),
+            version = o.strOrNull("version"),
         )
     }
 
