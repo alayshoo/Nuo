@@ -127,6 +127,21 @@ class ShotsTest {
             assertEquals(view, 160f * 2, tall(), 4f)
             pinch(1f, 30)
             assertEquals(view, 28f * 2, tall(), 4f)
+            // A step glides there: never far at once, always onwards, and the hour at the pointer stays put all the way.
+            val low = tall()
+            val held = under()
+            mainClock.autoAdvance = false
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            grid.performMouseInput { moveTo(center); scroll(-3f) }
+            onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+            val steps = List(40) { mainClock.advanceTimeByFrame(); assertEquals("$view, frame $it", held, under(), 0.05f); tall() }
+            mainClock.autoAdvance = true
+            waitForIdle()
+            val whole = tall() - low
+            assertEquals(view, low * (exp(0.6f) - 1), whole, 1f)
+            val moves = (listOf(low) + steps).zipWithNext { a, b -> b - a }
+            assertTrue("$view $moves", moves.all { it >= -0.1f && it < whole * 0.35f } && moves.count { it > 0.1f } >= 8)
+            pinch(1f, 3)
             // At the end of the day too, where the hours have to grow before they can scroll on.
             pinch(-1f, 3)
             grid.performMouseInput { moveTo(center); scroll(100f) }
