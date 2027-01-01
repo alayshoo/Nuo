@@ -87,9 +87,10 @@ fun NuoBall(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
     seed: Long = remember { Random.nextLong() },
+    /** Kept by whoever draws the same Nuo in one place and then another, so it goes on as it was. */
+    pose: NuoPose = remember { NuoPose() },
     onClick: (() -> Unit)? = null,
 ) {
-    val pose = remember { NuoPose() }
     val random = remember(seed) { Random(seed) }
 
     val seen by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -99,7 +100,7 @@ fun NuoBall(
 
     val breathStep = breathStepMs(with(LocalDensity.current) { size.toPx() })
 
-    LaunchedEffect(mood, awake, asleep) {
+    LaunchedEffect(pose, mood, awake, asleep) {
         when {
             asleep -> {
                 // Not straight from work: whoever asked may be reading the answer. In another window, they aren't.
@@ -118,7 +119,7 @@ fun NuoBall(
     }
     // Breathing runs in both moods, on its own clock. It moves the top of the ball by a pixel or two over seconds,
     // so it takes a step as often as one can be seen, not with every frame of the screen.
-    if (awake && !asleep) LaunchedEffect(breathStep) { pose.breathe(breathStep) }
+    if (awake && !asleep) LaunchedEffect(pose, breathStep) { pose.breathe(breathStep) }
 
     val clickModifier = if (onClick != null) {
         Modifier.clickable(
@@ -333,7 +334,7 @@ private object Rest {
 }
 
 /** All the values that make up one frame of Nuo. Angles in degrees. */
-private class NuoPose {
+class NuoPose {
     /** Height of the floor contact point, in ball diameters. */
     val lift = Animatable(0f)
 

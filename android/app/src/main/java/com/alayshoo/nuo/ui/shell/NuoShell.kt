@@ -179,11 +179,13 @@ fun NuoShell(
     /** Reporting an issue: told which screen is up, and offered in Settings. */
     reports: com.alayshoo.nuo.report.IssueReports? = null,
     updates: com.alayshoo.nuo.update.Updates? = null,
+    /** Whether screenshots are allowed, offered in Settings. */
+    screenshots: com.alayshoo.nuo.Screenshots? = null,
     /** What's being written, where more than the shell is up: an issue report is. */
     unfinished: com.alayshoo.nuo.ui.components.Unfinished = remember { com.alayshoo.nuo.ui.components.Unfinished() },
 ) {
     if (updates != null) HoldUpdates(updates, session, unfinished)
-    CompositionLocalProvider(LocalSession provides session, com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates) }
+    CompositionLocalProvider(LocalSession provides session, com.alayshoo.nuo.ui.components.LocalUnfinished provides unfinished) { Shell(session, modifier, initial, initialMenuOpen, defaultWidgets, healthSource, defaultHealthWidgets, healthBackup, autoBackup, clock, voiceInput, request, onRequestShown, openConversation, onConversationShown, openNote, onNoteShown, dictate, onDictateShown, reports, updates, screenshots) }
 }
 
 @Composable
@@ -209,6 +211,7 @@ private fun Shell(
     onDictateShown: () -> Unit,
     reports: com.alayshoo.nuo.report.IssueReports?,
     updates: com.alayshoo.nuo.update.Updates?,
+    screenshots: com.alayshoo.nuo.Screenshots?,
 ) {
     var current by rememberSaveable { mutableStateOf(initial) }
     // Whether dictation is set up shows at the microphone, so the settings are read once on the way in.
@@ -838,7 +841,7 @@ private fun Shell(
                     enter = fadeIn(tween(PageFadeMs)) + slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                     exit = fadeOut(tween(PageFadeOutMs)) + slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { it / 12 },
                 ) {
-                    SettingsScreen(session, onBack = { settingsOpen = false }, reports = reports, updates = updates)
+                    SettingsScreen(session, onBack = { settingsOpen = false }, reports = reports, updates = updates, screenshots = screenshots)
                 }
                 // The health backup covers the sheet too, from the Health menu.
                 androidx.compose.animation.AnimatedVisibility(
