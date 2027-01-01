@@ -7,6 +7,7 @@ import com.alayshoo.nuo.server.strOrNull
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.calendar.dayLabel
+import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.calendar.joinHolidays
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.monthName
@@ -101,9 +102,11 @@ sealed interface WidgetRow {
     /** An event or task. */
     data class Card(
         val day: LocalDate, val lead: Lead?, val title: String,
-        /** Under the title; null when an all-day event needs no more said. */
+        /** Under an event's title, or after a task's; null when it needs no more said: all day, or a task that's done. */
         val line: String?,
         val tint: EventTint, val task: Boolean, val done: Boolean,
+        /** [line] in full, for a screen reader, where the narrow widget shortens it. */
+        val spoken: String? = line,
     ) : WidgetRow
     /** Today, with nothing on. */
     data class Free(val day: LocalDate, val lead: Lead?) : WidgetRow
@@ -145,8 +148,15 @@ fun widgetRows(days: WidgetDays?, today: LocalDate, home: ZoneId, wide: Boolean)
             if (!wide && d != today) out += WidgetRow.Heading(dayLabel(d, today), d)
             var lead = if (wide) Lead(weekdayShort(d), "${d.dayOfMonth}", d == today) else null
             for (e in (late + on).take(MaxRows)) {
-                val line = if (e in late) "Was due ${dayLabel(e.lastDay, today)}" else e.whenOn(d).takeIf { !(e.allDay && !e.multiDay) }
-                out += WidgetRow.Card(d, lead, e.title.ifBlank { "Untitled" }, line, e.tint, e.task, e.done)
+                val said = when {
+                    // Its weekday is enough, at most [WidgetDays.Overdue] days on.
+                    e in late -> "Was due ${weekdayShort(e.lastDay)}"
+                    e.task -> e.whenOn(d).takeIf { !e.done && !e.allDay }
+                    else -> e.whenOn(d).takeIf { !e.allDay || e.multiDay }
+                }
+                // Beside a task's title, the narrow widget has room for just the day or time.
+                val line = if (wide || !e.task || said == null) said else if (e in late) weekdayShort(e.lastDay) else hm(e.start.toLocalTime())
+                out += WidgetRow.Card(d, lead, e.title.ifBlank { "Untitled" }, line, e.tint, e.task, e.done, said)
                 lead = null
             }
             if (late.isEmpty() && on.isEmpty()) out += WidgetRow.Free(d, lead)
