@@ -265,6 +265,63 @@ pub enum StopReason {
     Stopped,
 }
 
+/// Why an answer came back empty, as far as the provider says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmptyWhy {
+    /// The model refused, or the provider's filter stopped it.
+    Blocked,
+    /// It used all its tokens before answering, usually on reasoning.
+    Length,
+    /// Nothing that explains it: the one case worth asking again.
+    Unclear,
+}
+
+/// An answer with nothing in it: stored with its turn and shown to the
+/// user, never sent to the model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmptyAnswer {
+    pub why: EmptyWhy,
+    /// As OpenRouter and the provider gave them.
+    pub finish_reason: Option<String>,
+    pub native_finish_reason: Option<String>,
+    /// What the model reasoned before it stopped.
+    pub reasoning: Option<String>,
+}
+
+impl EmptyAnswer {
+    fn new(finish: Option<String>, native: Option<String>, reasoning: Option<String>) -> Self {
+        // Providers differ in case and wording: `SAFETY`, `refusal`, `max_tokens`.
+        let said = |words: &[&str]| {
+            [&finish, &native].into_iter().flatten().any(|r| {
+                let r = r.to_ascii_lowercase();
+                words.iter().any(|w| r.contains(w))
+            })
+        };
+        let why = if said(&[
+            "content_filter",
+            "refusal",
+            "safety",
+            "prohibited",
+            "blocklist",
+            "recitation",
+            "spii",
+        ]) {
+            EmptyWhy::Blocked
+        } else if said(&["length", "max_tokens", "max_output_tokens"]) {
+            EmptyWhy::Length
+        } else {
+            EmptyWhy::Unclear
+        };
+        Self {
+            why,
+            finish_reason: finish,
+            native_finish_reason: native,
+            reasoning,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TurnUsage {
     pub model_calls: u32,
@@ -317,6 +374,9 @@ pub struct Turn {
     /// The final answer, when the model gave one.
     pub reply: Option<String>,
     pub stop: StopReason,
+    /// With [`StopReason::Empty`]: what is known about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<EmptyAnswer>,
     pub trace: Vec<TraceStep>,
     pub usage: TurnUsage,
     /// Files written during this turn.
@@ -605,6 +665,17 @@ impl Agent {
         let mut usage = TurnUsage::default();
         let mut round = 0;
         let mut note_at = None;
+        // The first empty answer of the turn that nothing explained: asked again once.
+        let mut retried: Option<EmptyAnswer> = None;
+        // The call under way is that second try.
+        let mut asking_again = false;
+        let mut empty = None;
+        // Cost when the provider reports it; tokens as a backstop when
+        // it doesn't (a missing cost counts as 0).
+        let over_budget = |u: &TurnUsage| {
+            u.cost_usd >= self.cfg.max_cost_usd
+                || u.prompt_tokens + u.completion_tokens >= self.cfg.max_turn_tokens
+        };
 
         let stop = loop {
             if round >= self.cfg.max_rounds {
@@ -666,6 +737,16 @@ impl Agent {
             };
             let response = match answered {
                 Some(Ok(Ok(r))) => r,
+                // A second try that fails leaves the turn as it was without
+                // one: empty, and stored with all it had done.
+                Some(failure) if asking_again => {
+                    match failure {
+                        Ok(Err(e)) => tracing::warn!(error = %e, "asking again failed"),
+                        _ => tracing::warn!("asking again ran out of time"),
+                    }
+                    empty = retried.take();
+                    break StopReason::Empty;
+                }
                 Some(Ok(Err(e))) => return Err(failed(e, &usage)),
                 // The cut-off call may still be billed; it can't be counted.
                 Some(Err(_)) => break StopReason::Timeout,
@@ -681,6 +762,7 @@ impl Agent {
                     break StopReason::Stopped;
                 }
             };
+            let second_try = std::mem::take(&mut asking_again);
             usage.add(response.usage.as_ref());
             if let Some(u) = &response.usage {
                 usage.context_tokens = u.prompt_tokens + u.completion_tokens;
@@ -709,6 +791,38 @@ impl Agent {
                     .as_deref()
                     .is_none_or(|c| c.trim().is_empty())
             {
+                let mut e = EmptyAnswer::new(
+                    choice.finish_reason,
+                    choice.native_finish_reason,
+                    message.reasoning,
+                );
+                let again = e.why == EmptyWhy::Unclear
+                    && retried.is_none()
+                    && round < self.cfg.max_rounds
+                    && !over_budget(&usage)
+                    // The user wrote meanwhile: their message goes first.
+                    && !ctx
+                        .make_way
+                        .as_ref()
+                        .is_some_and(|w| w.asked(std::time::Instant::now()));
+                tracing::warn!(
+                    why = ?e.why,
+                    finish_reason = e.finish_reason.as_deref().unwrap_or("?"),
+                    native_finish_reason = e.native_finish_reason.as_deref().unwrap_or("?"),
+                    reasoned = e.reasoning.is_some(),
+                    retrying = again,
+                    "empty answer"
+                );
+                if again {
+                    retried = Some(e);
+                    asking_again = true;
+                    continue;
+                }
+                // Only the two tries at one answer share their reasoning.
+                if second_try {
+                    e.reasoning = e.reasoning.or(retried.and_then(|r| r.reasoning));
+                }
+                empty = Some(e);
                 break StopReason::Empty;
             }
             messages.push(message);
@@ -716,13 +830,8 @@ impl Agent {
                 break StopReason::Done;
             }
 
-            // Cost when the provider reports it; tokens as a backstop when
-            // it doesn't (a missing cost counts as 0). Checked again before
-            // each tool, as some (a web search) cost money themselves.
-            let over_budget = |u: &TurnUsage| {
-                u.cost_usd >= self.cfg.max_cost_usd
-                    || u.prompt_tokens + u.completion_tokens >= self.cfg.max_turn_tokens
-            };
+            // Checked again before each tool, as some (a web search) cost
+            // money themselves.
             if over_budget(&usage) {
                 self.answer_unrun(&mut messages, &calls, "turn budget spent");
                 break StopReason::Budget;
@@ -817,6 +926,7 @@ impl Agent {
             messages: new,
             reply,
             stop,
+            empty,
             trace,
             usage,
             files: ctx.workspace.into_changed(),
@@ -1096,6 +1206,14 @@ mod tests {
                 } else {
                     replies.front().cloned().unwrap()
                 };
+                // {"fail": status} is a call that fails.
+                if let Some(status) = reply["fail"].as_u64() {
+                    return Err(GatewayError::Upstream {
+                        status: status as u16,
+                        message: String::new(),
+                        provider: None,
+                    });
+                }
                 Ok(serde_json::from_value(reply).unwrap())
             })
         }
@@ -1795,13 +1913,146 @@ mod tests {
             let model = Scripted::new(vec![
                 json!({"model": "m", "choices": [{"message": msg, "finish_reason": "length"}]}),
             ]);
-            let turn = agent(model, AgentConfig::default())
+            let turn = agent(model.clone(), AgentConfig::default())
                 .run_turn(history(), Workspace::default())
                 .await
                 .unwrap();
             assert_eq!(turn.stop, StopReason::Empty);
             assert!(turn.messages.is_empty());
             assert_eq!(turn.reply, None);
+            assert_eq!(turn.empty.unwrap().why, EmptyWhy::Length);
+            // Asking again would end the same way.
+            assert_eq!(model.seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    fn nothing(finish: Value, native: Value, reasoning: Value) -> Value {
+        json!({"model": "m", "choices": [{
+            "message": {"role": "assistant", "content": null, "reasoning": reasoning},
+            "finish_reason": finish, "native_finish_reason": native}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 0, "cost": 0.01}})
+    }
+
+    #[tokio::test]
+    async fn an_unexplained_empty_answer_is_asked_again_once() {
+        let blank = || nothing(json!("stop"), Value::Null, json!("Let me see."));
+        let model = Scripted::new(vec![blank(), answer("42")]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Done);
+        assert_eq!(turn.reply.as_deref(), Some("42"));
+        assert_eq!(turn.empty, None);
+        assert_eq!(turn.messages.len(), 1);
+        // Both calls are paid for, and both were asked the same.
+        assert_eq!(turn.usage.model_calls, 2);
+        {
+            let seen = model.seen.lock().unwrap();
+            assert_eq!(seen[0].messages.len(), seen[1].messages.len());
+        }
+
+        // Empty again: that's it, with the reasoning there was.
+        let model = Scripted::new(vec![
+            blank(),
+            nothing(json!("stop"), Value::Null, Value::Null),
+        ]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(model.seen.lock().unwrap().len(), 2);
+        let empty = turn.empty.unwrap();
+        assert_eq!(empty.why, EmptyWhy::Unclear);
+        assert_eq!(empty.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(empty.reasoning.as_deref(), Some("Let me see."));
+
+        // Nor is it asked again with the budget spent.
+        let model = Scripted::new(vec![blank()]);
+        let cfg = AgentConfig {
+            max_cost_usd: 0.01,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(model.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_second_try_keeps_the_turn() {
+        let blank = || nothing(json!("stop"), Value::Null, json!("Let me see."));
+        let add = || calls(&[("c1", "add", r#"{"a":1,"b":2}"#)]);
+        let model = Scripted::new(vec![add(), blank(), json!({"fail": 502})]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(turn.trace.len(), 1);
+        assert_valid_history(&turn.messages);
+        let empty = turn.empty.unwrap();
+        assert_eq!(empty.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(empty.reasoning.as_deref(), Some("Let me see."));
+
+        // Empty again after the second try worked: that reasoning was for another answer.
+        let gone = nothing(json!("stop"), Value::Null, Value::Null);
+        let model = Scripted::new(vec![blank(), add(), gone]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_eq!(turn.empty.unwrap().reasoning, None);
+
+        // A failure later in the turn is an error, as ever.
+        let model = Scripted::new(vec![blank(), add(), json!({"fail": 502})]);
+        assert!(
+            agent(model, AgentConfig::default())
+                .run_turn(history(), Workspace::default())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_try_out_of_time_is_still_an_empty_answer() {
+        let model = Arc::new(Scripted {
+            replies: Mutex::new(vec![nothing(json!("stop"), Value::Null, Value::Null)].into()),
+            seen: Mutex::default(),
+            delay: Duration::from_millis(600),
+        });
+        let cfg = AgentConfig {
+            max_turn_secs: 1,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(turn.empty.unwrap().why, EmptyWhy::Unclear);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_answer_says_so_and_is_not_asked_again() {
+        for (finish, native) in [
+            (json!("content_filter"), Value::Null),
+            (json!("stop"), json!("refusal")),
+            (json!("stop"), json!("SAFETY")),
+        ] {
+            let model = Scripted::new(vec![nothing(finish, native, Value::Null)]);
+            let turn = agent(model.clone(), AgentConfig::default())
+                .run_turn(history(), Workspace::default())
+                .await
+                .unwrap();
+            assert_eq!(turn.stop, StopReason::Empty);
+            assert_eq!(turn.empty.unwrap().why, EmptyWhy::Blocked);
+            assert_eq!(model.seen.lock().unwrap().len(), 1);
         }
     }
 

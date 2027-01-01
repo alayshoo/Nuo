@@ -24,7 +24,7 @@ import com.alayshoo.nuo.ui.components.NuoMenu
 /** The size of the icons under an answer. */
 internal val AnswerIcon = 18.dp
 
-/** The i under a finished answer: tapped, it says which model gave it, what it cost, and the chat's cost so far. */
+/** The i under a finished answer: tapped, it says which model gave it, what it cost, the chat's cost so far, and why it ended if it came back empty. */
 @Composable
 internal fun AnswerDetailsButton(details: AnswerDetails, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
@@ -43,20 +43,21 @@ internal fun AnswerDetailsButton(details: AnswerDetails, modifier: Modifier = Mo
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (details.model != null) Text(details.model, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                Cost("This answer", details.cost)
-                Cost("This chat so far", details.chatCost)
+                Detail("This answer", details.cost)
+                Detail("This chat so far", details.chatCost)
+                if (details.finishReason != null) Detail("Finish reason", details.finishReason)
             }
         }
     }
 }
 
 @Composable
-private fun Cost(label: String, amount: String) {
+private fun Detail(label: String, value: String) {
     Row(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Text(amount, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }

@@ -117,6 +117,15 @@ enum class Stop { Done, Empty, MaxRounds, Budget, Timeout, Interrupted, /** The 
     }
 }
 
+/** Why an answer came back with nothing in it, as far as the model's provider said. */
+data class EmptyAnswer(
+    val why: Why,
+    /** The provider's own words for it: "content_filter (refusal)". */
+    val finishReason: String?,
+) {
+    enum class Why { /** Refused, or filtered. */ Blocked, /** Out of tokens before it answered. */ Length, Unclear }
+}
+
 /** One thing Nuo did on its way to an answer, in the order it did it. */
 sealed interface ExchangeStep {
     /** The model's reasoning in words, or its summary. */
@@ -162,6 +171,8 @@ data class Exchange(
     val wakeText: String? = null,
     /** The server's ids of its messages, to find the one a search found; none for a turn that has only just landed. */
     val messageIds: List<Long> = emptyList(),
+    /** Why, when [stop] is Empty; null from a server that doesn't say. */
+    val empty: EmptyAnswer? = null,
 )
 
 /** A conversation a search found, and the message that matched best: whose it is, and the words around the match. */
@@ -317,6 +328,7 @@ object ChatJson {
                 costUsd = turn?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = turn?.strOrNull("model"),
                 reply = null,
+                empty = turn?.get("empty") as? JsonObject,
             ).copy(
                 memoryChanges = memories[turnId].orEmpty(), skillChanges = skills[turnId].orEmpty(), proposals = proposals[turnId].orEmpty(),
                 uploads = files[turnId].orEmpty().map(::file).filter { it.uploaded },
@@ -368,6 +380,7 @@ object ChatJson {
                 costUsd = usage?.strOrNull("cost_usd")?.toDoubleOrNull() ?: 0.0,
                 model = null,
                 reply = o.strOrNull("reply"),
+                empty = o["empty"] as? JsonObject,
             ).copy(
                 memoryChanges = AgentJson.memoryChanges(o["memory_changes"]), skillChanges = AgentJson.skillChanges(o["skill_changes"]), proposals = AgentJson.proposals(o["proposals"]),
                 uploads = (o["uploads"]?.jsonArray.orEmpty() + o["files"]?.jsonArray.orEmpty()).map { file(it.jsonObject) }.filter { it.uploaded },
@@ -387,7 +400,7 @@ object ChatJson {
      */
     private fun exchange(
         turnId: Long, message: String, messages: List<JsonObject>, trace: JsonArray?, stop: Stop,
-        files: List<ChatFile>, costUsd: Double, model: String?, reply: String?,
+        files: List<ChatFile>, costUsd: Double, model: String?, reply: String?, empty: JsonObject?,
     ): Exchange {
         val assistant = messages.filter { it.strOrNull("role") == "assistant" }
         val answer = reply ?: assistant.lastOrNull { (it["tool_calls"] as? JsonArray).isNullOrEmpty() }?.strOrNull("content")
@@ -418,8 +431,23 @@ object ChatJson {
             }
             // Anything traced that no message called, at the end rather than lost.
             traced.filter { it.first == null || it.first !in placed }.forEach { add(ExchangeStep.Tool(it.second)) }
+            // What it reasoned before it came back with nothing: in no message, as there is none.
+            empty?.strOrNull("reasoning")?.trim()?.takeIf(String::isNotEmpty)?.let { add(ExchangeStep.Reasoning(it)) }
         }
-        return Exchange(turnId, message, thoughts, tools, answer?.takeIf { it.isNotBlank() }, stop, files, costUsd, model, steps)
+        return Exchange(turnId, message, thoughts, tools, answer?.takeIf { it.isNotBlank() }, stop, files, costUsd, model, steps, empty = empty?.let(::emptyAnswer))
+    }
+
+    private fun emptyAnswer(o: JsonObject): EmptyAnswer {
+        val finish = o.strOrNull("finish_reason")
+        val native = o.strOrNull("native_finish_reason")?.takeIf { it != finish }
+        return EmptyAnswer(
+            when (o.strOrNull("why")) {
+                "blocked" -> EmptyAnswer.Why.Blocked
+                "length" -> EmptyAnswer.Why.Length
+                else -> EmptyAnswer.Why.Unclear
+            },
+            if (finish != null && native != null) "$finish ($native)" else finish ?: native,
+        )
     }
 
     private fun file(o: JsonObject) = ChatFile(

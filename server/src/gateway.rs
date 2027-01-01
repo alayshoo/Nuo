@@ -252,11 +252,32 @@ pub struct ChatResponse {
     pub usage: Option<Usage>,
 }
 
+impl ChatResponse {
+    /// For the log: why the model stopped, `?` when it isn't said.
+    fn finish_reason(&self) -> &str {
+        let choice = self.choices.first();
+        choice
+            .and_then(|c| c.finish_reason.as_deref())
+            .unwrap_or("?")
+    }
+
+    fn native_finish_reason(&self) -> &str {
+        let choice = self.choices.first();
+        choice
+            .and_then(|c| c.native_finish_reason.as_deref())
+            .unwrap_or("?")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Choice {
     pub message: Message,
+    /// Why the model stopped, as OpenRouter puts it for every provider.
     #[serde(default)]
     pub finish_reason: Option<String>,
+    /// The same in the provider's own words.
+    #[serde(default)]
+    pub native_finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -533,6 +554,8 @@ impl Gateway {
             cached_tokens = usage.cached_tokens(),
             cache_write_tokens = usage.cache_write_tokens(),
             completion_tokens = usage.completion_tokens,
+            finish_reason = body.finish_reason(),
+            native_finish_reason = body.native_finish_reason(),
             cost = usage.cost.unwrap_or(0.0),
             latency_ms = started.elapsed().as_millis() as u64,
             "llm call"
@@ -774,6 +797,8 @@ impl Gateway {
             cached_tokens = usage.cached_tokens(),
             cache_write_tokens = usage.cache_write_tokens(),
             completion_tokens = usage.completion_tokens,
+            finish_reason = body.finish_reason(),
+            native_finish_reason = body.native_finish_reason(),
             cost = usage.cost.unwrap_or(0.0),
             latency_ms = started.elapsed().as_millis() as u64,
             "llm call (streamed)"
@@ -806,6 +831,7 @@ pub struct StreamAssembler {
     /// their pieces. Two of different types can share an index.
     reasoning: Vec<(u64, serde_json::Map<String, serde_json::Value>)>,
     finish_reason: Option<String>,
+    native_finish_reason: Option<String>,
     usage: Option<Usage>,
     chunks: usize,
 }
@@ -832,6 +858,8 @@ struct ChunkChoice {
     delta: Option<Delta>,
     #[serde(default)]
     finish_reason: Option<String>,
+    #[serde(default)]
+    native_finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -899,6 +927,9 @@ impl StreamAssembler {
         for choice in chunk.choices {
             if choice.finish_reason.is_some() {
                 self.finish_reason = choice.finish_reason;
+            }
+            if choice.native_finish_reason.is_some() {
+                self.native_finish_reason = choice.native_finish_reason;
             }
             let Some(delta) = choice.delta else { continue };
             // In words: `reasoning` when OpenRouter gives it, else the text
@@ -1019,6 +1050,7 @@ impl StreamAssembler {
                     }),
                 },
                 finish_reason: self.finish_reason,
+                native_finish_reason: self.native_finish_reason,
             }],
             usage: self.usage,
         })
@@ -1371,7 +1403,7 @@ mod tests {
 data: {\"id\":\"g1\",\"model\":\"m/x\",\"provider\":\"P\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Let me \"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{\"content\":\"check.\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"run_python\",\"arguments\":\"{\\\"co\"}}]}}]}\n\n\
-data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"de\\\": \\\"1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"de\\\": \\\"1\\\"}\"}}]},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_use\"}]}\n\n\
 data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":5,\"cost\":0.002}}\n\n\
 data: [DONE]\n\n";
 
@@ -1402,6 +1434,10 @@ data: [DONE]\n\n";
         assert_eq!(calls[0].function.name, "run_python");
         assert_eq!(calls[0].function.arguments, r#"{"code": "1"}"#);
         assert_eq!(r.choices[0].finish_reason.as_deref(), Some("tool_calls"));
+        assert_eq!(
+            r.choices[0].native_finish_reason.as_deref(),
+            Some("tool_use")
+        );
         let u = r.usage.unwrap();
         assert_eq!(
             (u.prompt_tokens, u.completion_tokens, u.cost),
