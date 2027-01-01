@@ -74,6 +74,9 @@ class SessionModel(app: android.app.Application) : AndroidViewModel(app) {
     /** Reporting an issue, from a shake of the phone or Settings. */
     val reports = com.alayshoo.nuo.report.IssueReports(app)
 
+    /** Whether screenshots are allowed, from Settings. */
+    val screenshots = Screenshots(app)
+
     /** Newer versions of the app. */
     val updates = com.alayshoo.nuo.update.Updates.of(app)
 
@@ -177,8 +180,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         splash.setOnExitAnimationListener(::playSplashExit)
 
-        // Nothing of the app in screenshots, screen recordings or the recents list (doc 02, "Hygiene").
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // Nothing of the app in screenshots or screen recordings unless Settings allows it (doc 02, "Hygiene").
+        // Set before anything is drawn, and again below when the setting changes.
+        model.screenshots.applyTo(this)
 
         // Transparent system bars whose icons follow the light or dark theme.
         enableEdgeToEdge(
@@ -197,6 +201,7 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            androidx.compose.runtime.LaunchedEffect(model.screenshots.allowed) { model.screenshots.applyTo(this@MainActivity) }
             val unfinished = androidx.compose.runtime.remember { com.alayshoo.nuo.ui.components.Unfinished() }
             NuoTheme {
                 ConnectFlow(session) {
@@ -205,7 +210,7 @@ class MainActivity : FragmentActivity() {
                         openConversation = model.openConversation, onConversationShown = { model.openConversation = null },
                         openNote = model.openNote, onNoteShown = { model.openNote = null },
                         dictate = model.dictate, onDictateShown = { model.dictateShown() },
-                        reports = model.reports, updates = model.updates, unfinished = unfinished,
+                        reports = model.reports, updates = model.updates, screenshots = model.screenshots, unfinished = unfinished,
                     )
                 }
                 // Over everything, so connecting and unlocking can be reported too.
