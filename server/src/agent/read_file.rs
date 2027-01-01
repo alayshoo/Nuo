@@ -110,6 +110,7 @@ impl ReadFile {
             reasoning,
             plugins,
             cache_control: None,
+            timeout: None,
         }
     }
 

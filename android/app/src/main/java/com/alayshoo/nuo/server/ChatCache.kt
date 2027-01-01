@@ -97,6 +97,7 @@ class KeptChats(val list: JsonArray? = null, val chats: List<KeptChat> = emptyLi
             out[EarlierCost] = JsonPrimitive(before)
             // True only of the moment it was sent.
             out.remove("compacting")
+            out.remove("compaction_error")
             return JsonObject(out)
         }
     }

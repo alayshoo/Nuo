@@ -162,10 +162,11 @@ class ChatsTest {
         assertNull(chats.compactProblem)
 
         // Again, but no new summary came of it.
-        fake.onCompact = { true }
+        fake.onCompact = { fake.convos[1] = fake.convos.getValue(1).copy(compactionError = CompactionError("a/b", "The model took longer than 4 minutes.")); true }
         assertTrue(chats.compact())
         kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
-        assertTrue(chats.compactProblem!!.startsWith("Couldn't write the summary"))
+        assertTrue(chats.compactionError != null)
+        assertEquals("The model took longer than 4 minutes.", chats.compactionError!!.reason)
 
         fake.onCompact = { false }
         assertTrue(chats.compact()); settle()
@@ -184,7 +185,7 @@ class ChatsTest {
         assertNull(chats.compactProblem)
         fake.convos[1] = now
         kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
-        assertTrue(chats.compactProblem!!.startsWith("Couldn't write the summary"))
+        assertTrue(chats.compactionError != null)
 
         // A server from before it.
         fake.onCompact = { throw ServerError(404, "http_404", null) }
@@ -201,6 +202,37 @@ class ChatsTest {
         assertFalse(chats.compact())
         assertEquals(5, fake.compacted.size)
         fake.gate!!.complete(Unit); settle()
+    }
+
+    /** One the server started by itself never just goes either: its line gives way to the summary, or to why there is none. */
+    @Test
+    fun aSummaryNobodyAskedForSaysWhyItFailed() = test { fake, chats ->
+        fake.add(1, 100, "One", "Two")
+        chats.open(1); settle()
+        fake.onChat = { it.copy(compacting = true) }
+        chats.send("Three"); settle()
+        assertTrue(chats.compactingHere)
+        fake.convos[1] = fake.convos.getValue(1).copy(compactionError = CompactionError("a/b", "Cut off."))
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertFalse(chats.compactingHere)
+        assertEquals("Cut off.", chats.compactionError!!.reason)
+        val rows = com.alayshoo.nuo.ui.chat.turns(chats.exchanges, null, summaryError = chats.compactionError)
+        assertEquals("summary-failed", rows.last().key)
+
+        // No reason given, as when the server started again meanwhile.
+        chats.send("Four"); settle()
+        assertNull(chats.compactionError)
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertTrue(chats.compactionError != null)
+
+        // It worked: the summary shows, and nothing is said.
+        chats.send("Five"); settle()
+        val whole = fake.convos.getValue(1)
+        val summary = Compaction(7, 2, whole.exchanges[0].turnId, "## Summary", "m", 0.0, 0)
+        fake.convos[1] = whole.copy(compactions = listOf(summary))
+        kotlinx.coroutines.delay(Chats.SummaryEveryMs + 500)
+        assertEquals(listOf(summary), chats.compactions)
+        assertNull(chats.compactionError)
     }
 
     /** The chats on the phone: [kept] by id. */

@@ -826,6 +826,7 @@ impl ChatModel for Scripted {
                     None => Err(GatewayError::Upstream {
                         status: 400,
                         message: "no".into(),
+                        provider: None,
                     }),
                 }
             });
@@ -3984,6 +3985,80 @@ async fn a_conversation_is_compacted_when_the_user_asks() {
         compactions[0]["through_message_id"],
         after["messages"][1]["id"]
     );
+}
+
+/// A summary that fails leaves the conversation as it was, and the
+/// conversation says why, until the next one starts.
+#[tokio::test]
+async fn a_failed_compaction_says_why() {
+    let model = scripted(vec![
+        answer("Trains or flights?"),
+        answer("Flights it is."),
+        answer("I can't summarize this."),
+        answer("## What the user wants\n- A Lisbon trip."),
+        answer("Near the river."),
+        answer("No."),
+        answer("Sure."),
+    ]);
+    let agent = Agent::new(
+        model.clone(),
+        "test/model".into(),
+        Registry::new(),
+        AgentConfig {
+            compaction_tokens: 0,
+            compaction_model: Some("test/cheap".into()),
+            ..AgentConfig::default()
+        },
+    );
+    let h = harness_with(true, Some(agent));
+    h.unlock().await;
+    let (_, first) = h
+        .authed("POST", "/v1/chat", Some(say("Let's plan the Lisbon trip")))
+        .await;
+    let id = first["conversation_id"].clone();
+    let body = json!({"conversation_id": id, "message": "Flights"});
+    h.authed("POST", "/v1/chat", Some(body)).await;
+
+    let path = format!("/v1/conversations/{id}");
+    let compacted = async || {
+        let (_, r) = h.authed("POST", &format!("{path}/compact"), None).await;
+        assert_eq!(r["compacting"], true, "{r}");
+        for _ in 0..200 {
+            let (_, c) = h.authed("GET", &path, None).await;
+            if c["compacting"] == false {
+                return c;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("still compacting");
+    };
+    let failed = compacted().await;
+    assert_eq!(failed["compactions"], json!([]));
+    assert_eq!(failed["compaction_error"]["model"], "test/cheap");
+    let reason = failed["compaction_error"]["reason"].as_str().unwrap();
+    assert!(reason.contains("I can't summarize this."), "{reason}");
+
+    let done = compacted().await;
+    assert_eq!(done["compactions"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done["compaction_error"], Value::Null);
+
+    // Deleted with the chat: the next one, which gets its id, has no failure.
+    h.authed(
+        "POST",
+        "/v1/chat",
+        Some(json!({"conversation_id": id, "message": "Which hotel?"})),
+    )
+    .await;
+    let failed = compacted().await;
+    assert!(failed["compaction_error"].is_object(), "{failed}");
+    let (status, _) = h.authed("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, next) = h
+        .authed("POST", "/v1/chat", Some(say("Something else")))
+        .await;
+    assert_eq!(next["conversation_id"], id, "the id is used again");
+    let (_, next) = h.authed("GET", &path, None).await;
+    assert_eq!(next["compaction_error"], Value::Null);
 }
 
 /// A first turn past the threshold has nothing earlier to fold in: no
