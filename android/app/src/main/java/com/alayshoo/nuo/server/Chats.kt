@@ -279,6 +279,10 @@ class Chats(
     var asOf: Long? by mutableStateOf(null)
         private set
 
+    /** Why the last summary of the conversation on screen failed, asked for or not; null once another starts. */
+    var compactionError: CompactionError? by mutableStateOf(null)
+        private set
+
     /** Conversations whose start the server is summarizing now, as far as the app knows. */
     var compacting: Set<Long> by mutableStateOf(emptySet())
         private set
@@ -691,6 +695,8 @@ class Chats(
                     calendarAfter(newIn(c))
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
+                    compactionError = c.compactionError
+                    if (c.compacting) summarizing(c.id)
                     read(written.id, c.exchanges.lastOrNull()?.turnId)
                 }
             }
@@ -797,6 +803,7 @@ class Chats(
         openTaskId = taskId
         exchanges = emptyList()
         compactions = emptyList()
+        compactionError = null
         compactProblem = null
         earlierCostUsd = 0.0
         openError = null
@@ -867,6 +874,7 @@ class Chats(
         calendarAfter(newIn(c))
         exchanges = merge(c.exchanges, exchanges)
         compactions = c.compactions
+        compactionError = c.compactionError
         earlierCostUsd = c.earlierCostUsd
     }
 
@@ -923,11 +931,8 @@ class Chats(
         openId?.let { open(it) } ?: openMain()
     }
 
-    /** Why the last [compact] came to nothing, for the screen to say; cleared by the next, or by leaving the chat. */
+    /** Why [compact] couldn't be asked for, for the screen to say; cleared by the next, or by leaving the chat. */
     var compactProblem: String? by mutableStateOf(null)
-
-    /** Chats the user asked to summarize, each with the summary it had then: one that ends without a new one is said. */
-    private var summaryAsked: Map<Long, Long?> = emptyMap()
 
     /**
      * The user asked to summarize the start of the chat on screen now. False,
@@ -942,10 +947,8 @@ class Chats(
             else -> null
         }
         if (compactProblem != null || id == null) return false
-        summaryAsked = summaryAsked + (id to compactions.lastOrNull()?.id)
         if (id in compacting) return true
         fun refused(text: String) {
-            summaryAsked = summaryAsked - id
             if (openId == id) compactProblem = text
         }
         launch({ e ->
@@ -1503,9 +1506,9 @@ class Chats(
         openTaskId = null
         exchanges = emptyList()
         compactions = emptyList()
+        compactionError = null
         compacting = emptySet()
         compactProblem = null
-        summaryAsked = emptyMap()
         earlierCostUsd = 0.0
         sync = LedgerSync.Synced
         syncProblem = null
@@ -1593,6 +1596,8 @@ class Chats(
             openTaskId = c.taskId
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
+            compactionError = c.compactionError
+            if (c.compacting) summarizing(id)
         }
         settled(p.conversationId, id, answer.turnId)
         fetchList()
@@ -1605,11 +1610,17 @@ class Chats(
      * one can take, and shows the summary it stored, if any (one that fails
      * leaves the conversation as it was). A check that doesn't get through is
      * tried again at the next. One already being watched goes on being watched.
-     * If the user asked for it ([compact]) and none came, the screen says so.
+     * If none came, whether the user asked for it or not, the screen says so,
+     * and why: the line that said it was under way never just goes.
      */
     private fun summarizing(id: Long) {
         if (id in compacting) return
         compacting = compacting + id
+        // The summary it had: still the last one at the end, none was written. Unknown for a chat not on screen.
+        val known = openId == id
+        val before = compactions.lastOrNull()?.id
+        if (known) compactionError = null
+        fun failed(error: CompactionError) { if (openId == id) compactionError = error }
         launch {
             try {
                 repeat(SummaryTries) {
@@ -1629,15 +1640,17 @@ class Chats(
                     } ?: return@repeat
                     if (!c.compacting) {
                         if (openId == id && !opening) compactions = c.compactions
-                        if (id in summaryAsked && c.compactions.lastOrNull()?.id == summaryAsked[id] && openId == id) {
-                            compactProblem = "Couldn't write the summary, so this chat stays as it was. Try again in a moment."
+                        val error = c.compactionError
+                        // A server from before it, or started again meanwhile, doesn't say why.
+                        if (error != null || known && c.compactions.lastOrNull()?.id == before) {
+                            failed(error ?: CompactionError("", "The server didn't say why. It may have restarted while the summary was being written.", System.currentTimeMillis(), c.exchanges.lastOrNull()?.turnId))
                         }
                         return@launch
                     }
                 }
+                failed(CompactionError("", "The server didn't say in time whether the summary was written. Open this chat again to see.", System.currentTimeMillis(), exchanges.lastOrNull()?.turnId))
             } finally {
                 compacting = compacting - id
-                summaryAsked = summaryAsked - id
             }
         }
     }

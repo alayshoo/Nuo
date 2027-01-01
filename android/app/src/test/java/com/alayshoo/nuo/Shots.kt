@@ -120,7 +120,7 @@ class Shots {
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
-        "commands_light", "commands_dark", "commands_picked", "commands_summarizing", "commands_done", "commands_nothing",
+        "commands_light", "commands_dark", "commands_picked", "commands_summarizing", "commands_done", "summary_failed", "summary_failed_sheet", "commands_nothing",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
@@ -189,6 +189,24 @@ class Shots {
         advance(1_000)
         compose.onAllNodesWithTag("summarizing").assertCountEquals(0)
         save("commands_done")
+        // One that fails says so in the same place, and why when tapped.
+        demoChats.summaryFails = com.alayshoo.nuo.server.CompactionError(
+            "google/gemini-3-flash", "OpenRouter returned 400: Provider returned error (Google: The input is longer than this model takes).", System.currentTimeMillis(),
+        )
+        box.performTextInput("/compact")
+        advance(300)
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(1_500)
+        advance(5_000)
+        advance(1_000)
+        save("summary_failed")
+        compose.onNodeWithTag("summary-failed").performClick()
+        advance(1_500)
+        compose.onNodeWithTag("summary-error", useUnmergedTree = true).assertExists()
+        save("summary_failed_sheet")
+        compose.onRoot().performTouchInput { click(Offset(centerX, 60f)) }
+        advance(1_500)
+        demoChats.summaryFails = null
         compose.onNodeWithContentDescription("Menu").performClick()
         advance(1_500)
         compose.onAllNodesWithText("Groceries and eating out")[0].performClick()

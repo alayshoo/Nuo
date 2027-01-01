@@ -118,6 +118,7 @@ fun ChatScreen(
     var memoryShown by remember { mutableStateOf<com.alayshoo.nuo.server.MemoryChange?>(null) }
     var skillShown by remember { mutableStateOf<com.alayshoo.nuo.server.SkillChange?>(null) }
     var summaryShown by remember { mutableStateOf<com.alayshoo.nuo.server.Compaction?>(null) }
+    var summaryErrorShown by remember { mutableStateOf<com.alayshoo.nuo.server.CompactionError?>(null) }
     // Why the sync failed, opened from the warning.
     var explaining by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(chats.syncProblem) { if (chats.syncProblem == null) explaining = false }
@@ -130,9 +131,10 @@ fun ChatScreen(
     val compactions = chats.compactions
     val summarizing = chats.compactingHere
     val earlierCost = chats.earlierCostUsd
+    val summaryError = chats.compactionError
     // Only the answer being written changes with each word that streams in: the rest is worked out once.
-    val settled = remember(exchanges, pendingHere, landed, compactions, summarizing, earlierCost) {
-        turns(exchanges, pendingHere, null, landed, modelName, compactions, summarizing, earlierCost)
+    val settled = remember(exchanges, pendingHere, landed, compactions, summarizing, earlierCost, summaryError) {
+        turns(exchanges, pendingHere, null, landed, modelName, compactions, summarizing, earlierCost, summaryError)
     }
     val turns = remember(settled, liveHere) { withLive(settled, liveHere) }
 
@@ -327,7 +329,7 @@ fun ChatScreen(
     LaunchedEffect(dictate) {
         if (!dictate) return@LaunchedEffect
         // Nothing may cover the recording.
-        memoryShown = null; skillShown = null; summaryShown = null; explaining = false; chats.closeView()
+        memoryShown = null; skillShown = null; summaryShown = null; summaryErrorShown = null; explaining = false; chats.closeView()
         onDictated()
         mic()
     }
@@ -411,6 +413,7 @@ fun ChatScreen(
                                     )
                                     is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
                                     is Turn.Summarizing -> SummarizingDivider()
+                                    is Turn.SummaryFailed -> SummaryFailedDivider(onClick = { summaryErrorShown = turn.error })
                                     is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) }
                                     }
@@ -556,6 +559,8 @@ fun ChatScreen(
         }
         // The summary of the start of the conversation, from its line.
         SheetLayer(summaryShown, onDismiss = { summaryShown = null }) { c -> SummaryDetails(c, modelName) }
+        // Why there is none, the same way.
+        SheetLayer(summaryErrorShown, onDismiss = { summaryErrorShown = null }) { e -> SummaryErrorDetails(e, modelName) }
         // A skill change, the same way.
         SheetLayer(skillShown, onDismiss = { skillShown = null }) { change ->
             SkillChangeDetails(change, chats, onDone = { skillShown = null })

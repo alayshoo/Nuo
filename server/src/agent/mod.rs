@@ -694,6 +694,7 @@ impl Agent {
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
                 plugins: Vec::new(),
                 cache_control: CacheControl::for_model(&self.model_id),
+                timeout: None,
             };
             emit(TurnEvent::Round {
                 round,
