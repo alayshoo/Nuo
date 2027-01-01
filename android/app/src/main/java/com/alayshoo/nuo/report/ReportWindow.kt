@@ -53,7 +53,7 @@ fun ReportHost(reports: IssueReports, screen: () -> String) {
         }
     }
     if (reports.open) {
-        // A window of its own, above the app's other dialogs. It is kept out of screenshots as the app is.
+        // A window of its own, above the app's other dialogs. It is in screenshots only if the app is.
         Dialog(onDismissRequest = reports::close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             Box(
                 Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { reports.close() } }.safeDrawingPadding().padding(16.dp),

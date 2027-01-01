@@ -92,7 +92,7 @@ internal fun PictureViewer(file: ChatFile, bytes: suspend (ChatFile) -> ByteArra
         val image = b?.let { withContext(Dispatchers.Default) { sharp(it)?.asImageBitmap() } }
         value = image?.let { Picture.Shown(it) } ?: Picture.Failed
     }
-    // A window of its own, over the dock too. It is kept out of screenshots as the app is.
+    // A window of its own, over the dock too. It is in screenshots only if the app is.
     Dialog(onDismissRequest = onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         // The clock and battery in white, on the black.
