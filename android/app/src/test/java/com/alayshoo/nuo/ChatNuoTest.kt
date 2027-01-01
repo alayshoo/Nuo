@@ -1,9 +1,15 @@
 package com.alayshoo.nuo
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -11,10 +17,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.alayshoo.nuo.server.DemoChats
 import com.alayshoo.nuo.server.Session
+import com.alayshoo.nuo.ui.chat.ChatNuo
+import com.alayshoo.nuo.ui.chat.ChatNuoBall
 import com.alayshoo.nuo.ui.chat.VoiceInput
+import com.alayshoo.nuo.ui.nuo.NuoMood
 import com.alayshoo.nuo.ui.shell.Destination
 import com.alayshoo.nuo.ui.shell.NuoShell
 import com.alayshoo.nuo.ui.theme.NuoTheme
@@ -98,6 +109,28 @@ class ChatNuoTest {
             demo.hold!!.complete(Unit)
             repeat(60) { frame() }
         }
+    }
+
+    /** Out of sight, at the end of a long answer being read further up, it has nowhere to be seen coming from. */
+    @Test fun fromOutOfSightItIsSimplyThere() {
+        val nuo = ChatNuo()
+        var turn by mutableStateOf("a")
+        var place by mutableStateOf(5_000)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            Box(Modifier.fillMaxSize().testTag("conversation")) {
+                Box(Modifier.offset { IntOffset(0, place) }) { key(turn) { ChatNuoBall(nuo, turn, NuoMood.Idle, 36.dp) } }
+            }
+        }
+        frame()
+        turn = "b"; place = 500
+        repeat(3) { frame(); assertEquals(500f, nuo(), 1f) }
+        // Seen there, it's seen leaving.
+        turn = "c"; place = 1_500
+        repeat(3) { frame() }
+        assertTrue(nuo() < 1_000)
+        repeat(40) { frame() }
+        assertEquals(1_500f, nuo(), 1f)
     }
 
     @Test fun dictated() {

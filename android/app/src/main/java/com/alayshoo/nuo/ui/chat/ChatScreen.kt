@@ -146,6 +146,7 @@ fun ChatScreen(
     val exchangeRows = remember(turns) { exchangeGroups(turns) }
     val tail = remember { ConversationTail() }
     val nuo = remember { ChatNuo() }
+    androidx.compose.runtime.SideEffect { if (lastTurn is Turn.Failed) nuo.gone() }
     // The row last sent from here: it takes up the whole screen, however short its answer. Always the last row, so
     // the room it holds is never left as a gap between two messages: the next one sent goes right under the answer.
     var asked by remember { mutableStateOf<String?>(null) }
@@ -385,7 +386,7 @@ fun ChatScreen(
                                         // Not asked anything until the words are written out, but there, waiting for them.
                                         if (turn.transcribing && turn === lastTurn) {
                                             LeavesWith(nuo, turn.key)
-                                            ChatNuoBall(nuo, turn.key, NuoMood.Idle, size = 36.dp, seed = ballSeed ?: nuo.seed)
+                                            ChatNuoBall(nuo, turn.key, NuoMood.Idle, size = 36.dp, seed = ballSeed)
                                         }
                                     }
                                     is Turn.Nuo -> NuoMessage(
@@ -959,7 +960,7 @@ private fun NuoMessage(
         if (isLatest) {
             val mood = if (turn.working) NuoMood.Working else NuoMood.Idle
             Spacer(Modifier.height(4.dp))
-            ChatNuoBall(nuo, turn.key, mood, size = 36.dp, seed = ballSeed ?: nuo.seed)
+            ChatNuoBall(nuo, turn.key, mood, size = 36.dp, seed = ballSeed)
         }
     }
 }

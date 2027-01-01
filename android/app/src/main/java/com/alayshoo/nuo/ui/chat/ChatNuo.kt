@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
@@ -29,13 +30,15 @@ internal const val GlideMs = 380
  */
 internal class ChatNuo {
     val pose = NuoPose()
-    val seed = Random.nextLong()
 
-    /** The turn it was last drawn under, and where on the screen; null once that turn has left the screen. */
+    /** The turn it was last drawn under, and where on the screen; null when it can't be seen there. */
     var home: String? = null
     var at: Offset? = null
 
     fun left(turn: String) { if (home == turn) at = null }
+
+    /** No turn has it: a message didn't go. */
+    fun gone() { at = null }
 }
 
 /** Forgets where Nuo was as the turn known by [key] leaves the screen: it has nowhere to come from then. */
@@ -44,13 +47,13 @@ internal fun LeavesWith(nuo: ChatNuo, key: String) = DisposableEffect(nuo, key) 
 
 /** [nuo] under the turn known by [key]. If it was on screen under another one, it comes over from there. */
 @Composable
-internal fun ChatNuoBall(nuo: ChatNuo, key: String, mood: NuoMood, size: Dp, seed: Long = nuo.seed) {
+internal fun ChatNuoBall(nuo: ChatNuo, key: String, mood: NuoMood, size: Dp, seed: Long? = null) {
     val from = remember(nuo, key) { nuo.at.takeIf { nuo.home != key } }
     val way = remember(nuo, key) { Animatable(if (from == null) 1f else 0f) }
     // As long as the list takes to bring a message just sent to the top: its own place moves meanwhile.
     LaunchedEffect(way) { way.animateTo(1f, tween(GlideMs, easing = FastOutSlowInEasing)) }
     NuoBall(
-        mood, size = size, seed = seed, pose = nuo.pose,
+        mood, size = size, seed = seed ?: remember(key) { Random.nextLong() }, pose = nuo.pose,
         modifier = Modifier.layout { measurable, constraints ->
             val ball = measurable.measure(constraints)
             layout(ball.width, ball.height) {
@@ -58,7 +61,9 @@ internal fun ChatNuoBall(nuo: ChatNuo, key: String, mood: NuoMood, size: Dp, see
                 val off = if (place == null || from == null) Offset.Zero else (from - place) * (1f - way.value)
                 if (place != null) {
                     nuo.home = key
-                    nuo.at = place + off
+                    // A long answer's end may be screens away from what is being read of it.
+                    val screen = coordinates?.findRootCoordinates()?.size?.height ?: 0
+                    nuo.at = (place + off).takeIf { it.y < screen && it.y + ball.height > 0 }
                 }
                 ball.place(off.round())
             }

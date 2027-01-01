@@ -100,7 +100,7 @@ fun NuoBall(
 
     val breathStep = breathStepMs(with(LocalDensity.current) { size.toPx() })
 
-    LaunchedEffect(mood, awake, asleep) {
+    LaunchedEffect(pose, mood, awake, asleep) {
         when {
             asleep -> {
                 // Not straight from work: whoever asked may be reading the answer. In another window, they aren't.
@@ -119,7 +119,7 @@ fun NuoBall(
     }
     // Breathing runs in both moods, on its own clock. It moves the top of the ball by a pixel or two over seconds,
     // so it takes a step as often as one can be seen, not with every frame of the screen.
-    if (awake && !asleep) LaunchedEffect(breathStep) { pose.breathe(breathStep) }
+    if (awake && !asleep) LaunchedEffect(pose, breathStep) { pose.breathe(breathStep) }
 
     val clickModifier = if (onClick != null) {
         Modifier.clickable(

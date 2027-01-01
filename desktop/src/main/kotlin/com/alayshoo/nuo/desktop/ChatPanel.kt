@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -324,6 +325,7 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
         }
     }
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
+    SideEffect { if (lastTurn is Turn.Failed) place.nuo.gone() }
     LazyColumn(
         Modifier.fillMaxSize().testTag("conversation"), list,
         contentPadding = PaddingValues(start = Side, end = Side, top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
