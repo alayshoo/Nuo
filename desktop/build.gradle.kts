@@ -23,7 +23,7 @@ val shared = listOf(
     "server/OfflineCalendar.kt", "server/OfflineNotes.kt", "server/NotesStore.kt",
     "server/Docs.kt", "server/DocsStore.kt",
     "server/Chats.kt", "server/Chat.kt", "server/ChatCache.kt", "server/Agent.kt", "server/Bubbles.kt",
-    "ui/chat/ChatModel.kt", "ui/chat/ChartModel.kt", "ui/chat/ChoiceModel.kt", "ui/chat/Choices.kt",
+    "ui/chat/ChatModel.kt", "ui/chat/ChatNuo.kt", "ui/chat/ChartModel.kt", "ui/chat/ChoiceModel.kt", "ui/chat/Choices.kt",
     "ui/chat/Markdown.kt", "ui/chat/Reveal.kt", "ui/chat/Steps.kt", "ui/chat/Proposals.kt", "ui/chat/Times.kt", "ui/chat/Learned.kt", "ui/chat/Commands.kt", "ui/chat/Details.kt",
     "ui/nuo/*", "finance/*",
     "update/Release.kt",

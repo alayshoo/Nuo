@@ -145,6 +145,7 @@ fun ChatScreen(
     // One row per message and what came of it, so a message just sent can hold room for its answer.
     val exchangeRows = remember(turns) { exchangeGroups(turns) }
     val tail = remember { ConversationTail() }
+    val nuo = remember { ChatNuo() }
     // The row last sent from here: it takes up the whole screen, however short its answer. Always the last row, so
     // the room it holds is never left as a gap between two messages: the next one sent goes right under the answer.
     var asked by remember { mutableStateOf<String?>(null) }
@@ -379,10 +380,18 @@ fun ChatScreen(
                                     when (turn) {
                                     is Turn.Check -> CheckLine(turn.check, turn.at)
                                     is Turn.Wake -> WakeLine(turn.report, turn.text, turn.at)
-                                    is Turn.User -> UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing, onView = chats::view) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
+                                    is Turn.User -> {
+                                        UserMessage(turn.text, turn.files, turn.dictated, turn.transcribing, onView = chats::view) { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data }
+                                        // Not asked anything until the words are written out, but there, waiting for them.
+                                        if (turn.transcribing && turn === lastTurn) {
+                                            LeavesWith(nuo, turn.key)
+                                            ChatNuoBall(nuo, turn.key, NuoMood.Idle, size = 36.dp, seed = ballSeed ?: nuo.seed)
+                                        }
+                                    }
                                     is Turn.Nuo -> NuoMessage(
                                         turn = turn,
                                         isLatest = turn === lastTurn,
+                                        nuo = nuo,
                                         ballSeed = ballSeed,
                                         files = { f -> chats.openId?.let { chats.bytes(it, f) } ?: f.data },
                                         onView = chats::view,
@@ -869,6 +878,7 @@ private fun Transcribing() {
 private fun NuoMessage(
     turn: Turn.Nuo,
     isLatest: Boolean,
+    nuo: ChatNuo,
     ballSeed: Long?,
     files: suspend (ChatFile) -> ByteArray?,
     onView: (ChatFile) -> Unit,
@@ -882,6 +892,7 @@ private fun NuoMessage(
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
+    LeavesWith(nuo, turn.key)
     // No animateContentSize here: it clips, and Nuo's hops and squish draw outside its bounds.
     Column(Modifier.fillMaxWidth()) {
         if (turn.steps.isNotEmpty() || turn.working) {
@@ -948,8 +959,7 @@ private fun NuoMessage(
         if (isLatest) {
             val mood = if (turn.working) NuoMood.Working else NuoMood.Idle
             Spacer(Modifier.height(4.dp))
-            val seed = ballSeed ?: remember { Random.nextLong() }
-            NuoBall(mood, size = 36.dp, seed = seed)
+            ChatNuoBall(nuo, turn.key, mood, size = 36.dp, seed = ballSeed ?: nuo.seed)
         }
     }
 }

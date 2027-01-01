@@ -87,9 +87,10 @@ fun NuoBall(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
     seed: Long = remember { Random.nextLong() },
+    /** Kept by whoever draws the same Nuo in one place and then another, so it goes on as it was. */
+    pose: NuoPose = remember { NuoPose() },
     onClick: (() -> Unit)? = null,
 ) {
-    val pose = remember { NuoPose() }
     val random = remember(seed) { Random(seed) }
 
     val seen by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -333,7 +334,7 @@ private object Rest {
 }
 
 /** All the values that make up one frame of Nuo. Angles in degrees. */
-private class NuoPose {
+class NuoPose {
     /** Height of the floor contact point, in ball diameters. */
     val lift = Animatable(0f)
 
