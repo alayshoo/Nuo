@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +82,9 @@ import com.alayshoo.nuo.server.Chats
 import com.alayshoo.nuo.server.ConversationSummary
 import com.alayshoo.nuo.server.LedgerSync
 import com.alayshoo.nuo.server.Proposal
+import com.alayshoo.nuo.ui.chat.ChatNuo
+import com.alayshoo.nuo.ui.chat.ChatNuoBall
+import com.alayshoo.nuo.ui.chat.LeavesWith
 import com.alayshoo.nuo.ui.chat.AnswerDetailsButton
 import com.alayshoo.nuo.ui.chat.ChatCommand
 import com.alayshoo.nuo.ui.chat.Choices
@@ -289,6 +293,7 @@ private fun Pill(label: String, onClick: () -> Unit, primary: Boolean = false, e
 /** Where the reader is in the chat on screen, kept while a review or the list of chats is over it. */
 private class Reading {
     val list = LazyListState()
+    val nuo = ChatNuo()
     /** The end stays in view as an answer is written, until the reader scrolls away from it. */
     var follow by mutableStateOf(true)
     /** The message last sent, which brought the end into view. */
@@ -320,6 +325,7 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
         }
     }
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
+    SideEffect { if (lastTurn is Turn.Failed) place.nuo.gone() }
     LazyColumn(
         Modifier.fillMaxSize().testTag("conversation"), list,
         contentPadding = PaddingValues(start = Side, end = Side, top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -327,7 +333,7 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
         items(turns, key = { it.key }) { turn ->
             when (turn) {
                 is Turn.User -> Said(turn)
-                is Turn.Nuo -> Answer(turn, latest = turn === lastTurn, chats, onReview)
+                is Turn.Nuo -> Answer(turn, latest = turn === lastTurn, place.nuo, chats, onReview)
                 is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { turn.proposals.forEach { p -> ProposalCard(p, onReview = { onReview(p) }) } }
                 is Turn.Failed -> Failed(turn, chats)
                 is Turn.Summary -> Aside("Nuo reads a summary of what's above")
@@ -382,8 +388,9 @@ private fun Bubble(content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.widthIn(max = 420.dp).padding(start = 36.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 9.dp), content = content)
 
 @Composable
-private fun Answer(turn: Turn.Nuo, latest: Boolean, chats: Chats, onReview: (Proposal) -> Unit) {
+private fun Answer(turn: Turn.Nuo, latest: Boolean, nuo: ChatNuo, chats: Chats, onReview: (Proposal) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    LeavesWith(nuo, turn.key)
     Column(Modifier.fillMaxWidth()) {
         if (turn.steps.isNotEmpty() || turn.working) { Steps(turn); Spacer(Modifier.height(4.dp)) }
         if (turn.decided.isNotEmpty() || turn.memoryChanges.isNotEmpty() || turn.skillChanges.isNotEmpty()) {
@@ -405,7 +412,7 @@ private fun Answer(turn: Turn.Nuo, latest: Boolean, chats: Chats, onReview: (Pro
             turn.answer?.takeIf { it.isNotBlank() }?.let { CopyButton(it) }
             turn.details?.let { AnswerDetailsButton(it, Modifier.size(32.dp)) }
         }
-        if (latest) { Spacer(Modifier.height(4.dp)); NuoBall(if (turn.working) NuoMood.Working else NuoMood.Idle, size = 30.dp, seed = remember { Random.nextLong() }) }
+        if (latest) { Spacer(Modifier.height(4.dp)); ChatNuoBall(nuo, turn.key, if (turn.working) NuoMood.Working else NuoMood.Idle, size = 30.dp) }
     }
 }
 

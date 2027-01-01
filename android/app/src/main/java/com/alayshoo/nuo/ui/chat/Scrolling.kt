@@ -143,7 +143,7 @@ internal suspend fun LazyListState.glideTo(index: Int, distance: (LazyListItemIn
     if (glide != by) scrollBy((by - glide).toFloat())
     var done = 0f
     scroll {
-        animate(0f, 1f, animationSpec = tween(380, easing = FastOutSlowInEasing)) { now, _ ->
+        animate(0f, 1f, animationSpec = tween(GlideMs, easing = FastOutSlowInEasing)) { now, _ ->
             // Out of sight for a moment, it is about a screen further the same way.
             val left = row()?.let(distance)?.toFloat() ?: if (glide < 0) -screen.toFloat() else screen.toFloat()
             if (done < 1f) scrollBy(left * ((now - done) / (1f - done)))
