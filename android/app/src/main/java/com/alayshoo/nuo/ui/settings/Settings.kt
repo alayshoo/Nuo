@@ -329,20 +329,6 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
             item { FirebaseKeyCard(session, showsError = errorFor == KeyCard.Firebase, onSave = { errorFor = KeyCard.Firebase }) }
         }
 
-        item { Section("Server") }
-        item {
-            Card {
-                Line(
-                    "Server", session.address.removePrefix("http://").removePrefix("https://"),
-                    leading = { IconBadge(R.drawable.ic_server) }, onClick = { onOpen(SettingsRoute.Server) },
-                )
-                Line(
-                    "Computers", "Your calendar, notes and docs on a computer",
-                    leading = { IconBadge(R.drawable.ic_computer) }, onClick = { onOpen(SettingsRoute.Computers) },
-                )
-            }
-        }
-
         if (screenshots != null) {
             item { Section("Privacy") }
             item {
@@ -354,6 +340,20 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
                         screenshots.allowed,
                     ) { screenshots.allowed = it }
                 }
+            }
+        }
+
+        item { Section("Server") }
+        item {
+            Card {
+                Line(
+                    "Server", session.address.removePrefix("http://").removePrefix("https://"),
+                    leading = { IconBadge(R.drawable.ic_server) }, onClick = { onOpen(SettingsRoute.Server) },
+                )
+                Line(
+                    "Computers", "Your calendar, notes and docs on a computer",
+                    leading = { IconBadge(R.drawable.ic_computer) }, onClick = { onOpen(SettingsRoute.Computers) },
+                )
             }
         }
 
