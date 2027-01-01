@@ -7,6 +7,7 @@ import com.alayshoo.nuo.server.strOrNull
 import com.alayshoo.nuo.ui.calendar.CalEvent
 import com.alayshoo.nuo.ui.calendar.EventTint
 import com.alayshoo.nuo.ui.calendar.dayLabel
+import com.alayshoo.nuo.ui.calendar.hm
 import com.alayshoo.nuo.ui.calendar.joinHolidays
 import com.alayshoo.nuo.ui.calendar.local
 import com.alayshoo.nuo.ui.calendar.monthName
@@ -101,7 +102,7 @@ sealed interface WidgetRow {
     /** An event or task. */
     data class Card(
         val day: LocalDate, val lead: Lead?, val title: String,
-        /** Under the title; null when an all-day event needs no more said. */
+        /** Under an event's title, or after a task's; null when it needs no more said: all day, or a task that's done. */
         val line: String?,
         val tint: EventTint, val task: Boolean, val done: Boolean,
     ) : WidgetRow
@@ -145,7 +146,12 @@ fun widgetRows(days: WidgetDays?, today: LocalDate, home: ZoneId, wide: Boolean)
             if (!wide && d != today) out += WidgetRow.Heading(dayLabel(d, today), d)
             var lead = if (wide) Lead(weekdayShort(d), "${d.dayOfMonth}", d == today) else null
             for (e in (late + on).take(MaxRows)) {
-                val line = if (e in late) "Was due ${dayLabel(e.lastDay, today)}" else e.whenOn(d).takeIf { !(e.allDay && !e.multiDay) }
+                val line = when {
+                    // Its weekday is enough, at most [WidgetDays.Overdue] days on. The narrow widget has room for just the day or time.
+                    e in late -> weekdayShort(e.lastDay).let { if (wide) "Was due $it" else it }
+                    e.task -> if (e.done || e.allDay) null else if (wide) e.whenOn(d) else hm(e.start.toLocalTime())
+                    else -> e.whenOn(d).takeIf { !e.allDay || e.multiDay }
+                }
                 out += WidgetRow.Card(d, lead, e.title.ifBlank { "Untitled" }, line, e.tint, e.task, e.done)
                 lead = null
             }

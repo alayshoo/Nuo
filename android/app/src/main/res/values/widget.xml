@@ -7,6 +7,7 @@
     <string name="widget_calendar_about">Today and the two weeks after it, from Nuo\'s calendar</string>
     <string name="widget_open">Open Nuo to update</string>
     <string name="widget_free">Nothing scheduled</string>
+    <string name="widget_done">Done</string>
     <string name="widget_new_event">New event</string>
     <string name="widget_notes">Notes</string>
     <string name="widget_notes_about">Your pinned and latest notes, from Nuo</string>

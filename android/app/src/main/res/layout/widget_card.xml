@@ -62,10 +62,13 @@
         </LinearLayout>
     </FrameLayout>
 
-    <FrameLayout
+    <!-- A task alone, shorter than the day beside it, sits at its middle, as in the agenda. -->
+    <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_weight="1">
+        android:layout_gravity="center_vertical"
+        android:layout_weight="1"
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/widget_free"
@@ -92,14 +95,6 @@
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_box" />
 
-            <ImageView
-                android:id="@+id/widget_capsule"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:importantForAccessibility="no"
-                android:scaleType="fitXY"
-                android:src="@drawable/widget_capsule" />
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -108,14 +103,6 @@
                 android:orientation="horizontal"
                 android:paddingHorizontal="12dp"
                 android:paddingVertical="6dp">
-
-                <ImageView
-                    android:id="@+id/widget_tick"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:layout_marginEnd="10dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/widget_tick" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -141,5 +128,75 @@
                 </LinearLayout>
             </LinearLayout>
         </FrameLayout>
-    </FrameLayout>
+
+        <!-- A task, as in the app's agenda: an outlined capsule, one line tall, with its tick at the front. -->
+        <FrameLayout
+            android:id="@+id/widget_task"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <ImageView
+                android:id="@+id/widget_capsule"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY"
+                android:src="@drawable/widget_capsule" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="32dp"
+                android:orientation="horizontal"
+                android:paddingStart="7.5dp"
+                android:paddingEnd="14dp">
+
+                <FrameLayout
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:layout_marginEnd="7.5dp">
+
+                    <ImageView
+                        android:id="@+id/widget_tick"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/widget_tick" />
+
+                    <ImageView
+                        android:id="@+id/widget_check"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="@string/widget_done"
+                        android:padding="2.8dp"
+                        android:src="@drawable/ic_check" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/widget_task_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingVertical="6dp"
+                    android:textAppearance="@style/Widget.Task" />
+
+                <TextView
+                    android:id="@+id/widget_task_due"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:maxLines="1"
+                    android:textAppearance="@style/Widget.TaskDue" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- The day's second card, when its first is a task (WidgetViews.Item). -->
+        <FrameLayout
+            android:id="@+id/widget_second"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+    </LinearLayout>
 </LinearLayout>

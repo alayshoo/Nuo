@@ -103,6 +103,24 @@ class WidgetShots {
         shot("light_5_titles_hidden", 340, 320, views = widget(days(DemoCalendar.events(today), hide = true)))
     }
 
+    /** Tasks late, due at a time, all day and done, first in their day and alone in it. */
+    @Test
+    fun tasks() {
+        fun task(id: Long, title: String, day: Long, tint: EventTint, hour: Int? = null, done: Boolean = false) =
+            today.plusDays(day).atTime(hour ?: 0, 0).let { CalEvent(id, title, it, it, allDay = hour == null, tint = tint, task = true, done = done) }
+        val tasks = days(
+            listOf(
+                task(1, "Renew passport", -1, EventTint.Coral), task(2, "Water the plants", 0, EventTint.Sage), task(3, "Call the bank", 0, EventTint.Sky, 15),
+                task(4, "Wrap the presents", 0, EventTint.Pink, done = true), task(5, "Order the cake", 1, EventTint.Lavender, 10), task(6, "Thank-you cards", 3, EventTint.Amber),
+            ) + christmas.last(),
+        )
+        for (dark in listOf(false, true)) {
+            val theme = if (dark) "dark" else "light"
+            shot("${theme}_10_tasks", 340, 420, dark, views = widget(tasks))
+            shot("${theme}_11_tasks_narrow", 180, 420, dark, views = widget(tasks))
+        }
+    }
+
     @Test
     fun runningOut() {
         shot("light_7_not_updated_since", 340, 320, views = widget(days(christmas), today.plusDays(8)))

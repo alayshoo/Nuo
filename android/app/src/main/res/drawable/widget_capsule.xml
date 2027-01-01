@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A task's capsule, only outlined, as in the app. Tinted at runtime. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#FFFFFFFF" />
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="1.5dp" android:color="#FFFFFFFF" />
     <corners android:radius="100dp" />
 </shape>

@@ -84,9 +84,20 @@ class WidgetDaysTest {
     }
 
     @Test
+    fun aTaskSaysOnlyWhenItsDue() {
+        val timed = timed("Call the bank", 0, 9).copy(task = true)
+        val d = days(task("Water plants", 0), task("Renew passport", 0, done = true), timed, timed.copy(id = 1, title = "Called", done = true)).kept()
+        assertEquals(
+            mapOf("Water plants" to null, "Renew passport" to null, "Call the bank" to "Due 9:00", "Called" to null),
+            widgetRows(d, today, home, true).filterIsInstance<WidgetRow.Card>().associate { it.title to it.line },
+        )
+        assertEquals("9:00", widgetRows(d, today, home, false).filterIsInstance<WidgetRow.Card>().first { it.title == "Call the bank" }.line)
+    }
+
+    @Test
     fun laterDaysMoveOnThenRunOut() {
         val d = days(timed("Dentist", 0, 9), timed("Lunch", 3, 13), task("Late", -2)).kept()
-        assertEquals("Was due Mon, 21 Dec", (widgetRows(d, today, home, true).first() as WidgetRow.Card).line)
+        assertEquals("Was due Mon", (widgetRows(d, today, home, true).first() as WidgetRow.Card).line)
         val later = widgetRows(d, today.plusDays(3), home, true)
         assertEquals("Lunch", (later.first() as WidgetRow.Card).title)
         assertEquals("Last updated Wed, 23 Dec. Open Nuo to update.", (later.last() as WidgetRow.Note).text)

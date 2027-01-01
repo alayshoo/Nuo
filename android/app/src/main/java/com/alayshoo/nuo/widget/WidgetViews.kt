@@ -26,7 +26,7 @@ object WidgetViews {
             if (Build.VERSION.SDK_INT >= 31) {
                 // The rows travel with the widget, so nothing is read again to scroll it.
                 val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(false).setViewTypeCount(RowLayouts)
-                widgetRows(days, today, home, wide).forEachIndexed { i, r -> items.addItem(i.toLong(), row(context, r, wide)) }
+                items(widgetRows(days, today, home, wide)).forEachIndexed { i, it -> items.addItem(i.toLong(), item(context, it, wide)) }
                 setRemoteAdapter(R.id.widget_list, items.build())
             } else {
                 @Suppress("DEPRECATION")
@@ -40,10 +40,31 @@ object WidgetViews {
             setOnClickPendingIntent(R.id.widget_add, open(context, CalendarRequest.AskAdd, 3))
         }
 
+    /**
+     * One item of the list: a row, and with it the [second] card of a day whose
+     * first is a task. A task is shorter than the day beside it, so an item of
+     * its own would leave a gap before the next.
+     */
+    data class Item(val row: WidgetRow, val second: WidgetRow.Card? = null)
+
+    fun items(rows: List<WidgetRow>): List<Item> = buildList {
+        var i = 0
+        while (i < rows.size) {
+            val row = rows[i++]
+            val second = (rows.getOrNull(i) as? WidgetRow.Card)?.takeIf { row is WidgetRow.Card && row.task && row.lead != null && it.lead == null }
+            if (second != null) i++
+            add(Item(row, second))
+        }
+    }
+
+    fun item(context: Context, item: Item, wide: Boolean): RemoteViews = row(context, item.row, wide).apply {
+        item.second?.let { addView(R.id.widget_second, row(context, it, wide = false).apply { setViewPadding(R.id.widget_row, 0, (4 * context.resources.displayMetrics.density).toInt(), 0, 0) }) }
+    }
+
     /** The three layouts [row] picks from: a heading, a card, a note. */
     const val RowLayouts = 3
 
-    fun row(context: Context, row: WidgetRow, wide: Boolean): RemoteViews = when (row) {
+    private fun row(context: Context, row: WidgetRow, wide: Boolean): RemoteViews = when (row) {
         is WidgetRow.Heading -> RemoteViews(context.packageName, R.layout.widget_heading).apply {
             setTextViewText(R.id.widget_heading, row.text)
             onDay(R.id.widget_heading, row.day)
@@ -52,32 +73,43 @@ object WidgetViews {
             setTextViewText(R.id.widget_note, row.text)
             onDay(R.id.widget_note, null)
         }
-        is WidgetRow.Free -> card(context, row.day, row.lead, wide).apply {
-            setViewVisibility(R.id.widget_free, View.VISIBLE)
-            setViewVisibility(R.id.widget_card, View.GONE)
-        }
-        is WidgetRow.Card -> card(context, row.day, row.lead, wide).apply {
-            setViewVisibility(R.id.widget_free, View.GONE)
-            setViewVisibility(R.id.widget_card, View.VISIBLE)
-            // Tasks are capsules with their tick; events, rounded boxes.
-            val shape = if (row.task) R.id.widget_capsule else R.id.widget_box
-            show(R.id.widget_capsule, row.task)
-            show(R.id.widget_box, !row.task)
-            show(R.id.widget_tick, row.task)
-            setInt(shape, "setColorFilter", row.tint.color.toArgb())
-            setInt(shape, "setImageAlpha", if (row.done) DoneAlpha else 255)
-            setImageViewResource(R.id.widget_tick, if (row.done) R.drawable.widget_tick_done else R.drawable.widget_tick)
-            setInt(R.id.widget_tick, "setImageAlpha", if (row.done) DoneAlpha else 255)
+        is WidgetRow.Free -> card(context, row.day, row.lead, wide, R.id.widget_free)
+        // Tasks are outlined capsules with their tick; events, filled boxes.
+        is WidgetRow.Card -> if (row.task) task(context, row, wide) else card(context, row.day, row.lead, wide, R.id.widget_card).apply {
+            setInt(R.id.widget_box, "setColorFilter", row.tint.color.toArgb())
             setTextViewText(R.id.widget_card_title, row.title)
             setTextColor(R.id.widget_card_title, row.tint.ink.toArgb())
             setTextColor(R.id.widget_card_line, row.tint.ink.copy(alpha = 0.82f).toArgb())
-            setInt(R.id.widget_card_title, "setPaintFlags", if (row.done) StrikeThrough else Plain)
             setTextViewText(R.id.widget_card_line, row.line.orEmpty())
             show(R.id.widget_card_line, row.line != null)
         }
     }
 
-    private fun card(context: Context, day: LocalDate, lead: Lead?, wide: Boolean) = RemoteViews(context.packageName, R.layout.widget_card).apply {
+    private fun task(context: Context, row: WidgetRow.Card, wide: Boolean) = card(context, row.day, row.lead, wide, R.id.widget_task).apply {
+        val alpha = if (row.done) DoneAlpha else 255
+        setInt(R.id.widget_capsule, "setColorFilter", row.tint.color.toArgb())
+        setInt(R.id.widget_capsule, "setImageAlpha", alpha)
+        setImageViewResource(R.id.widget_tick, if (row.done) R.drawable.widget_tick_done else R.drawable.widget_tick)
+        setInt(R.id.widget_tick, "setColorFilter", row.tint.color.toArgb())
+        setInt(R.id.widget_tick, "setImageAlpha", alpha)
+        show(R.id.widget_check, row.done)
+        setInt(R.id.widget_check, "setColorFilter", row.tint.ink.toArgb())
+        setInt(R.id.widget_check, "setImageAlpha", alpha)
+        setTextViewText(R.id.widget_task_title, row.title)
+        setInt(R.id.widget_task_title, "setPaintFlags", if (row.done) StrikeThrough else Plain)
+        // By name from Android 12, so it follows the phone's dark theme with no redraw.
+        val ink = if (row.done) R.color.widget_task_done else R.color.widget_title
+        if (Build.VERSION.SDK_INT >= 31) setColor(R.id.widget_task_title, "setTextColor", ink)
+        else setTextColor(R.id.widget_task_title, context.getColor(ink))
+        setTextViewText(R.id.widget_task_due, row.line.orEmpty())
+        show(R.id.widget_task_due, row.line != null)
+    }
+
+    /** A row with its day, showing [part] of the three it can: a free day, an event or a task. */
+    private fun card(context: Context, day: LocalDate, lead: Lead?, wide: Boolean, part: Int) = RemoteViews(context.packageName, R.layout.widget_card).apply {
+        for (id in intArrayOf(R.id.widget_free, R.id.widget_card, R.id.widget_task)) show(id, id == part)
+        // The launcher reuses rows: what was in this one goes first.
+        removeAllViews(R.id.widget_second)
         show(R.id.widget_lead, wide)
         show(R.id.widget_today, lead?.today == true)
         show(R.id.widget_day, lead?.today == false)
@@ -114,7 +146,7 @@ class WidgetRowsService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0)
         return object : RemoteViewsFactory {
-            private var rows = emptyList<WidgetRow>()
+            private var rows = emptyList<WidgetViews.Item>()
             private var wide = false
 
             override fun onDataSetChanged() {
@@ -122,13 +154,13 @@ class WidgetRowsService : RemoteViewsService() {
                 // Locked: what was read last stays.
                 val days = try { WidgetCalendar.orNull(applicationContext)?.read() } catch (e: BucketLocked) { return }
                 wide = CalendarWidget.isWide(AppWidgetManager.getInstance(applicationContext).getAppWidgetOptions(id))
-                rows = widgetRows(days, LocalDate.now(home), home, wide)
+                rows = WidgetViews.items(widgetRows(days, LocalDate.now(home), home, wide))
             }
 
             override fun onCreate() {}
             override fun onDestroy() {}
             override fun getCount() = rows.size
-            override fun getViewAt(i: Int): RemoteViews? = rows.getOrNull(i)?.let { WidgetViews.row(applicationContext, it, wide) }
+            override fun getViewAt(i: Int): RemoteViews? = rows.getOrNull(i)?.let { WidgetViews.item(applicationContext, it, wide) }
             override fun getLoadingView(): RemoteViews? = null
             override fun getViewTypeCount() = WidgetViews.RowLayouts
             override fun getItemId(i: Int) = i.toLong()

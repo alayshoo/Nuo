@@ -26,6 +26,17 @@
         <item name="android:textColor">#D1141414</item>
         <item name="android:textSize">12sp</item>
     </style>
+    <!-- On a task's capsule, which shows the widget behind it. -->
+    <style name="Widget.Task" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_title</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">600</item>
+    </style>
+    <style name="Widget.TaskDue" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:textColor">@color/widget_task_quiet</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">500</item>
+    </style>
     <!-- On a note's card, coloured when drawn: the app's own colours, by day or by night. -->
     <style name="Widget.NoteTitle" parent="@android:style/TextAppearance.DeviceDefault">
         <item name="android:textColor">@color/widget_title</item>
