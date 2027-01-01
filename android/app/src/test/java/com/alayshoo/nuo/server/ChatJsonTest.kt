@@ -63,6 +63,30 @@ class ChatJsonTest {
         assertEquals(listOf("ut10", "nt10", "s7", "ut11", "nt11", "summarizing"), turns.map { it.key })
     }
 
+    @Test fun anEmptyAnswerSaysWhyAndKeepsItsReasoning() {
+        fun nuo(empty: String) = com.alayshoo.nuo.ui.chat.turns(listOf(ChatJson.reply(ChatJson.parse("""
+            {"conversation_id": 4, "turn_id": 12, "reply": null, "stop": "empty", "messages": [], "trace": [], "usage": {"cost_usd": 0}$empty}
+        """.trimIndent()), "Hello?").exchange), null).last() as com.alayshoo.nuo.ui.chat.Turn.Nuo
+
+        val blocked = nuo(""", "empty": {"why": "blocked", "finish_reason": "content_filter", "native_finish_reason": "refusal", "reasoning": "Should I?"}""")
+        assertTrue(blocked.note!!.startsWith("The model or its provider refused"))
+        assertEquals(listOf("Should I?"), blocked.steps.map { it.detail })
+        assertEquals("content_filter (refusal)", blocked.details!!.finishReason)
+
+        val length = nuo(""", "empty": {"why": "length", "finish_reason": "length", "native_finish_reason": "length", "reasoning": null}""")
+        assertTrue(length.note!!.startsWith("Nuo ran out of room"))
+        assertEquals("length", length.details!!.finishReason)
+        assertTrue(length.steps.isEmpty())
+
+        val unclear = nuo(""", "empty": {"why": "unclear", "finish_reason": null, "native_finish_reason": null, "reasoning": null}""")
+        assertEquals("not given", unclear.details!!.finishReason)
+
+        // A server from before it was kept doesn't say; and a stored turn says it the same way.
+        assertEquals("Nuo didn't answer this time. Try asking again.", nuo("").note)
+        val stored = conversation.replace(""""stop": "max_rounds",""", """"stop": "empty", "empty": {"why": "length", "finish_reason": "length"},""")
+        assertEquals(EmptyAnswer.Why.Length, ChatJson.conversation(ChatJson.parse(stored)).exchanges[1].empty?.why)
+    }
+
     @Test fun aReplySaysWhenItsConversationIsBeingSummarized() {
         fun reply(extra: String) = ChatJson.reply(ChatJson.parse("""
             {"conversation_id": 4, "turn_id": 12, "reply": "Done.", "stop": "done", "messages": [], "trace": [],

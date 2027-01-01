@@ -1,6 +1,7 @@
 package com.alayshoo.nuo.ui.chat
 
 import com.alayshoo.nuo.server.ChatFile
+import com.alayshoo.nuo.server.EmptyAnswer
 import com.alayshoo.nuo.server.Exchange
 import com.alayshoo.nuo.server.Live
 import com.alayshoo.nuo.server.LiveTool
@@ -201,11 +202,17 @@ private fun replyAfter(exchanges: List<Exchange>, i: Int, pending: Pending?): St
 }
 
 /** What an answer took: "Claude Haiku 5.5", "$0.0021", and "$0.0153" for the chat up to and including it. */
-data class AnswerDetails(val model: String?, val cost: String, val chatCost: String)
+data class AnswerDetails(
+    val model: String?,
+    val cost: String,
+    val chatCost: String,
+    /** For an answer that came back empty: why, in the provider's own words. */
+    val finishReason: String? = null,
+)
 
 private fun details(e: Exchange, total: Double, modelName: (String) -> String): AnswerDetails? {
-    if (e.model == null && e.costUsd <= 0.0) return null
-    return AnswerDetails(e.model?.let(modelName), usd(e.costUsd), usd(total))
+    if (e.model == null && e.costUsd <= 0.0 && e.empty == null) return null
+    return AnswerDetails(e.model?.let(modelName), usd(e.costUsd), usd(total), e.empty?.let { it.finishReason ?: "not given" })
 }
 
 /** Dollars as OpenRouter bills them: fractions of a cent need more places than a coffee does. */
@@ -380,7 +387,12 @@ private fun search(arguments: kotlinx.serialization.json.JsonElement?, done: Boo
 
 private fun note(e: Exchange): String? = when (e.stop) {
     Stop.Done -> if (e.reply == null) "Nuo didn't answer this time. Try asking again." else null
-    Stop.Empty -> "Nuo didn't answer this time. Try asking again."
+    Stop.Empty -> when (e.empty?.why) {
+        EmptyAnswer.Why.Blocked -> "The model or its provider refused to answer. Something in this chat may have set it off: try another model, or a side chat."
+        EmptyAnswer.Why.Length -> "Nuo ran out of room before it could answer, most likely while thinking. Try a lower reasoning level, or another model."
+        EmptyAnswer.Why.Unclear -> "The model sent back an empty answer, without saying why. Try asking again, or another model."
+        null -> "Nuo didn't answer this time. Try asking again."
+    }
     Stop.MaxRounds -> "Nuo stopped after the most steps it may take for one answer."
     Stop.Budget -> "Nuo stopped at the most it may spend on one answer."
     Stop.Timeout -> "Nuo ran out of time for this answer."
