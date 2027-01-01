@@ -762,7 +762,7 @@ impl Agent {
                     break StopReason::Stopped;
                 }
             };
-            asking_again = false;
+            let second_try = std::mem::take(&mut asking_again);
             usage.add(response.usage.as_ref());
             if let Some(u) = &response.usage {
                 usage.context_tokens = u.prompt_tokens + u.completion_tokens;
@@ -818,7 +818,10 @@ impl Agent {
                     asking_again = true;
                     continue;
                 }
-                e.reasoning = e.reasoning.or(retried.and_then(|r| r.reasoning));
+                // Only the two tries at one answer share their reasoning.
+                if second_try {
+                    e.reasoning = e.reasoning.or(retried.and_then(|r| r.reasoning));
+                }
                 empty = Some(e);
                 break StopReason::Empty;
             }
@@ -1995,6 +1998,16 @@ mod tests {
         let empty = turn.empty.unwrap();
         assert_eq!(empty.finish_reason.as_deref(), Some("stop"));
         assert_eq!(empty.reasoning.as_deref(), Some("Let me see."));
+
+        // Empty again after the second try worked: that reasoning was for another answer.
+        let gone = nothing(json!("stop"), Value::Null, Value::Null);
+        let model = Scripted::new(vec![blank(), add(), gone]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_eq!(turn.empty.unwrap().reasoning, None);
 
         // A failure later in the turn is an error, as ever.
         let model = Scripted::new(vec![blank(), add(), json!({"fail": 502})]);
