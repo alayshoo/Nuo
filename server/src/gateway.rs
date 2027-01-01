@@ -170,6 +170,10 @@ pub struct ChatRequest {
     /// [`CacheControl::for_model`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+    /// How long the whole call may take, in place of the gateway's own
+    /// timeout: for answers known to take long. Never sent.
+    #[serde(skip)]
+    pub timeout: Option<Duration>,
 }
 
 /// OpenRouter's top-level `cache_control`: the provider caches the prompt
@@ -303,6 +307,59 @@ pub enum GatewayError {
     Empty,
 }
 
+/// What a successful status comes with: an answer, or all the same an error.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Body {
+    Answer(ChatResponse),
+    Failed { error: serde_json::Value },
+}
+
+/// The most of a provider's own error that is kept.
+const PROVIDER_ERROR_CHARS: usize = 300;
+
+/// What an OpenRouter `error` object says. Its own message is often only
+/// "Provider returned error": the provider's name and words are in its
+/// metadata, and go after it.
+fn error_message(error: &serde_json::Value) -> String {
+    let mut out = error["message"].as_str().unwrap_or_default().to_owned();
+    let metadata = &error["metadata"];
+    let raw = match &metadata["raw"] {
+        serde_json::Value::String(s) => serde_json::from_str(s)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| s.as_str().into()),
+        other => other.clone(),
+    };
+    let said = [
+        &raw["error"]["message"],
+        &raw["message"],
+        &raw["error"],
+        &raw,
+    ]
+    .into_iter()
+    .find_map(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty() && *s != out);
+    let provider = metadata["provider_name"].as_str();
+    let detail = match (provider, said) {
+        (None, None) => return out,
+        (Some(p), None) => p.to_owned(),
+        (p, Some(s)) => {
+            let mut short: String = s.chars().take(PROVIDER_ERROR_CHARS).collect();
+            if short.len() < s.len() {
+                short.push('…');
+            }
+            p.map_or_else(|| short.clone(), |p| format!("{p}: {short}"))
+        }
+    };
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(&format!("({detail})"));
+    out
+}
+
 impl GatewayError {
     /// Whether trying the same request again could succeed.
     pub fn is_retryable(&self) -> bool {
@@ -406,7 +463,7 @@ impl Gateway {
 
     async fn chat_once(&self, request: &ChatRequest) -> Result<ChatResponse, GatewayError> {
         let started = Instant::now();
-        let resp = self
+        let mut call = self
             .http
             .post(format!("{}/chat/completions", self.base_url))
             .bearer_auth(self.api_key.expose_secret())
@@ -416,17 +473,18 @@ impl Gateway {
                 provider: POLICY,
                 usage: UsageRequest { include: true },
                 stream: false,
-            })
-            .send()
-            .await?;
+            });
+        if let Some(t) = request.timeout {
+            call = call.timeout(t);
+        }
+        let resp = call.send().await?;
 
         let status = resp.status();
         if !status.is_success() {
             let message = resp
                 .json::<serde_json::Value>()
                 .await
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .map(|v| error_message(&v["error"]))
                 .unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
             return Err(GatewayError::Upstream {
@@ -435,7 +493,18 @@ impl Gateway {
             });
         }
 
-        let body: ChatResponse = resp.json().await?;
+        let body = match resp.json::<Body>().await? {
+            Body::Answer(body) => body,
+            // It answered 200, then the provider failed.
+            Body::Failed { error } => {
+                let status = error["code"].as_u64().map_or(502, |c| c as u16);
+                tracing::warn!(model = %request.model, status, "llm call failed");
+                return Err(GatewayError::Upstream {
+                    status,
+                    message: error_message(&error),
+                });
+            }
+        };
         if body.choices.is_empty() {
             return Err(GatewayError::Empty);
         }
@@ -554,8 +623,7 @@ impl Gateway {
             let message = resp
                 .json::<serde_json::Value>()
                 .await
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .map(|v| error_message(&v["error"]))
                 .unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "transcription failed");
             return Err(GatewayError::Upstream {
@@ -648,7 +716,7 @@ impl Gateway {
         on_text: OnText<'_>,
     ) -> Result<ChatResponse, GatewayError> {
         let started = Instant::now();
-        let mut resp = self
+        let mut call = self
             .http
             .post(format!("{}/chat/completions", self.base_url))
             .bearer_auth(self.api_key.expose_secret())
@@ -658,17 +726,18 @@ impl Gateway {
                 provider: POLICY,
                 usage: UsageRequest { include: true },
                 stream: true,
-            })
-            .send()
-            .await?;
+            });
+        if let Some(t) = request.timeout {
+            call = call.timeout(t);
+        }
+        let mut resp = call.send().await?;
 
         let status = resp.status();
         if !status.is_success() {
             let message = resp
                 .json::<serde_json::Value>()
                 .await
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .map(|v| error_message(&v["error"]))
                 .unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
             return Err(GatewayError::Upstream {
@@ -809,7 +878,7 @@ impl StreamAssembler {
         if let Some(e) = chunk.error {
             return Err(GatewayError::Upstream {
                 status: e["code"].as_u64().map_or(502, |c| c as u16),
-                message: e["message"].as_str().unwrap_or_default().to_owned(),
+                message: error_message(&e),
             });
         }
         self.chunks += 1;
@@ -1012,6 +1081,46 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn an_error_says_what_the_provider_said_even_with_status_200() {
+        let error = json!({"error": {"code": 400, "message": "Provider returned error",
+            "metadata": {"provider_name": "Acme",
+                "raw": "{\"error\": {\"message\": \"max_tokens is too large\"}}"}}});
+        for status in [StatusCode::OK, StatusCode::BAD_REQUEST] {
+            let (base, _) = fake_openrouter(status, error.clone()).await;
+            let e = gateway(&base).chat(&request()).await.unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "OpenRouter returned 400: Provider returned error (Acme: max_tokens is too large)"
+            );
+        }
+        assert_eq!(error_message(&json!({"message": "No"})), "No");
+        let long = json!({"message": "No", "metadata": {"raw": "é".repeat(1000)}});
+        assert!(error_message(&long).chars().count() < 320);
+    }
+
+    /// A call that takes long may say so, past the gateway's own timeout.
+    #[tokio::test]
+    async fn a_request_may_have_a_longer_timeout() {
+        let app = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Json(json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let g = Gateway::new(&base, SecretString::from("k"), Duration::from_millis(100)).unwrap();
+        assert!(g.chat(&request()).await.is_err());
+        let patient = ChatRequest {
+            timeout: Some(Duration::from_secs(10)),
+            ..request()
+        };
+        assert!(g.chat(&patient).await.is_ok());
+    }
+
     fn no_zdr_endpoint() -> (StatusCode, Value) {
         (
             StatusCode::NOT_FOUND,
@@ -1029,6 +1138,7 @@ mod tests {
             reasoning: None,
             plugins: Vec::new(),
             cache_control: None,
+            timeout: None,
         }
     }
 
@@ -1417,6 +1527,7 @@ data: [DONE]\n\n";
             reasoning: None,
             plugins: Vec::new(),
             cache_control: None,
+            timeout: None,
         };
         let got = Mutex::new(String::new());
         let r = g

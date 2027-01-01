@@ -648,6 +648,8 @@ class DemoChats(
     /** Conversations being summarized; the summary is stored once [summaryHold] completes (at once if unset). */
     private val summarizing = mutableSetOf<Long>()
     var summaryHold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** When set, a summary being written fails with this instead. */
+    var summaryFails: CompactionError? = null
 
     /** A long conversation, its start summarized: four exchanges about saving for a trip to Japan. */
     private fun holidayPlan() {
@@ -741,7 +743,7 @@ class DemoChats(
         // A summary being written is stored once it is let through: up to the third answer from the end.
         if (id in summarizing && summaryHold?.isCompleted != false && c.exchanges.size >= 3) {
             summarizing -= id
-            conversations[id] = c.copy(compactions = c.compactions + holidaySummary(c.compactions.size + 1L, c.exchanges[c.exchanges.size - 3].turnId))
+            conversations[id] = summaryFails?.let { c.copy(compactionError = it) } ?: c.copy(compactionError = null, compactions = c.compactions + holidaySummary(c.compactions.size + 1L, c.exchanges[c.exchanges.size - 3].turnId))
         }
     }.let { conversations.getValue(id) }.let { c ->
         c.copy(compacting = id in summarizing, exchanges = c.exchanges.map { it.copy(messageIds = listOf(it.turnId), memoryChanges = agent.changes(it.turnId), skillChanges = agent.skillChanges(it.turnId), proposals = agent.proposals(it.turnId)) })

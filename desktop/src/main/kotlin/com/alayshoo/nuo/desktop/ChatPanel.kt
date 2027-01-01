@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alayshoo.nuo.R
+import com.alayshoo.nuo.server.CompactionError
 import com.alayshoo.nuo.server.Bubbles
 import com.alayshoo.nuo.server.ChatListState
 import com.alayshoo.nuo.server.Chats
@@ -297,8 +298,8 @@ private class Reading {
 
 @Composable
 private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> Unit) {
-    val settled = remember(chats.exchanges, chats.pendingHere, chats.landed, chats.compactions, chats.compactingHere) {
-        turns(chats.exchanges, chats.pendingHere, null, chats.landed, compactions = chats.compactions, summarizing = chats.compactingHere)
+    val settled = remember(chats.exchanges, chats.pendingHere, chats.landed, chats.compactions, chats.compactingHere, chats.compactionError) {
+        turns(chats.exchanges, chats.pendingHere, null, chats.landed, compactions = chats.compactions, summarizing = chats.compactingHere, summaryError = chats.compactionError)
     }
     val turns = remember(settled, chats.liveHere) { withLive(settled, chats.liveHere) }
     val problem = chats.openError
@@ -332,6 +333,7 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
                 is Turn.Failed -> Failed(turn, chats)
                 is Turn.Summary -> Aside("Nuo reads a summary of what's above")
                 is Turn.Summarizing -> Aside("Summarizing what's above")
+                is Turn.SummaryFailed -> SummaryFailed(turn.error)
                 // Nuo starts nothing on its own in these chats.
                 is Turn.Check, is Turn.Wake -> {}
             }
@@ -441,6 +443,21 @@ private fun Failed(turn: Turn.Failed, chats: Chats) {
 @Composable
 private fun Aside(text: String) =
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+
+/** What's above couldn't be summarized; clicked, it says why. */
+@Composable
+private fun SummaryFailed(error: CompactionError) {
+    val colors = MaterialTheme.colorScheme
+    var open by remember(error) { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.errorContainer).clickable { open = !open }
+            .padding(horizontal = 14.dp, vertical = 8.dp).testTag("summary-failed"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("Couldn't write the summary", style = MaterialTheme.typography.labelMedium, color = colors.onErrorContainer, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        if (open) Text(listOf(error.model, error.reason).filter { it.isNotBlank() }.joinToString(": "), style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer)
+    }
+}
 
 // The typing box.
 

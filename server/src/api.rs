@@ -69,7 +69,10 @@ pub struct AppState {
     chat_busy: Arc<Mutex<HashSet<i64>>>,
     /// Of those, the ones being compacted: a turn waits for these.
     chat_compacting: Arc<Mutex<HashSet<i64>>>,
-    /// Of those, the ones running a check: a message waits for these too.
+    /// Why the last compaction of a conversation failed, until another
+    /// starts there: for the app to say. Forgotten at lock.
+    compaction_errors: Arc<Mutex<HashMap<i64, CompactionFailure>>>,
+    /// Of the busy ones, those running a check: a message waits for these too.
     chat_checking: Arc<Mutex<HashSet<i64>>>,
     /// Messages waiting for their conversation, by conversation: a check
     /// due there waits for them, so they don't queue behind every check.
@@ -154,6 +157,7 @@ impl AppState {
             pairing: Arc::default(),
             chat_busy: Arc::default(),
             chat_compacting: Arc::default(),
+            compaction_errors: Arc::default(),
             chat_checking: Arc::default(),
             chat_waiting: Arc::default(),
             chat_answering: Arc::default(),
@@ -935,6 +939,7 @@ async fn unlock(
 async fn lock(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     let _one = state.agents.changing.lock().await;
     *state.agents.current.write().unwrap() = None;
+    state.compaction_errors.lock().unwrap().clear();
     // Blocking: waits for work in progress in each vault to finish.
     let vaults = state.vaults.clone();
     tokio::task::spawn_blocking(move || vaults.lock_all())
@@ -1816,10 +1821,20 @@ async fn compaction_plan(
     }
 }
 
+/// Why a compaction came to nothing, for the app.
+#[derive(Debug, Clone, Serialize)]
+struct CompactionFailure {
+    /// The model that was to write the summary.
+    model: String,
+    /// A sentence or two for the user.
+    reason: String,
+    at: i64,
+}
+
 /// Summarize the start of conversation `id` as `plan` says (see
 /// `compaction`), holding it busy throughout (a message sent meanwhile
-/// waits). Failures are logged: the conversation stays as it was, and the
-/// next turn tries again.
+/// waits). Failures are logged, and kept for the app to say why: the
+/// conversation stays as it was, and the next turn tries again.
 async fn compact(
     state: AppState,
     agent: Arc<Agent>,
@@ -1828,6 +1843,17 @@ async fn compact(
     busy: Busy,
 ) {
     let _busy = busy;
+    state.compaction_errors.lock().unwrap().remove(&id);
+    let errors = state.compaction_errors.clone();
+    let model = agent.compaction_model_id().to_string();
+    let failed = |reason: String| {
+        let failure = CompactionFailure {
+            model: model.clone(),
+            reason,
+            at: chrono::Utc::now().timestamp_millis(),
+        };
+        errors.lock().unwrap().insert(id, failure);
+    };
     let threshold = match agent.compaction_tokens() {
         // Never by itself, but the user asked for this one.
         0 => crate::settings::DEFAULT_COMPACTION_TOKENS,
@@ -1839,7 +1865,8 @@ async fn compact(
     {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(conversation = id, error = %e, "compaction: no summary");
+            tracing::warn!(conversation = id, model, error = %e, "compaction: no summary");
+            failed(e.reason());
             return;
         }
     };
@@ -1870,8 +1897,14 @@ async fn compact(
     .await;
     match stored {
         Ok(true) => tracing::info!(conversation = id, prompt_tokens, cost, "compacted"),
-        Ok(false) => tracing::info!(conversation = id, "compaction: conversation changed"),
-        Err(e) => tracing::warn!(conversation = id, error = ?e, "compaction: not stored"),
+        Ok(false) => {
+            tracing::info!(conversation = id, "compaction: conversation changed");
+            failed("The chat changed while the summary was being written.".into());
+        }
+        Err(e) => {
+            tracing::warn!(conversation = id, error = ?e, "compaction: not stored");
+            failed("The summary was written, but the server couldn't store it.".into());
+        }
     }
 }
 
@@ -2552,6 +2585,22 @@ struct ConversationView {
     #[serde(flatten)]
     conversation: chat::Conversation,
     compacting: bool,
+    /// Why the last compaction failed; null if it didn't, or another started.
+    compaction_error: Option<CompactionFailure>,
+}
+
+impl ConversationView {
+    fn of(state: &AppState, conversation: chat::Conversation) -> Self {
+        let id = conversation.id;
+        // In this order: a failure is stored before the mark goes.
+        let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+        let compaction_error = state.compaction_errors.lock().unwrap().get(&id).cloned();
+        Self {
+            conversation,
+            compacting,
+            compaction_error,
+        }
+    }
 }
 
 async fn get_conversation(
@@ -2561,11 +2610,7 @@ async fn get_conversation(
     let conversation = chat_db(&state, move |c| chat::get(c, id))
         .await?
         .ok_or(ApiError::ConversationNotFound)?;
-    let compacting = state.chat_compacting.lock().unwrap().contains(&id);
-    Ok(Json(ConversationView {
-        conversation,
-        compacting,
-    }))
+    Ok(Json(ConversationView::of(&state, conversation)))
 }
 
 #[derive(Deserialize)]
@@ -3247,15 +3292,7 @@ async fn get_main(State(state): State<AppState>) -> Result<Json<ConversationView
     })
     .await?
     .ok_or(ApiError::Internal)?;
-    let compacting = state
-        .chat_compacting
-        .lock()
-        .unwrap()
-        .contains(&conversation.id);
-    Ok(Json(ConversationView {
-        conversation,
-        compacting,
-    }))
+    Ok(Json(ConversationView::of(&state, conversation)))
 }
 
 async fn get_file(

@@ -203,7 +203,16 @@ data class Conversation(
     val taskId: Long? = null,
     /** What turns before [exchanges] cost, where only the last ones are kept (see [KeptChats]). */
     val earlierCostUsd: Double = 0.0,
+    /** Why the last summary failed, if it did, and as far as the server says. */
+    val compactionError: CompactionError? = null,
 )
+
+/**
+ * Why a summary couldn't be written: the [model] that was to (blank if not
+ * known), the [reason] in words, when (Unix ms), and the last turn there was
+ * then, which the line saying so goes after.
+ */
+data class CompactionError(val model: String, val reason: String, val at: Long = 0, val afterTurnId: Long? = null)
 
 /**
  * What a chat call answers: the conversation it went into (new or not) and
@@ -335,6 +344,12 @@ object ChatJson {
             unread = o.longOrNull("unread")?.toInt() ?: 0,
             taskId = o.longOrNull("task_id"),
             earlierCostUsd = o.strOrNull(EarlierCost)?.toDoubleOrNull() ?: 0.0,
+            compactionError = (o["compaction_error"] as? JsonObject)?.let { e ->
+                val at = e.longOrNull("at") ?: 0L
+                e.strOrNull("reason")?.let { reason ->
+                    CompactionError(e.strOrNull("model").orEmpty(), reason, at, exchanges.lastOrNull { it.startedAt <= at }?.turnId)
+                }
+            },
         )
     }
 

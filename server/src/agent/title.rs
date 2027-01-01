@@ -52,6 +52,7 @@ impl Agent {
             reasoning: Reasoning::effort(self.cfg.title_reasoning.as_deref()),
             plugins: Vec::new(),
             cache_control: None,
+            timeout: None,
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
             Ok(Ok(r)) => r,

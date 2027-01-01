@@ -57,6 +57,11 @@ class ChatJsonTest {
         assertTrue(summary.summary.startsWith("## What the user wants"))
 
         assertTrue(!c.compacting)
+        assertEquals(null, c.compactionError)
+        assertEquals(
+            CompactionError("a/b", "Too long.", 5, c.exchanges.lastOrNull { it.startedAt <= 5 }?.turnId),
+            ChatJson.conversation(ChatJson.parse(json.removeSuffix("}") + """, "compaction_error": {"model": "a/b", "reason": "Too long.", "at": 5}}""")).compactionError,
+        )
         assertTrue(ChatJson.conversation(ChatJson.parse(json.removeSuffix("}") + """, "compacting": true}""")).compacting)
 
         val turns = com.alayshoo.nuo.ui.chat.turns(c.exchanges, null, compactions = c.compactions, summarizing = true)
