@@ -398,7 +398,7 @@ private fun note(e: Exchange): String? = when (e.stop) {
     Stop.Empty -> when (e.empty?.why) {
         EmptyAnswer.Why.Blocked -> "The model or its provider refused to answer. Something in this chat may have set it off: try another model, or a side chat."
         EmptyAnswer.Why.Length -> "Nuo ran out of room before it could answer, most likely while thinking. Try a lower reasoning level, or another model."
-        EmptyAnswer.Why.Unclear -> "The model sent back an empty answer, without saying why. Try asking again, or another model."
+        EmptyAnswer.Why.Unclear -> "The model sent back an empty answer. Try asking again, or another model."
         null -> "Nuo didn't answer this time. Try asking again."
     }
     Stop.MaxRounds -> "Nuo stopped after the most steps it may take for one answer."

@@ -667,6 +667,8 @@ impl Agent {
         let mut note_at = None;
         // The first empty answer of the turn that nothing explained: asked again once.
         let mut retried: Option<EmptyAnswer> = None;
+        // The call under way is that second try.
+        let mut asking_again = false;
         let mut empty = None;
         // Cost when the provider reports it; tokens as a backstop when
         // it doesn't (a missing cost counts as 0).
@@ -735,6 +737,16 @@ impl Agent {
             };
             let response = match answered {
                 Some(Ok(Ok(r))) => r,
+                // A second try that fails leaves the turn as it was without
+                // one: empty, and stored with all it had done.
+                Some(failure) if asking_again => {
+                    match failure {
+                        Ok(Err(e)) => tracing::warn!(error = %e, "asking again failed"),
+                        _ => tracing::warn!("asking again ran out of time"),
+                    }
+                    empty = retried.take();
+                    break StopReason::Empty;
+                }
                 Some(Ok(Err(e))) => return Err(failed(e, &usage)),
                 // The cut-off call may still be billed; it can't be counted.
                 Some(Err(_)) => break StopReason::Timeout,
@@ -750,6 +762,7 @@ impl Agent {
                     break StopReason::Stopped;
                 }
             };
+            asking_again = false;
             usage.add(response.usage.as_ref());
             if let Some(u) = &response.usage {
                 usage.context_tokens = u.prompt_tokens + u.completion_tokens;
@@ -786,7 +799,12 @@ impl Agent {
                 let again = e.why == EmptyWhy::Unclear
                     && retried.is_none()
                     && round < self.cfg.max_rounds
-                    && !over_budget(&usage);
+                    && !over_budget(&usage)
+                    // The user wrote meanwhile: their message goes first.
+                    && !ctx
+                        .make_way
+                        .as_ref()
+                        .is_some_and(|w| w.asked(std::time::Instant::now()));
                 tracing::warn!(
                     why = ?e.why,
                     finish_reason = e.finish_reason.as_deref().unwrap_or("?"),
@@ -797,6 +815,7 @@ impl Agent {
                 );
                 if again {
                     retried = Some(e);
+                    asking_again = true;
                     continue;
                 }
                 e.reasoning = e.reasoning.or(retried.and_then(|r| r.reasoning));
@@ -1184,6 +1203,14 @@ mod tests {
                 } else {
                     replies.front().cloned().unwrap()
                 };
+                // {"fail": status} is a call that fails.
+                if let Some(status) = reply["fail"].as_u64() {
+                    return Err(GatewayError::Upstream {
+                        status: status as u16,
+                        message: String::new(),
+                        provider: None,
+                    });
+                }
                 Ok(serde_json::from_value(reply).unwrap())
             })
         }
@@ -1950,6 +1977,52 @@ mod tests {
             .unwrap();
         assert_eq!(turn.stop, StopReason::Empty);
         assert_eq!(model.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_second_try_keeps_the_turn() {
+        let blank = || nothing(json!("stop"), Value::Null, json!("Let me see."));
+        let add = || calls(&[("c1", "add", r#"{"a":1,"b":2}"#)]);
+        let model = Scripted::new(vec![add(), blank(), json!({"fail": 502})]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(model.seen.lock().unwrap().len(), 3);
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(turn.trace.len(), 1);
+        assert_valid_history(&turn.messages);
+        let empty = turn.empty.unwrap();
+        assert_eq!(empty.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(empty.reasoning.as_deref(), Some("Let me see."));
+
+        // A failure later in the turn is an error, as ever.
+        let model = Scripted::new(vec![blank(), add(), json!({"fail": 502})]);
+        assert!(
+            agent(model, AgentConfig::default())
+                .run_turn(history(), Workspace::default())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_try_out_of_time_is_still_an_empty_answer() {
+        let model = Arc::new(Scripted {
+            replies: Mutex::new(vec![nothing(json!("stop"), Value::Null, Value::Null)].into()),
+            seen: Mutex::default(),
+            delay: Duration::from_millis(600),
+        });
+        let cfg = AgentConfig {
+            max_turn_secs: 1,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model, cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.stop, StopReason::Empty);
+        assert_eq!(turn.empty.unwrap().why, EmptyWhy::Unclear);
     }
 
     #[tokio::test]
