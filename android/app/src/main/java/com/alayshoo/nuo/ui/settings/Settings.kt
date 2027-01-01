@@ -93,6 +93,8 @@ fun SettingsScreen(
     reports: com.alayshoo.nuo.report.IssueReports? = null,
     /** Keeping the app up to date, if it's offered here. */
     updates: com.alayshoo.nuo.update.Updates? = null,
+    /** Whether screenshots are allowed, if that's offered here. */
+    screenshots: com.alayshoo.nuo.Screenshots? = null,
 ) {
     var route by rememberSaveable { mutableStateOf(initial) }
     LaunchedEffect(Unit) {
@@ -118,7 +120,7 @@ fun SettingsScreen(
     ) { r ->
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             when (r) {
-                SettingsRoute.Root -> SettingsRoot(session, reports, updates, onOpen = { session.clearError(); route = it })
+                SettingsRoute.Root -> SettingsRoot(session, reports, updates, screenshots, onOpen = { session.clearError(); route = it })
                 SettingsRoute.Server -> ServerPage(session)
                 SettingsRoute.Computers -> ComputersPage(session)
                 SettingsRoute.ChatModel -> ModelPicker(session, ModelUse.Chat, onDone = { route = SettingsRoute.Root })
@@ -164,7 +166,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.IssueReports?, updates: com.alayshoo.nuo.update.Updates?, onOpen: (SettingsRoute) -> Unit) {
+private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.IssueReports?, updates: com.alayshoo.nuo.update.Updates?, screenshots: com.alayshoo.nuo.Screenshots?, onOpen: (SettingsRoute) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val settings = session.settings
     val models = (session.models as? ModelsState.Loaded)?.models.orEmpty()
@@ -338,6 +340,20 @@ private fun SettingsRoot(session: Session, reports: com.alayshoo.nuo.report.Issu
                     "Computers", "Your calendar, notes and docs on a computer",
                     leading = { IconBadge(R.drawable.ic_computer) }, onClick = { onOpen(SettingsRoute.Computers) },
                 )
+            }
+        }
+
+        if (screenshots != null) {
+            item { Section("Privacy") }
+            item {
+                Card {
+                    SwitchRow(
+                        R.drawable.ic_image, "Allow screenshots",
+                        if (com.alayshoo.nuo.Screenshots.showsInRecents) "Nuo can be in screenshots, recordings, screens you share and the recent apps list"
+                        else "Nuo can be in screenshots, recordings and screens you share",
+                        screenshots.allowed,
+                    ) { screenshots.allowed = it }
+                }
             }
         }
 

@@ -145,4 +145,4 @@ What one would break is public-key cryptography: RSA and elliptic curves. Symmet
 
 - No plaintext vault data in logs, crash reports or analytics. No analytics SDKs.
 - Server: SSH keys only, firewall default-deny, unattended security updates, minimal packages.
-- App: `FLAG_SECURE`, no cloud backup or phone-to-phone transfer of app data, re-lock after short background time (as in Strata).
+- App: `FLAG_SECURE` unless screenshots are allowed in Settings (off by default; on Android 13 and later the recents list stays blank either way), no cloud backup or phone-to-phone transfer of app data, re-lock after short background time (as in Strata).
