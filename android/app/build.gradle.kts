@@ -32,7 +32,7 @@ android {
         val buildNumber = System.getenv("NUO_BUILD_NUMBER")?.toIntOrNull() ?: 1
         versionCode = buildNumber
         // MAJOR.MINOR.PATCH, raised as a pull request is merged (see .claude/skills/independent-review-merge).
-        versionName = "0.16.1"
+        versionName = "0.16.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
