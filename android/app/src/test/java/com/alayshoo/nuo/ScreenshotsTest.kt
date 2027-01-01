@@ -53,6 +53,23 @@ class ScreenshotsTest {
         assertTrue(secure(activity.window))
     }
 
+    /** Keeps what it was told about the recents list, which Robolectric doesn't. */
+    class Recents : android.app.Activity() {
+        var shown: Boolean? = null
+        override fun setRecentsScreenshotEnabled(enabled: Boolean) { shown = enabled }
+    }
+
+    @Test
+    fun theRecentsListStaysBlankEitherWay() {
+        val screenshots = Screenshots(app)
+        for (allowed in listOf(false, true)) {
+            val activity = Robolectric.buildActivity(Recents::class.java).create().get()
+            screenshots.allowed = allowed
+            screenshots.applyTo(activity)
+            assertEquals(false, activity.shown)
+        }
+    }
+
     /** The app itself: blocked from the start, and changed at once, without being opened again. */
     @Test
     fun theAppFollowsTheSettingWhileOpen() {
