@@ -95,13 +95,13 @@ object WidgetViews {
         show(R.id.widget_check, row.done)
         setInt(R.id.widget_check, "setColorFilter", row.tint.ink.toArgb())
         setInt(R.id.widget_check, "setImageAlpha", alpha)
-        setTextViewText(R.id.widget_task_title, row.title)
-        setInt(R.id.widget_task_title, "setPaintFlags", if (row.done) StrikeThrough else Plain)
-        // By name from Android 12, so it follows the phone's dark theme with no redraw.
-        val ink = if (row.done) R.color.widget_task_done else R.color.widget_title
-        if (Build.VERSION.SDK_INT >= 31) setColor(R.id.widget_task_title, "setTextColor", ink)
-        else setTextColor(R.id.widget_task_title, context.getColor(ink))
+        // A title for each, as only colours set in the layout follow the phone's dark theme with no redraw.
+        show(R.id.widget_task_title, !row.done)
+        show(R.id.widget_task_title_done, row.done)
+        setTextViewText(if (row.done) R.id.widget_task_title_done else R.id.widget_task_title, row.title)
+        setInt(R.id.widget_task_title_done, "setPaintFlags", StrikeThrough)
         setTextViewText(R.id.widget_task_due, row.line.orEmpty())
+        setContentDescription(R.id.widget_task_due, row.spoken)
         show(R.id.widget_task_due, row.line != null)
     }
 
@@ -137,8 +137,7 @@ object WidgetViews {
 
     /** As the app fades a task that's done: 45%. */
     private const val DoneAlpha = 115
-    private const val Plain = android.graphics.Paint.ANTI_ALIAS_FLAG
-    private const val StrikeThrough = Plain or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+    private const val StrikeThrough = android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
 }
 
 /** The rows before Android 12, where the launcher asks for them one at a time. */

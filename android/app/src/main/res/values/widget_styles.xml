@@ -32,6 +32,9 @@
         <item name="android:textSize">13sp</item>
         <item name="android:textFontWeight" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">600</item>
     </style>
+    <style name="Widget.TaskDone" parent="Widget.Task">
+        <item name="android:textColor">@color/widget_task_done</item>
+    </style>
     <style name="Widget.TaskDue" parent="@android:style/TextAppearance.DeviceDefault">
         <item name="android:textColor">@color/widget_task_quiet</item>
         <item name="android:textSize">12sp</item>

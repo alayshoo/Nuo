@@ -91,7 +91,20 @@ class WidgetDaysTest {
             mapOf("Water plants" to null, "Renew passport" to null, "Call the bank" to "Due 9:00", "Called" to null),
             widgetRows(d, today, home, true).filterIsInstance<WidgetRow.Card>().associate { it.title to it.line },
         )
-        assertEquals("9:00", widgetRows(d, today, home, false).filterIsInstance<WidgetRow.Card>().first { it.title == "Call the bank" }.line)
+        val narrow = widgetRows(d, today, home, false).filterIsInstance<WidgetRow.Card>().first { it.title == "Call the bank" }
+        assertEquals("9:00" to "Due 9:00", narrow.line to narrow.spoken)
+    }
+
+    @Test
+    fun aTaskFirstInItsDaySharesItsItemWithTheNext() {
+        fun items(wide: Boolean, vararg e: CalEvent) = WidgetViews.items(widgetRows(days(*e).kept(), today, home, wide))
+            .map { (it.row as? WidgetRow.Card)?.title to it.second?.title }
+        val day = arrayOf(task("Water plants", 0), timed("Dentist", 0, 9), timed("Lunch", 0, 13))
+        assertEquals(listOf("Water plants" to "Dentist", "Lunch" to null), items(true, *day))
+        assertEquals(listOf("Water plants" to null, "Dentist" to null, "Lunch" to null), items(false, *day))
+        // Not with another day's, nor when an event comes first.
+        assertEquals(listOf("Water plants" to null, "Order cake" to null), items(true, task("Water plants", 0), task("Order cake", 1)))
+        assertEquals(listOf("Dentist" to null, "Call" to null), items(true, timed("Dentist", 0, 9), timed("Call", 0, 11).copy(task = true)))
     }
 
     @Test

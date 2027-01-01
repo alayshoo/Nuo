@@ -100,32 +100,25 @@
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:minHeight="44dp"
-                android:orientation="horizontal"
+                android:orientation="vertical"
                 android:paddingHorizontal="12dp"
                 android:paddingVertical="6dp">
 
-                <LinearLayout
-                    android:layout_width="0dp"
+                <TextView
+                    android:id="@+id/widget_card_title"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textAppearance="@style/Widget.Card" />
 
-                    <TextView
-                        android:id="@+id/widget_card_title"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textAppearance="@style/Widget.Card" />
-
-                    <TextView
-                        android:id="@+id/widget_card_line"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textAppearance="@style/Widget.CardLine" />
-                </LinearLayout>
+                <TextView
+                    android:id="@+id/widget_card_line"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textAppearance="@style/Widget.CardLine" />
             </LinearLayout>
         </FrameLayout>
 
@@ -182,6 +175,16 @@
                     android:maxLines="1"
                     android:paddingVertical="6dp"
                     android:textAppearance="@style/Widget.Task" />
+
+                <TextView
+                    android:id="@+id/widget_task_title_done"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingVertical="6dp"
+                    android:textAppearance="@style/Widget.TaskDone" />
 
                 <TextView
                     android:id="@+id/widget_task_due"

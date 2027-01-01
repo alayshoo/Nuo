@@ -105,6 +105,8 @@ sealed interface WidgetRow {
         /** Under an event's title, or after a task's; null when it needs no more said: all day, or a task that's done. */
         val line: String?,
         val tint: EventTint, val task: Boolean, val done: Boolean,
+        /** [line] in full, for a screen reader, where the narrow widget shortens it. */
+        val spoken: String? = line,
     ) : WidgetRow
     /** Today, with nothing on. */
     data class Free(val day: LocalDate, val lead: Lead?) : WidgetRow
@@ -146,13 +148,15 @@ fun widgetRows(days: WidgetDays?, today: LocalDate, home: ZoneId, wide: Boolean)
             if (!wide && d != today) out += WidgetRow.Heading(dayLabel(d, today), d)
             var lead = if (wide) Lead(weekdayShort(d), "${d.dayOfMonth}", d == today) else null
             for (e in (late + on).take(MaxRows)) {
-                val line = when {
-                    // Its weekday is enough, at most [WidgetDays.Overdue] days on. The narrow widget has room for just the day or time.
-                    e in late -> weekdayShort(e.lastDay).let { if (wide) "Was due $it" else it }
-                    e.task -> if (e.done || e.allDay) null else if (wide) e.whenOn(d) else hm(e.start.toLocalTime())
+                val said = when {
+                    // Its weekday is enough, at most [WidgetDays.Overdue] days on.
+                    e in late -> "Was due ${weekdayShort(e.lastDay)}"
+                    e.task -> e.whenOn(d).takeIf { !e.done && !e.allDay }
                     else -> e.whenOn(d).takeIf { !e.allDay || e.multiDay }
                 }
-                out += WidgetRow.Card(d, lead, e.title.ifBlank { "Untitled" }, line, e.tint, e.task, e.done)
+                // Beside a task's title, the narrow widget has room for just the day or time.
+                val line = if (wide || !e.task || said == null) said else if (e in late) weekdayShort(e.lastDay) else hm(e.start.toLocalTime())
+                out += WidgetRow.Card(d, lead, e.title.ifBlank { "Untitled" }, line, e.tint, e.task, e.done, said)
                 lead = null
             }
             if (late.isEmpty() && on.isEmpty()) out += WidgetRow.Free(d, lead)
