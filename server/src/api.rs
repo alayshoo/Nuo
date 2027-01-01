@@ -1845,6 +1845,7 @@ async fn compact(
     let _busy = busy;
     state.compaction_errors.lock().unwrap().remove(&id);
     let errors = state.compaction_errors.clone();
+    let agents = state.agents.clone();
     let model = agent.compaction_model_id().to_string();
     let failed = |reason: String| {
         let failure = CompactionFailure {
@@ -1852,7 +1853,11 @@ async fn compact(
             reason,
             at: chrono::Utc::now().timestamp_millis(),
         };
-        errors.lock().unwrap().insert(id, failure);
+        let mut errors = errors.lock().unwrap();
+        // Not after a lock, which forgets them: it drops the agent first.
+        if agents.current.read().unwrap().is_some() {
+            errors.insert(id, failure);
+        }
     };
     let threshold = match agent.compaction_tokens() {
         // Never by itself, but the user asked for this one.
@@ -2590,10 +2595,12 @@ struct ConversationView {
 }
 
 impl ConversationView {
-    fn of(state: &AppState, conversation: chat::Conversation) -> Self {
+    /// `compacting`: those being compacted before `conversation` was read.
+    /// Looked at after, one that ended in between would seem to have left
+    /// neither a summary nor an error.
+    fn of(state: &AppState, conversation: chat::Conversation, compacting: &HashSet<i64>) -> Self {
         let id = conversation.id;
-        // In this order: a failure is stored before the mark goes.
-        let compacting = state.chat_compacting.lock().unwrap().contains(&id);
+        let compacting = compacting.contains(&id);
         let compaction_error = state.compaction_errors.lock().unwrap().get(&id).cloned();
         Self {
             conversation,
@@ -2607,10 +2614,15 @@ async fn get_conversation(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<ConversationView>, ApiError> {
+    let compacting = state.chat_compacting.lock().unwrap().clone();
     let conversation = chat_db(&state, move |c| chat::get(c, id))
         .await?
         .ok_or(ApiError::ConversationNotFound)?;
-    Ok(Json(ConversationView::of(&state, conversation)))
+    Ok(Json(ConversationView::of(
+        &state,
+        conversation,
+        &compacting,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -2649,7 +2661,11 @@ async fn delete_conversation(
     .await?;
     match (main, deleted) {
         (true, _) => Err(ApiError::MainConversation),
-        (_, true) => Ok(StatusCode::NO_CONTENT),
+        (_, true) => {
+            // A new conversation can get its id.
+            state.compaction_errors.lock().unwrap().remove(&id);
+            Ok(StatusCode::NO_CONTENT)
+        }
         _ => Err(ApiError::ConversationNotFound),
     }
 }
@@ -3286,13 +3302,18 @@ async fn mark_read(
 /// The user's main chat, created (empty) the first time it's asked for.
 /// Chat in it with `/v1/chat` and its id, as in any conversation.
 async fn get_main(State(state): State<AppState>) -> Result<Json<ConversationView>, ApiError> {
+    let compacting = state.chat_compacting.lock().unwrap().clone();
     let conversation = chat_db(&state, |c| {
         let id = chat::open_main(c)?;
         chat::get(c, id)
     })
     .await?
     .ok_or(ApiError::Internal)?;
-    Ok(Json(ConversationView::of(&state, conversation)))
+    Ok(Json(ConversationView::of(
+        &state,
+        conversation,
+        &compacting,
+    )))
 }
 
 async fn get_file(
@@ -4841,7 +4862,9 @@ impl ApiError {
             ApiError::Transcription(e) => {
                 tracing::warn!(error = %e, "transcription failed");
                 detail = Some(match e {
-                    GatewayError::Upstream { status, message } => format!("{status}: {message}"),
+                    GatewayError::Upstream {
+                        status, message, ..
+                    } => format!("{status}: {message}"),
                     other => other.to_string(),
                 });
                 (StatusCode::BAD_GATEWAY, "transcription_error")
@@ -4884,7 +4907,9 @@ impl ApiError {
             ApiError::Agent(AgentError::Model(e)) => {
                 tracing::warn!(error = %e, "agent turn failed");
                 detail = Some(match e {
-                    GatewayError::Upstream { status, message } => format!("{status}: {message}"),
+                    GatewayError::Upstream {
+                        status, message, ..
+                    } => format!("{status}: {message}"),
                     other => other.to_string(),
                 });
                 (StatusCode::BAD_GATEWAY, "llm_error")

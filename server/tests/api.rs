@@ -826,6 +826,7 @@ impl ChatModel for Scripted {
                     None => Err(GatewayError::Upstream {
                         status: 400,
                         message: "no".into(),
+                        provider: None,
                     }),
                 }
             });
@@ -3995,6 +3996,9 @@ async fn a_failed_compaction_says_why() {
         answer("Flights it is."),
         answer("I can't summarize this."),
         answer("## What the user wants\n- A Lisbon trip."),
+        answer("Near the river."),
+        answer("No."),
+        answer("Sure."),
     ]);
     let agent = Agent::new(
         model.clone(),
@@ -4037,6 +4041,24 @@ async fn a_failed_compaction_says_why() {
     let done = compacted().await;
     assert_eq!(done["compactions"].as_array().unwrap().len(), 1, "{done}");
     assert_eq!(done["compaction_error"], Value::Null);
+
+    // Deleted with the chat: the next one, which gets its id, has no failure.
+    h.authed(
+        "POST",
+        "/v1/chat",
+        Some(json!({"conversation_id": id, "message": "Which hotel?"})),
+    )
+    .await;
+    let failed = compacted().await;
+    assert!(failed["compaction_error"].is_object(), "{failed}");
+    let (status, _) = h.authed("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, next) = h
+        .authed("POST", "/v1/chat", Some(say("Something else")))
+        .await;
+    assert_eq!(next["conversation_id"], id, "the id is used again");
+    let (_, next) = h.authed("GET", &path, None).await;
+    assert_eq!(next["compaction_error"], Value::Null);
 }
 
 /// A first turn past the threshold has nothing earlier to fold in: no

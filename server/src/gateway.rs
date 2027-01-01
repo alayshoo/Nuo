@@ -302,7 +302,14 @@ pub enum GatewayError {
     #[error("request failed: {0}")]
     Transport(#[from] reqwest::Error),
     #[error("OpenRouter returned {status}: {message}")]
-    Upstream { status: u16, message: String },
+    Upstream {
+        status: u16,
+        message: String,
+        /// The provider's name and own words. They may quote the request, so
+        /// they are for the user and never in this error's text, which is
+        /// logged: see [`GatewayError::in_full`].
+        provider: Option<String>,
+    },
     #[error("response had no choices")]
     Empty,
 }
@@ -311,18 +318,20 @@ pub enum GatewayError {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Body {
+    Failed {
+        error: serde_json::Map<String, serde_json::Value>,
+    },
     Answer(ChatResponse),
-    Failed { error: serde_json::Value },
 }
 
 /// The most of a provider's own error that is kept.
 const PROVIDER_ERROR_CHARS: usize = 300;
 
-/// What an OpenRouter `error` object says. Its own message is often only
-/// "Provider returned error": the provider's name and words are in its
-/// metadata, and go after it.
-fn error_message(error: &serde_json::Value) -> String {
-    let mut out = error["message"].as_str().unwrap_or_default().to_owned();
+/// The error an OpenRouter `error` object describes. Its own message is
+/// often only "Provider returned error": the provider's name and words are
+/// in its metadata.
+fn upstream(status: u16, error: &serde_json::Value) -> GatewayError {
+    let message = error["message"].as_str().unwrap_or_default().to_owned();
     let metadata = &error["metadata"];
     let raw = match &metadata["raw"] {
         serde_json::Value::String(s) => serde_json::from_str(s)
@@ -340,27 +349,40 @@ fn error_message(error: &serde_json::Value) -> String {
     .into_iter()
     .find_map(|v| v.as_str())
     .map(str::trim)
-    .filter(|s| !s.is_empty() && *s != out);
+    .filter(|s| !s.is_empty() && *s != message);
     let provider = metadata["provider_name"].as_str();
-    let detail = match (provider, said) {
-        (None, None) => return out,
-        (Some(p), None) => p.to_owned(),
+    let provider = match (provider, said) {
+        (None, None) => None,
+        (Some(p), None) => Some(p.to_owned()),
         (p, Some(s)) => {
             let mut short: String = s.chars().take(PROVIDER_ERROR_CHARS).collect();
             if short.len() < s.len() {
                 short.push('…');
             }
-            p.map_or_else(|| short.clone(), |p| format!("{p}: {short}"))
+            Some(match p {
+                Some(p) => format!("{p}: {short}"),
+                None => short,
+            })
         }
     };
-    if !out.is_empty() {
-        out.push(' ');
+    GatewayError::Upstream {
+        status,
+        message,
+        provider,
     }
-    out.push_str(&format!("({detail})"));
-    out
 }
 
 impl GatewayError {
+    /// The error with the provider's own words: for the user, not for logs.
+    pub fn in_full(&self) -> String {
+        match self {
+            Self::Upstream {
+                provider: Some(p), ..
+            } => format!("{self} ({p})"),
+            _ => self.to_string(),
+        }
+    }
+
     /// Whether trying the same request again could succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -374,6 +396,7 @@ impl GatewayError {
             GatewayError::Upstream {
                 status: 404,
                 message,
+                ..
             } => message.to_ascii_lowercase().contains("endpoint"),
             GatewayError::Upstream { status, .. } => matches!(status, 408 | 429 | 500..=599),
             // The provider may already have billed for it, and a retry's
@@ -481,28 +504,22 @@ impl Gateway {
 
         let status = resp.status();
         if !status.is_success() {
-            let message = resp
-                .json::<serde_json::Value>()
-                .await
-                .map(|v| error_message(&v["error"]))
-                .unwrap_or_default();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
-            return Err(GatewayError::Upstream {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(upstream(status.as_u16(), &body["error"]));
         }
 
         let body = match resp.json::<Body>().await? {
             Body::Answer(body) => body,
-            // It answered 200, then the provider failed.
+            // It answered 200, then the provider failed: as a failed status,
+            // retried if that one would be, as in a stream.
             Body::Failed { error } => {
-                let status = error["code"].as_u64().map_or(502, |c| c as u16);
+                let status = error
+                    .get("code")
+                    .and_then(serde_json::Value::as_u64)
+                    .map_or(502, |c| c as u16);
                 tracing::warn!(model = %request.model, status, "llm call failed");
-                return Err(GatewayError::Upstream {
-                    status,
-                    message: error_message(&error),
-                });
+                return Err(upstream(status, &error.into()));
             }
         };
         if body.choices.is_empty() {
@@ -620,16 +637,9 @@ impl Gateway {
 
         let status = resp.status();
         if !status.is_success() {
-            let message = resp
-                .json::<serde_json::Value>()
-                .await
-                .map(|v| error_message(&v["error"]))
-                .unwrap_or_default();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "transcription failed");
-            return Err(GatewayError::Upstream {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(upstream(status.as_u16(), &body["error"]));
         }
         let body: Transcript = resp.json().await?;
         let usage = body.usage.clone().unwrap_or_default();
@@ -734,16 +744,9 @@ impl Gateway {
 
         let status = resp.status();
         if !status.is_success() {
-            let message = resp
-                .json::<serde_json::Value>()
-                .await
-                .map(|v| error_message(&v["error"]))
-                .unwrap_or_default();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
-            return Err(GatewayError::Upstream {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(upstream(status.as_u16(), &body["error"]));
         }
 
         let mut assembler = StreamAssembler::default();
@@ -876,10 +879,7 @@ impl StreamAssembler {
             return Ok(vec![]);
         };
         if let Some(e) = chunk.error {
-            return Err(GatewayError::Upstream {
-                status: e["code"].as_u64().map_or(502, |c| c as u16),
-                message: error_message(&e),
-            });
+            return Err(upstream(e["code"].as_u64().map_or(502, |c| c as u16), &e));
         }
         self.chunks += 1;
         if self.id.is_none() {
@@ -1090,13 +1090,22 @@ mod tests {
             let (base, _) = fake_openrouter(status, error.clone()).await;
             let e = gateway(&base).chat(&request()).await.unwrap_err();
             assert_eq!(
-                e.to_string(),
+                e.in_full(),
                 "OpenRouter returned 400: Provider returned error (Acme: max_tokens is too large)"
             );
+            assert_eq!(
+                e.to_string(),
+                "OpenRouter returned 400: Provider returned error",
+                "logged without the provider's words, which may quote the request"
+            );
         }
-        assert_eq!(error_message(&json!({"message": "No"})), "No");
+        // Also next to an empty list of choices.
+        let both = json!({"model": "m", "choices": [], "error": {"code": 400, "message": "No"}});
+        let (base, _) = fake_openrouter(StatusCode::OK, both).await;
+        let e = gateway(&base).chat(&request()).await.unwrap_err();
+        assert_eq!(e.in_full(), "OpenRouter returned 400: No");
         let long = json!({"message": "No", "metadata": {"raw": "é".repeat(1000)}});
-        assert!(error_message(&long).chars().count() < 320);
+        assert!(upstream(400, &long).in_full().chars().count() < 350);
     }
 
     /// A call that takes long may say so, past the gateway's own timeout.
@@ -1228,6 +1237,7 @@ mod tests {
             Err(GatewayError::Upstream {
                 status: 404,
                 message,
+                ..
             }) => {
                 assert!(message.contains("data policy"))
             }

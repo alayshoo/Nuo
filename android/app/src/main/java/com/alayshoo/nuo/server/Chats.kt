@@ -696,6 +696,7 @@ class Chats(
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
                     compactionError = c.compactionError
+                    if (c.compacting) summarizing(c.id)
                     read(written.id, c.exchanges.lastOrNull()?.turnId)
                 }
             }
@@ -1596,6 +1597,7 @@ class Chats(
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
             compactionError = c.compactionError
+            if (c.compacting) summarizing(id)
         }
         settled(p.conversationId, id, answer.turnId)
         fetchList()
